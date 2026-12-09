@@ -29,6 +29,8 @@ jobs:
         run: make test-uefi-config
       - name: Test ELF64 kernel loader
         run: make test-uefi-elf64
+      - name: Test UEFI memory-map normalization
+        run: make test-uefi-memory-map
       - name: Build UEFI application
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF
