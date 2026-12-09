@@ -7,11 +7,20 @@ on:
       - bootloader/modular-boot-architecture
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   boot-info-abi:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          # GitHub's synthetic PR merge ref has intermittently been unavailable.
+          # Test the exact proposed head commit instead of a missing merge ref.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Compile boot information ABI checks
         run: make test-boot-abi
+      - name: Test persistent boot-state records
+        run: make test-boot-state
