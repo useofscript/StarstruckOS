@@ -172,8 +172,10 @@ static void install_idt(void)
     __asm__ __volatile__("lidt %0" : : "m"(idtr) : "memory");
 }
 
-__attribute__((noreturn))
-void starstruck_exception_report(uint64_t vector, uint64_t error_code, uint64_t instruction_pointer)
+int starstruck_exception_report(
+    uint64_t vector,
+    uint64_t error_code,
+    uint64_t instruction_pointer)
 {
     debug_write("STARSTRUCKOS: EXCEPTION vector=");
     debug_write_u64(vector);
@@ -181,7 +183,13 @@ void starstruck_exception_report(uint64_t vector, uint64_t error_code, uint64_t 
     debug_write_u64(error_code);
     debug_write(" rip=");
     debug_write_hex_u64(instruction_pointer);
-    debug_write("\r\nSTARSTRUCKOS: halted after exception\r\n");
+    debug_write("\r\n");
+
+    /* #BP is a trap: after logging it is safe to resume at the saved RIP. */
+    if (vector == 3U)
+        return 1;
+
+    debug_write("STARSTRUCKOS: halted after exception\r\n");
     kernel_halt();
 }
 
