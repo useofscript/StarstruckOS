@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-STAGE=\${AUDIO_BUILD_DIR:-"$ROOT/build/audio-root"}
+STAGE=${AUDIO_BUILD_DIR:-"$ROOT/build/audio-root"}
 THEME="$STAGE/usr/share/sounds/starstruckos"
 STEREO="$THEME/stereo"
 [ -s "$THEME/index.theme" ]

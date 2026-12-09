@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-OUT=\${AUDIO_BUILD_DIR:-"$ROOT/build/audio-root"}
+OUT=${AUDIO_BUILD_DIR:-"$ROOT/build/audio-root"}
 TMP="$ROOT/build/audio-tmp"
 SRC="$ROOT/audio/source"
 THEME="$OUT/usr/share/sounds/starstruckos"

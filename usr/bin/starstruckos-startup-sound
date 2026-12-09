@@ -1,7 +1,7 @@
 #!/bin/sh
 # Control startup audio for the current user.
 set -eu
-CONF_DIR="\${XDG_CONFIG_HOME:-$HOME/.config}/starstruckos"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/starstruckos"
 CONF="$CONF_DIR/startup-sound.conf"
 set_enabled() {
   mkdir -p "$CONF_DIR"
@@ -21,7 +21,7 @@ current() {
   done
   printf '%s\n' "$value"
 }
-case "\${1:-}" in
+case "${1:-}" in
   enable) set_enabled 1; echo "Startup sound: on" ;;
   disable) set_enabled 0; echo "Startup sound: off" ;;
   status)

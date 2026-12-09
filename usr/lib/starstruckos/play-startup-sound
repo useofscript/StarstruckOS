@@ -1,12 +1,12 @@
 #!/bin/sh
 # Best-effort startup playback. This command never gates or delays OS boot.
 SYS_CONF=/etc/starstruckos/startup-sound.conf
-USER_CONF="\${XDG_CONFIG_HOME:-$HOME/.config}/starstruckos/startup-sound.conf"
+USER_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/starstruckos/startup-sound.conf"
 ENABLED=1
 VOLUME=80
 FILE=/usr/share/sounds/starstruckos/startup/starstruckos-startup.ogg
 FORCE=0
-[ "\${1:-}" = "--force" ] && FORCE=1
+[ "${1:-}" = "--force" ] && FORCE=1
 for conf in "$SYS_CONF" "$USER_CONF"; do
   [ -r "$conf" ] || continue
   while IFS='=' read -r key val; do
@@ -23,7 +23,7 @@ done
 case "$VOLUME" in ''|*[!0-9]*) VOLUME=80 ;; esac
 [ "$VOLUME" -le 100 ] 2>/dev/null || VOLUME=80
 [ -r "$FILE" ] || exit 0
-WAV="\${FILE%.*}.wav"
+WAV="${FILE%.*}.wav"
 play() {
   if command -v pw-play >/dev/null 2>&1; then
     pw-play --volume "$(awk "BEGIN { print $VOLUME / 100 }")" "$FILE"
