@@ -100,7 +100,8 @@ static EFI_STATUS stage_default_kernel(
     CHAR16 path[STARSTRUCK_CONFIG_PATH_SIZE];
     UINTN path_length = 0U;
     UINTN total_size = 0U;
-    UINTN buffer_capacity = (UINTN)STARSTRUCK_ELF64_MAX_IMAGE_SIZE + 1U;
+    UINTN buffer_capacity = 0U;
+    UINT64 file_size = 0U;
     UINT8 *image = NULL;
     struct starstruck_elf64_plan plan;
     struct starstruck_elf64_loaded_image loaded;
@@ -129,6 +130,28 @@ static EFI_STATUS stage_default_kernel(
     }
 
     status = uefi_call_wrapper(
+        kernel_file->SetPosition,
+        2,
+        kernel_file,
+        (UINT64)~0ULL);
+    if (!EFI_ERROR(status)) {
+        status = uefi_call_wrapper(kernel_file->GetPosition, 2, kernel_file, &file_size);
+    }
+    if (EFI_ERROR(status) || file_size == 0U ||
+        file_size > STARSTRUCK_ELF64_MAX_IMAGE_SIZE ||
+        file_size > (UINT64)(~(UINTN)0)) {
+        debug_write("STARSTRUCK UEFI: configured kernel file size is invalid or unavailable\r\n");
+        (void)uefi_call_wrapper(kernel_file->Close, 1, kernel_file);
+        return EFI_LOAD_ERROR;
+    }
+    buffer_capacity = (UINTN)file_size;
+    status = uefi_call_wrapper(kernel_file->SetPosition, 2, kernel_file, 0U);
+    if (EFI_ERROR(status)) {
+        (void)uefi_call_wrapper(kernel_file->Close, 1, kernel_file);
+        return EFI_DEVICE_ERROR;
+    }
+
+    status = uefi_call_wrapper(
         system_table->BootServices->AllocatePool,
         3,
         EfiLoaderData,
@@ -147,19 +170,15 @@ static EFI_STATUS stage_default_kernel(
             kernel_file,
             &chunk_size,
             image + total_size);
-        if (EFI_ERROR(status)) {
-            break;
-        }
-        if (chunk_size == 0U) {
+        if (EFI_ERROR(status) || chunk_size == 0U) {
             break;
         }
         total_size += chunk_size;
     }
 
     (void)uefi_call_wrapper(kernel_file->Close, 1, kernel_file);
-    if (EFI_ERROR(status) || total_size == 0U ||
-        total_size > STARSTRUCK_ELF64_MAX_IMAGE_SIZE) {
-        debug_write("STARSTRUCK UEFI: configured kernel read failed or exceeded size limit\r\n");
+    if (EFI_ERROR(status) || total_size != buffer_capacity) {
+        debug_write("STARSTRUCK UEFI: configured kernel read failed or file size changed\r\n");
         (void)uefi_call_wrapper(
             system_table->BootServices->FreePool, 1, image);
         return EFI_LOAD_ERROR;
