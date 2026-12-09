@@ -109,13 +109,19 @@ test-uefi-elf64: | $(BUILD)
 		boot/uefi/elf64.c boot/uefi/elf64_test.c -o $(BUILD)/uefi_elf64_test
 	$(BUILD)/uefi_elf64_test
 
+$(BUILD)/uefi-test-kernel.o: boot/uefi/test_kernel.S | $(BUILD)
+	as --64 $< -o $@
+
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/uefi-test-kernel.o
+	$(LD) -nostdlib --build-id=none -static -Ttext 0x200000 -e _start -o $@ $<
+
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
 		-j .rel -j .rela -j .reloc --target=efi-app-x86_64 $< $@
 
 uefi-app: $(BUILD)/BOOTX64.EFI
 
-test-uefi: uefi-app
+test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@command -v mkfs.vfat >/dev/null
 	@command -v mcopy >/dev/null
 	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
@@ -131,6 +137,7 @@ test-uefi: uefi-app
 	mmd -i $(BUILD)/uefi-esp.img ::/EFI ::/EFI/BOOT ::/EFI/STARSTRUCK; \
 	mcopy -i $(BUILD)/uefi-esp.img $(BUILD)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
 	mcopy -i $(BUILD)/uefi-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
+	mcopy -i $(BUILD)/uefi-esp.img $(BUILD)/uefi-test-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
 	set +e; timeout 8s qemu-system-x86_64 -machine q35 -m 256 \
 		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd \
@@ -141,6 +148,7 @@ test-uefi: uefi-app
 	@grep -q "STARSTRUCK UEFI: application entered" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: bounded configuration read successfully" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: configuration parsed successfully" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: kernel image segments staged successfully" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: foundation milestone complete" $(BUILD)/uefi-debug.log
