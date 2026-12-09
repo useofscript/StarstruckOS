@@ -1,0 +1,47 @@
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "pmm_boot.h"
+
+static struct starstruck_memory_map_entry test_map[1]
+    __attribute__((aligned(4096)));
+
+int main(void)
+{
+    struct starstruck_boot_info info;
+    struct starstruck_pmm pmm;
+    uint64_t page;
+
+    memset(&info, 0, sizeof(info));
+    test_map[0].physical_base = 0x00100000U;
+    test_map[0].page_count = 32U;
+    test_map[0].type = STARSTRUCK_MEMORY_USABLE;
+    test_map[0].attributes = 0U;
+
+    info.version = STARSTRUCK_BOOT_INFO_VERSION;
+    info.structure_size = sizeof(info);
+    info.kernel_physical_base = 0x00100000U;
+    info.kernel_size = 0x2000U;
+    info.memory_map_physical_address = 0x00104000U;
+    info.memory_map_entry_size = sizeof(test_map[0]);
+    info.memory_map_entry_count = 1U;
+
+    assert(starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    /* Kernel (2 pages) and memory-map buffer (1 page) are reserved. */
+    assert(pmm.managed_pages == 29U);
+    assert(pmm.free_pages == 29U);
+    assert(starstruck_pmm_alloc_page(&pmm, &page));
+    assert(page == 0x00102000U);
+    assert(page != info.kernel_physical_base);
+    assert(page != info.memory_map_physical_address);
+
+    info.initrd_physical_base = 0x00103000U;
+    info.initrd_size = 0x1000U;
+    assert(starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    assert(pmm.managed_pages == 28U);
+
+    info.initrd_size = 0U;
+    assert(!starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    return 0;
+}
