@@ -9,9 +9,9 @@ CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -nostdinc
 
-KERNEL64_CFLAGS := -m64 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \\
-                   -fno-pie -fno-pic -fno-stack-protector -fno-stack-check \\
-                   -fno-asynchronous-unwind-tables -fno-unwind-tables \\
+KERNEL64_CFLAGS := -m64 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
+                   -fno-pie -fno-pic -fno-stack-protector -fno-stack-check \
+                   -fno-asynchronous-unwind-tables -fno-unwind-tables \
                    -mno-red-zone -mno-sse -mno-mmx
 
 UEFI_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding \
