@@ -1,6 +1,6 @@
 # Fyxa integration plan
 
-Fyxa is planned as a native StarstruckOS assistant. It is not part of the bootloader or kernel and must not run with unrestricted kernel privileges.
+Fyxa is planned as a native StarstruckOS assistant. It is not part of the normal bootloader or kernel and must not run with unrestricted kernel privileges. The separate emergency integration is documented in [Fyxa Sentinel](fyxa-sentinel.md): Sentinel runs in an independently booted recovery environment, not inside a failed kernel.
 
 ## Intended architecture
 
