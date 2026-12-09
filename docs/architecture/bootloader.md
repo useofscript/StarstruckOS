@@ -316,3 +316,12 @@ A portable mapping-plan helper now derives explicit identity-map ranges from the
 The helper requires the caller to supply accurate loader-code and loader-data physical ranges. It does not guess EFI image section boundaries or assume the entire EFI application has uniform permissions. Host tests cover permission translation, segment/plan mismatches, W+X rejection, invalid regions, overlap, capacity, and the omitted guard page. The test is included in the Makefile and UEFI CI.
 
 This remains a mapping-plan milestone, not an activated address space. The UEFI application does not yet call this helper, derive real EFI image/transition ranges, allocate the page-table pool, activate CR3, enable EFER.NXE, switch stacks, or call `ExitBootServices`. The next integration must obtain trustworthy EFI image section boundaries and transition-stub ranges, retain all referenced allocations, build the tables, and verify the exact mappings under OVMF while leaving the current firmware address space active.
+
+
+## 23. Inspect the loaded UEFI image's PE sections
+
+The UEFI adapter now inspects the already-loaded EFI application's in-memory PE32+ image using the firmware-provided `EFI_LOADED_IMAGE_PROTOCOL` image base and image size. The bounded parser validates the DOS and PE signatures, AMD64 machine type, PE32+ optional-header format, section count, section-table bounds, section alignment, image bounds, and physical-address arithmetic.
+
+Each non-empty section is converted into a 4 KiB identity-map candidate. The parser translates PE read/write/execute characteristics into the x86-64 mapping flags, sorts the ranges, and merges sections that occupy the same hardware page. Because x86-64 page permissions apply to whole pages, merged permissions are the union of every section sharing that page. A page that would become writable and executable is rejected rather than silently weakening W^X.
+
+The current UEFI application reports the validated section-range count for diagnostics. The ranges are not yet passed into the handoff-map builder. That integration must preserve multiple discontiguous code/data ranges, account for image headers and any transition stub, and validate that every address remains allocated and identity mapped. This parser does not authenticate the EFI executable, change firmware page permissions, activate CR3, enable EFER.NXE, call `ExitBootServices`, or transfer control. OVMF validates the inspection path; real-firmware behavior remains unverified.
