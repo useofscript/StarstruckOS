@@ -43,6 +43,8 @@ jobs:
         run: make test-uefi-transition
       - name: Test loaded PE32+ section permissions
         run: make test-uefi-pe-sections
+      - name: Test x86-64 TSS descriptor and IST stack helpers
+        run: make test-x64-tss
       - name: Build UEFI application
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF
