@@ -25,6 +25,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gnu-efi gcc nasm make qemu-system-x86 ovmf dosfstools mtools
+      - name: Test bounded UEFI configuration parser
+        run: make test-uefi-config
       - name: Build UEFI application
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF

@@ -106,13 +106,24 @@ The first implementation may use a text menu. A graphical menu is optional and m
 
 ## 9. Configuration
 
-Use a small, documented, versioned text configuration format. The parser must be bounded and reject unknown critical syntax clearly. Configuration should support:
+Use a small, documented, versioned text configuration format. Version 1 is line-oriented UTF-8/ASCII-compatible text with `key=value` records and comments beginning with `#`. The parser reads at most 4096 bytes, accepts CRLF or LF line endings, and rejects unknown keys, duplicate fields, malformed values, and missing required fields.
 
-- Default entry and timeout.
-- Named boot entries.
-- Kernel path, optional initrd path, and kernel command line.
-- Sentinel recovery image and known-good entries.
-- Per-entry safe-mode flags and bounded recovery-attempt policy.
+Global keys must appear before the first entry:
+
+- `version=1` is required.
+- `default=<name>` is required and must match a declared entry.
+- `timeout=0..30` is optional; the default is three seconds and zero waits for input.
+
+Each `entry=<name>` starts a new named entry. Up to four entries are accepted. Entry names contain lowercase letters, digits, underscores, or hyphens. Entry fields are:
+
+- `title=<printable text>` (optional; defaults to the entry name).
+- `kernel=\EFI\STARSTRUCK\kernel.elf` (required).
+- `initrd=\EFI\STARSTRUCK\initrd.img` (optional).
+- `cmdline=<printable ASCII command line>` (optional).
+
+Kernel and initrd paths must be absolute UEFI-style paths, use backslashes, and contain no empty, `.`, or `..` path components. Values are length-bounded; control characters, duplicate fields, duplicate entry names, invalid paths, and unknown keys are rejected. A malformed configuration causes the UEFI application to retain safe defaults rather than partially applying settings.
+
+The current parser validates the entry table and the default-entry reference, but the menu still presents its fixed diagnostic/restart/power-off actions. The parsed kernel paths are not opened or executed yet. The ELF64 loader and dynamic boot-entry UI remain later milestones.
 
 Themes and visual customization belong in a later presentation layer. They must not complicate the trusted image-loading path.
 
@@ -198,10 +209,10 @@ The experimental UEFI application now presents a text boot menu after reading it
 
 - Up and Down arrows move the selection; Enter confirms it; Escape selects the diagnostic default.
 - The default timeout is three seconds. A valid `timeout=` value from 0 through 30 is accepted; 0 waits indefinitely. Missing, malformed, or out-of-range values fall back to three seconds.
-- The timeout parser reads only the already-bounded configuration buffer and accepts decimal digits only.
+- A standalone parser validates version, default-entry references, timeout, named entries, bounded titles, kernel/initrd paths, and command-line text. It rejects duplicate fields, unknown keys, path traversal, unsupported syntax, and over-limit input.
 - The available actions are diagnostic continuation, firmware reboot, and firmware power-off. Reboot and power-off use the UEFI Runtime Services reset interface.
 - The diagnostic continuation is deliberately **not a kernel boot**. The ELF64 kernel loader, initrd loader, and `ExitBootServices` handoff have not yet been implemented.
 - If keyboard input or the timer service is unavailable, the application uses the safe diagnostic default rather than blocking on an unavailable menu interface.
-- OVMF CI verifies that the menu is displayed and that its default timeout path is reached. Interactive keyboard navigation still requires a dedicated injected-key emulator test and real-firmware validation.
+- OVMF CI verifies menu display, the default timeout path, and injected keyboard navigation. Host unit tests cover valid and malformed configuration records. Real-firmware validation remains outstanding.
 
-This is a functional menu prototype, not a completed boot manager. The next loader milestone must preserve the menu's bounded parsing and explicit fallback behavior while adding named, validated boot entries.
+This is a functional menu and configuration-validation prototype, not a completed boot manager. The parsed default entry is not yet mapped to the fixed menu actions, and kernel/initrd paths are not loaded. The next loader milestone must consume the validated entry metadata in a bounded ELF64 loader.
