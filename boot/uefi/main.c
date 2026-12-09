@@ -1,6 +1,7 @@
 #include <efi.h>
 #include <efilib.h>
 #include "config.h"
+#include "elf64.h"
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 
@@ -39,6 +40,166 @@ static VOID console_write_number(EFI_SYSTEM_TABLE *system_table, UINTN value)
         character[1] = L'\0';
         console_write(system_table, character);
     }
+}
+
+
+static int uefi_allocate_kernel_pages(
+    uint64_t physical_address,
+    uint64_t page_count,
+    void **mapping,
+    void *context)
+{
+    EFI_BOOT_SERVICES *boot_services = (EFI_BOOT_SERVICES *)context;
+    EFI_PHYSICAL_ADDRESS address = (EFI_PHYSICAL_ADDRESS)physical_address;
+    EFI_STATUS status;
+
+    if (boot_services == NULL || mapping == NULL ||
+        page_count == 0U || page_count > (uint64_t)(~(UINTN)0)) {
+        return -1;
+    }
+    status = uefi_call_wrapper(
+        boot_services->AllocatePages,
+        4,
+        AllocateAddress,
+        EfiLoaderData,
+        (UINTN)page_count,
+        &address);
+    if (EFI_ERROR(status) || address != (EFI_PHYSICAL_ADDRESS)physical_address) {
+        if (!EFI_ERROR(status)) {
+            (void)uefi_call_wrapper(
+                boot_services->FreePages, 2, address, (UINTN)page_count);
+        }
+        return -1;
+    }
+    *mapping = (void *)(UINTN)address;
+    return 0;
+}
+
+static VOID uefi_release_kernel_pages(
+    uint64_t physical_address,
+    uint64_t page_count,
+    void *context)
+{
+    EFI_BOOT_SERVICES *boot_services = (EFI_BOOT_SERVICES *)context;
+    if (boot_services != NULL && page_count > 0U) {
+        (void)uefi_call_wrapper(
+            boot_services->FreePages,
+            2,
+            (EFI_PHYSICAL_ADDRESS)physical_address,
+            (UINTN)page_count);
+    }
+}
+
+static EFI_STATUS stage_default_kernel(
+    EFI_FILE_HANDLE root,
+    EFI_SYSTEM_TABLE *system_table,
+    const struct starstruck_boot_entry *entry)
+{
+    EFI_STATUS status;
+    EFI_FILE_HANDLE kernel_file = NULL;
+    CHAR16 path[STARSTRUCK_CONFIG_PATH_SIZE];
+    UINTN path_length = 0U;
+    UINTN total_size = 0U;
+    UINTN buffer_capacity = (UINTN)STARSTRUCK_ELF64_MAX_IMAGE_SIZE + 1U;
+    UINT8 *image = NULL;
+    struct starstruck_elf64_plan plan;
+    struct starstruck_elf64_loaded_image loaded;
+    int load_result;
+
+    if (root == NULL || system_table == NULL ||
+        system_table->BootServices == NULL || entry == NULL) {
+        return EFI_INVALID_PARAMETER;
+    }
+
+    while (path_length < STARSTRUCK_CONFIG_PATH_SIZE &&
+           entry->kernel_path[path_length] != '\0') {
+        path[path_length] = (CHAR16)(UINT8)entry->kernel_path[path_length];
+        ++path_length;
+    }
+    if (path_length == 0U || path_length >= STARSTRUCK_CONFIG_PATH_SIZE) {
+        return EFI_INVALID_PARAMETER;
+    }
+    path[path_length] = L'\0';
+
+    status = uefi_call_wrapper(
+        root->Open, 5, root, &kernel_file, path, EFI_FILE_MODE_READ, 0);
+    if (EFI_ERROR(status) || kernel_file == NULL) {
+        debug_write("STARSTRUCK UEFI: configured kernel file could not be opened\r\n");
+        return EFI_NOT_FOUND;
+    }
+
+    status = uefi_call_wrapper(
+        system_table->BootServices->AllocatePool,
+        3,
+        EfiLoaderData,
+        buffer_capacity,
+        (VOID **)&image);
+    if (EFI_ERROR(status) || image == NULL) {
+        (void)uefi_call_wrapper(kernel_file->Close, 1, kernel_file);
+        return EFI_OUT_OF_RESOURCES;
+    }
+
+    while (total_size < buffer_capacity) {
+        UINTN chunk_size = buffer_capacity - total_size;
+        status = uefi_call_wrapper(
+            kernel_file->Read,
+            3,
+            kernel_file,
+            &chunk_size,
+            image + total_size);
+        if (EFI_ERROR(status)) {
+            break;
+        }
+        if (chunk_size == 0U) {
+            break;
+        }
+        total_size += chunk_size;
+    }
+
+    (void)uefi_call_wrapper(kernel_file->Close, 1, kernel_file);
+    if (EFI_ERROR(status) || total_size == 0U ||
+        total_size > STARSTRUCK_ELF64_MAX_IMAGE_SIZE) {
+        debug_write("STARSTRUCK UEFI: configured kernel read failed or exceeded size limit\r\n");
+        (void)uefi_call_wrapper(
+            system_table->BootServices->FreePool, 1, image);
+        return EFI_LOAD_ERROR;
+    }
+
+    if (starstruck_elf64_validate(image, (size_t)total_size, &plan) !=
+        STARSTRUCK_ELF64_OK) {
+        debug_write("STARSTRUCK UEFI: configured kernel is not a supported ELF64 image\r\n");
+        (void)uefi_call_wrapper(
+            system_table->BootServices->FreePool, 1, image);
+        return EFI_LOAD_ERROR;
+    }
+
+    load_result = starstruck_elf64_load(
+        image,
+        (size_t)total_size,
+        &plan,
+        uefi_allocate_kernel_pages,
+        uefi_release_kernel_pages,
+        system_table->BootServices,
+        &loaded);
+    (void)uefi_call_wrapper(
+        system_table->BootServices->FreePool, 1, image);
+    if (load_result != STARSTRUCK_ELF64_OK) {
+        debug_write("STARSTRUCK UEFI: physical kernel segment allocation failed\r\n");
+        return EFI_OUT_OF_RESOURCES;
+    }
+
+    debug_write("STARSTRUCK UEFI: kernel image segments staged successfully\r\n");
+    console_write(system_table, L"Kernel image validated and staged. Segments: ");
+    console_write_number(system_table, (UINTN)loaded.segment_count);
+    console_write(system_table, L".\r\n");
+    console_write(system_table, L"Kernel handoff is not implemented yet.\r\n");
+
+    starstruck_elf64_unload(
+        uefi_release_kernel_pages,
+        system_table->BootServices,
+        &loaded);
+    debug_write("STARSTRUCK UEFI: staged kernel memory released; handoff pending\r\n");
+    return EFI_SUCCESS;
 }
 
 static VOID draw_boot_menu(
@@ -226,6 +387,7 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
     UINTN timeout = STARSTRUCK_CONFIG_DEFAULT_TIMEOUT;
     UINTN selected_option = 0U;
     struct starstruck_boot_config parsed_config;
+    BOOLEAN config_valid = FALSE;
 
     InitializeLib(image_handle, system_table);
     debug_write("STARSTRUCK UEFI: application entered\r\n");
@@ -291,6 +453,7 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
                     (size_t)config_size,
                     &parsed_config) == STARSTRUCK_CONFIG_OK) {
                 timeout = (UINTN)parsed_config.timeout;
+                config_valid = TRUE;
                 debug_write("STARSTRUCK UEFI: configuration parsed successfully\r\n");
                 console_write(system_table, L"Boot configuration validated successfully.\r\n");
             } else {
@@ -301,12 +464,26 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
         (void)uefi_call_wrapper(config->Close, 1, config);
     }
 
-    (void)uefi_call_wrapper(root->Close, 1, root);
-
     status = show_boot_menu(system_table, timeout, &selected_option);
     if (EFI_ERROR(status)) {
         debug_write("STARSTRUCK UEFI: menu input unavailable; safe diagnostic default selected\r\n");
         selected_option = 0U;
+    }
+
+    if (selected_option == 0U && config_valid &&
+        parsed_config.default_entry < parsed_config.entry_count) {
+        status = stage_default_kernel(
+            root,
+            system_table,
+            &parsed_config.entries[parsed_config.default_entry]);
+        if (EFI_ERROR(status)) {
+            console_write(system_table, L"Kernel staging failed; continuing to diagnostics.\\r\\n");
+            debug_write("STARSTRUCK UEFI: kernel staging failed; diagnostic fallback selected\\r\\n");
+        }
+    }
+
+    if (root != NULL) {
+        (void)uefi_call_wrapper(root->Close, 1, root);
     }
 
     if (selected_option == 1U) {
