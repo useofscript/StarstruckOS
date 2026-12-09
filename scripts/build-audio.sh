@@ -33,7 +33,7 @@ done
 for raw in "$TMP"/events/*.wav; do
   name=$(basename "$raw" .wav)
   ffmpeg -nostdin -hide_banner -loglevel error -y -i "$raw" \
-    -af "loudnorm=I=-22:TP=-2:LRA=11" -ar 48000 -ac 2 -c:a pcm_s24le "$MASTERS/$name.wav"
+    -ar 48000 -ac 2 -c:a pcm_s24le "$MASTERS/$name.wav"
   ffmpeg -nostdin -hide_banner -loglevel error -y -i "$MASTERS/$name.wav" \
     -c:a libvorbis -q:a 5 "$STEREO/$name.oga"
 done
