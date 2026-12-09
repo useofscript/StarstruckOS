@@ -9,7 +9,7 @@ CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -nostdinc
 
-.PHONY: all run test clean
+.PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -48,12 +48,33 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: $(BUILD)/starstruckos.img
+test: test-boot-abi test-boot-state test-crash-record test-recovery-validate $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
 	@grep -q "STARSTRUCKOS: VGA console initialized" $(BUILD)/serial.log
 	@echo "QEMU boot smoke test passed."
+
+test-boot-abi:
+	$(CC) -std=c11 -Wall -Wextra -Werror -ffreestanding -fsyntax-only -Iboot/include boot/tests/boot_info_abi_test.c
+
+test-boot-state: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/state \
+		boot/state/boot_state.c boot/tests/boot_state_test.c \
+		-o $(BUILD)/boot_state_test
+	$(BUILD)/boot_state_test
+
+test-crash-record: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/state \
+		boot/state/boot_state.c boot/state/crash_record.c \
+		boot/tests/crash_record_test.c -o $(BUILD)/crash_record_test
+	$(BUILD)/crash_record_test
+
+test-recovery-validate: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Iboot/state \
+		boot/state/recovery_validate.c boot/tests/recovery_validate_test.c \
+		-o $(BUILD)/recovery_validate_test
+	$(BUILD)/recovery_validate_test
 
 clean:
 	rm -rf $(BUILD)
