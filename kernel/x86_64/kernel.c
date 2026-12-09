@@ -78,26 +78,33 @@ static __attribute__((noreturn)) void kernel_panic(const char *message)
     kernel_halt();
 }
 
+static void idt_set_gate(size_t vector, uintptr_t handler)
+{
+    volatile struct starstruck_idt_entry *entry = &starstruck_idt[vector];
+    entry->offset_low = (uint16_t)(handler & 0xFFFFU);
+    entry->selector = 0x08U;
+    entry->ist = 0U;
+    entry->type_attributes = 0x8EU;
+    entry->offset_middle = (uint16_t)((handler >> 16) & 0xFFFFU);
+    entry->offset_high = (uint32_t)(handler >> 32);
+    entry->reserved = 0U;
+}
+
 static void install_idt(void)
 {
-    uintptr_t handler = (uintptr_t)&starstruck_isr_default;
+    uintptr_t fallback = (uintptr_t)&starstruck_isr_default;
     size_t i;
     struct starstruck_idtr idtr;
 
-    for (i = 0U; i < STARSTRUCK_IDT_ENTRIES; ++i) {
-        volatile struct starstruck_idt_entry *entry = &starstruck_idt[i];
-        entry->offset_low = (uint16_t)(handler & 0xFFFFU);
-        entry->selector = 0x08U;
-        entry->ist = 0U;
-        entry->type_attributes = 0x8EU;
-        entry->offset_middle = (uint16_t)((handler >> 16) & 0xFFFFU);
-        entry->offset_high = (uint32_t)(handler >> 32);
-        entry->reserved = 0U;
-    }
+    for (i = 0U; i < STARSTRUCK_IDT_ENTRIES; ++i)
+        idt_set_gate(i, fallback);
+
+    for (i = 0U; i < 32U; ++i)
+        idt_set_gate(i, (uintptr_t)starstruck_isr_stub_table[i]);
 
     idtr.limit = (uint16_t)(sizeof(starstruck_idt) - 1U);
     idtr.base = (uint64_t)(uintptr_t)&starstruck_idt[0];
-    __asm__ __volatile__("lidt %0" : : "m"(idtr));
+    __asm__ __volatile__("lidt %0" : : "m"(idtr) : "memory");
 }
 
 __attribute__((noreturn))
@@ -109,7 +116,7 @@ void starstruck_exception_report(uint64_t vector, uint64_t error_code, uint64_t 
     debug_write_u64(error_code);
     debug_write(" rip=");
     debug_write_hex_u64(instruction_pointer);
-    debug_write("\r\n");
+    debug_write("\r\nSTARSTRUCKOS: halted after exception\r\n");
     kernel_halt();
 }
 
@@ -206,5 +213,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     debug_write("\r\n");
     debug_write("STARSTRUCKOS: kernel online\r\n");
 
+    /* Exercise the installed vector-3 gate and exception reporting path. */
+    __asm__ __volatile__("int3");
     kernel_halt();
 }
