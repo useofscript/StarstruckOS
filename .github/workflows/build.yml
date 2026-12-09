@@ -1,0 +1,25 @@
+name: Build and boot test
+
+on:
+  push:
+    branches: [main, "kernel/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-boot:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm qemu-system-x86 gcc-multilib
+      - name: Build disk image
+        run: make
+      - name: Boot in QEMU and verify serial output
+        run: make test
