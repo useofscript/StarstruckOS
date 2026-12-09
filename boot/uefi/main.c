@@ -4,6 +4,7 @@
 #include "elf64.h"
 #include "memory_map.h"
 #include "boot_info_builder.h"
+#include "x64_stack.h"
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 
@@ -95,15 +96,19 @@ static VOID uefi_release_kernel_pages(
 #define STARSTRUCK_BOOT_MAP_PAGES 2U
 #define STARSTRUCK_BOOT_INFO_PAGES 1U
 #define STARSTRUCK_RAW_MAP_PAGES 16U
+#define STARSTRUCK_KERNEL_STACK_PAGES 17U
 #define STARSTRUCK_UEFI_PAGE_SIZE 4096ULL
 
 struct starstruck_boot_artifacts {
     EFI_PHYSICAL_ADDRESS raw_map_address;
     EFI_PHYSICAL_ADDRESS memory_map_address;
     EFI_PHYSICAL_ADDRESS boot_info_address;
+    EFI_PHYSICAL_ADDRESS stack_allocation_address;
+    UINT64 stack_top;
     UINTN raw_map_pages;
     UINTN memory_map_pages;
     UINTN boot_info_pages;
+    UINTN stack_allocation_pages;
     UINTN normalized_count;
 };
 
@@ -120,9 +125,12 @@ static VOID release_boot_artifacts(EFI_BOOT_SERVICES *bs, struct starstruck_boot
     if (a->raw_map_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->raw_map_address, a->raw_map_pages);
     if (a->memory_map_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->memory_map_address, a->memory_map_pages);
     if (a->boot_info_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->boot_info_address, a->boot_info_pages);
+    if (a->stack_allocation_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->stack_allocation_address, a->stack_allocation_pages);
     a->raw_map_address = 0U;
     a->memory_map_address = 0U;
     a->boot_info_address = 0U;
+    a->stack_allocation_address = 0U;
+    a->stack_top = 0U;
 }
 
 static EFI_STATUS prepare_persistent_boot_info(
@@ -156,6 +164,34 @@ static EFI_STATUS prepare_persistent_boot_info(
     a->boot_info_pages = STARSTRUCK_BOOT_INFO_PAGES;
     status = allocate_loader_pages(bs, a->boot_info_pages, &a->boot_info_address);
     if (EFI_ERROR(status)) goto fail;
+
+    /*
+     * Reserve one unmapped guard page followed by a bounded 64 KiB kernel
+     * stack. The allocation is retained through metadata construction and is
+     * included in the subsequent firmware memory-map snapshot.
+     */
+    a->stack_allocation_pages = STARSTRUCK_KERNEL_STACK_PAGES;
+    status = allocate_loader_pages(bs, a->stack_allocation_pages,
+        &a->stack_allocation_address);
+    if (EFI_ERROR(status)) goto fail;
+    {
+        struct starstruck_x64_stack_layout stack_layout;
+        UINT8 *stack_bytes;
+        UINT64 byte;
+        if (starstruck_x64_stack_layout_build(
+                a->stack_allocation_address,
+                (uint32_t)a->stack_allocation_pages,
+                &stack_layout) != STARSTRUCK_X64_STACK_OK) {
+            status = EFI_COMPROMISED_DATA;
+            goto fail;
+        }
+        a->stack_top = stack_layout.stack_top;
+        stack_bytes = (UINT8 *)(UINTN)stack_layout.usable_base;
+        for (byte = 0U; byte < stack_layout.usable_size; ++byte) {
+            stack_bytes[byte] = 0U;
+        }
+    }
+    debug_write("STARSTRUCK UEFI: kernel stack reserved with guard page\r\n");
 
     /* All backing storage exists before GetMemoryMap. No allocation/free follows it. */
     status = uefi_call_wrapper(bs->GetMemoryMap, 5, &map_size,
@@ -333,6 +369,7 @@ static EFI_STATUS stage_default_kernel(
         console_write(system_table, L"Persistent boot information constructed. Memory-map ranges: ");
         console_write_number(system_table, artifacts.normalized_count);
         console_write(system_table, L".\r\n");
+        console_write(system_table, L"Kernel stack reserved (64 KiB usable, one guard page).\r\n");
         console_write(system_table, L"Kernel and metadata allocations retained through diagnostic validation.\r\n");
     }
     console_write(system_table, L"Kernel handoff is not implemented yet.\r\n");
