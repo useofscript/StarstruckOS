@@ -283,3 +283,20 @@ The UEFI loader now reserves a dedicated stack allocation before capturing its d
 - Host tests cover valid layout, guard-page offset, alignment, size limits, overflow, and canonical-address boundary conditions. OVMF CI verifies that the UEFI application reserves the stack.
 
 The guard page is only reserved, not yet unmapped: no final page tables are installed, and the computed stack top is not yet loaded into RSP. The diagnostic path releases the allocation before returning to firmware. The kernel is not entered and ExitBootServices is not called. The next milestone must construct and validate page tables that deliberately omit the guard page, map every required handoff range, and switch to this stack only in a dedicated non-returning transition stub after the final firmware-services exit.
+
+
+## 21. Current x86-64 page-table builder status
+
+A portable, host-testable four-level x86-64 page-table builder now exists in `boot/uefi/x64_paging.c`.
+
+- Builds identity mappings with 4 KiB page leaves using a caller-provided, page-aligned, physically contiguous page-table pool.
+- Maps the page-table pool itself as readable, writable, and non-executable so the tables remain accessible after activation.
+- Accepts bounded, explicit mapping ranges and validates page alignment, nonzero size, arithmetic overflow, lower-half canonical-address bounds, and mapping permissions.
+- Requires readable mappings, rejects writable+executable mappings, and sets the NX bit on non-executable leaves. The eventual transition code must enable EFER.NXE before activating these tables.
+- Rejects overlapping input ranges and input ranges that overlap the page-table pool. The caller must describe all required kernel, boot-information, memory-map, loader-transition, and stack ranges explicitly.
+- Does not map omitted ranges. In particular, the caller must omit the reserved stack guard page.
+- Bounds construction to a fixed page-table pool and a maximum mapped-page budget; it performs no allocation and cannot silently grow the pool.
+
+Host tests cover identity mapping, executable/read-only and writable/NX leaf permissions, a deliberately unmapped guard-page hole, invalid alignment and flags, canonical-address overflow, overlapping ranges, page-table-pool overlap, and pool exhaustion. The Makefile and UEFI CI workflow run these tests.
+
+This is a builder foundation only. The UEFI application does not yet allocate or populate this page-table pool, enumerate all handoff ranges, map the EFI image and transition stub, activate CR3, enable NXE, switch stacks, or call `ExitBootServices`. The helper has not been integrated into a live firmware transition. The next integration step must derive ranges from validated loaded segments and persistent boot artifacts, include the loader's transition code and required data, verify the guard page is absent, and test the resulting mappings under OVMF without transferring control to the kernel.

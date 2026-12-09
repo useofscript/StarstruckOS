@@ -35,6 +35,8 @@ jobs:
         run: make test-uefi-boot-info
       - name: Test x86-64 kernel stack layout
         run: make test-uefi-stack
+      - name: Test x86-64 page-table builder
+        run: make test-uefi-paging
       - name: Build UEFI application
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF
