@@ -231,6 +231,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCKOS: boot-info v2 validated" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCKOS: exception vector 0x0000000000000003 error 0x0000000000000000" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCKOS: halted after exception" $(BUILD)/uefi-debug.log
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
