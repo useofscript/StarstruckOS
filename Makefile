@@ -57,7 +57,7 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 $(BUILD)/starstruckos.img
+test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
@@ -85,7 +85,7 @@ test-recovery-validate: | $(BUILD)
 		-o $(BUILD)/recovery_validate_test
 	$(BUILD)/recovery_validate_test
 
-$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h | $(BUILD)
+$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
 $(BUILD)/uefi-config.o: boot/uefi/config.c boot/uefi/config.h | $(BUILD)
