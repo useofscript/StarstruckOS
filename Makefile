@@ -9,7 +9,16 @@ CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -nostdinc
 
-.PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate clean
+UEFI_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding \
+               -fpic -fshort-wchar -mno-red-zone -maccumulate-outgoing-args \
+               -fno-stack-protector -fno-stack-check -DEFI_FUNCTION_WRAPPER \
+               -I/usr/include/efi -I/usr/include/efi/x86_64 \
+               -I/usr/include/efi/protocol
+UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
+UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
+
+.PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
+        uefi-app test-uefi clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -53,7 +62,7 @@ test: test-boot-abi test-boot-state test-crash-record test-recovery-validate $(B
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
 	@grep -q "STARSTRUCKOS: VGA console initialized" $(BUILD)/serial.log
-	@echo "QEMU boot smoke test passed."
+	@echo "QEMU BIOS boot smoke test passed."
 
 test-boot-abi:
 	$(CC) -std=c11 -Wall -Wextra -Werror -ffreestanding -fsyntax-only -Iboot/include boot/tests/boot_info_abi_test.c
@@ -75,6 +84,44 @@ test-recovery-validate: | $(BUILD)
 		boot/state/recovery_validate.c boot/tests/recovery_validate_test.c \
 		-o $(BUILD)/recovery_validate_test
 	$(BUILD)/recovery_validate_test
+
+$(BUILD)/starstruck-uefi.so: boot/uefi/main.c | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -c $< -o $(BUILD)/uefi-main.o
+	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
+		$(UEFI_CRT) $(BUILD)/uefi-main.o -L/usr/lib -lefi -lgnuefi -o $@
+
+$(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
+	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
+		-j .rel -j .rela -j .reloc --target=efi-app-x86_64 $< $@
+
+uefi-app: $(BUILD)/BOOTX64.EFI
+
+test-uefi: uefi-app
+	@command -v mkfs.vfat >/dev/null
+	@command -v mcopy >/dev/null
+	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
+	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
+	OVMF_VARS=""; \
+	case "$$OVMF_CODE" in *4M*) OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_VARS_4M*.fd' | sort | head -n 1)" ;; esac; \
+	if [ -z "$$OVMF_VARS" ]; then OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_VARS.fd' -o -name 'OVMF_VARS*.fd' \) | sort | head -n 1)"; fi; \
+	if [ -z "$$OVMF_VARS" ]; then echo "OVMF variables image not found"; exit 1; fi; \
+		cp "$$OVMF_VARS" $(BUILD)/OVMF_VARS.fd; \
+	truncate -s 64M $(BUILD)/uefi-esp.img; \
+	mkfs.vfat $(BUILD)/uefi-esp.img >/dev/null; \
+	mmd -i $(BUILD)/uefi-esp.img ::/EFI ::/EFI/BOOT ::/EFI/STARSTRUCK; \
+	mcopy -i $(BUILD)/uefi-esp.img $(BUILD)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
+	mcopy -i $(BUILD)/uefi-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
+	set +e; timeout 8s qemu-system-x86_64 -machine q35 -m 256 \
+		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
+		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd \
+		-drive format=raw,file=$(BUILD)/uefi-esp.img \
+		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-debug.log \
+		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
+	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-debug.log; echo "QEMU UEFI run exited unexpectedly: $$result"; exit 1; fi
+	@grep -q "STARSTRUCK UEFI: application entered" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: bounded configuration read successfully" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: foundation milestone complete" $(BUILD)/uefi-debug.log
+	@echo "QEMU/OVMF UEFI application smoke test passed."
 
 clean:
 	rm -rf $(BUILD)
