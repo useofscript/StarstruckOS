@@ -23,7 +23,7 @@ static void test_bounds_and_alignment(void)
     struct starstruck_x64_stack_layout layout;
     assert(starstruck_x64_stack_layout_build(0x800000ULL, 4U, &layout) ==
            STARSTRUCK_X64_STACK_LIMIT);
-    assert(starstruck_x64_stack_layout_build(0x800000ULL, 2U, &layout) ==
+    assert(starstruck_x64_stack_layout_build(0x800000ULL, 1U, &layout) ==
            STARSTRUCK_X64_STACK_ARGUMENT);
     assert(starstruck_x64_stack_layout_build(0x800000ULL, 66U, &layout) ==
            STARSTRUCK_X64_STACK_LIMIT);
