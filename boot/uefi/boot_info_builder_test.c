@@ -1,0 +1,66 @@
+#include "boot_info_builder.h"
+
+#include <assert.h>
+#include <stdio.h>
+
+static void test_valid_record(void)
+{
+    struct starstruck_boot_info info;
+    unsigned char *bytes = (unsigned char *)&info;
+    size_t i;
+
+    for (i = 0U; i < sizeof(info); ++i) bytes[i] = 0xA5U;
+    assert(starstruck_boot_info_build_uefi(
+        &info, 0x200000ULL, 0x5000ULL, 0x201000ULL, 0x800000ULL, 12U) ==
+        STARSTRUCK_BOOT_INFO_BUILD_OK);
+    assert(info.version == STARSTRUCK_BOOT_INFO_VERSION);
+    assert(info.structure_size == sizeof(info));
+    assert(info.flags == STARSTRUCK_BOOT_FLAG_UEFI);
+    assert(info.boot_mode == STARSTRUCK_BOOT_MODE_UEFI);
+    assert(info.kernel_physical_base == 0x200000ULL);
+    assert(info.kernel_size == 0x5000ULL);
+    assert(info.kernel_entry == 0x201000ULL);
+    assert(info.memory_map_physical_address == 0x800000ULL);
+    assert(info.memory_map_entry_size == sizeof(struct starstruck_memory_map_entry));
+    assert(info.memory_map_entry_count == 12U);
+    assert(info.framebuffer.physical_base == 0U);
+    assert(info.acpi_rsdp_physical_address == 0U);
+    assert(info.initrd_size == 0U);
+}
+
+static void test_rejects_bad_arguments(void)
+{
+    struct starstruck_boot_info info;
+    assert(starstruck_boot_info_build_uefi(NULL, 0x200000, 0x1000, 0x200000, 0x800000, 1) ==
+        STARSTRUCK_BOOT_INFO_BUILD_ARGUMENT);
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000, 0x200000, 0x800000, 0) ==
+        STARSTRUCK_BOOT_INFO_BUILD_ARGUMENT);
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000, 0x200000, 0x800000, 257) ==
+        STARSTRUCK_BOOT_INFO_BUILD_LIMIT);
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000, 0x200000, 0, 1) ==
+        STARSTRUCK_BOOT_INFO_BUILD_ARGUMENT);
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0, 0x200000, 0x800000, 1) ==
+        STARSTRUCK_BOOT_INFO_BUILD_ARGUMENT);
+}
+
+static void test_rejects_invalid_ranges(void)
+{
+    struct starstruck_boot_info info;
+    assert(starstruck_boot_info_build_uefi(&info, 0x200001, 0x1000, 0x200100, 0x800000, 1) ==
+        STARSTRUCK_BOOT_INFO_BUILD_RANGE);
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000, 0x200000, 0x800001, 1) ==
+        STARSTRUCK_BOOT_INFO_BUILD_RANGE);
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000, 0x201000, 0x800000, 1) ==
+        STARSTRUCK_BOOT_INFO_BUILD_RANGE);
+    assert(starstruck_boot_info_build_uefi(&info, UINT64_MAX - 0xFFF, 0x2000,
+        UINT64_MAX - 0xFFF, 0x800000, 1) == STARSTRUCK_BOOT_INFO_BUILD_RANGE);
+}
+
+int main(void)
+{
+    test_valid_record();
+    test_rejects_bad_arguments();
+    test_rejects_invalid_ranges();
+    puts("UEFI boot-info builder tests passed.");
+    return 0;
+}

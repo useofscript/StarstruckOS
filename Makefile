@@ -18,7 +18,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
-        uefi-app test-uefi test-uefi-config audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -57,7 +57,7 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config $(BUILD)/starstruckos.img
+test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
@@ -85,15 +85,24 @@ test-recovery-validate: | $(BUILD)
 		-o $(BUILD)/recovery_validate_test
 	$(BUILD)/recovery_validate_test
 
-$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h | $(BUILD)
+$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
 $(BUILD)/uefi-config.o: boot/uefi/config.c boot/uefi/config.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
-$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o
+$(BUILD)/uefi-elf64.o: boot/uefi/elf64.c boot/uefi/elf64.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
+
+$(BUILD)/uefi-memory-map.o: boot/uefi/memory_map.c boot/uefi/memory_map.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
+
+$(BUILD)/uefi-boot-info.o: boot/uefi/boot_info_builder.c boot/uefi/boot_info_builder.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
+
+$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o
 	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
-		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o \
+		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o \
 		-L/usr/lib -lefi -lgnuefi -o $@
 
 test-uefi-config: | $(BUILD)
@@ -101,13 +110,34 @@ test-uefi-config: | $(BUILD)
 		boot/uefi/config.c boot/uefi/config_test.c -o $(BUILD)/uefi_config_test
 	$(BUILD)/uefi_config_test
 
+test-uefi-elf64: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
+		boot/uefi/elf64.c boot/uefi/elf64_test.c -o $(BUILD)/uefi_elf64_test
+	$(BUILD)/uefi_elf64_test
+
+test-uefi-memory-map: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Iboot/uefi \
+		boot/uefi/memory_map.c boot/uefi/memory_map_test.c -o $(BUILD)/uefi_memory_map_test
+	$(BUILD)/uefi_memory_map_test
+
+test-uefi-boot-info: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Iboot/uefi \
+		boot/uefi/boot_info_builder.c boot/uefi/boot_info_builder_test.c -o $(BUILD)/uefi_boot_info_test
+	$(BUILD)/uefi_boot_info_test
+
+$(BUILD)/uefi-test-kernel.o: boot/uefi/test_kernel.S | $(BUILD)
+	as --64 $< -o $@
+
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/uefi-test-kernel.o
+	$(LD) -nostdlib --build-id=none -static -Ttext 0x200000 -e _start -o $@ $<
+
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
 		-j .rel -j .rela -j .reloc --target=efi-app-x86_64 $< $@
 
 uefi-app: $(BUILD)/BOOTX64.EFI
 
-test-uefi: uefi-app
+test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@command -v mkfs.vfat >/dev/null
 	@command -v mcopy >/dev/null
 	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
@@ -123,6 +153,7 @@ test-uefi: uefi-app
 	mmd -i $(BUILD)/uefi-esp.img ::/EFI ::/EFI/BOOT ::/EFI/STARSTRUCK; \
 	mcopy -i $(BUILD)/uefi-esp.img $(BUILD)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
 	mcopy -i $(BUILD)/uefi-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
+	mcopy -i $(BUILD)/uefi-esp.img $(BUILD)/uefi-test-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
 	set +e; timeout 8s qemu-system-x86_64 -machine q35 -m 256 \
 		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd \
@@ -133,6 +164,8 @@ test-uefi: uefi-app
 	@grep -q "STARSTRUCK UEFI: application entered" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: bounded configuration read successfully" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: configuration parsed successfully" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: kernel image segments staged successfully" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: persistent boot information constructed" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: foundation milestone complete" $(BUILD)/uefi-debug.log

@@ -216,3 +216,57 @@ The experimental UEFI application now presents a text boot menu after reading it
 - OVMF CI verifies menu display, the default timeout path, and injected keyboard navigation. Host unit tests cover valid and malformed configuration records. Real-firmware validation remains outstanding.
 
 This is a functional menu and configuration-validation prototype, not a completed boot manager. The parsed default entry is not yet mapped to the fixed menu actions, and kernel/initrd paths are not loaded. The next loader milestone must consume the validated entry metadata in a bounded ELF64 loader.
+
+## 16. Current ELF64 loader-core implementation status
+
+The experimental UEFI build now includes a host-testable ELF64 validation and physical-segment loading module in `boot/uefi/elf64.c`.
+
+- Accepts only little-endian ELF64 x86-64 `ET_EXEC` images with supported header versions and bounded program-header tables.
+- Validates `PT_LOAD` file and memory ranges, physical/virtual identity addresses, page alignment, power-of-two segment alignment, executable entry-point containment, and non-overlapping page ranges.
+- Rejects writable-executable segments, unsupported program-header types, out-of-file reads, integer overflow, physical addresses outside the initial 1 MiB-to-4 GiB policy, and aggregate segment memory above 64 MiB.
+- Loads validated segments through a narrow allocate/release callback interface, copies file-backed bytes, and zero-fills the `p_memsz - p_filesz` tail. A failed allocation releases previously allocated segments.
+- Host unit tests cover valid images, malformed class/machine, program-header bounds, invalid segment sizes and addresses, W+X rejection, entry-point validation, and segment copy/zero-fill behavior.
+
+The UEFI application now opens the configured default kernel path, reads the image into a bounded buffer, validates it, allocates the requested physical pages through UEFI Boot Services, copies each segment, and zero-fills each memory tail. The staged pages are deliberately released after validation because the kernel handoff is not implemented. OVMF CI builds a synthetic x86-64 ELF image, places it on the EFI System Partition, and verifies that the UEFI application successfully stages it.
+
+This is still not a complete firmware boot path. The application does not load initrds, establish final page tables, collect the final memory map, call `ExitBootServices`, or transfer control to the kernel. The current loader requires identity-mapped virtual/physical addresses and a fixed physical load policy; it does not perform relocations or support higher-half kernels. A successful staging test must not be described as a successful kernel boot.
+
+
+## 17. Current UEFI memory-map capture status
+
+The UEFI application now performs a bounded firmware memory-map snapshot after staging the configured ELF64 kernel:
+
+- Calls `GetMemoryMap` first to obtain the required buffer size and descriptor stride.
+- Allocates a loader-data buffer with bounded descriptor slack, then retries at most three times if the map grows before the read completes.
+- Passes the returned descriptor size and version to the portable normalizer; it does not assume the firmware descriptor structure's compiler packing.
+- Rejects unsupported descriptor versions, malformed ranges, unsorted/overlapping ranges, and normalized output beyond the fixed 256-entry limit.
+- Reports the normalized range count in the UEFI console and verifies successful capture under OVMF in CI.
+
+This is a diagnostic snapshot only. The raw buffer and normalized entries are released or remain temporary, and no final boot-information structure is published. The application does not yet preserve loaded kernel pages through the firmware transition, prepare page tables, or call `ExitBootServices`. The returned map key is intentionally not used after any allocation or free operation. A later handoff change must allocate all persistent structures first, obtain a fresh map key immediately before `ExitBootServices`, and retry only by reacquiring the map without performing unrelated allocations between retrieval and the exit call.
+
+## 18. Current UEFI boot-information builder status
+
+A host-testable builder now initializes the version-2 `starstruck_boot_info` record for an x86-64 UEFI boot:
+
+- Sets the ABI version and exact structure size.
+- Sets UEFI boot mode and the UEFI feature flag.
+- Records the kernel physical span and entry point after checking alignment, arithmetic overflow, and entry-point containment.
+- Records the physical address, fixed entry size, and bounded count of a caller-owned normalized memory map.
+- Zeroes all optional fields so unavailable framebuffer, ACPI, SMBIOS, initrd, command-line, and recovery metadata cannot contain stale data.
+
+The builder is deliberately allocation-free and does not claim ownership of the memory-map storage. The caller must provide page-aligned, persistent storage and ensure the map is valid before publishing the record. Host tests cover initialization, zeroed optional fields, invalid pointers/counts, alignment, overflow, and entry-point bounds.
+
+This helper is not yet called by the UEFI application. The kernel image is still released after staging, and no boot-information record is passed to a kernel. The next integration step must preserve all referenced storage, populate real platform metadata, construct final page tables, and only then attempt the bounded firmware-services exit sequence.
+
+
+## 19. Current persistent UEFI boot-information preparation status
+
+The UEFI application now allocates page-backed storage for the raw firmware map, normalized StarstruckOS map, and version-2 boot-information record before taking its diagnostic memory-map snapshot.
+
+- The raw descriptor buffer is bounded to 16 pages; normalized-map storage is sized for the fixed 256-entry limit; the boot-information record occupies a dedicated page.
+- All three allocations are made before GetMemoryMap. The application performs no firmware allocation or free between that call and normalization/building, so the captured map is not invalidated by its own preparation steps.
+- The normalized map is written directly into its page-backed storage. The boot-information builder records its physical address, entry size, and count.
+- Kernel segment pages remain allocated while the boot-information record is constructed. The record describes the physical span covering the loaded segments and uses the validated ELF entry point.
+- If allocation, map capture, normalization, or ABI construction fails, the application releases any partially allocated metadata and falls back to diagnostics.
+
+This remains a preparation/validation milestone, not a kernel handoff. The diagnostic path releases the metadata and kernel allocations before returning to firmware. The map key is not used, ExitBootServices is not called, final page tables and a kernel stack are not prepared, and control is not transferred. The raw-map buffer has a fixed capacity; firmware maps that exceed it fail safely rather than triggering an allocation after the map snapshot. A later handoff milestone must retain all referenced pages, prepare the final execution environment, obtain a fresh map key, and implement a bounded ExitBootServices retry without intervening allocations.
