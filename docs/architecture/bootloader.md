@@ -257,3 +257,16 @@ A host-testable builder now initializes the version-2 `starstruck_boot_info` rec
 The builder is deliberately allocation-free and does not claim ownership of the memory-map storage. The caller must provide page-aligned, persistent storage and ensure the map is valid before publishing the record. Host tests cover initialization, zeroed optional fields, invalid pointers/counts, alignment, overflow, and entry-point bounds.
 
 This helper is not yet called by the UEFI application. The kernel image is still released after staging, and no boot-information record is passed to a kernel. The next integration step must preserve all referenced storage, populate real platform metadata, construct final page tables, and only then attempt the bounded firmware-services exit sequence.
+
+
+## 19. Current persistent UEFI boot-information preparation status
+
+The UEFI application now allocates page-backed storage for the raw firmware map, normalized StarstruckOS map, and version-2 boot-information record before taking its diagnostic memory-map snapshot.
+
+- The raw descriptor buffer is bounded to 16 pages; normalized-map storage is sized for the fixed 256-entry limit; the boot-information record occupies a dedicated page.
+- All three allocations are made before GetMemoryMap. The application performs no firmware allocation or free between that call and normalization/building, so the captured map is not invalidated by its own preparation steps.
+- The normalized map is written directly into its page-backed storage. The boot-information builder records its physical address, entry size, and count.
+- Kernel segment pages remain allocated while the boot-information record is constructed. The record describes the physical span covering the loaded segments and uses the validated ELF entry point.
+- If allocation, map capture, normalization, or ABI construction fails, the application releases any partially allocated metadata and falls back to diagnostics.
+
+This remains a preparation/validation milestone, not a kernel handoff. The diagnostic path releases the metadata and kernel allocations before returning to firmware. The map key is not used, ExitBootServices is not called, final page tables and a kernel stack are not prepared, and control is not transferred. The raw-map buffer has a fixed capacity; firmware maps that exceed it fail safely rather than triggering an allocation after the map snapshot. A later handoff milestone must retain all referenced pages, prepare the final execution environment, obtain a fresh map key, and implement a bounded ExitBootServices retry without intervening allocations.
