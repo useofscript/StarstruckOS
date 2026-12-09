@@ -28,7 +28,7 @@ The StarstruckOS bootloader is a first-party, modular program responsible for ta
 1. **Firmware adapters**: UEFI application entry and, separately, a legacy BIOS entry chain. Each adapter handles firmware-specific discovery, storage access, graphics, and memory-map acquisition.
 2. **Boot core**: configuration parsing, boot menu state, image validation, ELF loading, recovery policy, diagnostics, and construction of the common boot information structure.
 3. **Platform services**: narrow interfaces for block/file access, console output, framebuffer, timers, and memory allocation. Firmware-specific calls remain behind the adapter boundary.
-4. **Kernel handoff**: a versioned, architecture-specific ABI describing the loaded kernel and discovered platform state.
+4. **Kernel handoff**: a versioned, architecture-specific ABI describing the loaded kernel and discovered platform state, including optional recovery metadata.
 5. **Kernel entry**: validates the handoff structure before using any supplied address or device information.
 
 The core must not depend on a specific firmware API. Firmware adapters must not invent private kernel handoff formats.
@@ -49,9 +49,9 @@ The first implementation should use a documented fixed physical load policy. Rel
 
 ## 5. Common boot information ABI
 
-boot/include/boot_info.h defines the initial versioned handoff contract. It uses fixed-width integer fields and physical addresses represented as 64-bit integers, not firmware-owned pointers.
+boot/include/boot_info.h defines the versioned handoff contract. Version 2 retains the fixed-width v1 fields and appends a physical pointer and size for an optional, separately versioned recovery information record.
 
-The contract carries:
+The base contract carries:
 - ABI version and structure size.
 - Firmware boot mode and feature flags.
 - Kernel physical base, loaded size, and entry address.
@@ -60,10 +60,11 @@ The contract carries:
 - ACPI RSDP and SMBIOS entry-point physical addresses when discovered.
 - Optional initrd and command-line ranges.
 - Bootloader identity and version.
+- Optional recovery metadata pointer and exact byte size.
 
-Memory-map entries are normalized by the bootloader. They are not raw EFI memory descriptors and must not be interpreted as such. The ABI is append-only within a version where possible; incompatible changes require a new version. The kernel checks both version and structure size before reading optional fields.
+The recovery record carries its own version and size, boot reason, failed-attempt count, flags, optional crash-record range, and known-good image range. The bootloader and kernel validate every range, version, size, and count before use. All addresses are physical addresses. Memory-map entries are normalized by the bootloader and are not raw EFI descriptors.
 
-All addresses are physical addresses unless a field explicitly says otherwise. The kernel must not assume firmware services remain callable after handoff.
+The ABI is append-only where possible. Incompatible changes require a new version. The kernel checks version and structure size before reading optional fields. The kernel must not assume firmware services remain callable after handoff.
 
 ## 6. UEFI lifecycle
 
@@ -80,37 +81,44 @@ The UEFI adapter should follow the UEFI application lifecycle:
 
 After successful ExitBootServices, the loader must not call Boot Services. Runtime Services availability is platform-dependent and must be described separately; the kernel must not rely on them for basic operation.
 
-## 7. User experience requirements
+## 7. Boot selection and recovery policy
+
+The boot menu should provide normal boot, a verified known-good entry, and Fyxa Sentinel recovery when available. It should default to normal boot after a configurable timeout, unless validated boot-state metadata indicates repeated failures or a crash requiring recovery.
+
+A boot attempt is not successful merely because control was transferred to the kernel. A later kernel health checkpoint must commit a success record. Attempt tracking uses a versioned, checksummed, dual-slot metadata record on a protected boot/recovery area; firmware NVRAM is not the sole source of truth.
+
+The bootloader must tolerate corrupt or missing metadata conservatively, bound automatic recovery attempts, and avoid recovery reboot loops. It must never silently rewrite partition tables, NVRAM boot order, Secure Boot keys, or user data. See [Fyxa Sentinel recovery architecture](fyxa-sentinel.md).
+
+## 8. User experience requirements
 
 The default boot experience should be quiet and predictable.
 
 - Automatically boot the default entry after a configurable timeout.
 - Provide keyboard navigation, a visible countdown, and a clear selected-entry state.
-- Offer normal boot, recovery boot, and firmware setup/reboot options only when the platform supports them.
-- Remember the last known-good entry only after the kernel reports a successful boot through a future, explicitly designed mechanism. Do not infer success from merely transferring control.
+- Offer normal boot, known-good boot, Sentinel recovery, and firmware setup/reboot options only when supported.
+- Remember the last known-good entry only after the kernel reports a successful boot through the defined health checkpoint.
 - Keep advanced options available without exposing them as mandatory steps.
-- Provide a serial diagnostic mode and a readable on-screen error summary.
+- Provide serial diagnostics and a readable on-screen error summary.
 - Use stable error codes with a short human-readable explanation and a suggested safe next action.
-- Never silently rewrite partition tables, NVRAM boot order, Secure Boot keys, or user data.
 - Configuration errors must fall back to safe defaults where possible rather than leaving the machine at an unexplained blank screen.
 
 The first implementation may use a text menu. A graphical menu is optional and must not become a boot dependency.
 
-## 8. Configuration
+## 9. Configuration
 
 Use a small, documented, versioned text configuration format. The parser must be bounded and reject unknown critical syntax clearly. Configuration should support:
 
 - Default entry and timeout.
 - Named boot entries.
 - Kernel path, optional initrd path, and kernel command line.
-- Recovery entries.
-- Per-entry safe-mode flags.
+- Sentinel recovery image and known-good entries.
+- Per-entry safe-mode flags and bounded recovery-attempt policy.
 
 Themes and visual customization belong in a later presentation layer. They must not complicate the trusted image-loading path.
 
-## 9. Security model
+## 10. Security model
 
-- Treat configuration, kernel images, initrds, filesystem metadata, and firmware tables as untrusted input.
+- Treat configuration, kernel images, initrds, filesystem metadata, recovery records, and firmware tables as untrusted input.
 - Bounds-check every read and arithmetic operation.
 - Keep parsing code small and fuzzable.
 - Do not disable Secure Boot or modify trust databases automatically.
@@ -118,9 +126,10 @@ Themes and visual customization belong in a later presentation layer. They must 
 - Keep cryptographic verification and key-management policy separate from UI code.
 - Do not expose arbitrary memory writes, shell execution, or unrestricted firmware-variable editing through the boot menu.
 - Provide a recovery path that does not require network access.
-- Avoid loading third-party modules until a signed-module and compatibility policy exists.
+- Recovery images, runtime packages, and model weights must be authenticated before activation.
+- Recovery volumes should be mounted read-only until a repair transaction is explicitly authorized.
 
-## 10. Diagnostics and error handling
+## 11. Diagnostics and error handling
 
 Errors should identify the phase and stable code, for example:
 
@@ -132,19 +141,22 @@ Errors should identify the phase and stable code, for example:
 - BOOT-E030: memory map unavailable.
 - BOOT-E031: unable to exit firmware boot services.
 - BOOT-E040: no usable display; serial diagnostics remain available.
+- BOOT-E050: recovery image unavailable or failed validation.
+- BOOT-E051: boot-state record invalid; conservative defaults used.
 
 Diagnostics must avoid dumping secrets or arbitrary memory contents. Debug output can be more verbose, but the normal screen should explain what happened and what the user can safely try.
 
-## 11. Performance requirements
+## 12. Performance requirements
 
 - Avoid unnecessary device scans; use firmware-provided handles and protocols first.
 - Read files in bounded, efficient operations.
 - Avoid repeated parsing and redundant copies of large images.
 - Keep the normal menu path responsive and low overhead.
-- Measure firmware-to-kernel time separately from kernel initialization time.
+- Do not load Fyxa models or initialize GPU compute on the normal boot path.
+- Measure firmware-to-kernel time separately from kernel initialization and recovery startup.
 - Do not trade validation, memory safety, or recovery behavior for small boot-time gains.
 
-## 12. Verification plan
+## 13. Verification plan
 
 The bootloader is not considered reliable based on a successful build alone.
 
@@ -152,22 +164,29 @@ Automated tests should cover:
 - ELF header and program-header validation, including malformed and overflow cases.
 - Configuration parser bounds, invalid syntax, defaults, and timeout behavior.
 - Memory-map normalization and ABI version/size checks.
+- Recovery-record version, size, pointer, and range validation.
+- Boot-attempt record corruption, interrupted writes, sequence ordering, and health confirmation.
 - Kernel segment loading and zero-fill behavior.
-- UEFI boot under OVMF in QEMU, including missing and malformed kernel cases.
+- UEFI boot under OVMF in QEMU, including missing and malformed kernel and recovery images.
+- Recovery selection after simulated failed boots and bounded recovery-loop behavior.
+- Sentinel CPU fallback when GPU initialization fails.
+- Repair preconditions, transaction interruption, postcondition failure, and rollback.
 - Legacy BIOS boot under SeaBIOS in QEMU when the compatibility adapter is maintained.
-- Repeated cold boots and recovery selection.
 - Secure Boot enabled/disabled behavior once signature verification is implemented.
 
 Every test report must distinguish compilation, unit tests, emulator boot, and real-hardware validation. Passing one does not imply the others.
 
-## 13. Implementation milestones
+## 14. Implementation milestones
 
-1. **Contract and design**: versioned boot ABI, architecture, error model, and test plan. (This change.)
+1. **Contract and design**: versioned boot ABI, architecture, error model, recovery design, and test plan.
 2. **UEFI hello/diagnostic application**: build a native x86-64 EFI executable, discover the boot volume, and display a stable diagnostic screen under OVMF.
 3. **Kernel loading**: bounded ELF64 parser/loader, initrd support, and handoff structure population.
 4. **ExitBootServices and kernel entry**: robust memory-map retry, transition to kernel, and serial confirmation.
-5. **Boot menu and configuration**: default/recovery entries, timeout, keyboard navigation, and clear error handling.
-6. **BIOS compatibility adapter**: preserve legacy support without coupling it to the UEFI implementation.
-7. **Security and polish**: signed image policy, recovery tooling, themes, and broader hardware testing.
+5. **Boot menu and configuration**: default, known-good, and recovery entries; timeout; keyboard navigation; clear error handling.
+6. **Sentinel recovery image**: independent minimal recovery kernel/runtime and deterministic diagnostics.
+7. **Boot-state and crash handoff**: health confirmation, bounded panic record, watchdog/reset, and recovery selection.
+8. **Repair and rollback**: typed repair executor, transaction journal, Vault integration, and verification.
+9. **Fyxa profiles**: CPU baseline followed by optional GPU acceleration.
+10. **BIOS compatibility adapter and security polish**: preserve legacy support without coupling it to UEFI; implement signed-image policy and broader hardware testing.
 
 No milestone should be described as universal or production-ready until its supported hardware and test matrix are published.
