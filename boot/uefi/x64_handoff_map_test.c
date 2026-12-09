@@ -62,15 +62,22 @@ static void test_reject_bad_kernel_and_regions(void)
     struct starstruck_x64_handoff_inputs in = valid_inputs();
     struct starstruck_x64_map_range ranges[STARSTRUCK_X64_HANDOFF_MAX_RANGES];
     size_t count = 0U;
+    struct starstruck_elf64_loaded_image loaded;
+    struct starstruck_elf64_plan plan;
+
     in.loader_data.physical_base = 0x510000ULL;
-    in.loaded_kernel->segments[0].page_count = 1U;
+    loaded = *in.loaded_kernel;
+    loaded.segments[0].page_count = 1U;
+    in.loaded_kernel = &loaded;
     assert(starstruck_x64_handoff_map_build(&in, ranges,
         STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
         STARSTRUCK_X64_HANDOFF_MAP_KERNEL);
 
     in = valid_inputs();
     in.loader_data.physical_base = 0x510000ULL;
-    in.kernel_plan->segments[1].flags = 7U;
+    plan = *in.kernel_plan;
+    plan.segments[1].flags = 7U;
+    in.kernel_plan = &plan;
     assert(starstruck_x64_handoff_map_build(&in, ranges,
         STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
         STARSTRUCK_X64_HANDOFF_MAP_KERNEL);
