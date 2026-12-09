@@ -33,6 +33,14 @@ jobs:
         run: make test-uefi-memory-map
       - name: Test UEFI boot-information builder
         run: make test-uefi-boot-info
+      - name: Test x86-64 kernel stack layout
+        run: make test-uefi-stack
+      - name: Test x86-64 page-table builder
+        run: make test-uefi-paging
+      - name: Test x86-64 handoff mapping plan
+        run: make test-uefi-handoff-map
+      - name: Test loaded PE32+ section permissions
+        run: make test-uefi-pe-sections
       - name: Build UEFI application
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF

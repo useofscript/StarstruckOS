@@ -270,3 +270,74 @@ The UEFI application now allocates page-backed storage for the raw firmware map,
 - If allocation, map capture, normalization, or ABI construction fails, the application releases any partially allocated metadata and falls back to diagnostics.
 
 This remains a preparation/validation milestone, not a kernel handoff. The diagnostic path releases the metadata and kernel allocations before returning to firmware. The map key is not used, ExitBootServices is not called, final page tables and a kernel stack are not prepared, and control is not transferred. The raw-map buffer has a fixed capacity; firmware maps that exceed it fail safely rather than triggering an allocation after the map snapshot. A later handoff milestone must retain all referenced pages, prepare the final execution environment, obtain a fresh map key, and implement a bounded ExitBootServices retry without intervening allocations.
+
+
+## 20. Current x86-64 kernel stack preparation status
+
+The UEFI loader now reserves a dedicated stack allocation before capturing its diagnostic firmware memory-map snapshot.
+
+- The allocation contains one leading page reserved as a future guard page and 16 usable pages (64 KiB).
+- The stack-layout helper validates page alignment, minimum/maximum stack size, arithmetic overflow, and the lower canonical-address boundary used by the current identity-mapped x86-64 design.
+- The usable stack pages are zeroed before use. The computed stack top is 16-byte aligned.
+- The allocation remains reserved while the normalized memory map and boot-information record are built, so the snapshot accounts for the stack allocation.
+- Host tests cover valid layout, guard-page offset, alignment, size limits, overflow, and canonical-address boundary conditions. OVMF CI verifies that the UEFI application reserves the stack.
+
+The guard page is only reserved, not yet unmapped: no final page tables are installed, and the computed stack top is not yet loaded into RSP. The diagnostic path releases the allocation before returning to firmware. The kernel is not entered and ExitBootServices is not called. The next milestone must construct and validate page tables that deliberately omit the guard page, map every required handoff range, and switch to this stack only in a dedicated non-returning transition stub after the final firmware-services exit.
+
+
+## 21. Current x86-64 page-table builder status
+
+A portable, host-testable four-level x86-64 page-table builder now exists in `boot/uefi/x64_paging.c`.
+
+- Builds identity mappings with 4 KiB page leaves using a caller-provided, page-aligned, physically contiguous page-table pool.
+- Maps the page-table pool itself as readable, writable, and non-executable so the tables remain accessible after activation.
+- Accepts bounded, explicit mapping ranges and validates page alignment, nonzero size, arithmetic overflow, lower-half canonical-address bounds, and mapping permissions.
+- Requires readable mappings, rejects writable+executable mappings, and sets the NX bit on non-executable leaves. The eventual transition code must enable EFER.NXE before activating these tables.
+- Rejects overlapping input ranges and input ranges that overlap the page-table pool. The caller must describe all required kernel, boot-information, memory-map, loader-transition, and stack ranges explicitly.
+- Does not map omitted ranges. In particular, the caller must omit the reserved stack guard page.
+- Bounds construction to a fixed page-table pool and a maximum mapped-page budget; it performs no allocation and cannot silently grow the pool.
+
+Host tests cover identity mapping, executable/read-only and writable/NX leaf permissions, a deliberately unmapped guard-page hole, invalid alignment and flags, canonical-address overflow, overlapping ranges, page-table-pool overlap, and pool exhaustion. The Makefile and UEFI CI workflow run these tests.
+
+This is a builder foundation only. The UEFI application does not yet allocate or populate this page-table pool, enumerate all handoff ranges, map the EFI image and transition stub, activate CR3, enable NXE, switch stacks, or call `ExitBootServices`. The helper has not been integrated into a live firmware transition. The next integration step must derive ranges from validated loaded segments and persistent boot artifacts, include the loader's transition code and required data, verify the guard page is absent, and test the resulting mappings under OVMF without transferring control to the kernel.
+
+
+## 22. Current x86-64 handoff mapping-plan status
+
+A portable mapping-plan helper now derives explicit identity-map ranges from the validated ELF load plan, loaded segment records, persistent boot artifacts, reserved kernel stack, page-table pool, and caller-supplied loader code/data ranges.
+
+- Kernel segment permissions are translated from ELF flags into read, write, and execute permissions. Writable+executable segments are rejected.
+- The boot-information record and normalized memory map are mapped read-only.
+- The page-table pool and usable kernel stack are mapped read/write and non-executable.
+- Loader transition code is mapped read/execute; loader transition data is mapped read/write and non-executable.
+- The stack mapping begins at the usable-stack base, not the allocation base. The reserved leading guard page is therefore intentionally absent.
+- All ranges are checked for page alignment, nonzero size, overflow, lower-half canonical bounds, and overlap. The helper checks that the loaded segment list matches the validated ELF plan.
+
+The helper requires the caller to supply accurate loader-code and loader-data physical ranges. It does not guess EFI image section boundaries or assume the entire EFI application has uniform permissions. Host tests cover permission translation, segment/plan mismatches, W+X rejection, invalid regions, overlap, capacity, and the omitted guard page. The test is included in the Makefile and UEFI CI.
+
+This remains a mapping-plan milestone, not an activated address space. The UEFI application does not yet call this helper, derive real EFI image/transition ranges, allocate the page-table pool, activate CR3, enable EFER.NXE, switch stacks, or call `ExitBootServices`. The next integration must obtain trustworthy EFI image section boundaries and transition-stub ranges, retain all referenced allocations, build the tables, and verify the exact mappings under OVMF while leaving the current firmware address space active.
+
+
+## 23. Inspect the loaded UEFI image's PE sections
+
+The UEFI adapter now inspects the already-loaded EFI application's in-memory PE32+ image using the firmware-provided `EFI_LOADED_IMAGE_PROTOCOL` image base and image size. The bounded parser validates the DOS and PE signatures, AMD64 machine type, PE32+ optional-header format, section count, section-table bounds, section alignment, image bounds, and physical-address arithmetic.
+
+Each non-empty section is converted into a 4 KiB identity-map candidate. The parser translates PE read/write/execute characteristics into the x86-64 mapping flags, sorts the ranges, and merges sections that occupy the same hardware page. Because x86-64 page permissions apply to whole pages, merged permissions are the union of every section sharing that page. A page that would become writable and executable is rejected rather than silently weakening W^X.
+
+The current UEFI application reports the validated section-range count for diagnostics. The ranges are not yet passed into the handoff-map builder. That integration must preserve multiple discontiguous code/data ranges, account for image headers and any transition stub, and validate that every address remains allocated and identity mapped. This parser does not authenticate the EFI executable, change firmware page permissions, activate CR3, enable EFER.NXE, call `ExitBootServices`, or transfer control. OVMF validates the inspection path; real-firmware behavior remains unverified.
+
+
+## 24. Integrate PE section permissions into the handoff mapping planner
+
+The handoff mapping-plan API now accepts the bounded PE parser's complete list of loaded EFI image section ranges instead of a guessed single loader-code range and loader-data range.
+
+- Each discontiguous section range retains its actual page-level read/write/execute flags.
+- The planner validates every loader range for alignment, nonzero size, overflow, lower-half canonical bounds, required read permission, supported flags, and W^X.
+- Loader sections are included in the same overlap validation as kernel segments, boot metadata, the page-table pool, and usable kernel stack.
+- Capacity is bounded by the ELF segment limit, PE section limit, and fixed metadata/stack ranges.
+- Host tests verify distinct RX and RW/NX loader sections, overlap rejection, W+X rejection, and the existing omitted stack guard page.
+
+This connects the two portable planning components, but the UEFI application does not yet invoke the combined planner or activate the generated page tables. The EFI image header and any code/data outside the parsed sections still require explicit treatment before a real transition. The dedicated transition stub, loader-stack strategy, page-table-pool allocation, final memory-map capture, ExitBootServices retry, CR3 activation, EFER.NXE enablement, and kernel entry remain unimplemented.
+
+
+**Page-table pool ownership clarification:** the mapping planner validates the pool and rejects overlap with every requested range, but does not emit the pool as an ordinary range. The page-table builder itself maps every page in its backing pool as writable/NX. This avoids duplicate mappings and matches the builder's contract.
