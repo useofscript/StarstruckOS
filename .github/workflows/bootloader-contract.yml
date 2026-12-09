@@ -28,3 +28,5 @@ jobs:
         run: make test-boot-state
       - name: Test kernel crash-record validation
         run: make test-crash-record
+      - name: Test recovery handoff range validation
+        run: make test-recovery-validate
