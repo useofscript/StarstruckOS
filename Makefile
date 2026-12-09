@@ -218,6 +218,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-debug.log \
 		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-debug.log; echo "QEMU UEFI run exited unexpectedly: $$result"; exit 1; fi
+	@cat $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: application entered" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: loaded PE image sections parsed" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: bounded configuration read successfully" $(BUILD)/uefi-debug.log
