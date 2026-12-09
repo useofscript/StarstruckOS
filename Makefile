@@ -23,7 +23,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
-        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -62,7 +62,7 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition $(BUILD)/starstruckos.img
+test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
@@ -171,6 +171,11 @@ test-uefi-transition: $(BUILD)/uefi-transition.o
 	grep -q "lretq" $(BUILD)/uefi-transition.dis
 	grep -q "jmp.*%r11" $(BUILD)/uefi-transition.dis
 
+test-x64-tss: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
+		kernel/x86_64/tss.c kernel/tests/tss_test.c -o $(BUILD)/x64_tss_test
+	$(BUILD)/x64_tss_test
+
 test-uefi-pe-sections: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
 		boot/uefi/pe_sections.c boot/uefi/pe_sections_test.c -o $(BUILD)/uefi_pe_sections_test
@@ -182,11 +187,14 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c boot/include/boot_info.h boot/uefi/memory_map.h | $(BUILD)
-	$(CC) $(KERNEL64_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/tss.h boot/include/boot_info.h boot/uefi/memory_map.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o boot/uefi/kernel64.ld
-	$(LD) -nostdlib --build-id=none -static -T boot/uefi/kernel64.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o
+$(BUILD)/kernel64-tss.o: kernel/x86_64/tss.c kernel/x86_64/tss.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
+
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-tss.o kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-tss.o
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -234,6 +242,9 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: x86_64 entry reached" $(BUILD)/uefi-debug.log || { echo "Kernel entry marker missing"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: boot-info v2 validated" $(BUILD)/uefi-debug.log || { echo "Missing kernel boot-info validation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/uefi-debug.log || { echo "Missing kernel-online marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: EXCEPTION vector=3 error=0 rip=0x" $(BUILD)/uefi-debug.log || { echo "Missing vector-3 exception diagnostic"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: TSS loaded; double-fault IST1 stack active" $(BUILD)/uefi-debug.log || { echo "Missing TSS/IST1 activation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: IST1 synthetic probe passed" $(BUILD)/uefi-debug.log || { echo "Missing IST1 stack-switch test marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \

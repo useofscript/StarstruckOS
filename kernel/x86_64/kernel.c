@@ -3,10 +3,13 @@
 
 #include "boot_info.h"
 #include "memory_map.h"
+#include "tss.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
 #define STARSTRUCK_IDT_ENTRIES 256U
+#define STARSTRUCK_IST_STACK_SIZE (16U * 1024U)
+#define STARSTRUCK_TSS_SELECTOR 0x18U
 
 struct starstruck_idt_entry {
     uint16_t offset_low;
@@ -23,18 +26,44 @@ struct starstruck_idtr {
     uint64_t base;
 } __attribute__((packed));
 
+struct starstruck_gdtr {
+    uint16_t limit;
+    uint64_t base;
+} __attribute__((packed));
+
+static uint64_t starstruck_gdt[5]
+    __attribute__((aligned(16), section(".data")));
+static struct starstruck_x64_tss starstruck_tss
+    __attribute__((aligned(16), section(".data")));
+static uint8_t starstruck_double_fault_stack[STARSTRUCK_IST_STACK_SIZE]
+    __attribute__((aligned(4096), section(".bss")));
+
+extern void starstruck_ist_test_stub(void);
+
 static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
     __attribute__((aligned(16), section(".data"))) = {
         {0U, 0x08U, 0U, 0x8EU, 0U, 0U, 0U}
     };
 
 extern void starstruck_isr_default(void);
+extern void (*starstruck_isr_stub_table[32])(void);
 
 static void debug_write(const char *text)
 {
     while (*text != '\0') {
         __asm__ __volatile__("outb %0, %1" : : "a"(*text), "Nd"(0xE9));
         ++text;
+    }
+}
+
+static void debug_write_hex_u64(uint64_t value)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    int shift;
+    debug_write("0x");
+    for (shift = 60; shift >= 0; shift -= 4) {
+        char character = digits[(value >> (unsigned int)shift) & 0x0FU];
+        __asm__ __volatile__("outb %0, %1" : : "a"(character), "Nd"(0xE9));
     }
 }
 
@@ -66,26 +95,116 @@ static __attribute__((noreturn)) void kernel_panic(const char *message)
     kernel_halt();
 }
 
+static void idt_set_gate(size_t vector, uintptr_t handler, uint8_t ist_index)
+{
+    volatile struct starstruck_idt_entry *entry = &starstruck_idt[vector];
+    entry->offset_low = (uint16_t)(handler & 0xFFFFU);
+    entry->selector = 0x08U;
+    entry->ist = (uint8_t)(ist_index & 0x07U);
+    entry->type_attributes = 0x8EU;
+    entry->offset_middle = (uint16_t)((handler >> 16) & 0xFFFFU);
+    entry->offset_high = (uint32_t)(handler >> 32);
+    entry->reserved = 0U;
+}
+
+static int install_tss(void)
+{
+    struct starstruck_gdtr gdtr;
+    uint16_t task_register = 0U;
+    uint64_t stack_base = (uint64_t)(uintptr_t)&starstruck_double_fault_stack[0];
+
+    if (!starstruck_tss_configure_ist1(
+            &starstruck_tss, stack_base, sizeof(starstruck_double_fault_stack)))
+        return 0;
+
+    /* Flat long-mode code/data descriptors retain the transition selectors. */
+    starstruck_gdt[0] = 0U;
+    starstruck_gdt[1] = 0x00AF9A000000FFFFULL;
+    starstruck_gdt[2] = 0x00CF92000000FFFFULL;
+    if (!starstruck_tss_encode_descriptor(
+            (uint64_t)(uintptr_t)&starstruck_tss,
+            (uint32_t)(sizeof(starstruck_tss) - 1U),
+            &starstruck_gdt[3], &starstruck_gdt[4]))
+        return 0;
+
+    gdtr.limit = (uint16_t)(sizeof(starstruck_gdt) - 1U);
+    gdtr.base = (uint64_t)(uintptr_t)&starstruck_gdt[0];
+
+    __asm__ __volatile__(
+        "lgdt (%0)\n"
+        "pushq $0x08\n"
+        "leaq 1f(%%rip), %%rax\n"
+        "pushq %%rax\n"
+        "lretq\n"
+        "1:\n"
+        "movw $0x10, %%ax\n"
+        "movw %%ax, %%ds\n"
+        "movw %%ax, %%es\n"
+        "movw %%ax, %%ss\n"
+        "movw $0x18, %%ax\n"
+        "ltr %%ax\n"
+        :
+        : "r"(&gdtr)
+        : "rax", "memory");
+
+    __asm__ __volatile__("str %0" : "=rm"(task_register));
+    return task_register == STARSTRUCK_TSS_SELECTOR;
+}
+
 static void install_idt(void)
 {
-    uintptr_t handler = (uintptr_t)&starstruck_isr_default;
+    uintptr_t fallback = (uintptr_t)&starstruck_isr_default;
     size_t i;
     struct starstruck_idtr idtr;
 
-    for (i = 0U; i < STARSTRUCK_IDT_ENTRIES; ++i) {
-        volatile struct starstruck_idt_entry *entry = &starstruck_idt[i];
-        entry->offset_low = (uint16_t)(handler & 0xFFFFU);
-        entry->selector = 0x08U;
-        entry->ist = 0U;
-        entry->type_attributes = 0x8EU;
-        entry->offset_middle = (uint16_t)((handler >> 16) & 0xFFFFU);
-        entry->offset_high = (uint32_t)(handler >> 32);
-        entry->reserved = 0U;
-    }
+    for (i = 0U; i < STARSTRUCK_IDT_ENTRIES; ++i)
+        idt_set_gate(i, fallback, 0U);
+
+    for (i = 0U; i < 32U; ++i)
+        idt_set_gate(i, (uintptr_t)starstruck_isr_stub_table[i], 0U);
+
+    /* Vector 8 is the real double-fault gate; 0x81 safely probes the same IST. */
+    idt_set_gate(8U, (uintptr_t)starstruck_isr_stub_table[8], 1U);
+    idt_set_gate(0x81U, (uintptr_t)&starstruck_ist_test_stub, 1U);
 
     idtr.limit = (uint16_t)(sizeof(starstruck_idt) - 1U);
     idtr.base = (uint64_t)(uintptr_t)&starstruck_idt[0];
-    __asm__ __volatile__("lidt %0" : : "m"(idtr));
+    __asm__ __volatile__("lidt %0" : : "m"(idtr) : "memory");
+}
+
+int starstruck_exception_report(
+    uint64_t vector,
+    uint64_t error_code,
+    uint64_t instruction_pointer)
+{
+    debug_write("STARSTRUCKOS: EXCEPTION vector=");
+    debug_write_u64(vector);
+    debug_write(" error=");
+    debug_write_u64(error_code);
+    debug_write(" rip=");
+    debug_write_hex_u64(instruction_pointer);
+    debug_write("\r\n");
+
+    /* #BP is a trap: after logging it is safe to resume at the saved RIP. */
+    if (vector == 3U)
+        return 1;
+
+    debug_write("STARSTRUCKOS: halted after exception\r\n");
+    kernel_halt();
+}
+
+__attribute__((noreturn))
+void starstruck_ist_test_report(uint64_t entry_stack_pointer)
+{
+    uint64_t stack_base = (uint64_t)(uintptr_t)&starstruck_double_fault_stack[0];
+    uint64_t stack_top = stack_base + sizeof(starstruck_double_fault_stack);
+
+    if (entry_stack_pointer < stack_base || entry_stack_pointer >= stack_top)
+        kernel_panic("IST1 stack switch failed");
+
+    debug_write("STARSTRUCKOS: TSS loaded; double-fault IST1 stack active\r\n");
+    debug_write("STARSTRUCKOS: IST1 synthetic probe passed\r\n");
+    kernel_halt();
 }
 
 static int validate_boot_information(
@@ -171,6 +290,8 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
 {
     uint64_t usable_pages = 0U;
 
+    if (!install_tss())
+        kernel_panic("unable to install x86-64 TSS");
     install_idt();
     if (!validate_boot_information(info, &usable_pages))
         kernel_panic("invalid boot-information or memory-map structure");
@@ -181,5 +302,8 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     debug_write("\r\n");
     debug_write("STARSTRUCKOS: kernel online\r\n");
 
+    /* Exercise vector 3, then verify hardware switches to IST1 on vector 0x81. */
+    __asm__ __volatile__("int3");
+    __asm__ __volatile__("int $0x81");
     kernel_halt();
 }
