@@ -1,1 +1,66 @@
 # StarstruckOS
+
+**StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted desktop OS with its own kernel, system services, application model, and a permissioned native integration for Fyxa AI.
+
+## Current milestone: custom BIOS boot chain
+
+The initial implementation targets x86 PCs using legacy BIOS and QEMU:
+
+1. A 512-byte first-stage boot sector uses BIOS INT 13h extensions to load stage two.
+2. A custom second-stage loader reads the kernel from disk, enables A20, installs a GDT, and enters 32-bit protected mode.
+3. A tiny assembly entry point establishes a known stack and calls the freestanding C kernel.
+4. The kernel writes directly to VGA text memory.
+
+This is deliberately a small first milestone. It does not use GRUB or another OS kernel. It does use standard development tools (NASM, GCC, GNU binutils, Make, and QEMU).
+
+## Build on Windows
+
+Use WSL2 with Ubuntu, then install:
+
+```bash
+sudo apt update
+sudo apt install -y nasm make gcc binutils qemu-system-x86
+```
+
+From the repository root:
+
+```bash
+make
+make run
+```
+
+The disk image is created at `build/starstruckos.img`. QEMU runs it as a virtual disk; no physical disk is modified.
+
+## Current technical boundaries
+
+- Legacy BIOS boot only; UEFI is a future milestone.
+- 32-bit protected mode; x86-64 long mode is not implemented yet.
+- Fixed disk layout and fixed-size kernel load for the bootstrap milestone.
+- No paging, interrupts, drivers, filesystem, user mode, or multitasking yet.
+- This is experimental educational software, not suitable for production or installation on a real machine.
+
+See [docs/architecture/overview.md](docs/architecture/overview.md) for the architecture and [docs/architecture/fyxa.md](docs/architecture/fyxa.md) for the planned AI integration.
+
+## Roadmap
+
+- [x] Define a from-scratch BIOS boot chain and freestanding kernel scaffold.
+- [ ] Build and verify the first boot in QEMU.
+- [ ] Add serial diagnostics and a panic path.
+- [ ] Implement the IDT, CPU exception handlers, and PIC/APIC support.
+- [ ] Discover the BIOS memory map and implement physical memory allocation.
+- [ ] Add paging and a kernel heap.
+- [ ] Add timer and keyboard drivers.
+- [ ] Build a shell and basic user-mode execution.
+- [ ] Design and implement a filesystem.
+- [ ] Add process scheduling, IPC, and networking.
+- [ ] Transition to x86-64 and add an independently implemented UEFI boot path.
+- [ ] Build the graphical shell and application framework.
+- [ ] Integrate Fyxa through a permissioned user-space system service.
+
+## Project principles
+
+- Keep the kernel small and privileged code minimal.
+- Do not put AI inference or policy decisions inside the kernel.
+- Make privileged operations explicit, auditable, and permission-checked.
+- Develop in small milestones that can be tested in an emulator.
+- Never test experimental boot code against the host's physical disk.
