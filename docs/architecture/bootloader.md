@@ -216,3 +216,16 @@ The experimental UEFI application now presents a text boot menu after reading it
 - OVMF CI verifies menu display, the default timeout path, and injected keyboard navigation. Host unit tests cover valid and malformed configuration records. Real-firmware validation remains outstanding.
 
 This is a functional menu and configuration-validation prototype, not a completed boot manager. The parsed default entry is not yet mapped to the fixed menu actions, and kernel/initrd paths are not loaded. The next loader milestone must consume the validated entry metadata in a bounded ELF64 loader.
+
+## 16. Current ELF64 loader-core implementation status
+
+The experimental UEFI build now includes a host-testable ELF64 validation and physical-segment loading module in `boot/uefi/elf64.c`.
+
+- Accepts only little-endian ELF64 x86-64 `ET_EXEC` images with supported header versions and bounded program-header tables.
+- Validates `PT_LOAD` file and memory ranges, physical/virtual identity addresses, page alignment, power-of-two segment alignment, executable entry-point containment, and non-overlapping page ranges.
+- Rejects writable-executable segments, unsupported program-header types, out-of-file reads, integer overflow, physical addresses outside the initial 1 MiB-to-4 GiB policy, and aggregate segment memory above 64 MiB.
+- Loads validated segments through a narrow allocate/release callback interface, copies file-backed bytes, and zero-fills the `p_memsz - p_filesz` tail. A failed allocation releases previously allocated segments.
+- Host unit tests cover valid images, malformed class/machine, program-header bounds, invalid segment sizes and addresses, W+X rejection, entry-point validation, and segment copy/zero-fill behavior.
+
+This is the loader core, not yet the complete firmware boot path. The UEFI application does not yet open the configured kernel file and invoke this loader. It does not load initrds, establish final page tables, collect the final memory map, call `ExitBootServices`, or transfer control to the kernel. The next integration step must connect the default configuration entry to UEFI file I/O and physical-page allocation, then test a synthetic ELF image under OVMF. A successful host test or UEFI application build must not be described as a successful kernel boot.
+
