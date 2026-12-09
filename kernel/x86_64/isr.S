@@ -131,4 +131,21 @@ starstruck_isr_stub_table:
 .Lunexpected_message:
     .asciz "STARSTRUCKOS: unexpected interrupt\r\n"
 
+/*
+ * Synthetic IST-path probe. Vector 0x81 has no CPU error code; the C reporter
+ * validates that the hardware switched RSP into the dedicated IST1 stack.
+ */
+.global starstruck_ist_test_stub
+.type starstruck_ist_test_stub, @function
+starstruck_ist_test_stub:
+    cld
+    movq %rsp, %rdi
+    andq $-16, %rsp
+    call starstruck_ist_test_report
+.List_test_halt:
+    cli
+    hlt
+    jmp .List_test_halt
+.size starstruck_ist_test_stub, .-starstruck_ist_test_stub
+
 .section .note.GNU-stack,"",@progbits
