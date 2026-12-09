@@ -81,6 +81,13 @@ static void test_reject_bad_kernel_and_regions(void)
     assert(starstruck_x64_handoff_map_build(&in, ranges,
         STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
         STARSTRUCK_X64_HANDOFF_MAP_REGION);
+
+    in = valid_inputs();
+    in.loader_data.physical_base = 0x510000ULL;
+    in.stack.usable_base = in.stack.guard_base;
+    assert(starstruck_x64_handoff_map_build(&in, ranges,
+        STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
+        STARSTRUCK_X64_HANDOFF_MAP_REGION);
 }
 
 static void test_capacity_and_arguments(void)
