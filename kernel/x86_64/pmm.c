@@ -74,7 +74,7 @@ int starstruck_pmm_init(
     size_t reservation_count)
 {
     struct normalized_reservation normalized[STARSTRUCK_PMM_MAX_RESERVATIONS];
-    struct starstruck_pmm candidate;
+    struct starstruck_pmm candidate = {0};
     uint64_t previous_map_end = 0U;
     size_t normalized_count = 0U;
     size_t i;
@@ -110,11 +110,6 @@ int starstruck_pmm_init(
         normalized[normalized_count].end = aligned_end;
         ++normalized_count;
     }
-
-    candidate.free_range_count = 0U;
-    candidate.managed_range_count = 0U;
-    candidate.free_pages = 0U;
-    candidate.managed_pages = 0U;
 
     for (i = 0U; i < entry_count; ++i) {
         const struct starstruck_memory_map_entry *entry = &entries[i];
