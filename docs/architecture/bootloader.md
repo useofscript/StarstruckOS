@@ -422,7 +422,7 @@ A shared handler preserves the general-purpose registers, aligns the kernel stac
 
 The OVMF kernel smoke test deliberately executes `int3` after validating the boot-information structure and memory map. The test therefore exercises the vector-3 IDT gate, normalized assembly entry, saved instruction-pointer reporting, full GPR preservation, and safe return from the breakpoint trap. CI requires the diagnostic marker before continuing to the separate IST1 probe. This is a controlled breakpoint-exception test, not a test of recovery from arbitrary faults.
 
-The IDT uses dedicated stubs for CPU exception vectors 0–31 and a fatal fallback for vectors 32–255. Maskable interrupts remain disabled. This is diagnostic handling, not recovery: there is still no TSS or dedicated double-fault IST stack, page-fault recovery, interrupt-controller setup, scheduler, or interrupt enabling.
+The IDT uses dedicated stubs for CPU exception vectors 0–31 and a fatal fallback for vectors 32–255. Maskable interrupts remain disabled. This is diagnostic handling, not general recovery: page-fault recovery, interrupt-controller setup, a scheduler, and interrupt enabling are still unimplemented.
 
 
 ## 30. Install a TSS and dedicated double-fault IST stack
