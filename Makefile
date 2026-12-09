@@ -149,7 +149,7 @@ test-uefi-paging: | $(BUILD)
 
 test-uefi-handoff-map: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
-		boot/uefi/x64_handoff_map.c boot/uefi/x64_handoff_map_test.c \
+		boot/uefi/x64_handoff_map.c boot/uefi/x64_paging.c boot/uefi/x64_handoff_map_test.c \
 		-o $(BUILD)/uefi_handoff_map_test
 	$(BUILD)/uefi_handoff_map_test
 
