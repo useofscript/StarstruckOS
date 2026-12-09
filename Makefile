@@ -101,7 +101,7 @@ test-uefi: uefi-app
 	@command -v mcopy >/dev/null
 	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
-	OVMF_VARS="$${OVMF_CODE/OVMF_CODE/OVMF_VARS}"; \
+	OVMF_VARS="$(printf '%s\n' "$OVMF_CODE" | sed 's/OVMF_CODE/OVMF_VARS/')"; \
 	if [ ! -f "$$OVMF_VARS" ]; then echo "Matching OVMF variables image not found"; exit 1; fi; \
 	cp "$$OVMF_VARS" $(BUILD)/OVMF_VARS.fd; \
 	truncate -s 64M $(BUILD)/uefi-esp.img; \
