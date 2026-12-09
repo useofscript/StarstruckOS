@@ -185,8 +185,8 @@ $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 $(BUILD)/kernel64.o: kernel/x86_64/kernel.c boot/include/boot_info.h boot/uefi/memory_map.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o boot/uefi/kernel64.ld
-	$(LD) -nostdlib --build-id=none -static -T boot/uefi/kernel64.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -218,7 +218,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 		-drive format=raw,file=$(BUILD)/uefi-esp.img \
 		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-debug.log \
 		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
-	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-debug.log; echo "QEMU UEFI run exited unexpectedly: $$result"; exit 1; fi
+	if [ "$result" -ne 124 ]; then cat $(BUILD)/uefi-debug.log; echo "QEMU UEFI run exited unexpectedly: $result"; exit 1; fi
+	@cat $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: application entered" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: application entered"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: loaded PE image sections parsed" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: loaded PE image sections parsed"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: bounded configuration read successfully" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: bounded configuration read successfully"; cat $(BUILD)/uefi-debug.log; exit 1; }
@@ -234,6 +235,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: x86_64 entry reached" $(BUILD)/uefi-debug.log || { echo "Kernel entry marker missing"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: boot-info v2 validated" $(BUILD)/uefi-debug.log || { echo "Missing kernel boot-info validation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/uefi-debug.log || { echo "Missing kernel-online marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: exception vector 0x0000000000000003 error 0x0000000000000000" $(BUILD)/uefi-debug.log || { echo "Missing vector-3 exception diagnostic"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: halted after exception" $(BUILD)/uefi-debug.log || { echo "Missing exception halt marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
