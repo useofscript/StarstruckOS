@@ -9,7 +9,7 @@ CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -nostdinc
 
-.PHONY: all run test-boot-abi clean
+.PHONY: all run test-boot-abi test-boot-state clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -53,3 +53,9 @@ clean:
 
 test-boot-abi:
 	$(CC) -std=c11 -Wall -Wextra -Werror -ffreestanding -fsyntax-only -Iboot/include boot/tests/boot_info_abi_test.c
+
+test-boot-state: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/state \
+		boot/state/boot_state.c boot/tests/boot_state_test.c \
+		-o $(BUILD)/boot_state_test
+	$(BUILD)/boot_state_test
