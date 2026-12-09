@@ -85,7 +85,7 @@ After successful ExitBootServices, the loader must not call Boot Services. Runti
 
 The boot menu should provide normal boot, a verified known-good entry, and Fyxa Sentinel recovery when available. It should default to normal boot after a configurable timeout, unless validated boot-state metadata indicates repeated failures or a crash requiring recovery.
 
-A boot attempt is not successful merely because control was transferred to the kernel. A later kernel health checkpoint must commit a success record. Attempt tracking uses a versioned, checksummed, dual-slot metadata record on a protected boot/recovery area; firmware NVRAM is not the sole source of truth.
+A boot attempt is not successful merely because control was transferred to the kernel. A later kernel health checkpoint must commit a success record. Attempt tracking uses a versioned, checksummed, dual-slot metadata record on a protected boot/recovery area; firmware NVRAM is not the sole source of truth.\n\nThe initial portable record validator and A/B selector live in `boot/state/boot_state.c`, with the fixed-layout contract in `boot/state/boot_state.h`. This code validates record structure, status/reason values, reserved fields, and CRC-32, then selects the newer valid sequence with wrap-safe comparison. It does not yet read or write a storage device, guarantee atomic persistence, or implement boot-attempt tracking in the bootloader. Those guarantees belong to the future storage backend and must be tested against its actual write semantics.
 
 The bootloader must tolerate corrupt or missing metadata conservatively, bound automatic recovery attempts, and avoid recovery reboot loops. It must never silently rewrite partition tables, NVRAM boot order, Secure Boot keys, or user data. See [Fyxa Sentinel recovery architecture](fyxa-sentinel.md).
 
@@ -165,7 +165,7 @@ Automated tests should cover:
 - Configuration parser bounds, invalid syntax, defaults, and timeout behavior.
 - Memory-map normalization and ABI version/size checks.
 - Recovery-record version, size, pointer, and range validation.
-- Boot-attempt record corruption, interrupted writes, sequence ordering, and health confirmation.
+- Boot-attempt record corruption, interrupted writes, sequence ordering, and health confirmation. The current unit test covers record validation, CRC-32, slot selection, and sequence edge cases; storage interruption and health-confirmation integration remain future tests.
 - Kernel segment loading and zero-fill behavior.
 - UEFI boot under OVMF in QEMU, including missing and malformed kernel and recovery images.
 - Recovery selection after simulated failed boots and bounded recovery-loop behavior.
