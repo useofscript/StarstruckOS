@@ -73,15 +73,27 @@ The optional command is:
 
 System defaults live in /etc/starstruckos/startup-sound.conf. Per-user
 settings in ~/.config/starstruckos/startup-sound.conf override system defaults.
-The startup sound is enabled by default but playback is best-effort and
-non-blocking. If the audio server, player, or output device is unavailable,
-startup continues silently.
+The desktop-login startup event is supplied by the sound theme and plays when
+the desktop's event-sound setting is enabled. The optional fallback user service
+is not enabled automatically. Its ENABLED setting defaults to 1; the CLI toggle
+controls that fallback service, not the desktop's own login event. Playback is
+best-effort and non-blocking. If the audio server, player, or output device is
+unavailable, startup continues silently.
 
 The optional starstruckos-startup-sound.service is a systemd user service.
 It is not enabled automatically. Use it only when the desktop does not already
 play the desktop-login event; enabling both mechanisms can play the riff
-twice. The service starts after the graphical session and does not participate
-in kernel or bootloader initialization.
+twice. To enable the fallback for the current user, run:
+
+    systemctl --user enable starstruckos-startup-sound.service
+
+To enable it for all user accounts in a system image, use:
+
+    systemctl --global enable starstruckos-startup-sound.service
+
+Disable it with the corresponding systemctl disable command. The service starts
+after the graphical session and does not participate in kernel or bootloader
+initialization.
 
 ## Selecting the theme
 
