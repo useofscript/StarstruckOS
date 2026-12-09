@@ -31,6 +31,8 @@ jobs:
         run: make test-uefi-elf64
       - name: Test UEFI memory-map normalization
         run: make test-uefi-memory-map
+      - name: Test UEFI boot-information builder
+        run: make test-uefi-boot-info
       - name: Build UEFI application
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF

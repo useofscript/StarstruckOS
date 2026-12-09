@@ -243,3 +243,17 @@ The UEFI application now performs a bounded firmware memory-map snapshot after s
 - Reports the normalized range count in the UEFI console and verifies successful capture under OVMF in CI.
 
 This is a diagnostic snapshot only. The raw buffer and normalized entries are released or remain temporary, and no final boot-information structure is published. The application does not yet preserve loaded kernel pages through the firmware transition, prepare page tables, or call `ExitBootServices`. The returned map key is intentionally not used after any allocation or free operation. A later handoff change must allocate all persistent structures first, obtain a fresh map key immediately before `ExitBootServices`, and retry only by reacquiring the map without performing unrelated allocations between retrieval and the exit call.
+
+## 18. Current UEFI boot-information builder status
+
+A host-testable builder now initializes the version-2 `starstruck_boot_info` record for an x86-64 UEFI boot:
+
+- Sets the ABI version and exact structure size.
+- Sets UEFI boot mode and the UEFI feature flag.
+- Records the kernel physical span and entry point after checking alignment, arithmetic overflow, and entry-point containment.
+- Records the physical address, fixed entry size, and bounded count of a caller-owned normalized memory map.
+- Zeroes all optional fields so unavailable framebuffer, ACPI, SMBIOS, initrd, command-line, and recovery metadata cannot contain stale data.
+
+The builder is deliberately allocation-free and does not claim ownership of the memory-map storage. The caller must provide page-aligned, persistent storage and ensure the map is valid before publishing the record. Host tests cover initialization, zeroed optional fields, invalid pointers/counts, alignment, overflow, and entry-point bounds.
+
+This helper is not yet called by the UEFI application. The kernel image is still released after staging, and no boot-information record is passed to a kernel. The next integration step must preserve all referenced storage, populate real platform metadata, construct final page tables, and only then attempt the bounded firmware-services exit sequence.
