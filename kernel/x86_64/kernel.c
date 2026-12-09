@@ -29,6 +29,8 @@ static struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
 extern void starstruck_isr_default(void);
 extern void (*const starstruck_isr_stub_table[32])(void);
 
+static __attribute__((noreturn)) void kernel_halt(void);
+
 static void debug_write(const char *text)
 {
     while (*text != '\0') {
