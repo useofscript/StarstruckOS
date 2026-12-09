@@ -8,6 +8,7 @@
 #include "pe_sections.h"
 #include "x64_handoff_map.h"
 #include "x64_paging.h"
+#include "x64_transition.h"
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 
