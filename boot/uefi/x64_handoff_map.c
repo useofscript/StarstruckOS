@@ -62,6 +62,29 @@ static int append_region(
     return 0;
 }
 
+static int append_loader_range(
+    struct starstruck_x64_map_range *ranges,
+    size_t capacity,
+    size_t *count,
+    const struct starstruck_x64_map_range *source)
+{
+    const uint32_t allowed = STARSTRUCK_X64_MAP_READ |
+        STARSTRUCK_X64_MAP_WRITE | STARSTRUCK_X64_MAP_EXEC;
+    struct starstruck_x64_handoff_region region;
+
+    if (source == 0 || (source->flags & ~allowed) != 0U ||
+        (source->flags & STARSTRUCK_X64_MAP_READ) == 0U ||
+        (source->flags & (STARSTRUCK_X64_MAP_WRITE | STARSTRUCK_X64_MAP_EXEC)) ==
+            (STARSTRUCK_X64_MAP_WRITE | STARSTRUCK_X64_MAP_EXEC))
+        return -1;
+    region.physical_base = source->physical_base;
+    region.byte_size = source->byte_size;
+    if (*count >= capacity || !valid_region(region)) return -1;
+    ranges[*count] = *source;
+    ++(*count);
+    return 0;
+}
+
 static int ranges_overlap(
     const struct starstruck_x64_map_range *a,
     const struct starstruck_x64_map_range *b)
@@ -82,6 +105,7 @@ enum starstruck_x64_handoff_map_status starstruck_x64_handoff_map_build(
     const struct starstruck_elf64_loaded_image *loaded;
     struct starstruck_x64_handoff_region region;
     uint32_t flags;
+    size_t loader_index;
 
     if (range_count == 0 || inputs == 0 || ranges == 0 ||
         inputs->kernel_plan == 0 || inputs->loaded_kernel == 0)
@@ -93,7 +117,12 @@ enum starstruck_x64_handoff_map_status starstruck_x64_handoff_map_build(
         plan->segment_count > STARSTRUCK_ELF64_MAX_SEGMENTS ||
         loaded->segment_count != plan->segment_count)
         return STARSTRUCK_X64_HANDOFF_MAP_KERNEL;
-    if (range_capacity < (size_t)plan->segment_count + 6U)
+    if (inputs->loader_image_ranges == 0 ||
+        inputs->loader_image_range_count == 0U ||
+        inputs->loader_image_range_count > STARSTRUCK_PE_MAX_SECTIONS)
+        return STARSTRUCK_X64_HANDOFF_MAP_ARGUMENT;
+    if (range_capacity < (size_t)plan->segment_count +
+            inputs->loader_image_range_count + 4U)
         return STARSTRUCK_X64_HANDOFF_MAP_CAPACITY;
 
     for (i = 0U; i < plan->segment_count; ++i) {
@@ -126,12 +155,15 @@ enum starstruck_x64_handoff_map_status starstruck_x64_handoff_map_build(
         append_region(ranges, range_capacity, &count, inputs->memory_map,
             STARSTRUCK_X64_MAP_READ) != 0 ||
         append_region(ranges, range_capacity, &count, inputs->page_table_pool,
-            STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE) != 0 ||
-        append_region(ranges, range_capacity, &count, inputs->loader_code,
-            STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_EXEC) != 0 ||
-        append_region(ranges, range_capacity, &count, inputs->loader_data,
             STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE) != 0)
         return STARSTRUCK_X64_HANDOFF_MAP_REGION;
+
+    for (loader_index = 0U;
+         loader_index < inputs->loader_image_range_count; ++loader_index) {
+        if (append_loader_range(ranges, range_capacity, &count,
+                &inputs->loader_image_ranges[loader_index]) != 0)
+            return STARSTRUCK_X64_HANDOFF_MAP_REGION;
+    }
 
     if (!valid_stack(&inputs->stack))
         return STARSTRUCK_X64_HANDOFF_MAP_REGION;
