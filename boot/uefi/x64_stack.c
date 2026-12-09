@@ -33,7 +33,7 @@ enum starstruck_x64_stack_result starstruck_x64_stack_layout_build(
     if (allocation_base > UINT64_MAX - allocation_size)
         return STARSTRUCK_X64_STACK_RANGE;
     allocation_end = allocation_base + allocation_size;
-    if (allocation_end > STARSTRUCK_X64_CANONICAL_LOWER_LIMIT)
+    if (allocation_end >= STARSTRUCK_X64_CANONICAL_LOWER_LIMIT)
         return STARSTRUCK_X64_STACK_RANGE;
 
     layout->allocation_base = allocation_base;
