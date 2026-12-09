@@ -23,8 +23,10 @@ struct starstruck_idtr {
     uint64_t base;
 } __attribute__((packed));
 
-static struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
-    __attribute__((aligned(16)));
+static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
+    __attribute__((aligned(16), section(".data"))) = {
+        {0U, 0x08U, 0U, 0x8EU, 0U, 0U, 0U}
+    };
 
 extern void starstruck_isr_default(void);
 
@@ -71,7 +73,7 @@ static void install_idt(void)
     struct starstruck_idtr idtr;
 
     for (i = 0U; i < STARSTRUCK_IDT_ENTRIES; ++i) {
-        struct starstruck_idt_entry *entry = &starstruck_idt[i];
+        volatile struct starstruck_idt_entry *entry = &starstruck_idt[i];
         entry->offset_low = (uint16_t)(handler & 0xFFFFU);
         entry->selector = 0x08U;
         entry->ist = 0U;
@@ -82,7 +84,7 @@ static void install_idt(void)
     }
 
     idtr.limit = (uint16_t)(sizeof(starstruck_idt) - 1U);
-    idtr.base = (uint64_t)(uintptr_t)starstruck_idt;
+    idtr.base = (uint64_t)(uintptr_t)&starstruck_idt[0];
     __asm__ __volatile__("lidt %0" : : "m"(idtr));
 }
 
