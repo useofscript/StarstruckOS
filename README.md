@@ -1,12 +1,16 @@
 # StarstruckOS
 
-**StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted desktop OS with its own kernel, system services, application model, and a permissioned native integration for Fyxa AI.
+**StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted, performance-first desktop OS with its own kernel, system services, application model, and native, permissioned Fyxa AI integration.
 
-## Bootloader direction
+## Bootloader and recovery architecture
 
-StarstruckOS is developing a first-party modular bootloader. The target architecture uses a native x86-64 UEFI entry path, a shared boot core, a versioned kernel handoff ABI, validated ELF64 kernel loading, clear recovery behavior, and a separately maintained legacy BIOS compatibility path.
+StarstruckOS is developing a first-party modular bootloader. The target architecture uses a native x86-64 UEFI entry path, a shared boot core, a versioned kernel handoff ABI, validated ELF64 kernel loading, and a separately maintained legacy BIOS compatibility path.
 
-The current BIOS implementation remains an experimental 16-bit/32-bit bootstrap. It is not yet a universal or production-ready bootloader. See the [bootloader architecture](docs/architecture/bootloader.md) and [boot information ABI](boot/include/boot_info.h).
+**Fyxa Sentinel** is the planned independent recovery subsystem. It is designed to boot separately from a failed primary kernel, diagnose boot failures and crashes, and perform bounded, verifiable repairs with rollback protection. Its CPU inference path is the baseline; GPU acceleration is optional. A minimal RAM-resident recovery mode and deterministic diagnostics remain available when AI inference cannot run.
+
+See the [bootloader architecture](docs/architecture/bootloader.md), [boot information ABI](boot/include/boot_info.h), and [Fyxa Sentinel recovery architecture](docs/architecture/fyxa-sentinel.md).
+
+The current BIOS implementation remains an experimental 16-bit/32-bit bootstrap. It is not yet a universal or production-ready bootloader. Sentinel is an architecture and ABI design at this stage, not a functioning recovery environment.
 
 ## Current bootstrap milestone
 
@@ -46,16 +50,20 @@ The disk image is created at build/starstruckos.img. QEMU runs it as a virtual d
 - [ ] Design and implement a filesystem.
 - [ ] Add process scheduling, IPC, and networking.
 - [ ] Implement the x86-64 UEFI loader and ELF64 kernel handoff.
-- [ ] Add the boot menu, configuration, recovery, and diagnostics.
+- [ ] Implement boot-state tracking, health confirmation, and a known-good boot entry.
+- [ ] Build the independent Fyxa Sentinel recovery image and deterministic diagnostics.
+- [ ] Add crash handoff, repair transactions, rollback, and protected recovery storage.
+- [ ] Integrate Fyxa CPU inference with optional GPU acceleration in recovery user space.
 - [ ] Maintain a legacy BIOS compatibility adapter where practical.
 - [ ] Build the graphical shell and application framework.
-- [ ] Integrate Fyxa through a permissioned user-space system service.
 - [ ] Establish reproducible performance baselines for every major subsystem.
 
 ## Project principles
 
 - Keep the kernel small and privileged code minimal.
 - Do not put AI inference or policy decisions inside the kernel.
-- Make privileged operations explicit, auditable, and permission-checked.
+- Let AI propose typed repair plans; deterministic policy and repair code authorize and execute them.
+- Make privileged operations explicit, auditable, transactional, and permission-checked.
+- Preserve a verified recovery path and never overwrite the last known-good image during an update.
 - Develop in small milestones that can be tested in an emulator.
 - Never test experimental boot code against the host's physical disk.
