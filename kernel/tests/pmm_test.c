@@ -89,6 +89,7 @@ static void test_reject_invalid_inputs(void)
     assert(!starstruck_pmm_init(&pmm, overlap, 2U, NULL, 0U));
     assert(!starstruck_pmm_init(&pmm, usable, 1U, bad_reservation, 1U));
     assert(starstruck_pmm_init(&pmm, usable, 1U, NULL, 0U));
+    assert(!starstruck_pmm_free_page(&pmm, 0x00701000U));
     assert(!starstruck_pmm_free_page(&pmm, 0x00800000U));
     assert(!starstruck_pmm_free_page(&pmm, 0x00700001U));
     assert(starstruck_pmm_alloc_page(&pmm, &page));
