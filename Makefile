@@ -200,6 +200,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: configuration parsed successfully" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: kernel image segments staged successfully" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: persistent boot information constructed" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: handoff mappings validated" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: page tables constructed without activation" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: kernel stack reserved with guard page" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log
