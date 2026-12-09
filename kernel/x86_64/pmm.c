@@ -80,7 +80,7 @@ int starstruck_pmm_init(
     size_t i;
 
     if (pmm == NULL || entries == NULL || entry_count == 0U ||
-        entry_count > STARSTRUCK_MEMORY_MAP_MAX_ENTRIES ||
+        entry_count > STARSTRUCK_PMM_MAX_MAP_ENTRIES ||
         reservation_count > STARSTRUCK_PMM_MAX_RESERVATIONS ||
         (reservation_count != 0U && reservations == NULL))
         return 0;
