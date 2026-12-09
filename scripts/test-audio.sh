@@ -25,8 +25,8 @@ do
   sh -n "$script"
 done
 duration=$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$THEME/startup/starstruckos-startup.ogg")
-awk -v d="$duration" 'BEGIN { exit !(d >= 7.9 && d <= 8.1) }' || {
-  echo "Official startup sound must be approximately eight seconds (got $duration)." >&2
+awk -v d="$duration" 'BEGIN { exit !(d >= 4.9 && d <= 5.1) }' || {
+  echo "Official startup sound must be approximately five seconds (got $duration)." >&2
   exit 1
 }
 echo "StarstruckOS audio generation, event inventory, formats, and scripts passed."
