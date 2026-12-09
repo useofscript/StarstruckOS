@@ -66,6 +66,109 @@ static int add_range(
     return 1;
 }
 
+
+static int insert_single_page(
+    struct starstruck_pmm_range *ranges,
+    size_t *range_count,
+    uint64_t *page_total,
+    uint64_t address)
+{
+    uint64_t end = address + STARSTRUCK_PMM_PAGE_SIZE;
+    size_t at = 0U;
+    int previous;
+    int next;
+
+    while (at < *range_count && ranges[at].physical_base < address)
+        ++at;
+
+    if (at > 0U) {
+        uint64_t previous_end;
+        if (!checked_range_end(ranges[at - 1U].physical_base,
+                               ranges[at - 1U].page_count, &previous_end) ||
+            previous_end > address)
+            return 0;
+    }
+    if (at < *range_count && ranges[at].physical_base < end)
+        return 0;
+
+    previous = at > 0U &&
+        ranges[at - 1U].physical_base +
+        ranges[at - 1U].page_count * STARSTRUCK_PMM_PAGE_SIZE == address;
+    next = at < *range_count && end == ranges[at].physical_base;
+
+    if (previous && next) {
+        ranges[at - 1U].page_count += 1U + ranges[at].page_count;
+        for (size_t i = at + 1U; i < *range_count; ++i)
+            ranges[i - 1U] = ranges[i];
+        --(*range_count);
+    } else if (previous) {
+        ++ranges[at - 1U].page_count;
+    } else if (next) {
+        ranges[at].physical_base = address;
+        ++ranges[at].page_count;
+    } else {
+        if (*range_count >= STARSTRUCK_PMM_MAX_RANGES)
+            return 0;
+        for (size_t i = *range_count; i > at; --i)
+            ranges[i] = ranges[i - 1U];
+        ranges[at].physical_base = address;
+        ranges[at].page_count = 1U;
+        ++(*range_count);
+    }
+
+    ++(*page_total);
+    return 1;
+}
+
+static int remove_single_page(
+    struct starstruck_pmm_range *ranges,
+    size_t *range_count,
+    uint64_t *page_total,
+    uint64_t address)
+{
+    size_t i;
+
+    for (i = 0U; i < *range_count; ++i) {
+        uint64_t end;
+        uint64_t last;
+        if (!checked_range_end(ranges[i].physical_base,
+                               ranges[i].page_count, &end))
+            return 0;
+        if (address < ranges[i].physical_base || address >= end)
+            continue;
+
+        last = end - STARSTRUCK_PMM_PAGE_SIZE;
+        if (ranges[i].page_count == 1U) {
+            for (size_t j = i + 1U; j < *range_count; ++j)
+                ranges[j - 1U] = ranges[j];
+            --(*range_count);
+        } else if (address == ranges[i].physical_base) {
+            ranges[i].physical_base += STARSTRUCK_PMM_PAGE_SIZE;
+            --ranges[i].page_count;
+        } else if (address == last) {
+            --ranges[i].page_count;
+        } else {
+            if (*range_count >= STARSTRUCK_PMM_MAX_RANGES)
+                return 0;
+            for (size_t j = *range_count; j > i + 1U; --j)
+                ranges[j] = ranges[j - 1U];
+            ranges[i + 1U].physical_base = address + STARSTRUCK_PMM_PAGE_SIZE;
+            ranges[i + 1U].page_count =
+                (end - (address + STARSTRUCK_PMM_PAGE_SIZE)) /
+                STARSTRUCK_PMM_PAGE_SIZE;
+            ranges[i].page_count =
+                (address - ranges[i].physical_base) /
+                STARSTRUCK_PMM_PAGE_SIZE;
+            ++(*range_count);
+        }
+
+        --(*page_total);
+        return 1;
+    }
+
+    return 0;
+}
+
 int starstruck_pmm_init(
     struct starstruck_pmm *pmm,
     const struct starstruck_memory_map_entry *entries,
@@ -181,13 +284,19 @@ int starstruck_pmm_alloc_page(
     uint64_t *physical_address_out)
 {
     struct starstruck_pmm_range *range;
+    uint64_t address;
 
     if (pmm == NULL || physical_address_out == NULL ||
         pmm->free_range_count == 0U || pmm->free_pages == 0U)
         return 0;
 
     range = &pmm->free_ranges[0];
-    *physical_address_out = range->physical_base;
+    address = range->physical_base;
+    if (!insert_single_page(pmm->allocated_ranges,
+                            &pmm->allocated_range_count,
+                            &pmm->allocated_pages, address))
+        return 0;
+
     range->physical_base += STARSTRUCK_PMM_PAGE_SIZE;
     --range->page_count;
     --pmm->free_pages;
@@ -199,6 +308,7 @@ int starstruck_pmm_alloc_page(
         --pmm->free_range_count;
     }
 
+    *physical_address_out = address;
     return 1;
 }
 
@@ -207,32 +317,17 @@ int starstruck_pmm_free_page(
     uint64_t physical_address)
 {
     uint64_t page_end;
-    size_t i;
     size_t insert_at = 0U;
-    int managed = 0;
     int merge_previous;
     int merge_next;
+    size_t i;
 
     if (pmm == NULL ||
         (physical_address & (STARSTRUCK_PMM_PAGE_SIZE - 1U)) != 0U ||
         physical_address > UINT64_MAX - STARSTRUCK_PMM_PAGE_SIZE ||
-        pmm->free_pages >= pmm->managed_pages)
+        pmm->allocated_pages == 0U)
         return 0;
     page_end = physical_address + STARSTRUCK_PMM_PAGE_SIZE;
-
-    for (i = 0U; i < pmm->managed_range_count; ++i) {
-        uint64_t managed_end;
-        if (!checked_range_end(pmm->managed_ranges[i].physical_base,
-                               pmm->managed_ranges[i].page_count, &managed_end))
-            return 0;
-        if (physical_address >= pmm->managed_ranges[i].physical_base &&
-            page_end <= managed_end) {
-            managed = 1;
-            break;
-        }
-    }
-    if (!managed)
-        return 0;
 
     for (i = 0U; i < pmm->free_range_count; ++i) {
         uint64_t free_end;
@@ -253,27 +348,17 @@ int starstruck_pmm_free_page(
     merge_next = insert_at < pmm->free_range_count &&
         page_end == pmm->free_ranges[insert_at].physical_base;
 
-    if (merge_previous && merge_next) {
-        pmm->free_ranges[insert_at - 1U].page_count +=
-            1U + pmm->free_ranges[insert_at].page_count;
-        for (i = insert_at + 1U; i < pmm->free_range_count; ++i)
-            pmm->free_ranges[i - 1U] = pmm->free_ranges[i];
-        --pmm->free_range_count;
-    } else if (merge_previous) {
-        ++pmm->free_ranges[insert_at - 1U].page_count;
-    } else if (merge_next) {
-        pmm->free_ranges[insert_at].physical_base = physical_address;
-        ++pmm->free_ranges[insert_at].page_count;
-    } else {
-        if (pmm->free_range_count >= STARSTRUCK_PMM_MAX_RANGES)
-            return 0;
-        for (i = pmm->free_range_count; i > insert_at; --i)
-            pmm->free_ranges[i] = pmm->free_ranges[i - 1U];
-        pmm->free_ranges[insert_at].physical_base = physical_address;
-        pmm->free_ranges[insert_at].page_count = 1U;
-        ++pmm->free_range_count;
-    }
+    if (!merge_previous && !merge_next &&
+        pmm->free_range_count >= STARSTRUCK_PMM_MAX_RANGES)
+        return 0;
 
-    ++pmm->free_pages;
+    if (!remove_single_page(pmm->allocated_ranges,
+                            &pmm->allocated_range_count,
+                            &pmm->allocated_pages, physical_address))
+        return 0;
+    if (!insert_single_page(pmm->free_ranges, &pmm->free_range_count,
+                            &pmm->free_pages, physical_address))
+        return 0;
+
     return 1;
 }
