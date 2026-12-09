@@ -352,3 +352,23 @@ The mapping planner verifies the complete range set and rejects overlap with the
 The page-table pool is allocated before GetMemoryMap and retained through construction. No allocation or free is performed between the memory-map capture and table construction. The diagnostic path releases the pool and all other temporary boot allocations after validation.
 
 **Safety boundary:** the generated root is not loaded into CR3. EFER.NXE is not enabled, RSP is not switched, ExitBootServices is not called, and the kernel is not entered. The current firmware address space remains active. The builder's unit tests are now wired to a real Makefile target and the UEFI application links both the paging builder and mapping planner. This milestone validates construction only; a dedicated transition stub and complete post-firmware-exit execution contract are still required.
+
+
+## 26. Add a non-returning x86-64 transition primitive
+
+A standalone assembly transition primitive now defines the final CPU-state handoff contract. It accepts the page-table root, kernel stack top, kernel entry point, and boot-information pointer using the UEFI application's System V AMD64 C ABI.
+
+When called, the primitive:
+- Disables maskable interrupts and clears the direction flag.
+- Switches immediately to the reserved kernel stack.
+- Enables EFER.NXE and supervisor write protection.
+- Ensures CR4.PAE is set.
+- Loads a private flat GDT and reloads the code/data segment selectors.
+- Loads the supplied CR3 root and jumps to the kernel entry point.
+- Passes the boot-information pointer in RDI and never returns.
+
+The GDT descriptor is constructed on the new stack; the GDT itself resides in the EFI image data section, which is included by the PE section mapping plan. The transition code resides in the EFI image executable section and is therefore included in the mapped PE ranges.
+
+A static disassembly test verifies the required control-register, MSR, GDT, interrupt, far-return, and jump instructions. The primitive is linked into the UEFI application but is NOT called. The current diagnostic path still leaves the firmware page tables active and releases its temporary allocations.
+
+Before this primitive can be used, the loader must validate NX support, acquire a final memory map, successfully complete ExitBootServices, retain every referenced page, and prove the transition code, GDT, stack, page-table pool, boot-info structure, and kernel entry are all mapped. The kernel-entry contract is: RDI points to versioned boot information, RSP is 16-byte aligned, interrupts are disabled, and the kernel must establish its own IDT, interrupt state, FS/GS bases, and runtime environment. No kernel entry or real-hardware handoff is claimed by this milestone.
