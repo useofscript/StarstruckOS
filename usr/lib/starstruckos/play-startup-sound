@@ -1,0 +1,44 @@
+#!/bin/sh
+# Best-effort startup playback. This command never gates or delays OS boot.
+SYS_CONF=/etc/starstruckos/startup-sound.conf
+USER_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/starstruckos/startup-sound.conf"
+ENABLED=1
+VOLUME=80
+FILE=/usr/share/sounds/starstruckos/startup/starstruckos-startup.ogg
+FORCE=0
+[ "${1:-}" = "--force" ] && FORCE=1
+for conf in "$SYS_CONF" "$USER_CONF"; do
+  [ -r "$conf" ] || continue
+  while IFS='=' read -r key val; do
+    case "$key" in
+      ENABLED) ENABLED=$val ;;
+      VOLUME) VOLUME=$val ;;
+      FILE) FILE=$val ;;
+    esac
+  done <<EOF
+$(grep -E '^(ENABLED|VOLUME|FILE)=' "$conf" || true)
+EOF
+done
+[ "$FORCE" = "1" ] || [ "$ENABLED" = "1" ] || exit 0
+case "$VOLUME" in ''|*[!0-9]*) VOLUME=80 ;; esac
+[ "$VOLUME" -le 100 ] 2>/dev/null || VOLUME=80
+[ -r "$FILE" ] || exit 0
+WAV="${FILE%.*}.wav"
+play() {
+  if command -v pw-play >/dev/null 2>&1; then
+    pw-play --volume "$(awk "BEGIN { print $VOLUME / 100 }")" "$FILE"
+  elif command -v paplay >/dev/null 2>&1; then
+    paplay --volume "$((VOLUME * 65536 / 100))" "$FILE"
+  elif command -v ffplay >/dev/null 2>&1; then
+    ffplay -nodisp -autoexit -loglevel quiet -volume "$VOLUME" "$FILE"
+  elif command -v aplay >/dev/null 2>&1 && [ -r "$WAV" ]; then
+    aplay -q "$WAV"
+  fi
+}
+(
+  play &
+  player=$!
+  sleep 12
+  kill "$player" 2>/dev/null || true
+) >/dev/null 2>&1 &
+exit 0

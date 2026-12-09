@@ -1,16 +1,17 @@
-name: UEFI application boot test
+name: Audio theme build and validation
 
 on:
   push:
-    branches: [main, "bootloader/**"]
+    branches: [main, "audio/**"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  uefi-application:
+  audio-theme:
     runs-on: ubuntu-24.04
     steps:
       - name: Initialize SHA-256 repository and fetch source
@@ -21,11 +22,13 @@ jobs:
           git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git -C "$GITHUB_WORKSPACE" fetch --depth=1 origin "refs/heads/${SOURCE_REF}"
           git -C "$GITHUB_WORKSPACE" checkout --detach FETCH_HEAD
-      - name: Install UEFI toolchain and emulator
+      - name: Install audio build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gnu-efi gcc nasm make qemu-system-x86 ovmf dosfstools mtools
-      - name: Build UEFI application
-        run: make uefi-app
-      - name: Boot removable-media UEFI application under OVMF
-        run: make test-uefi
+          sudo apt-get install -y python3-numpy python3-scipy ffmpeg
+      - name: Generate and validate system audio
+        run: make test-audio
+      - name: Stage installation tree
+        run: make install-audio DESTDIR="$RUNNER_TEMP/starstruckos-root"
+      - name: Verify staged installation
+        run: test -s "$RUNNER_TEMP/starstruckos-root/usr/share/sounds/starstruckos/stereo/device-added.oga"

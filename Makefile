@@ -18,7 +18,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
-        uefi-app test-uefi clean
+        uefi-app test-uefi audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -122,6 +122,15 @@ test-uefi: uefi-app
 	@grep -q "STARSTRUCK UEFI: bounded configuration read successfully" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: foundation milestone complete" $(BUILD)/uefi-debug.log
 	@echo "QEMU/OVMF UEFI application smoke test passed."
+
+audio-assets:
+	./scripts/build-audio.sh
+
+test-audio: audio-assets
+	./scripts/test-audio.sh
+
+install-audio: audio-assets
+	./scripts/install-audio.sh
 
 clean:
 	rm -rf $(BUILD)
