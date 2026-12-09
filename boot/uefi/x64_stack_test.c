@@ -30,12 +30,12 @@ static void test_bounds_and_alignment(void)
     assert(starstruck_x64_stack_layout_build(0x800001ULL, 17U, &layout) ==
            STARSTRUCK_X64_STACK_ALIGNMENT);
     assert(starstruck_x64_stack_layout_build(
-        STARSTRUCK_X64_CANONICAL_LOWER_LIMIT - 4096U, 2U, &layout) ==
+        STARSTRUCK_X64_CANONICAL_LOWER_LIMIT - 4096U, 5U, &layout) ==
            STARSTRUCK_X64_STACK_RANGE);
     assert(starstruck_x64_stack_layout_build(UINT64_MAX - 4095U, 17U, &layout) ==
            STARSTRUCK_X64_STACK_RANGE);
     assert(starstruck_x64_stack_layout_build(
-        STARSTRUCK_X64_CANONICAL_LOWER_LIMIT - 2U * 4096U, 2U, &layout) ==
+        STARSTRUCK_X64_CANONICAL_LOWER_LIMIT - 5U * 4096U, 5U, &layout) ==
            STARSTRUCK_X64_STACK_RANGE);
     assert(starstruck_x64_stack_layout_build(0x800000ULL, 17U, 0) ==
            STARSTRUCK_X64_STACK_ARGUMENT);
