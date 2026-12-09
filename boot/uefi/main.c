@@ -299,7 +299,7 @@ static EFI_STATUS prepare_persistent_boot_info(
     a->kernel_size = kernel_end - kernel_base;
     a->kernel_entry = loaded->entry_point;
     debug_write("STARSTRUCK UEFI: handoff mappings validated\r\n");
-    debug_write("STARSTRUCK UEFI: page tables constructed without activation\r\n");
+    debug_write("STARSTRUCK UEFI: page tables constructed and validated\r\n");
     debug_write("STARSTRUCK UEFI: persistent boot information constructed\r\n");
     return EFI_SUCCESS;
 
