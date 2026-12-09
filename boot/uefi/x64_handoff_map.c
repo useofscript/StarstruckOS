@@ -18,6 +18,32 @@ static int valid_region(struct starstruck_x64_handoff_region region)
     return end <= STARSTRUCK_X64_PAGING_LOWER_CANONICAL_LIMIT;
 }
 
+static int valid_stack(const struct starstruck_x64_stack_layout *stack)
+{
+    uint64_t allocation_end, usable_end;
+    if (stack == 0 || stack->allocation_base == 0U ||
+        stack->allocation_size == 0U ||
+        (stack->allocation_base % PAGE_SIZE) != 0U ||
+        (stack->allocation_size % PAGE_SIZE) != 0U ||
+        stack->guard_base != stack->allocation_base ||
+        stack->allocation_size < 2U * PAGE_SIZE ||
+        stack->usable_base != stack->guard_base + PAGE_SIZE ||
+        stack->usable_size == 0U ||
+        (stack->usable_size % PAGE_SIZE) != 0U ||
+        stack->usable_size > UINT64_MAX - stack->usable_base)
+        return 0;
+    if (stack->allocation_size != PAGE_SIZE + stack->usable_size ||
+        stack->usable_base > UINT64_MAX - stack->usable_size)
+        return 0;
+    allocation_end = stack->allocation_base + stack->allocation_size;
+    usable_end = stack->usable_base + stack->usable_size;
+    if (allocation_end != usable_end || stack->stack_top != usable_end ||
+        (stack->stack_top & 0xfU) != 0U ||
+        allocation_end > STARSTRUCK_X64_PAGING_LOWER_CANONICAL_LIMIT)
+        return 0;
+    return 1;
+}
+
 static int append_region(
     struct starstruck_x64_map_range *ranges,
     size_t capacity,
@@ -104,6 +130,8 @@ enum starstruck_x64_handoff_map_status starstruck_x64_handoff_map_build(
             STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE) != 0)
         return STARSTRUCK_X64_HANDOFF_MAP_REGION;
 
+    if (!valid_stack(&inputs->stack))
+        return STARSTRUCK_X64_HANDOFF_MAP_REGION;
     region.physical_base = inputs->stack.usable_base;
     region.byte_size = inputs->stack.usable_size;
     if (append_region(ranges, range_capacity, &count, region,
