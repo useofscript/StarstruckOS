@@ -412,3 +412,12 @@ The kernel performs early runtime validation before announcing itself:
 The OVMF smoke test now requires both the boot-information validation marker and the kernel-online marker. This verifies that the transition reaches compiled C code, that the new stack supports a normal function call, that the kernel can load its own IDT, and that it can safely read and validate the handoff memory map.
 
 **Still not implemented:** exception-specific diagnostics and recovery, a TSS/double-fault IST stack, interrupt-controller setup, enabling interrupts, physical/virtual memory allocators, scheduler, framebuffer/console, storage/network drivers, and the rest of the OS runtime. This is an early kernel foundation, not yet a usable desktop or general-purpose operating system.
+
+
+## 29. Add vector-specific early exception diagnostics
+
+The early IDT now points CPU exception vectors 0–31 at dedicated assembly stubs. Stubs distinguish exceptions for which the CPU pushes an error code from those that do not, then normalize the stack layout to vector, error code, and saved instruction pointer.
+
+A shared non-returning handler aligns the kernel stack for the System V AMD64 ABI and calls the kernel's exception reporter. The reporter writes the vector number, error code, and saved RIP to the debug port before halting. Vectors 32–255 continue to use a generic fatal interrupt handler. Maskable interrupts remain disabled.
+
+This improves fault diagnosis without pretending to recover from exceptions. There is still no TSS or dedicated double-fault IST stack, page-fault recovery, interrupt-controller setup, scheduler, or interrupt enabling. The normal OVMF boot test verifies that the expanded IDT builds and does not interfere with kernel startup; it does not deliberately inject CPU faults.
