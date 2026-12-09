@@ -13,6 +13,20 @@
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 
+static VOID debug_write_u32(UINT32 value)
+{
+    char digits[10];
+    UINTN count = 0U;
+    do {
+        digits[count++] = (char)('0' + (value % 10U));
+        value /= 10U;
+    } while (value != 0U && count < sizeof(digits));
+    while (count > 0U) {
+        char character = digits[--count];
+        __asm__ __volatile__("outb %0, $0xE9" : : "a"(character));
+    }
+}
+
 static VOID debug_write(const char *text)
 {
     while (*text != '\0') {
@@ -492,8 +506,11 @@ static EFI_STATUS stage_default_kernel(
         return EFI_LOAD_ERROR;
     }
 
-    if (starstruck_elf64_validate(image, (size_t)total_size, &plan) !=
-        STARSTRUCK_ELF64_OK) {
+    load_result = starstruck_elf64_validate(image, (size_t)total_size, &plan);
+    if (load_result != STARSTRUCK_ELF64_OK) {
+        debug_write("STARSTRUCK UEFI: ELF64 validation error code: ");
+        debug_write_u32((UINT32)load_result);
+        debug_write("\r\n");
         debug_write("STARSTRUCK UEFI: configured kernel is not a supported ELF64 image\r\n");
         (void)uefi_call_wrapper(
             system_table->BootServices->FreePool, 1, image);
