@@ -338,3 +338,6 @@ The handoff mapping-plan API now accepts the bounded PE parser's complete list o
 - Host tests verify distinct RX and RW/NX loader sections, overlap rejection, W+X rejection, and the existing omitted stack guard page.
 
 This connects the two portable planning components, but the UEFI application does not yet invoke the combined planner or activate the generated page tables. The EFI image header and any code/data outside the parsed sections still require explicit treatment before a real transition. The dedicated transition stub, loader-stack strategy, page-table-pool allocation, final memory-map capture, ExitBootServices retry, CR3 activation, EFER.NXE enablement, and kernel entry remain unimplemented.
+
+
+**Page-table pool ownership clarification:** the mapping planner validates the pool and rejects overlap with every requested range, but does not emit the pool as an ordinary range. The page-table builder itself maps every page in its backing pool as writable/NX. This avoids duplicate mappings and matches the builder's contract.
