@@ -14,11 +14,13 @@ jobs:
   boot-info-abi:
     runs-on: ubuntu-latest
     steps:
+      - name: Initialize SHA-256 Git object database
+        run: git init --object-format=sha256 "$GITHUB_WORKSPACE"
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          # GitHub's synthetic PR merge ref has intermittently been unavailable.
-          # Test the exact proposed head commit instead of a missing merge ref.
+          # Use the PR source branch; the synthetic merge ref is not required
+          # for these standalone ABI and boot-state contract tests.
           ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
       - name: Compile boot information ABI checks
         run: make test-boot-abi
