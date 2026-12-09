@@ -1,10 +1,15 @@
 # StarstruckOS
 
-**StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted, performance-first desktop OS with its own kernel, system services, application model, and a permissioned native integration for Fyxa AI.
+**StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted, privacy-first, performance-first desktop OS with its own kernel, system services, application model, and a permissioned native integration for Fyxa AI.
 
-## Performance objective
+## Core principles
 
-Performance is a core architectural requirement. StarstruckOS will prioritize native execution, low latency, multicore scalability, efficient memory and I/O, hardware-accelerated graphics, and a minimal background service footprint. Every performance claim must be backed by repeatable benchmarks. See [the performance engineering policy](docs/architecture/performance.md).
+- **Privacy by default:** no mandatory account, telemetry, cloud AI, advertising identifiers, or hidden data collection. Local operation is the baseline.
+- **Maximum sustainable performance:** extract the best measurable performance from supported hardware without compromising correctness, stability, or safety.
+- **User control:** Fyxa can analyze and recommend system or hardware tuning, but firmware changes, XMP/EXPO, clocks, voltage, and power-limit changes require explicit approval and rollback planning.
+- **AI stays out of the kernel:** Fyxa runs in isolated user space or the independent Sentinel recovery environment. It is never a ring-0 dependency.
+
+See the [privacy architecture](docs/architecture/privacy.md), [performance engineering policy](docs/architecture/performance.md), and [hardware management and Fyxa optimization policy](docs/architecture/hardware-management.md).
 
 ## Bootloader and recovery architecture
 
@@ -12,75 +17,63 @@ StarstruckOS is developing a first-party modular bootloader. The target architec
 
 **Fyxa Sentinel** is the planned independent recovery subsystem. It is designed to boot separately from a failed primary kernel, diagnose boot failures and crashes, and perform bounded, verifiable repairs with rollback protection. Its CPU inference path is the baseline; GPU acceleration is optional. A minimal RAM-resident recovery mode and deterministic diagnostics remain available when AI inference cannot run.
 
-See the [bootloader architecture](docs/architecture/bootloader.md), [boot information ABI](boot/include/boot_info.h), [Fyxa Sentinel recovery architecture](docs/architecture/fyxa-sentinel.md), and [performance engineering policy](docs/architecture/performance.md).
+See the [bootloader architecture](docs/architecture/bootloader.md), [boot information ABI](boot/include/boot_info.h), [Fyxa Sentinel recovery architecture](docs/architecture/fyxa-sentinel.md), and [Fyxa integration plan](docs/architecture/fyxa.md).
 
-The current BIOS implementation remains an experimental 16-bit/32-bit bootstrap. It is not yet a universal or production-ready bootloader. Sentinel is an architecture and ABI design at this stage, not a functioning recovery environment.
+The current BIOS implementation remains an experimental 16-bit/32-bit bootstrap. The first native x86-64 UEFI application is now being developed separately. Neither path is production-ready or suitable for installation on real hardware.
 
-## Current bootstrap milestone
+## Current bootstrap targets
 
-The initial implementation targets x86 PCs using legacy BIOS and QEMU:
+### Legacy BIOS
 
-1. A 512-byte first-stage boot sector uses BIOS INT 13h extensions to load stage two.
-2. A custom second-stage loader reads the kernel from disk, enables A20, installs a GDT, and enters 32-bit protected mode.
-3. A tiny assembly entry point establishes a known stack and calls the freestanding C kernel.
-4. The kernel writes directly to VGA text memory and initializes COM1 serial output for diagnostics.
-5. The boot stages explicitly clear the CPU direction flag before using string instructions.
+The initial BIOS experiment uses a 512-byte boot sector, a custom second stage, A20/GDT setup, 32-bit protected mode, a freestanding C kernel, VGA text output, and COM1 diagnostics.
 
-This is a deliberately small experiment. It does not yet implement UEFI, x86-64 long mode, a filesystem, paging, interrupts, drivers, user mode, or multitasking. It is not suitable for installation on real hardware.
+Build and run with WSL2/Linux:
 
-## Build on Windows
+    make
+    make run
+    make test
 
-Use WSL2 with Ubuntu, then install:
+### UEFI
 
-```bash
-sudo apt update
-sudo apt install -y nasm make gcc binutils qemu-system-x86
-```
+The UEFI foundation builds a native x86-64 EFI application at build/BOOTX64.EFI. It locates its boot volume, reads a bounded configuration file, and emits diagnostics. The automated OVMF test creates a temporary FAT EFI System Partition and boots the removable-media fallback path.
 
-From the repository root:
+    sudo apt install -y gnu-efi gcc make qemu-system-x86 ovmf dosfstools mtools
+    make uefi-app
+    make test-uefi
 
-```bash
-make
-make run
-```
-
-To run the automated build and boot smoke tests:
-
-```bash
-make test
-```
-
-The boot smoke test runs the image in QEMU, captures COM1 output, and checks for kernel startup messages. The image is created at `build/starstruckos.img`; QEMU uses it as a virtual disk, so no physical disk is modified. The test target also runs the boot ABI, boot-state, crash-record, and recovery-validation contract tests.
+This is an EFI application smoke test, not yet a kernel loader. ELF64 loading, ExitBootServices, the boot menu, and kernel handoff remain future work.
 
 ## Current technical boundaries
 
-- Legacy BIOS boot only; the native UEFI loader is not implemented yet.
-- 32-bit protected mode; x86-64 long mode is not implemented yet.
-- Fixed disk layout and fixed-size kernel load for the bootstrap milestone.
-- No paging, IDT, exception handlers, hardware interrupts, drivers, filesystem, user mode, or multitasking yet.
-- The boot-state and crash/recovery components currently validate data contracts; they do not yet implement persistent storage, a panic handler, or an executable recovery environment.
-- This is experimental educational software, not suitable for production or installation on a real machine.
-
-See [docs/architecture/overview.md](docs/architecture/overview.md) for the original kernel architecture, [docs/architecture/bootloader.md](docs/architecture/bootloader.md) for the bootloader design, and [docs/architecture/fyxa.md](docs/architecture/fyxa.md) for the Fyxa integration plan.
+- Legacy BIOS remains 32-bit protected mode.
+- UEFI currently enters a minimal x86-64 EFI application; it does not load or execute the kernel.
+- No full filesystem, paging, IDT, exception handlers, hardware drivers, user mode, or multitasking yet.
+- Boot-state and crash/recovery components currently validate data contracts; they do not yet implement persistent storage, a panic handler, or an executable recovery environment.
+- Privacy and hardware-tuning documents define architectural requirements; they are not claims that all controls are implemented.
+- Experimental educational software only. Do not install on physical hardware or use it as a daily-driver OS.
 
 ## Roadmap
 
 - [x] Define a from-scratch BIOS boot chain and freestanding kernel scaffold.
-- [x] Add COM1 serial diagnostics and a QEMU boot smoke-test workflow.
-- [ ] Verify the BIOS boot image on the hosted CI runner and inspect the serial log.
+- [x] Add COM1 serial diagnostics and BIOS QEMU boot smoke tests.
+- [x] Define boot ABI, boot-state, crash-record, and recovery-validation contracts.
+- [x] Establish privacy-first, performance-first, and hardware-management principles.
+- [ ] Complete and validate the x86-64 UEFI application foundation under OVMF.
+- [ ] Add a boot menu, bounded configuration parser, and boot selection.
+- [ ] Implement the x86-64 ELF kernel loader and kernel handoff.
+- [ ] Implement ExitBootServices, memory-map handoff, and kernel entry.
 - [ ] Add an IDT, CPU exception handlers, and a panic path.
-- [ ] Discover the BIOS memory map and implement physical memory allocation.
-- [ ] Add paging and a kernel heap.
-- [ ] Add timer and keyboard drivers.
+- [ ] Discover the firmware memory map and implement physical memory allocation.
+- [ ] Add paging, a kernel heap, timer, and keyboard drivers.
 - [ ] Build a shell and basic user-mode execution.
-- [ ] Design and implement a filesystem.
-- [ ] Add process scheduling, IPC, and networking.
-- [ ] Implement the x86-64 UEFI loader and ELF64 kernel handoff.
+- [ ] Design and implement a filesystem, process scheduler, IPC, and networking.
 - [ ] Implement boot-state persistence, boot-attempt tracking, health confirmation, and a known-good boot entry.
 - [ ] Build the independent Fyxa Sentinel recovery image and deterministic diagnostics.
 - [ ] Add crash capture, recovery handoff, transactional repairs, rollback, and protected recovery storage.
+- [ ] Implement local hardware inventory, telemetry, and reproducible benchmarks.
+- [ ] Add Fyxa bottleneck analysis and user-authorized tuning recommendations.
+- [ ] Add validated, hardware-specific performance controls and stability testing.
 - [ ] Integrate Fyxa CPU inference with optional GPU acceleration in recovery user space.
-- [ ] Maintain a legacy BIOS compatibility adapter where practical.
 - [ ] Build the graphical shell and application framework.
 - [ ] Establish reproducible performance baselines for every major subsystem.
 
@@ -89,13 +82,12 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the origi
 - Keep the kernel small and privileged code minimal.
 - Design for measurable performance, not speculative micro-optimization.
 - Preserve a safe portable baseline and gate CPU-specific optimizations by detected features.
-- Do not put AI inference or policy decisions inside the kernel.
-- Let AI propose typed repair plans; deterministic policy and repair code authorize and execute them.
+- Keep telemetry and AI local by default; make network transfers explicit and permissioned.
+- Let AI propose typed repair and tuning plans; deterministic policy and repair code authorize and execute them.
 - Make privileged operations explicit, auditable, transactional, and permission-checked.
 - Preserve a verified recovery path and never overwrite the last known-good image during an update.
 - Develop in small milestones that can be tested in an emulator.
 - Never test experimental boot code against the host's physical disk.
-
 
 ## System audio
 
@@ -104,3 +96,4 @@ StarstruckOS includes an original electric-guitar sound theme for startup, shutd
 Install build dependencies with sudo apt-get install -y python3-numpy python3-scipy ffmpeg. Run make audio-assets to generate the theme, make test-audio to validate it, and make install-audio DESTDIR=/tmp/starstruckos-root to stage it into a target root filesystem. See the audio integration guide at docs/AUDIO.md.
 
 The current kernel and UEFI milestones do not yet include an audio driver, sound server, graphical session, or user-session manager. The theme and optional user-session startup service are integrated without adding audio work to the kernel or boot path. Missing audio hardware or playback services never prevent boot.
+
