@@ -37,6 +37,8 @@ jobs:
         run: make test-uefi-stack
       - name: Test x86-64 page-table builder
         run: make test-uefi-paging
+      - name: Test x86-64 handoff mapping plan
+        run: make test-uefi-handoff-map
       - name: Build UEFI application
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF
