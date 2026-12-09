@@ -53,17 +53,17 @@ static void test_mapping_plan_and_guard_hole(void)
     assert(starstruck_x64_handoff_map_build(&in, ranges,
         STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
         STARSTRUCK_X64_HANDOFF_MAP_OK);
-    assert(count == 8U);
+    assert(count == 7U);
     assert(ranges[0].physical_base == 0x200000ULL);
     assert(ranges[0].byte_size == 2U * PAGE);
     assert(ranges[0].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_EXEC));
     assert(ranges[1].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE));
-    assert(ranges[5].physical_base == 0x500000ULL);
-    assert(ranges[5].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_EXEC));
-    assert(ranges[6].physical_base == 0x510000ULL);
-    assert(ranges[6].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE));
-    assert(ranges[7].physical_base == 0x601000ULL);
-    assert(ranges[7].byte_size == 16U * PAGE);
+    assert(ranges[4].physical_base == 0x500000ULL);
+    assert(ranges[4].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_EXEC));
+    assert(ranges[5].physical_base == 0x510000ULL);
+    assert(ranges[5].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE));
+    assert(ranges[6].physical_base == 0x601000ULL);
+    assert(ranges[6].byte_size == 16U * PAGE);
 }
 
 static void test_reject_bad_kernel_and_regions(void)
@@ -108,7 +108,7 @@ static void test_capacity_and_arguments(void)
     struct starstruck_x64_handoff_inputs in = valid_inputs();
     struct starstruck_x64_map_range ranges[STARSTRUCK_X64_HANDOFF_MAX_RANGES];
     size_t count = 0U;
-    assert(starstruck_x64_handoff_map_build(&in, ranges, 7U, &count) ==
+    assert(starstruck_x64_handoff_map_build(&in, ranges, 6U, &count) ==
         STARSTRUCK_X64_HANDOFF_MAP_CAPACITY);
     test_loader_ranges[0].flags |= STARSTRUCK_X64_MAP_WRITE;
     assert(starstruck_x64_handoff_map_build(&in, ranges,
