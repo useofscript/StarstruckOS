@@ -102,7 +102,7 @@ static int validate_boot_information(
         info->structure_size < sizeof(*info))
         return 0;
     if ((info->flags & STARSTRUCK_BOOT_FLAG_UEFI) == 0U ||
-        info->boot_mode != STARSTRUCK_BOOT_MODE_UEFI)
+        info->boot_mode != (uint32_t)STARSTRUCK_BOOT_MODE_UEFI)
         return 0;
 
     if (info->kernel_physical_base == 0U ||
@@ -150,10 +150,10 @@ static int validate_boot_information(
         if (end > STARSTRUCK_X64_LOWER_CANONICAL_LIMIT ||
             (i != 0U && entry->physical_base < previous_end))
             return 0;
-        if (entry->type < STARSTRUCK_MEMORY_USABLE ||
-            entry->type > STARSTRUCK_MEMORY_FRAMEBUFFER)
+        if (entry->type < (uint32_t)STARSTRUCK_MEMORY_USABLE ||
+            entry->type > (uint32_t)STARSTRUCK_MEMORY_FRAMEBUFFER)
             return 0;
-        if (entry->type == STARSTRUCK_MEMORY_USABLE) {
+        if (entry->type == (uint32_t)STARSTRUCK_MEMORY_USABLE) {
             if (entry->page_count > UINT64_MAX - usable_pages) return 0;
             usable_pages += entry->page_count;
         }
