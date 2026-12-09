@@ -29,12 +29,24 @@ static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIE
     };
 
 extern void starstruck_isr_default(void);
+extern void (*starstruck_isr_stub_table[32])(void);
 
 static void debug_write(const char *text)
 {
     while (*text != '\0') {
         __asm__ __volatile__("outb %0, %1" : : "a"(*text), "Nd"(0xE9));
         ++text;
+    }
+}
+
+static void debug_write_hex_u64(uint64_t value)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    int shift;
+    debug_write("0x");
+    for (shift = 60; shift >= 0; shift -= 4) {
+        char character = digits[(value >> (unsigned int)shift) & 0x0FU];
+        __asm__ __volatile__("outb %0, %1" : : "a"(character), "Nd"(0xE9));
     }
 }
 
@@ -86,6 +98,19 @@ static void install_idt(void)
     idtr.limit = (uint16_t)(sizeof(starstruck_idt) - 1U);
     idtr.base = (uint64_t)(uintptr_t)&starstruck_idt[0];
     __asm__ __volatile__("lidt %0" : : "m"(idtr));
+}
+
+__attribute__((noreturn))
+void starstruck_exception_report(uint64_t vector, uint64_t error_code, uint64_t instruction_pointer)
+{
+    debug_write("STARSTRUCKOS: EXCEPTION vector=");
+    debug_write_u64(vector);
+    debug_write(" error=");
+    debug_write_u64(error_code);
+    debug_write(" rip=");
+    debug_write_hex_u64(instruction_pointer);
+    debug_write("\r\n");
+    kernel_halt();
 }
 
 static int validate_boot_information(
