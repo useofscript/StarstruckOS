@@ -420,4 +420,6 @@ The early IDT now points CPU exception vectors 0–31 at dedicated assembly stub
 
 A shared non-returning handler aligns the kernel stack for the System V AMD64 ABI and calls the kernel's exception reporter. The reporter writes the vector number, error code, and saved RIP to the debug port before halting. Vectors 32–255 continue to use a generic fatal interrupt handler. Maskable interrupts remain disabled.
 
-This improves fault diagnosis without pretending to recover from exceptions. There is still no TSS or dedicated double-fault IST stack, page-fault recovery, interrupt-controller setup, scheduler, or interrupt enabling. The normal OVMF boot test verifies that the expanded IDT builds and does not interfere with kernel startup; it does not deliberately inject CPU faults.
+The OVMF kernel smoke test deliberately executes `int3` after validating the boot-information structure and memory map. The test therefore exercises the vector-3 IDT gate, normalized assembly entry, saved instruction-pointer reporting, and fatal halt path. CI requires the diagnostic and halt markers. This is a controlled breakpoint-exception test, not a test of recovery from arbitrary faults.
+
+The IDT uses dedicated stubs for CPU exception vectors 0–31 and a fatal fallback for vectors 32–255. Maskable interrupts remain disabled. This is diagnostic handling, not recovery: there is still no TSS or dedicated double-fault IST stack, page-fault recovery, interrupt-controller setup, scheduler, or interrupt enabling.
