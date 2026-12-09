@@ -41,9 +41,9 @@ int main(void)
 {
     struct starstruck_boot_state_record a = make_record(10u);
     struct starstruck_boot_state_record b = make_record(11u);
-    struct starstruck_boot_state_record damaged;
+    struct starstruck_boot_state_record damaged;\n    static const char crc_vector[] = "123456789";
 
-    CHECK(sizeof(a) == STARSTRUCK_BOOT_STATE_RECORD_SIZE);
+    CHECK(sizeof(a) == STARSTRUCK_BOOT_STATE_RECORD_SIZE);\n    CHECK(starstruck_boot_state_crc32(crc_vector, 9u) == 0xCBF43926u);
     CHECK(starstruck_boot_state_validate(&a, sizeof(a)) == 1);
     CHECK(starstruck_boot_state_validate(&a, sizeof(a) - 1u) == 0);
     CHECK(starstruck_boot_state_select(&a, sizeof(a), &b, sizeof(b)) == 1);
