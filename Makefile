@@ -174,8 +174,14 @@ test-uefi-pe-sections: | $(BUILD)
 $(BUILD)/uefi-test-kernel.o: boot/uefi/test_kernel.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/uefi-test-kernel.o
-	$(LD) -nostdlib --build-id=none -static -Ttext 0x200000 -e _start -o $@ $<
+$(BUILD)/kernel-x64-early.o: kernel/arch/x86_64/early.c | $(BUILD)
+	$(CC) -m64 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding -fno-pie -fno-pic -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables -fno-unwind-tables -mno-red-zone -nostdinc -c $< -o $@
+
+$(BUILD)/kernel-x64-exceptions.o: kernel/arch/x86_64/exceptions.S | $(BUILD)
+	$(CC) -m64 -c $< -o $@
+
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/uefi-test-kernel.o $(BUILD)/kernel-x64-early.o $(BUILD)/kernel-x64-exceptions.o
+	$(LD) -nostdlib --build-id=none -static -Ttext 0x200000 -e _start -o $@ $^
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -219,6 +225,9 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK KERNEL: handoff reached" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK KERNEL: IDT installed for CPU exceptions 0-31" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK KERNEL: exception vector 0x0000000000000003 error 0x0000000000000000" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK KERNEL: halted after exception" $(BUILD)/uefi-debug.log
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
