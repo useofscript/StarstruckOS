@@ -514,22 +514,22 @@ static EFI_STATUS stage_default_kernel(
     status = prepare_persistent_boot_info(system_table->BootServices, &plan, &loaded,
         loader_ranges, loader_range_count, &artifacts);
     if (EFI_ERROR(status)) {
-        console_write(system_table, L"Boot metadata or page-table construction failed; continuing to diagnostics.\\r\\n");
-        debug_write("STARSTRUCK UEFI: boot preparation failed; safe diagnostic fallback\\r\\n");
+        console_write(system_table, L"Boot metadata or page-table construction failed; continuing to diagnostics.\r\n");
+        debug_write("STARSTRUCK UEFI: boot preparation failed; safe diagnostic fallback\r\n");
         starstruck_elf64_unload(uefi_release_kernel_pages, system_table->BootServices, &loaded);
         return EFI_SUCCESS;
     }
 
     console_write(system_table, L"Boot metadata and page tables validated. Memory-map ranges: ");
     console_write_number(system_table, artifacts.normalized_count);
-    console_write(system_table, L".\\r\\n");
-    console_write(system_table, L"Kernel stack: 64 KiB usable with one unmapped guard page.\\r\\n");
+    console_write(system_table, L".\r\n");
+    console_write(system_table, L"Kernel stack: 64 KiB usable with one unmapped guard page.\r\n");
     console_write(system_table, L"Page-table pages used: ");
     console_write_number(system_table, artifacts.page_table_pages_used);
-    console_write(system_table, L".\\r\\n");
+    console_write(system_table, L".\r\n");
 
     if (!cpu_supports_nx()) {
-        console_write(system_table, L"CPU lacks NX support; kernel handoff cancelled.\\r\\n");
+        console_write(system_table, L"CPU lacks NX support; kernel handoff cancelled.\r\n");
         release_boot_artifacts(system_table->BootServices, &artifacts);
         starstruck_elf64_unload(uefi_release_kernel_pages, system_table->BootServices, &loaded);
         return EFI_SUCCESS;
@@ -537,14 +537,20 @@ static EFI_STATUS stage_default_kernel(
 
     /* Close every file handle before the final memory-map/ExitBootServices sequence. */
     if (root != NULL) {
-        (void)uefi_call_wrapper(root->Close, 1, root);
+        status = uefi_call_wrapper(root->Close, 1, root);
+        if (EFI_ERROR(status)) {
+            console_write(system_table, L"Unable to close the boot volume; kernel handoff cancelled.\r\n");
+            release_boot_artifacts(system_table->BootServices, &artifacts);
+            starstruck_elf64_unload(uefi_release_kernel_pages, system_table->BootServices, &loaded);
+            return EFI_SUCCESS;
+        }
         *root_handle = NULL;
         root = NULL;
     }
 
     status = exit_boot_services_with_retry(image_handle, system_table->BootServices, &artifacts);
     if (EFI_ERROR(status)) {
-        console_write(system_table, L"Final firmware memory map failed; returning to diagnostics.\\r\\n");
+        console_write(system_table, L"Final firmware memory map failed; returning to diagnostics.\r\n");
         release_boot_artifacts(system_table->BootServices, &artifacts);
         starstruck_elf64_unload(uefi_release_kernel_pages, system_table->BootServices, &loaded);
         return EFI_SUCCESS;
@@ -855,7 +861,7 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
             loader_sections, loader_section_count);
         if (EFI_ERROR(status)) {
             console_write(system_table, L"Kernel staging failed; continuing to diagnostics.\r\n");
-            debug_write("STARSTRUCK UEFI: kernel staging failed; diagnostic fallback selected\\r\\n");
+            debug_write("STARSTRUCK UEFI: kernel staging failed; diagnostic fallback selected\r\n");
         }
     }
 
