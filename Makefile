@@ -18,7 +18,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
-        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -57,7 +57,7 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections $(BUILD)/starstruckos.img
+test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
@@ -85,7 +85,7 @@ test-recovery-validate: | $(BUILD)
 		-o $(BUILD)/recovery_validate_test
 	$(BUILD)/recovery_validate_test
 
-$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h | $(BUILD)
+$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
 $(BUILD)/uefi-config.o: boot/uefi/config.c boot/uefi/config.h | $(BUILD)
@@ -106,9 +106,18 @@ $(BUILD)/uefi-x64-stack.o: boot/uefi/x64_stack.c boot/uefi/x64_stack.h | $(BUILD
 $(BUILD)/uefi-pe-sections.o: boot/uefi/pe_sections.c boot/uefi/pe_sections.h boot/uefi/x64_paging.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
-$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o
+$(BUILD)/uefi-x64-paging.o: boot/uefi/x64_paging.c boot/uefi/x64_paging.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
+
+$(BUILD)/uefi-transition.o: boot/uefi/x64_transition.S | $(BUILD)
+	as --64 $< -o $@
+
+$(BUILD)/uefi-x64-handoff-map.o: boot/uefi/x64_handoff_map.c boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
+
+$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-transition.o
 	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
-		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o \
+		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-transition.o \
 		-L/usr/lib -lefi -lgnuefi -o $@
 
 test-uefi-config: | $(BUILD)
@@ -137,7 +146,8 @@ test-uefi-stack: | $(BUILD)
 	$(BUILD)/uefi_stack_test
 
 test-uefi-paging: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi boot/uefi/x64_paging.c boot/uefi/x64_paging_test.c -o $(BUILD)/uefi_paging_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
+		boot/uefi/x64_paging.c boot/uefi/x64_paging_test.c -o $(BUILD)/uefi_paging_test
 	$(BUILD)/uefi_paging_test
 
 test-uefi-handoff-map: | $(BUILD)
@@ -145,6 +155,16 @@ test-uefi-handoff-map: | $(BUILD)
 		boot/uefi/x64_handoff_map.c boot/uefi/x64_paging.c boot/uefi/x64_handoff_map_test.c \
 		-o $(BUILD)/uefi_handoff_map_test
 	$(BUILD)/uefi_handoff_map_test
+
+test-uefi-transition: $(BUILD)/uefi-transition.o
+	objdump -d $(BUILD)/uefi-transition.o > $(BUILD)/uefi-transition.dis
+	grep -q "cli" $(BUILD)/uefi-transition.dis
+	grep -q "rdmsr" $(BUILD)/uefi-transition.dis
+	grep -q "wrmsr" $(BUILD)/uefi-transition.dis
+	grep -q "lgdt" $(BUILD)/uefi-transition.dis
+	grep -q "cr3" $(BUILD)/uefi-transition.dis
+	grep -q "lretq" $(BUILD)/uefi-transition.dis
+	grep -q "jmp.*%r11" $(BUILD)/uefi-transition.dis
 
 test-uefi-pe-sections: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
@@ -193,10 +213,12 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: configuration parsed successfully" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: kernel image segments staged successfully" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: persistent boot information constructed" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: handoff mappings validated" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: page tables constructed and validated" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: kernel stack reserved with guard page" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log
-	@grep -q "STARSTRUCK UEFI: foundation milestone complete" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK KERNEL: handoff reached" $(BUILD)/uefi-debug.log
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \

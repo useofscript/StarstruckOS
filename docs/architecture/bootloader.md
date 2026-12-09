@@ -341,3 +341,56 @@ This connects the two portable planning components, but the UEFI application doe
 
 
 **Page-table pool ownership clarification:** the mapping planner validates the pool and rejects overlap with every requested range, but does not emit the pool as an ordinary range. The page-table builder itself maps every page in its backing pool as writable/NX. This avoids duplicate mappings and matches the builder's contract.
+
+
+## 25. Construct the UEFI handoff page tables without activating them
+
+The UEFI application now reserves a bounded 128-page page-table pool before taking its diagnostic firmware memory-map snapshot. After the snapshot and boot-information record are prepared, it passes the validated ELF plan, loaded segment records, persistent metadata ranges, parsed PE section ranges, page-table pool, and validated kernel-stack layout into the handoff mapping planner.
+
+The mapping planner verifies the complete range set and rejects overlap with the table pool. The page-table builder then constructs four-level identity mappings in the reserved pool. The builder maps its own pool as writable/NX, maps the usable kernel stack while omitting its reserved guard page, and preserves the requested kernel and loader permissions. The UEFI application records the root physical address and pages-used count for diagnostics.
+
+The page-table pool is allocated before GetMemoryMap and retained through construction. No allocation or free is performed between the memory-map capture and table construction. The diagnostic path releases the pool and all other temporary boot allocations after validation.
+
+**Safety boundary:** the generated root is not loaded into CR3. EFER.NXE is not enabled, RSP is not switched, ExitBootServices is not called, and the kernel is not entered. The current firmware address space remains active. The builder's unit tests are now wired to a real Makefile target and the UEFI application links both the paging builder and mapping planner. This milestone validates construction only; a dedicated transition stub and complete post-firmware-exit execution contract are still required.
+
+
+## 26. Add a non-returning x86-64 transition primitive
+
+A standalone assembly transition primitive now defines the final CPU-state handoff contract. It accepts the page-table root, kernel stack top, kernel entry point, and boot-information pointer using the UEFI application's System V AMD64 C ABI.
+
+When called, the primitive:
+- Disables maskable interrupts and clears the direction flag.
+- Switches immediately to the reserved kernel stack.
+- Enables EFER.NXE and supervisor write protection.
+- Ensures CR4.PAE is set.
+- Loads a private flat GDT and reloads the code/data segment selectors.
+- Loads the supplied CR3 root and jumps to the kernel entry point.
+- Passes the boot-information pointer in RDI and never returns.
+
+The GDT descriptor is constructed on the new stack; the GDT itself resides in the EFI image data section, which is included by the PE section mapping plan. The transition code resides in the EFI image executable section and is therefore included in the mapped PE ranges.
+
+A static disassembly test verifies the required control-register, MSR, GDT, interrupt, far-return, and jump instructions. The primitive is linked into the UEFI application. Its controlled invocation after firmware exit is implemented in section 27.
+
+Before this primitive can be used, the loader must validate NX support, acquire a final memory map, successfully complete ExitBootServices, retain every referenced page, and prove the transition code, GDT, stack, page-table pool, boot-info structure, and kernel entry are all mapped. The kernel-entry contract is: RDI points to versioned boot information, RSP is 16-byte aligned, interrupts are disabled, and the kernel must establish its own IDT, interrupt state, FS/GS bases, and runtime environment. No kernel entry or real-hardware handoff is claimed by this milestone.
+
+
+## 27. Exit UEFI services and enter the synthetic x86-64 kernel
+
+The UEFI loader now performs a real, bounded firmware exit and invokes the transition primitive after the complete handoff mapping and page-table construction checks succeed.
+
+Before the final exit sequence, the loader checks CPUID extended feature bit NX, prints all diagnostics, closes the boot-volume file handle, and retains the loaded kernel segments, boot-information page, normalized memory-map buffer, guarded kernel stack, and page-table pool. No allocation or free occurs after the final map capture begins.
+
+The finalization routine performs the following sequence:
+1. Calls GetMemoryMap into the preallocated raw-map buffer.
+2. Normalizes the firmware descriptors into the preallocated kernel memory-map buffer.
+3. Rebuilds the version-2 boot-information record with the final map count.
+4. Calls ExitBootServices with the exact map key returned by that GetMemoryMap call.
+5. Retries with a fresh map only when ExitBootServices returns EFI_INVALID_PARAMETER, with at most three attempts. It performs no allocation, free, console output, protocol operation, or unrelated firmware call between each map capture and exit attempt.
+
+If final-map preparation fails before the first exit attempt, the loader releases its temporary allocations and returns to diagnostics. If an exit attempt fails in a way that may have partially shut down firmware services, the loader halts rather than attempting unsafe cleanup or returning to firmware. After a successful ExitBootServices call, the only next operation is the non-returning x86-64 transition primitive.
+
+The transition primitive switches to the dedicated kernel stack, enables NXE and supervisor write protection, loads the private GDT and segment selectors, activates the constructed CR3 root, and jumps to the ELF entry point. It passes the boot-information address in RDI. The kernel stack's leading guard page remains unmapped.
+
+The OVMF test kernel now validates that RDI is non-null and points to boot-information version 2 with the expected 184-byte structure size. It writes the marker STARSTRUCK KERNEL: handoff reached to the debug port and halts. The QEMU/OVMF smoke test requires this marker, so it now proves that the loader exited firmware services, switched address spaces and stacks, and reached the kernel entry rather than merely staging the ELF image.
+
+**Scope and limitations:** this is a minimal synthetic kernel-entry proof under OVMF, not a complete operating system boot. The kernel still needs an IDT and exception handlers, interrupt-controller setup, physical memory management, page allocator, framebuffer/console, device drivers, and a defined runtime ABI. The kernel must establish its own IDT and FS/GS bases immediately. No real-hardware firmware compatibility claim is made yet.

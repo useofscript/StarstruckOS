@@ -1,4 +1,5 @@
 #include <efi.h>
+#include <cpuid.h>
 #include <efilib.h>
 #include "config.h"
 #include "elf64.h"
@@ -6,6 +7,9 @@
 #include "boot_info_builder.h"
 #include "x64_stack.h"
 #include "pe_sections.h"
+#include "x64_handoff_map.h"
+#include "x64_paging.h"
+#include "x64_transition.h"
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 
@@ -98,6 +102,7 @@ static VOID uefi_release_kernel_pages(
 #define STARSTRUCK_BOOT_INFO_PAGES 1U
 #define STARSTRUCK_RAW_MAP_PAGES 16U
 #define STARSTRUCK_KERNEL_STACK_PAGES 17U
+#define STARSTRUCK_PAGE_TABLE_POOL_PAGES 128U
 #define STARSTRUCK_UEFI_PAGE_SIZE 4096ULL
 
 struct starstruck_boot_artifacts {
@@ -105,7 +110,14 @@ struct starstruck_boot_artifacts {
     EFI_PHYSICAL_ADDRESS memory_map_address;
     EFI_PHYSICAL_ADDRESS boot_info_address;
     EFI_PHYSICAL_ADDRESS stack_allocation_address;
+    EFI_PHYSICAL_ADDRESS page_table_pool_address;
+    UINT64 page_table_root;
     UINT64 stack_top;
+    UINT64 kernel_base;
+    UINT64 kernel_size;
+    UINT64 kernel_entry;
+    UINTN page_table_pool_pages;
+    UINTN page_table_pages_used;
     UINTN raw_map_pages;
     UINTN memory_map_pages;
     UINTN boot_info_pages;
@@ -127,16 +139,24 @@ static VOID release_boot_artifacts(EFI_BOOT_SERVICES *bs, struct starstruck_boot
     if (a->memory_map_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->memory_map_address, a->memory_map_pages);
     if (a->boot_info_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->boot_info_address, a->boot_info_pages);
     if (a->stack_allocation_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->stack_allocation_address, a->stack_allocation_pages);
+    if (a->page_table_pool_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->page_table_pool_address, a->page_table_pool_pages);
     a->raw_map_address = 0U;
     a->memory_map_address = 0U;
     a->boot_info_address = 0U;
     a->stack_allocation_address = 0U;
+    a->page_table_pool_address = 0U;
+    a->page_table_root = 0U;
+    a->page_table_pool_pages = 0U;
+    a->page_table_pages_used = 0U;
     a->stack_top = 0U;
 }
 
 static EFI_STATUS prepare_persistent_boot_info(
     EFI_BOOT_SERVICES *bs,
+    const struct starstruck_elf64_plan *plan,
     const struct starstruck_elf64_loaded_image *loaded,
+    const struct starstruck_x64_map_range *loader_ranges,
+    size_t loader_range_count,
     struct starstruck_boot_artifacts *a)
 {
     EFI_STATUS status;
@@ -147,14 +167,22 @@ static EFI_STATUS prepare_persistent_boot_info(
     size_t count = 0U;
     struct starstruck_memory_map_entry *map;
     struct starstruck_boot_info *info;
+    struct starstruck_x64_stack_layout stack_layout;
+    struct starstruck_x64_handoff_inputs handoff_inputs;
+    struct starstruck_x64_map_range handoff_ranges[STARSTRUCK_X64_HANDOFF_MAX_RANGES];
+    struct starstruck_x64_paging_result paging_result;
+    size_t handoff_count = 0U;
 
-    if (bs == NULL || loaded == NULL || a == NULL || loaded->segment_count == 0U)
-        return EFI_INVALID_PARAMETER;
+    if (a == NULL) return EFI_INVALID_PARAMETER;
     {
         UINT8 *p = (UINT8 *)a;
         size_t n;
         for (n = 0U; n < sizeof(*a); ++n) p[n] = 0U;
     }
+    if (bs == NULL || plan == NULL || loaded == NULL ||
+        loader_ranges == NULL || loader_range_count == 0U ||
+        loaded->segment_count == 0U)
+        return EFI_INVALID_PARAMETER;
 
     a->raw_map_pages = STARSTRUCK_RAW_MAP_PAGES;
     status = allocate_loader_pages(bs, a->raw_map_pages, &a->raw_map_address);
@@ -176,7 +204,6 @@ static EFI_STATUS prepare_persistent_boot_info(
         &a->stack_allocation_address);
     if (EFI_ERROR(status)) goto fail;
     {
-        struct starstruck_x64_stack_layout stack_layout;
         UINT8 *stack_bytes;
         UINT64 byte;
         if (starstruck_x64_stack_layout_build(
@@ -193,6 +220,11 @@ static EFI_STATUS prepare_persistent_boot_info(
         }
     }
     debug_write("STARSTRUCK UEFI: kernel stack reserved with guard page\r\n");
+
+    a->page_table_pool_pages = STARSTRUCK_PAGE_TABLE_POOL_PAGES;
+    status = allocate_loader_pages(bs, a->page_table_pool_pages, &a->page_table_pool_address);
+    if (EFI_ERROR(status)) goto fail;
+    debug_write("STARSTRUCK UEFI: page-table pool reserved\r\n");
 
     /* All backing storage exists before GetMemoryMap. No allocation/free follows it. */
     status = uefi_call_wrapper(bs->GetMemoryMap, 5, &map_size,
@@ -235,6 +267,39 @@ static EFI_STATUS prepare_persistent_boot_info(
         status = EFI_COMPROMISED_DATA; goto fail;
     }
     a->normalized_count = (UINTN)count;
+
+    if (starstruck_x64_stack_layout_build(a->stack_allocation_address,
+            (uint32_t)a->stack_allocation_pages, &stack_layout) != STARSTRUCK_X64_STACK_OK) {
+        status = EFI_COMPROMISED_DATA; goto fail;
+    }
+    handoff_inputs.kernel_plan = plan;
+    handoff_inputs.loaded_kernel = loaded;
+    handoff_inputs.boot_info.physical_base = a->boot_info_address;
+    handoff_inputs.boot_info.byte_size = a->boot_info_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+    handoff_inputs.memory_map.physical_base = a->memory_map_address;
+    handoff_inputs.memory_map.byte_size = a->memory_map_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+    handoff_inputs.page_table_pool.physical_base = a->page_table_pool_address;
+    handoff_inputs.page_table_pool.byte_size = a->page_table_pool_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+    handoff_inputs.loader_image_ranges = loader_ranges;
+    handoff_inputs.loader_image_range_count = loader_range_count;
+    handoff_inputs.stack = stack_layout;
+    if (starstruck_x64_handoff_map_build(&handoff_inputs, handoff_ranges,
+            STARSTRUCK_X64_HANDOFF_MAX_RANGES, &handoff_count) !=
+            STARSTRUCK_X64_HANDOFF_MAP_OK) {
+        status = EFI_COMPROMISED_DATA; goto fail;
+    }
+    if (starstruck_x64_paging_build((void *)(UINTN)a->page_table_pool_address,
+            a->page_table_pool_address, (uint32_t)a->page_table_pool_pages,
+            handoff_ranges, handoff_count, &paging_result) != STARSTRUCK_X64_PAGING_OK) {
+        status = EFI_COMPROMISED_DATA; goto fail;
+    }
+    a->page_table_root = paging_result.root_physical_address;
+    a->page_table_pages_used = paging_result.pages_used;
+    a->kernel_base = kernel_base;
+    a->kernel_size = kernel_end - kernel_base;
+    a->kernel_entry = loaded->entry_point;
+    debug_write("STARSTRUCK UEFI: handoff mappings validated\r\n");
+    debug_write("STARSTRUCK UEFI: page tables constructed and validated\r\n");
     debug_write("STARSTRUCK UEFI: persistent boot information constructed\r\n");
     return EFI_SUCCESS;
 
@@ -243,10 +308,92 @@ fail:
     return status;
 }
 
+static BOOLEAN cpu_supports_nx(void)
+{
+    unsigned int eax, ebx, ecx, edx;
+    if (__get_cpuid_max(0x80000000U, NULL) < 0x80000001U) return FALSE;
+    if (!__get_cpuid(0x80000001U, &eax, &ebx, &ecx, &edx)) return FALSE;
+    return (edx & (1U << 20)) != 0U ? TRUE : FALSE;
+}
+
+static VOID halt_after_exit_boot_services_failure(void)
+    __attribute__((noreturn));
+
+static VOID halt_after_exit_boot_services_failure(void)
+{
+    debug_write("STARSTRUCK UEFI: ExitBootServices retry failed; halting safely\r\n");
+    __asm__ __volatile__("cli");
+    for (;;) __asm__ __volatile__("hlt");
+}
+
+static EFI_STATUS exit_boot_services_with_retry(
+    EFI_HANDLE image_handle,
+    EFI_BOOT_SERVICES *bs,
+    struct starstruck_boot_artifacts *a)
+{
+    UINTN attempt;
+
+    for (attempt = 0U; attempt < 3U; ++attempt) {
+        EFI_STATUS status;
+        UINTN map_size = a->raw_map_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+        UINTN map_key = 0U;
+        UINTN descriptor_size = 0U;
+        UINT32 descriptor_version = 0U;
+        size_t count = 0U;
+        struct starstruck_memory_map_entry *map =
+            (struct starstruck_memory_map_entry *)(UINTN)a->memory_map_address;
+        struct starstruck_boot_info *info =
+            (struct starstruck_boot_info *)(UINTN)a->boot_info_address;
+
+        status = uefi_call_wrapper(bs->GetMemoryMap, 5, &map_size,
+            (EFI_MEMORY_DESCRIPTOR *)(UINTN)a->raw_map_address,
+            &map_key, &descriptor_size, &descriptor_version);
+        if (EFI_ERROR(status)) {
+            if (attempt != 0U) halt_after_exit_boot_services_failure();
+            return status;
+        }
+
+        if (starstruck_memory_map_normalize(
+                (const void *)(UINTN)a->raw_map_address,
+                (size_t)map_size,
+                (size_t)descriptor_size,
+                descriptor_version,
+                map,
+                STARSTRUCK_MEMORY_MAP_MAX_ENTRIES,
+                &count) != STARSTRUCK_MEMORY_MAP_OK) {
+            if (attempt != 0U) halt_after_exit_boot_services_failure();
+            return EFI_COMPROMISED_DATA;
+        }
+
+        if (starstruck_boot_info_build_uefi(
+                info,
+                a->kernel_base,
+                a->kernel_size,
+                a->kernel_entry,
+                a->memory_map_address,
+                (uint32_t)count) != STARSTRUCK_BOOT_INFO_BUILD_OK) {
+            if (attempt != 0U) halt_after_exit_boot_services_failure();
+            return EFI_COMPROMISED_DATA;
+        }
+        a->normalized_count = (UINTN)count;
+
+        /* No allocation, free, console, protocol, or other firmware call here. */
+        status = uefi_call_wrapper(bs->ExitBootServices, 2, image_handle, map_key);
+        if (!EFI_ERROR(status)) return EFI_SUCCESS;
+        if (status != EFI_INVALID_PARAMETER)
+            halt_after_exit_boot_services_failure();
+    }
+
+    halt_after_exit_boot_services_failure();
+}
+
 static EFI_STATUS stage_default_kernel(
-    EFI_FILE_HANDLE root,
+    EFI_HANDLE image_handle,
+    EFI_FILE_HANDLE *root_handle,
     EFI_SYSTEM_TABLE *system_table,
-    const struct starstruck_boot_entry *entry)
+    const struct starstruck_boot_entry *entry,
+    const struct starstruck_x64_map_range *loader_ranges,
+    size_t loader_range_count)
 {
     EFI_STATUS status;
     EFI_FILE_HANDLE kernel_file = NULL;
@@ -260,11 +407,13 @@ static EFI_STATUS stage_default_kernel(
     struct starstruck_elf64_loaded_image loaded;
     int load_result;
     struct starstruck_boot_artifacts artifacts;
+    EFI_FILE_HANDLE root;
 
-    if (root == NULL || system_table == NULL ||
-        system_table->BootServices == NULL || entry == NULL) {
+    if (root_handle == NULL || *root_handle == NULL || system_table == NULL ||
+        system_table->BootServices == NULL || entry == NULL || image_handle == NULL) {
         return EFI_INVALID_PARAMETER;
     }
+    root = *root_handle;
 
     while (path_length < STARSTRUCK_CONFIG_PATH_SIZE &&
            entry->kernel_path[path_length] != '\0') {
@@ -362,23 +511,57 @@ static EFI_STATUS stage_default_kernel(
     }
 
     debug_write("STARSTRUCK UEFI: kernel image segments staged successfully\r\n");
-    status = prepare_persistent_boot_info(system_table->BootServices, &loaded, &artifacts);
+    status = prepare_persistent_boot_info(system_table->BootServices, &plan, &loaded,
+        loader_ranges, loader_range_count, &artifacts);
     if (EFI_ERROR(status)) {
-        console_write(system_table, L"Persistent boot information could not be prepared; kernel handoff remains disabled.\r\n");
-        debug_write("STARSTRUCK UEFI: persistent boot information preparation failed\r\n");
-    } else {
-        console_write(system_table, L"Persistent boot information constructed. Memory-map ranges: ");
-        console_write_number(system_table, artifacts.normalized_count);
-        console_write(system_table, L".\r\n");
-        console_write(system_table, L"Kernel stack reserved (64 KiB usable, one guard page).\r\n");
-        console_write(system_table, L"Kernel and metadata allocations retained through diagnostic validation.\r\n");
+        console_write(system_table, L"Boot metadata or page-table construction failed; continuing to diagnostics.\r\n");
+        debug_write("STARSTRUCK UEFI: boot preparation failed; safe diagnostic fallback\r\n");
+        starstruck_elf64_unload(uefi_release_kernel_pages, system_table->BootServices, &loaded);
+        return EFI_SUCCESS;
     }
-    console_write(system_table, L"Kernel handoff is not implemented yet.\r\n");
 
-    release_boot_artifacts(system_table->BootServices, &artifacts);
-    starstruck_elf64_unload(uefi_release_kernel_pages, system_table->BootServices, &loaded);
-    debug_write("STARSTRUCK UEFI: diagnostic allocations released; handoff pending\r\n");
-    return EFI_SUCCESS;
+    console_write(system_table, L"Boot metadata and page tables validated. Memory-map ranges: ");
+    console_write_number(system_table, artifacts.normalized_count);
+    console_write(system_table, L".\r\n");
+    console_write(system_table, L"Kernel stack: 64 KiB usable with one unmapped guard page.\r\n");
+    console_write(system_table, L"Page-table pages used: ");
+    console_write_number(system_table, artifacts.page_table_pages_used);
+    console_write(system_table, L".\r\n");
+
+    if (!cpu_supports_nx()) {
+        console_write(system_table, L"CPU lacks NX support; kernel handoff cancelled.\r\n");
+        release_boot_artifacts(system_table->BootServices, &artifacts);
+        starstruck_elf64_unload(uefi_release_kernel_pages, system_table->BootServices, &loaded);
+        return EFI_SUCCESS;
+    }
+
+    /* Close every file handle before the final memory-map/ExitBootServices sequence. */
+    if (root != NULL) {
+        status = uefi_call_wrapper(root->Close, 1, root);
+        if (EFI_ERROR(status)) {
+            console_write(system_table, L"Unable to close the boot volume; kernel handoff cancelled.\r\n");
+            release_boot_artifacts(system_table->BootServices, &artifacts);
+            starstruck_elf64_unload(uefi_release_kernel_pages, system_table->BootServices, &loaded);
+            return EFI_SUCCESS;
+        }
+        *root_handle = NULL;
+        root = NULL;
+    }
+
+    status = exit_boot_services_with_retry(image_handle, system_table->BootServices, &artifacts);
+    if (EFI_ERROR(status)) {
+        console_write(system_table, L"Final firmware memory map failed; returning to diagnostics.\r\n");
+        release_boot_artifacts(system_table->BootServices, &artifacts);
+        starstruck_elf64_unload(uefi_release_kernel_pages, system_table->BootServices, &loaded);
+        return EFI_SUCCESS;
+    }
+
+    /* No firmware services or old-stack accesses occur after this call. */
+    starstruck_x64_enter_kernel(
+        artifacts.page_table_root,
+        artifacts.stack_top,
+        loaded.entry_point,
+        artifacts.boot_info_address);
 }
 
 static VOID draw_boot_menu(
@@ -400,7 +583,7 @@ static VOID draw_boot_menu(
     console_write(system_table, L"Use Up/Down to select, Enter to confirm.\r\n\r\n");
 
     console_write(system_table, selected == 0U ? L"> " : L"  ");
-    console_write(system_table, L"Load default kernel (handoff pending)\r\n");
+    console_write(system_table, L"Load default kernel\r\n");
 
     console_write(system_table, selected == 1U ? L"> " : L"  ");
     console_write(system_table, L"Restart computer\r\n");
@@ -671,12 +854,14 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
     if (selected_option == 0U && config_valid &&
         parsed_config.default_entry < parsed_config.entry_count) {
         status = stage_default_kernel(
-            root,
+            image_handle,
+            &root,
             system_table,
-            &parsed_config.entries[parsed_config.default_entry]);
+            &parsed_config.entries[parsed_config.default_entry],
+            loader_sections, loader_section_count);
         if (EFI_ERROR(status)) {
             console_write(system_table, L"Kernel staging failed; continuing to diagnostics.\r\n");
-            debug_write("STARSTRUCK UEFI: kernel staging failed; diagnostic fallback selected\\r\\n");
+            debug_write("STARSTRUCK UEFI: kernel staging failed; diagnostic fallback selected\r\n");
         }
     }
 
