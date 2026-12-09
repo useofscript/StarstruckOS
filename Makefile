@@ -18,7 +18,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
-        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -57,7 +57,7 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info $(BUILD)/starstruckos.img
+test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
@@ -85,7 +85,7 @@ test-recovery-validate: | $(BUILD)
 		-o $(BUILD)/recovery_validate_test
 	$(BUILD)/recovery_validate_test
 
-$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h | $(BUILD)
+$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
 $(BUILD)/uefi-config.o: boot/uefi/config.c boot/uefi/config.h | $(BUILD)
@@ -100,9 +100,12 @@ $(BUILD)/uefi-memory-map.o: boot/uefi/memory_map.c boot/uefi/memory_map.h boot/i
 $(BUILD)/uefi-boot-info.o: boot/uefi/boot_info_builder.c boot/uefi/boot_info_builder.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
 
-$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o
+$(BUILD)/uefi-x64-stack.o: boot/uefi/x64_stack.c boot/uefi/x64_stack.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
+
+$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o
 	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
-		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o \
+		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o \
 		-L/usr/lib -lefi -lgnuefi -o $@
 
 test-uefi-config: | $(BUILD)
@@ -124,6 +127,11 @@ test-uefi-boot-info: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Iboot/uefi \
 		boot/uefi/boot_info_builder.c boot/uefi/boot_info_builder_test.c -o $(BUILD)/uefi_boot_info_test
 	$(BUILD)/uefi_boot_info_test
+
+test-uefi-stack: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
+		boot/uefi/x64_stack.c boot/uefi/x64_stack_test.c -o $(BUILD)/uefi_stack_test
+	$(BUILD)/uefi_stack_test
 
 $(BUILD)/uefi-test-kernel.o: boot/uefi/test_kernel.S | $(BUILD)
 	as --64 $< -o $@
@@ -166,6 +174,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: configuration parsed successfully" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: kernel image segments staged successfully" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: persistent boot information constructed" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: kernel stack reserved with guard page" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: foundation milestone complete" $(BUILD)/uefi-debug.log

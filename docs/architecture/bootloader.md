@@ -270,3 +270,16 @@ The UEFI application now allocates page-backed storage for the raw firmware map,
 - If allocation, map capture, normalization, or ABI construction fails, the application releases any partially allocated metadata and falls back to diagnostics.
 
 This remains a preparation/validation milestone, not a kernel handoff. The diagnostic path releases the metadata and kernel allocations before returning to firmware. The map key is not used, ExitBootServices is not called, final page tables and a kernel stack are not prepared, and control is not transferred. The raw-map buffer has a fixed capacity; firmware maps that exceed it fail safely rather than triggering an allocation after the map snapshot. A later handoff milestone must retain all referenced pages, prepare the final execution environment, obtain a fresh map key, and implement a bounded ExitBootServices retry without intervening allocations.
+
+
+## 20. Current x86-64 kernel stack preparation status
+
+The UEFI loader now reserves a dedicated stack allocation before capturing its diagnostic firmware memory-map snapshot.
+
+- The allocation contains one leading page reserved as a future guard page and 16 usable pages (64 KiB).
+- The stack-layout helper validates page alignment, minimum/maximum stack size, arithmetic overflow, and the lower canonical-address boundary used by the current identity-mapped x86-64 design.
+- The usable stack pages are zeroed before use. The computed stack top is 16-byte aligned.
+- The allocation remains reserved while the normalized memory map and boot-information record are built, so the snapshot accounts for the stack allocation.
+- Host tests cover valid layout, guard-page offset, alignment, size limits, overflow, and canonical-address boundary conditions. OVMF CI verifies that the UEFI application reserves the stack.
+
+The guard page is only reserved, not yet unmapped: no final page tables are installed, and the computed stack top is not yet loaded into RSP. The diagnostic path releases the allocation before returning to firmware. The kernel is not entered and ExitBootServices is not called. The next milestone must construct and validate page tables that deliberately omit the guard page, map every required handoff range, and switch to this stack only in a dedicated non-returning transition stub after the final firmware-services exit.
