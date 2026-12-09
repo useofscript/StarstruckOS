@@ -5,6 +5,7 @@
 #define STARSTRUCK_PTE_HUGE    0x080ULL
 #define STARSTRUCK_PTE_NX      (1ULL << 63)
 #define STARSTRUCK_PTE_ADDRESS 0x000ffffffffff000ULL
+#define STARSTRUCK_X64_PAGING_MAX_MAPPED_PAGES 262144ULL
 
 struct paging_builder {
     uint8_t *memory;
@@ -78,20 +79,24 @@ static enum starstruck_x64_paging_status map_page(
     uint64_t *pd;
     uint64_t *pt;
     uint32_t pdpt_index, pd_index, pt_index;
+    int child_status;
     uint64_t pml4_index = (physical_address >> 39) & 0x1ffU;
     uint64_t pdpt_slot = (physical_address >> 30) & 0x1ffU;
     uint64_t pd_slot = (physical_address >> 21) & 0x1ffU;
     uint64_t pt_slot = (physical_address >> 12) & 0x1ffU;
     uint64_t leaf;
 
-    if (child_table(builder, &pml4[pml4_index], &pdpt_index) != 0)
-        return STARSTRUCK_X64_PAGING_NO_MEMORY;
+    child_status = child_table(builder, &pml4[pml4_index], &pdpt_index);
+    if (child_status != 0)
+        return child_status == -1 ? STARSTRUCK_X64_PAGING_NO_MEMORY : STARSTRUCK_X64_PAGING_COLLISION;
     pdpt = table_pointer(builder, pdpt_index);
-    if (child_table(builder, &pdpt[pdpt_slot], &pd_index) != 0)
-        return STARSTRUCK_X64_PAGING_NO_MEMORY;
+    child_status = child_table(builder, &pdpt[pdpt_slot], &pd_index);
+    if (child_status != 0)
+        return child_status == -1 ? STARSTRUCK_X64_PAGING_NO_MEMORY : STARSTRUCK_X64_PAGING_COLLISION;
     pd = table_pointer(builder, pd_index);
-    if (child_table(builder, &pd[pd_slot], &pt_index) != 0)
-        return STARSTRUCK_X64_PAGING_NO_MEMORY;
+    child_status = child_table(builder, &pd[pd_slot], &pt_index);
+    if (child_status != 0)
+        return child_status == -1 ? STARSTRUCK_X64_PAGING_NO_MEMORY : STARSTRUCK_X64_PAGING_COLLISION;
     pt = table_pointer(builder, pt_index);
 
     if ((pt[pt_slot] & STARSTRUCK_PTE_PRESENT) != 0U)
@@ -127,6 +132,9 @@ static enum starstruck_x64_paging_status validate_ranges(
         end = range->physical_base + range->byte_size;
         if (end > STARSTRUCK_X64_PAGING_LOWER_CANONICAL_LIMIT)
             return STARSTRUCK_X64_PAGING_RANGE;
+        total_mapped_pages += range->byte_size / STARSTRUCK_X64_PAGING_PAGE_SIZE;
+        if (total_mapped_pages > STARSTRUCK_X64_PAGING_MAX_MAPPED_PAGES)
+            return STARSTRUCK_X64_PAGING_RANGE;
         if ((range->flags & STARSTRUCK_X64_MAP_READ) == 0U ||
             (range->flags & ~(STARSTRUCK_X64_MAP_READ |
                               STARSTRUCK_X64_MAP_WRITE |
@@ -159,6 +167,9 @@ enum starstruck_x64_paging_status starstruck_x64_paging_build(
     enum starstruck_x64_paging_status status;
     uint64_t pool_bytes, pool_end;
     size_t i;
+    uint64_t total_mapped_pages = 0U;
+    uint32_t root_index;
+    uint32_t pool_page;
 
     if (result == 0) return STARSTRUCK_X64_PAGING_ARGUMENT;
     result->root_physical_address = 0U;
@@ -194,8 +205,20 @@ enum starstruck_x64_paging_status starstruck_x64_paging_build(
     builder.physical_base = table_physical_base;
     builder.capacity = table_page_count;
     builder.used = 0U;
-    if (allocate_table(&builder, &(uint32_t){0U}) != 0)
+    if (allocate_table(&builder, &root_index) != 0 || root_index != 0U)
         return STARSTRUCK_X64_PAGING_NO_MEMORY;
+
+    /* The page-table pages must remain accessible after this root is active. */
+    for (pool_page = 0U; pool_page < table_page_count; ++pool_page) {
+        status = map_page(&builder,
+            table_physical(&builder, pool_page),
+            STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE);
+        if (status != STARSTRUCK_X64_PAGING_OK) {
+            result->pages_used = builder.used;
+            result->pages_available = builder.capacity;
+            return status;
+        }
+    }
 
     for (i = 0U; i < range_count; ++i) {
         uint64_t address;
