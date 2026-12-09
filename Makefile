@@ -126,7 +126,7 @@ test-uefi: uefi-app
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \\( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \\) | sort | head -n 1)"; \\
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \\
-	printf 'version=1\\ndefault=normal\\ntimeout=0\\n' > $(BUILD)/keyboard-test.conf; \\
+	printf 'version=1\ndefault=normal\ntimeout=0\n' > $(BUILD)/keyboard-test.conf; \\
 	mcopy -o -i $(BUILD)/uefi-esp.img $(BUILD)/keyboard-test.conf ::/EFI/STARSTRUCK/starstruck.conf; \\
 	cp $(BUILD)/OVMF_VARS.fd $(BUILD)/OVMF_VARS_KEYBOARD.fd; \\
 	python3 scripts/test-uefi-keyboard.py --ovmf-code "$$OVMF_CODE" \\
