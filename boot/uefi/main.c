@@ -221,7 +221,7 @@ static VOID draw_boot_menu(
     console_write(system_table, L"Use Up/Down to select, Enter to confirm.\r\n\r\n");
 
     console_write(system_table, selected == 0U ? L"> " : L"  ");
-    console_write(system_table, L"Continue to boot diagnostics\r\n");
+    console_write(system_table, L"Load default kernel (handoff pending)\r\n");
 
     console_write(system_table, selected == 1U ? L"> " : L"  ");
     console_write(system_table, L"Restart computer\r\n");
@@ -477,7 +477,7 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
             system_table,
             &parsed_config.entries[parsed_config.default_entry]);
         if (EFI_ERROR(status)) {
-            console_write(system_table, L"Kernel staging failed; continuing to diagnostics.\\r\\n");
+            console_write(system_table, L"Kernel staging failed; continuing to diagnostics.\r\n");
             debug_write("STARSTRUCK UEFI: kernel staging failed; diagnostic fallback selected\\r\\n");
         }
     }
