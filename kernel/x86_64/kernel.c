@@ -194,8 +194,8 @@ void starstruck_ist_test_report(uint64_t entry_stack_pointer)
     if (entry_stack_pointer < stack_base || entry_stack_pointer >= stack_top)
         kernel_panic("IST1 stack switch failed");
 
-    debug_write("STARSTRUCKOS: TSS loaded; double-fault IST1 stack active\\r\\n");
-    debug_write("STARSTRUCKOS: IST1 synthetic probe passed\\r\\n");
+    debug_write("STARSTRUCKOS: TSS loaded; double-fault IST1 stack active\r\n");
+    debug_write("STARSTRUCKOS: IST1 synthetic probe passed\r\n");
     kernel_halt();
 }
 
