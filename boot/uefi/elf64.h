@@ -38,10 +38,42 @@ struct starstruck_elf64_plan {
     struct starstruck_elf64_segment segments[STARSTRUCK_ELF64_MAX_SEGMENTS];
 };
 
+struct starstruck_elf64_loaded_segment {
+    uint64_t physical_address;
+    uint64_t page_count;
+    void *mapping;
+};
+
+struct starstruck_elf64_loaded_image {
+    uint64_t entry_point;
+    uint32_t segment_count;
+    struct starstruck_elf64_loaded_segment segments[STARSTRUCK_ELF64_MAX_SEGMENTS];
+};
+
+typedef int (*starstruck_elf64_allocate_fn)(
+    uint64_t physical_address, uint64_t page_count, void **mapping, void *context);
+typedef void (*starstruck_elf64_release_fn)(
+    uint64_t physical_address, uint64_t page_count, void *context);
+
 /* Validates an x86-64 little-endian ET_EXEC image without allocating memory. */
 int starstruck_elf64_validate(
     const void *image,
     size_t image_size,
     struct starstruck_elf64_plan *plan);
+
+/* Loads validated segments at their requested physical addresses. */
+int starstruck_elf64_load(
+    const void *image,
+    size_t image_size,
+    const struct starstruck_elf64_plan *plan,
+    starstruck_elf64_allocate_fn allocate_pages,
+    starstruck_elf64_release_fn release_pages,
+    void *context,
+    struct starstruck_elf64_loaded_image *loaded);
+
+void starstruck_elf64_unload(
+    starstruck_elf64_release_fn release_pages,
+    void *context,
+    struct starstruck_elf64_loaded_image *loaded);
 
 #endif
