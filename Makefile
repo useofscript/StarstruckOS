@@ -94,9 +94,12 @@ $(BUILD)/uefi-config.o: boot/uefi/config.c boot/uefi/config.h | $(BUILD)
 $(BUILD)/uefi-elf64.o: boot/uefi/elf64.c boot/uefi/elf64.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
-$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o
+$(BUILD)/uefi-memory-map.o: boot/uefi/memory_map.c boot/uefi/memory_map.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
+
+$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o
 	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
-		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o \
+		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o \
 		-L/usr/lib -lefi -lgnuefi -o $@
 
 test-uefi-config: | $(BUILD)
