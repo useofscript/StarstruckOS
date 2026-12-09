@@ -97,6 +97,12 @@ static void test_reject_bad_kernel_and_regions(void)
         STARSTRUCK_X64_HANDOFF_MAP_REGION);
 
     in = valid_inputs();
+    in.page_table_pool.physical_base = in.boot_info.physical_base;
+    assert(starstruck_x64_handoff_map_build(&in, ranges,
+        STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
+        STARSTRUCK_X64_HANDOFF_MAP_OVERLAP);
+
+    in = valid_inputs();
     in.stack.usable_base = in.stack.guard_base;
     assert(starstruck_x64_handoff_map_build(&in, ranges,
         STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
