@@ -199,7 +199,6 @@ static EFI_STATUS prepare_persistent_boot_info(
         &a->stack_allocation_address);
     if (EFI_ERROR(status)) goto fail;
     {
-        struct starstruck_x64_stack_layout stack_layout;
         UINT8 *stack_bytes;
         UINT64 byte;
         if (starstruck_x64_stack_layout_build(
@@ -216,6 +215,11 @@ static EFI_STATUS prepare_persistent_boot_info(
         }
     }
     debug_write("STARSTRUCK UEFI: kernel stack reserved with guard page\r\n");
+
+    a->page_table_pool_pages = STARSTRUCK_PAGE_TABLE_POOL_PAGES;
+    status = allocate_loader_pages(bs, a->page_table_pool_pages, &a->page_table_pool_address);
+    if (EFI_ERROR(status)) goto fail;
+    debug_write("STARSTRUCK UEFI: page-table pool reserved\r\n");
 
     /* All backing storage exists before GetMemoryMap. No allocation/free follows it. */
     status = uefi_call_wrapper(bs->GetMemoryMap, 5, &map_size,
@@ -258,6 +262,36 @@ static EFI_STATUS prepare_persistent_boot_info(
         status = EFI_COMPROMISED_DATA; goto fail;
     }
     a->normalized_count = (UINTN)count;
+
+    if (starstruck_x64_stack_layout_build(a->stack_allocation_address,
+            (uint32_t)a->stack_allocation_pages, &stack_layout) != STARSTRUCK_X64_STACK_OK) {
+        status = EFI_COMPROMISED_DATA; goto fail;
+    }
+    handoff_inputs.kernel_plan = plan;
+    handoff_inputs.loaded_kernel = loaded;
+    handoff_inputs.boot_info.physical_base = a->boot_info_address;
+    handoff_inputs.boot_info.byte_size = a->boot_info_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+    handoff_inputs.memory_map.physical_base = a->memory_map_address;
+    handoff_inputs.memory_map.byte_size = a->memory_map_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+    handoff_inputs.page_table_pool.physical_base = a->page_table_pool_address;
+    handoff_inputs.page_table_pool.byte_size = a->page_table_pool_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+    handoff_inputs.loader_image_ranges = loader_ranges;
+    handoff_inputs.loader_image_range_count = loader_range_count;
+    handoff_inputs.stack = stack_layout;
+    if (starstruck_x64_handoff_map_build(&handoff_inputs, handoff_ranges,
+            STARSTRUCK_X64_HANDOFF_MAX_RANGES, &handoff_count) !=
+            STARSTRUCK_X64_HANDOFF_MAP_OK) {
+        status = EFI_COMPROMISED_DATA; goto fail;
+    }
+    if (starstruck_x64_paging_build((void *)(UINTN)a->page_table_pool_address,
+            a->page_table_pool_address, (uint32_t)a->page_table_pool_pages,
+            handoff_ranges, handoff_count, &paging_result) != STARSTRUCK_X64_PAGING_OK) {
+        status = EFI_COMPROMISED_DATA; goto fail;
+    }
+    a->page_table_root = paging_result.root_physical_address;
+    a->page_table_pages_used = paging_result.pages_used;
+    debug_write("STARSTRUCK UEFI: handoff mappings validated\r\n");
+    debug_write("STARSTRUCK UEFI: page tables constructed without activation\r\n");
     debug_write("STARSTRUCK UEFI: persistent boot information constructed\r\n");
     return EFI_SUCCESS;
 
@@ -397,6 +431,9 @@ static EFI_STATUS stage_default_kernel(
         console_write_number(system_table, artifacts.normalized_count);
         console_write(system_table, L".\r\n");
         console_write(system_table, L"Kernel stack reserved (64 KiB usable, one guard page).\r\n");
+        console_write(system_table, L"Page tables constructed (not activated); pages used: ");
+        console_write_number(system_table, artifacts.page_table_pages_used);
+        console_write(system_table, L".\r\n");
         console_write(system_table, L"Kernel and metadata allocations retained through diagnostic validation.\r\n");
     }
     console_write(system_table, L"Kernel handoff is not implemented yet.\r\n");
