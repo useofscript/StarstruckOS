@@ -162,3 +162,112 @@ int starstruck_elf64_validate(
     plan->image_size = (uint64_t)image_size;
     return STARSTRUCK_ELF64_OK;
 }
+
+int starstruck_elf64_load(
+    const void *image,
+    size_t image_size,
+    const struct starstruck_elf64_plan *plan,
+    starstruck_elf64_allocate_fn allocate_pages,
+    starstruck_elf64_release_fn release_pages,
+    void *context,
+    struct starstruck_elf64_loaded_image *loaded)
+{
+    const uint8_t *bytes = (const uint8_t *)image;
+    uint32_t index;
+
+    if (image == NULL || plan == NULL || allocate_pages == NULL ||
+        release_pages == NULL || loaded == NULL) {
+        return STARSTRUCK_ELF64_ERROR_ARGUMENT;
+    }
+    {
+        size_t i;
+        uint8_t *output = (uint8_t *)loaded;
+        for (i = 0; i < sizeof(*loaded); ++i) {
+            output[i] = 0U;
+        }
+    }
+    if (image_size == 0U || image_size > STARSTRUCK_ELF64_MAX_IMAGE_SIZE ||
+        plan->image_size != (uint64_t)image_size ||
+        plan->segment_count == 0U ||
+        plan->segment_count > STARSTRUCK_ELF64_MAX_SEGMENTS) {
+        return STARSTRUCK_ELF64_ERROR_SIZE;
+    }
+
+    loaded->entry_point = plan->entry_point;
+    for (index = 0; index < plan->segment_count; ++index) {
+        const struct starstruck_elf64_segment *segment = &plan->segments[index];
+        uint64_t pages;
+        void *mapping = NULL;
+        uint32_t prior;
+        int result;
+
+        if (segment->memory_size == 0U ||
+            segment->file_size > segment->memory_size ||
+            !range_inside(segment->file_offset, segment->file_size, (uint64_t)image_size) ||
+            segment->physical_address < STARSTRUCK_ELF64_MIN_PHYSICAL ||
+            segment->physical_address >= STARSTRUCK_ELF64_MAX_PHYSICAL ||
+            segment->memory_size >
+                STARSTRUCK_ELF64_MAX_PHYSICAL - segment->physical_address ||
+            segment->physical_address % 4096U != 0U) {
+            starstruck_elf64_unload(release_pages, context, loaded);
+            return STARSTRUCK_ELF64_ERROR_SEGMENT;
+        }
+        if (segment->memory_size > UINT64_MAX - 4095U) {
+            starstruck_elf64_unload(release_pages, context, loaded);
+            return STARSTRUCK_ELF64_ERROR_SEGMENT;
+        }
+        pages = (segment->memory_size + 4095U) / 4096U;
+        for (prior = 0; prior < loaded->segment_count; ++prior) {
+            uint64_t prior_end = loaded->segments[prior].physical_address +
+                                 loaded->segments[prior].page_count * 4096U;
+            uint64_t this_end = segment->physical_address + pages * 4096U;
+            if (segment->physical_address < prior_end &&
+                loaded->segments[prior].physical_address < this_end) {
+                starstruck_elf64_unload(release_pages, context, loaded);
+                return STARSTRUCK_ELF64_ERROR_OVERLAP;
+            }
+        }
+
+        result = allocate_pages(segment->physical_address, pages, &mapping, context);
+        if (result != 0 || mapping == NULL) {
+            starstruck_elf64_unload(release_pages, context, loaded);
+            return STARSTRUCK_ELF64_ERROR_SEGMENT;
+        }
+        loaded->segments[loaded->segment_count].physical_address =
+            segment->physical_address;
+        loaded->segments[loaded->segment_count].page_count = pages;
+        loaded->segments[loaded->segment_count].mapping = mapping;
+        ++loaded->segment_count;
+
+        {
+            uint8_t *destination = (uint8_t *)mapping;
+            uint64_t byte;
+            for (byte = 0; byte < segment->memory_size; ++byte) {
+                destination[byte] = 0U;
+            }
+            for (byte = 0; byte < segment->file_size; ++byte) {
+                destination[byte] = bytes[segment->file_offset + byte];
+            }
+        }
+    }
+    return STARSTRUCK_ELF64_OK;
+}
+
+void starstruck_elf64_unload(
+    starstruck_elf64_release_fn release_pages,
+    void *context,
+    struct starstruck_elf64_loaded_image *loaded)
+{
+    if (release_pages == NULL || loaded == NULL) {
+        return;
+    }
+    while (loaded->segment_count > 0U) {
+        struct starstruck_elf64_loaded_segment *segment =
+            &loaded->segments[--loaded->segment_count];
+        release_pages(segment->physical_address, segment->page_count, context);
+        segment->mapping = NULL;
+        segment->physical_address = 0U;
+        segment->page_count = 0U;
+    }
+    loaded->entry_point = 0U;
+}
