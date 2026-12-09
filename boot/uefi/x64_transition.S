@@ -11,6 +11,7 @@
 .section .text
 .code64
 .global starstruck_x64_enter_kernel
+.hidden starstruck_x64_enter_kernel
 .type starstruck_x64_enter_kernel, @function
 starstruck_x64_enter_kernel:
     cli
@@ -75,3 +76,5 @@ starstruck_gdt:
     .quad 0x00AF9A000000FFFF
     .quad 0x00CF92000000FFFF
 starstruck_gdt_end:
+
+.section .note.GNU-stack,"",@progbits
