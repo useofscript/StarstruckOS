@@ -221,8 +221,8 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
     EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *filesystem = NULL;
     EFI_FILE_HANDLE root = NULL;
     EFI_FILE_HANDLE config = NULL;
-    CHAR8 config_buffer[STARSTRUCK_CONFIG_LIMIT + 1U];
-    UINTN config_size = STARSTRUCK_CONFIG_LIMIT + 1U;
+    CHAR8 config_buffer[STARSTRUCK_CONFIG_MAX_SIZE + 1U];
+    UINTN config_size = STARSTRUCK_CONFIG_MAX_SIZE + 1U;
     UINTN timeout = STARSTRUCK_CONFIG_DEFAULT_TIMEOUT;
     UINTN selected_option = 0U;
     struct starstruck_boot_config parsed_config;
@@ -280,7 +280,7 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
         console_write(system_table, L"Boot configuration not found; using safe defaults.\r\n");
     } else {
         status = uefi_call_wrapper(config->Read, 3, config, &config_size, config_buffer);
-        if (EFI_ERROR(status) || config_size > STARSTRUCK_CONFIG_LIMIT) {
+        if (EFI_ERROR(status) || config_size > STARSTRUCK_CONFIG_MAX_SIZE) {
             debug_write("STARSTRUCK UEFI: configuration exceeds size limit or read failed\r\n");
             console_write(system_table, L"Boot configuration is invalid or too large; defaults selected.\r\n");
         } else {
