@@ -4,7 +4,7 @@
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 #define STARSTRUCK_CONFIG_LIMIT 4096U
 
-static VOID debug_write(const CHAR8 *text)
+static VOID debug_write(const char *text)
 {
     while (*text != '\0') {
         __asm__ __volatile__("outb %0, %1" : : "a"(*text), "Nd"(0xE9));
