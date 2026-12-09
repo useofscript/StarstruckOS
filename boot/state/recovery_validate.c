@@ -27,6 +27,7 @@ int starstruck_memory_range_in_type(
 
     if (size == 0u || entries == NULL ||
         entry_size < sizeof(struct starstruck_memory_map_entry) ||
+        (size_t)entry_count > SIZE_MAX / (size_t)entry_size ||
         add_u64_overflow(base, size, &range_end))
         return 0;
 
