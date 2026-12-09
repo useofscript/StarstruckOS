@@ -14,14 +14,14 @@ jobs:
   boot-info-abi:
     runs-on: ubuntu-latest
     steps:
-      - name: Initialize SHA-256 Git object database
-        run: git init --object-format=sha256 "$GITHUB_WORKSPACE"
-      - name: Check out source
-        uses: actions/checkout@v4
-        with:
-          # Use the PR source branch; the synthetic merge ref is not required
-          # for these standalone ABI and boot-state contract tests.
-          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+      - name: Initialize SHA-256 repository and fetch source
+        env:
+          SOURCE_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        run: |
+          git init --object-format=sha256 "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$GITHUB_WORKSPACE" fetch --depth=1 origin "refs/heads/${SOURCE_REF}"
+          git -C "$GITHUB_WORKSPACE" checkout --detach FETCH_HEAD
       - name: Compile boot information ABI checks
         run: make test-boot-abi
       - name: Test persistent boot-state records
