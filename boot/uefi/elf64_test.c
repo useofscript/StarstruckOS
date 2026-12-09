@@ -28,6 +28,7 @@ static void put64(uint8_t *p, uint64_t v)
 static unsigned int allocation_count;
 static unsigned int release_count;
 static int fail_allocation;
+static void *last_mapping;
 
 static int test_allocate(uint64_t address, uint64_t pages, void **mapping, void *context)
 {
@@ -35,6 +36,7 @@ static int test_allocate(uint64_t address, uint64_t pages, void **mapping, void 
     if (fail_allocation) return -1;
     *mapping = calloc((size_t)pages, 4096U);
     if (*mapping == NULL) return -1;
+    last_mapping = *mapping;
     ++allocation_count;
     return 0;
 }
@@ -42,8 +44,9 @@ static int test_allocate(uint64_t address, uint64_t pages, void **mapping, void 
 static void test_release(uint64_t address, uint64_t pages, void *context)
 {
     (void)address; (void)pages; (void)context;
+    free(last_mapping);
+    last_mapping = NULL;
     ++release_count;
-    /* The test fixture uses one allocation and keeps its pointer for assertions. */
 }
 
 static void make_image(uint8_t *image)
@@ -88,10 +91,10 @@ int main(void)
         CHECK(((uint8_t *)mapping)[15] == 0x90U);
         CHECK(((uint8_t *)mapping)[16] == 0U);
         CHECK(((uint8_t *)mapping)[31] == 0U);
-        free(mapping);
-        loaded.segments[0].mapping = NULL;
-        allocation_count = 0U;
-        release_count = 0U;
+        (void)mapping;
+        starstruck_elf64_unload(test_release, NULL, &loaded);
+        CHECK(loaded.segment_count == 0U);
+        CHECK(release_count == 1U);
     }
 
     CHECK(starstruck_elf64_validate(NULL, sizeof(image), &plan) ==
