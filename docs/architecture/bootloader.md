@@ -394,3 +394,19 @@ The transition primitive switches to the dedicated kernel stack, enables NXE and
 The OVMF test kernel now validates that RDI is non-null and points to boot-information version 2 with the expected 184-byte structure size. It writes the marker STARSTRUCK KERNEL: handoff reached to the debug port and halts. The QEMU/OVMF smoke test requires this marker, so it now proves that the loader exited firmware services, switched address spaces and stacks, and reached the kernel entry rather than merely staging the ELF image.
 
 **Scope and limitations:** this is a minimal synthetic kernel-entry proof under OVMF, not a complete operating system boot. The kernel still needs an IDT and exception handlers, interrupt-controller setup, physical memory management, page allocator, framebuffer/console, device drivers, and a defined runtime ABI. The kernel must establish its own IDT and FS/GS bases immediately. No real-hardware firmware compatibility claim is made yet.
+
+
+## 28. Replace the handoff fixture with a minimal x86-64 kernel runtime
+
+The UEFI smoke-test image is now a small freestanding x86-64 kernel rather than a single assembly halt loop. Its entry stub calls a C kernel main using the documented System V AMD64 entry contract: RDI contains the version-2 boot-information pointer and RSP is 16-byte aligned.
+
+The kernel performs early runtime validation before announcing itself:
+- Installs a 256-entry IDT using the transition GDT's kernel code selector. All entries currently route to one fatal handler that writes a debug-port message and halts; vector-specific exception frames and recovery are not implemented.
+- Validates the boot-information version, structure size, UEFI mode/flag, kernel physical span, and kernel entry bounds.
+- Validates the normalized memory-map pointer, entry size/count, canonical address bounds, page alignment, nonzero page counts, arithmetic overflow, entry types, sorted non-overlapping ranges, and usable-page accumulation.
+- Reports the validated usable-memory total and emits STARSTRUCKOS: kernel online.
+- Leaves maskable interrupts disabled and halts safely after initialization.
+
+The OVMF smoke test now requires both the boot-information validation marker and the kernel-online marker. This verifies that the transition reaches compiled C code, that the new stack supports a normal function call, that the kernel can load its own IDT, and that it can safely read and validate the handoff memory map.
+
+**Still not implemented:** exception-specific diagnostics and recovery, a TSS/double-fault IST stack, interrupt-controller setup, enabling interrupts, physical/virtual memory allocators, scheduler, framebuffer/console, storage/network drivers, and the rest of the OS runtime. This is an early kernel foundation, not yet a usable desktop or general-purpose operating system.
