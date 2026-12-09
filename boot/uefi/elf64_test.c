@@ -138,6 +138,7 @@ int main(void)
     CHECK(starstruck_elf64_validate(image, sizeof(image), &plan) ==
           STARSTRUCK_ELF64_ERROR_SEGMENT);
 
-    CHECK(allocation_count == 1U);\n    puts("ELF64 loader validation tests passed.");
+    CHECK(allocation_count == 1U);
+    puts("ELF64 loader validation tests passed.");
     return 0;
 }
