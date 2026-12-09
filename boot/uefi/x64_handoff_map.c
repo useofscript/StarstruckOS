@@ -122,7 +122,7 @@ enum starstruck_x64_handoff_map_status starstruck_x64_handoff_map_build(
         inputs->loader_image_range_count > STARSTRUCK_PE_MAX_SECTIONS)
         return STARSTRUCK_X64_HANDOFF_MAP_ARGUMENT;
     if (range_capacity < (size_t)plan->segment_count +
-            inputs->loader_image_range_count + 4U)
+            inputs->loader_image_range_count + 3U)
         return STARSTRUCK_X64_HANDOFF_MAP_CAPACITY;
 
     for (i = 0U; i < plan->segment_count; ++i) {
@@ -154,8 +154,7 @@ enum starstruck_x64_handoff_map_status starstruck_x64_handoff_map_build(
             STARSTRUCK_X64_MAP_READ) != 0 ||
         append_region(ranges, range_capacity, &count, inputs->memory_map,
             STARSTRUCK_X64_MAP_READ) != 0 ||
-        append_region(ranges, range_capacity, &count, inputs->page_table_pool,
-            STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE) != 0)
+        !valid_region(inputs->page_table_pool))
         return STARSTRUCK_X64_HANDOFF_MAP_REGION;
 
     for (loader_index = 0U;
@@ -174,6 +173,12 @@ enum starstruck_x64_handoff_map_status starstruck_x64_handoff_map_build(
         return STARSTRUCK_X64_HANDOFF_MAP_REGION;
 
     for (i = 0U; i < count; ++i) {
+        struct starstruck_x64_map_range pool_range;
+        pool_range.physical_base = inputs->page_table_pool.physical_base;
+        pool_range.byte_size = inputs->page_table_pool.byte_size;
+        pool_range.flags = STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE;
+        if (ranges_overlap(&ranges[i], &pool_range))
+            return STARSTRUCK_X64_HANDOFF_MAP_OVERLAP;
         for (j = 0U; j < i; ++j) {
             if (ranges_overlap(&ranges[i], &ranges[j]))
                 return STARSTRUCK_X64_HANDOFF_MAP_OVERLAP;
