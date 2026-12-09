@@ -9,6 +9,11 @@ CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -nostdinc
 
+KERNEL64_CFLAGS := -m64 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \\
+                   -fno-pie -fno-pic -fno-stack-protector -fno-stack-check \\
+                   -fno-asynchronous-unwind-tables -fno-unwind-tables \\
+                   -mno-red-zone -mno-sse -mno-mmx
+
 UEFI_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding \
                -fpic -fshort-wchar -mno-red-zone -maccumulate-outgoing-args \
                -fno-stack-protector -fno-stack-check -DEFI_FUNCTION_WRAPPER \
@@ -171,11 +176,17 @@ test-uefi-pe-sections: | $(BUILD)
 		boot/uefi/pe_sections.c boot/uefi/pe_sections_test.c -o $(BUILD)/uefi_pe_sections_test
 	$(BUILD)/uefi_pe_sections_test
 
-$(BUILD)/uefi-test-kernel.o: boot/uefi/test_kernel.S | $(BUILD)
+$(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/uefi-test-kernel.o
-	$(LD) -nostdlib --build-id=none -static -Ttext 0x200000 -e _start -o $@ $<
+$(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
+	as --64 $< -o $@
+
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c boot/include/boot_info.h boot/uefi/memory_map.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
+
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o
+	$(LD) -nostdlib --build-id=none -static -Ttext 0x200000 -e _start -o $@ $^
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -218,7 +229,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: kernel stack reserved with guard page" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log
-	@grep -q "STARSTRUCK KERNEL: handoff reached" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCKOS: boot-info v2 validated" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/uefi-debug.log
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
