@@ -8,10 +8,6 @@ StarstruckOS is developing a first-party modular bootloader. The target architec
 
 The current BIOS implementation remains an experimental 16-bit/32-bit bootstrap. It is not yet a universal or production-ready bootloader. See the [bootloader architecture](docs/architecture/bootloader.md) and [boot information ABI](boot/include/boot_info.h).
 
-## Performance objective
-
-Performance is a core architectural requirement. StarstruckOS will prioritize native execution, low latency, multicore scalability, efficient memory and I/O, hardware-accelerated graphics, and a minimal background service footprint. Every performance claim must be backed by repeatable benchmarks. See the [performance engineering policy](docs/architecture/performance.md).
-
 ## Current bootstrap milestone
 
 The initial implementation targets x86 PCs using legacy BIOS and QEMU:
@@ -59,8 +55,6 @@ The disk image is created at build/starstruckos.img. QEMU runs it as a virtual d
 ## Project principles
 
 - Keep the kernel small and privileged code minimal.
-- Design for measurable performance, not speculative micro-optimization.
-- Preserve a safe portable baseline and gate CPU-specific optimizations by detected features.
 - Do not put AI inference or policy decisions inside the kernel.
 - Make privileged operations explicit, auditable, and permission-checked.
 - Develop in small milestones that can be tested in an emulator.
