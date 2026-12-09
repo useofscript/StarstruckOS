@@ -418,8 +418,23 @@ The OVMF smoke test now requires both the boot-information validation marker and
 
 The early IDT now points CPU exception vectors 0–31 at dedicated assembly stubs. Stubs distinguish exceptions for which the CPU pushes an error code from those that do not, then normalize the stack layout to vector, error code, and saved instruction pointer.
 
-A shared non-returning handler aligns the kernel stack for the System V AMD64 ABI and calls the kernel's exception reporter. The reporter writes the vector number, error code, and saved RIP to the debug port before halting. Vectors 32–255 continue to use a generic fatal interrupt handler. Maskable interrupts remain disabled.
+A shared handler preserves the general-purpose registers, aligns the kernel stack for the System V AMD64 ABI, and calls the kernel's exception reporter. The controlled breakpoint exception (vector 3) is logged and returns with `iretq` after restoring the saved CPU state; other CPU exceptions remain fatal and halt after reporting. Vectors 32–255 continue to use a generic fatal interrupt handler. Maskable interrupts remain disabled.
 
-The OVMF kernel smoke test deliberately executes `int3` after validating the boot-information structure and memory map. The test therefore exercises the vector-3 IDT gate, normalized assembly entry, saved instruction-pointer reporting, and fatal halt path. CI requires the diagnostic and halt markers. This is a controlled breakpoint-exception test, not a test of recovery from arbitrary faults.
+The OVMF kernel smoke test deliberately executes `int3` after validating the boot-information structure and memory map. The test therefore exercises the vector-3 IDT gate, normalized assembly entry, saved instruction-pointer reporting, full GPR preservation, and safe return from the breakpoint trap. CI requires the diagnostic marker before continuing to the separate IST1 probe. This is a controlled breakpoint-exception test, not a test of recovery from arbitrary faults.
 
-The IDT uses dedicated stubs for CPU exception vectors 0–31 and a fatal fallback for vectors 32–255. Maskable interrupts remain disabled. This is diagnostic handling, not recovery: there is still no TSS or dedicated double-fault IST stack, page-fault recovery, interrupt-controller setup, scheduler, or interrupt enabling.
+The IDT uses dedicated stubs for CPU exception vectors 0–31 and a fatal fallback for vectors 32–255. Maskable interrupts remain disabled. This is diagnostic handling, not general recovery: page-fault recovery, interrupt-controller setup, a scheduler, and interrupt enabling are still unimplemented.
+
+
+## 30. Install a TSS and dedicated double-fault IST stack
+
+The x86-64 kernel now installs its own Global Descriptor Table and 104-byte Task State Segment after entry from the UEFI transition environment.
+
+- The kernel GDT preserves the existing kernel code/data selector values and adds a 16-byte available 64-bit TSS descriptor at selector `0x18`.
+- The TSS descriptor encoder validates its base and 20-bit limit. Compile-time assertions verify the architectural TSS size and the IST1 and I/O-map field offsets.
+- A dedicated, page-aligned 16 KiB kernel-owned emergency stack is reserved in the kernel image's zero-initialized data segment. IST1 points to its aligned top.
+- The IDT double-fault gate (vector 8) uses IST index 1. Maskable interrupts remain disabled.
+- The kernel reloads CS and data selectors, executes `ltr`, and verifies the task register contains selector `0x18`.
+
+The OVMF kernel test uses a separate software interrupt at vector `0x81`, also configured to use IST1. Its assembly entry captures the hardware-provided stack pointer, and the C reporter verifies that the pointer lies within the dedicated emergency stack before printing the success marker. This is a synthetic IST stack-switch test; it does **not** simulate a real CPU double fault or prove recovery from a corrupted stack.
+
+Host tests cover the 104-byte TSS layout, IST stack alignment and bounds, descriptor access/type bits, base encoding, and invalid inputs. The BIOS/UEFI build and OVMF test verify the privileged GDT/TSS/IDT setup. There is still no general exception recovery, interrupt-controller setup, scheduler, or interrupt enabling.

@@ -59,12 +59,49 @@ STARSTRUCK_ISR_NO_ERROR 31
 starstruck_isr_common:
     cli
     cld
-    /* Common stack layout: vector, error code, RIP, CS, RFLAGS. */
-    movq 0(%rsp), %rdi
-    movq 8(%rsp), %rsi
-    movq 16(%rsp), %rdx
+    /* Preserve every GPR so the controlled breakpoint probe can return. */
+    pushq %rax
+    pushq %rcx
+    pushq %rdx
+    pushq %rbx
+    pushq %rbp
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    /* 15 saved GPRs precede vector, error code, and the CPU frame. */
+    movq 120(%rsp), %rdi
+    movq 128(%rsp), %rsi
+    movq 136(%rsp), %rdx
+    movq %rsp, %rbx
     andq $-16, %rsp
     call starstruck_exception_report
+    testl %eax, %eax
+    jz .Lexception_halt
+    movq %rbx, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rdi
+    popq %rsi
+    popq %rbp
+    popq %rbx
+    popq %rdx
+    popq %rcx
+    popq %rax
+    addq $16, %rsp
+    iretq
 .Lexception_halt:
     cli
     hlt
@@ -130,5 +167,22 @@ starstruck_isr_stub_table:
 
 .Lunexpected_message:
     .asciz "STARSTRUCKOS: unexpected interrupt\r\n"
+
+/*
+ * Synthetic IST-path probe. Vector 0x81 has no CPU error code; the C reporter
+ * validates that the hardware switched RSP into the dedicated IST1 stack.
+ */
+.global starstruck_ist_test_stub
+.type starstruck_ist_test_stub, @function
+starstruck_ist_test_stub:
+    cld
+    movq %rsp, %rdi
+    andq $-16, %rsp
+    call starstruck_ist_test_report
+.List_test_halt:
+    cli
+    hlt
+    jmp .List_test_halt
+.size starstruck_ist_test_stub, .-starstruck_ist_test_stub
 
 .section .note.GNU-stack,"",@progbits
