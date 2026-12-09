@@ -120,6 +120,8 @@ test-uefi: uefi-app
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-debug.log; echo "QEMU UEFI run exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCK UEFI: application entered" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: bounded configuration read successfully" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log
+	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log
 	@grep -q "STARSTRUCK UEFI: foundation milestone complete" $(BUILD)/uefi-debug.log
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 
