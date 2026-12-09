@@ -12,10 +12,15 @@ static VOID debug_write(const CHAR8 *text)
     }
 }
 
-static VOID debug_status(EFI_STATUS status)
+static VOID console_write(EFI_SYSTEM_TABLE *system_table, CHAR16 *text)
 {
-    (void)status;
-    debug_write("STARSTRUCK UEFI: status detail available on firmware console\r\n");
+    if (system_table != NULL && system_table->ConOut != NULL) {
+        (void)uefi_call_wrapper(
+            system_table->ConOut->OutputString,
+            2,
+            system_table->ConOut,
+            text);
+    }
 }
 
 EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
@@ -30,6 +35,7 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
 
     InitializeLib(image_handle, system_table);
     debug_write("STARSTRUCK UEFI: application entered\r\n");
+    console_write(system_table, L"StarstruckOS UEFI application started.\r\n");
 
     if (system_table == NULL || system_table->BootServices == NULL) {
         debug_write("STARSTRUCK UEFI: firmware boot services unavailable\r\n");
@@ -44,7 +50,7 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
         (VOID **)&loaded_image);
     if (EFI_ERROR(status) || loaded_image == NULL) {
         debug_write("STARSTRUCK UEFI: cannot locate loaded-image protocol\r\n");
-        debug_status(status);
+        console_write(system_table, L"Unable to identify the boot image.\r\n");
         return EFI_LOAD_ERROR;
     }
 
@@ -56,14 +62,14 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
         (VOID **)&filesystem);
     if (EFI_ERROR(status) || filesystem == NULL) {
         debug_write("STARSTRUCK UEFI: boot volume filesystem unavailable\r\n");
-        debug_status(status);
+        console_write(system_table, L"Boot volume filesystem unavailable.\r\n");
         return EFI_UNSUPPORTED;
     }
 
     status = uefi_call_wrapper(filesystem->OpenVolume, 2, filesystem, &root);
     if (EFI_ERROR(status) || root == NULL) {
         debug_write("STARSTRUCK UEFI: cannot open boot volume\r\n");
-        debug_status(status);
+        console_write(system_table, L"Unable to open the boot volume.\r\n");
         return EFI_DEVICE_ERROR;
     }
 
@@ -77,21 +83,22 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
         0);
     if (EFI_ERROR(status) || config == NULL) {
         debug_write("STARSTRUCK UEFI: configuration not found; defaults selected\r\n");
+        console_write(system_table, L"Boot configuration not found; using safe defaults.\r\n");
     } else {
         status = uefi_call_wrapper(config->Read, 3, config, &config_size, config_buffer);
         if (EFI_ERROR(status) || config_size > STARSTRUCK_CONFIG_LIMIT) {
             debug_write("STARSTRUCK UEFI: configuration exceeds size limit or read failed\r\n");
+            console_write(system_table, L"Boot configuration is invalid or too large.\r\n");
         } else {
             config_buffer[config_size] = '\0';
             debug_write("STARSTRUCK UEFI: bounded configuration read successfully\r\n");
+            console_write(system_table, L"Bounded boot configuration read successfully.\r\n");
         }
         (void)uefi_call_wrapper(config->Close, 1, config);
     }
 
-    if (root != NULL) {
-        (void)uefi_call_wrapper(root->Close, 1, root);
-    }
-
+    (void)uefi_call_wrapper(root->Close, 1, root);
+    console_write(system_table, L"StarstruckOS UEFI foundation test complete.\r\n");
     debug_write("STARSTRUCK UEFI: foundation milestone complete\r\n");
     (void)uefi_call_wrapper(system_table->BootServices->Stall, 1, 10000000U);
     return EFI_SUCCESS;
