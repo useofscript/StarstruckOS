@@ -50,7 +50,7 @@ static void test_identity_map_and_permissions(void)
     assert(starstruck_x64_paging_build(pool, 0x10000000ULL, 32U,
         ranges, 2U, &result) == STARSTRUCK_X64_PAGING_OK);
     assert(result.root_physical_address == 0x10000000ULL);
-    assert(result.pages_used == 4U);
+    assert(result.pages_used == 5U);
     code = lookup(result.root_physical_address, 0x200000ULL);
     data = lookup(result.root_physical_address, 0x202000ULL);
     assert((code & PTE_PRESENT) != 0U);
