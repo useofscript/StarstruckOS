@@ -5,6 +5,7 @@
 #include "memory_map.h"
 #include "boot_info_builder.h"
 #include "x64_stack.h"
+#include "pe_sections.h"
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 
@@ -566,6 +567,8 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
     UINTN selected_option = 0U;
     struct starstruck_boot_config parsed_config;
     BOOLEAN config_valid = FALSE;
+    struct starstruck_x64_map_range loader_sections[STARSTRUCK_PE_MAX_SECTIONS];
+    size_t loader_section_count = 0U;
 
     InitializeLib(image_handle, system_table);
     debug_write("STARSTRUCK UEFI: application entered\r\n");
@@ -586,6 +589,23 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
         debug_write("STARSTRUCK UEFI: cannot locate loaded-image protocol\r\n");
         console_write(system_table, L"Unable to identify the boot image.\r\n");
         return EFI_LOAD_ERROR;
+    }
+
+    if (loaded_image->ImageBase != NULL &&
+        loaded_image->ImageSize <= (UINT64)(~(size_t)0) &&
+        starstruck_pe_sections_parse(
+            loaded_image->ImageBase,
+            (size_t)loaded_image->ImageSize,
+            (uint64_t)(UINTN)loaded_image->ImageBase,
+            loader_sections,
+            STARSTRUCK_PE_MAX_SECTIONS,
+            &loader_section_count) == STARSTRUCK_PE_SECTIONS_OK) {
+        debug_write("STARSTRUCK UEFI: loaded PE image sections parsed\r\n");
+        console_write(system_table, L"UEFI loader image sections validated: ");
+        console_write_number(system_table, (UINTN)loader_section_count);
+        console_write(system_table, L" page ranges.\r\n");
+    } else {
+        debug_write("STARSTRUCK UEFI: loaded PE image section map unavailable; handoff remains disabled\r\n");
     }
 
     status = uefi_call_wrapper(
