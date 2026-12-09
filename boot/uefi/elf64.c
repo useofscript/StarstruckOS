@@ -51,6 +51,7 @@ int starstruck_elf64_validate(
     uint16_t program_count;
     uint16_t index;
     int entry_is_executable = 0;
+    uint64_t total_memory_size = 0U;
 
     if (image == NULL || plan == NULL) {
         return STARSTRUCK_ELF64_ERROR_ARGUMENT;
@@ -117,6 +118,7 @@ int starstruck_elf64_validate(
             return STARSTRUCK_ELF64_ERROR_LIMIT;
         }
         if (memory_size == 0U || file_size > memory_size ||
+            memory_size > STARSTRUCK_ELF64_MAX_IMAGE_SIZE - total_memory_size ||
             !range_inside(offset, file_size, (uint64_t)image_size) ||
             (flags & ~(PF_R | PF_W | PF_X)) != 0U ||
             (flags & (PF_W | PF_X)) == (PF_W | PF_X) ||
@@ -155,6 +157,7 @@ int starstruck_elf64_validate(
             }
         }
 
+        total_memory_size += memory_size;
         plan->segments[plan->segment_count].file_offset = offset;
         plan->segments[plan->segment_count].physical_address = physical_address;
         plan->segments[plan->segment_count].file_size = file_size;
