@@ -25,7 +25,7 @@ static void make_image(uint8_t *image)
     put16(image + pe + 6U, 3U);
     put16(image + pe + 20U, 0xf0U);
     put16(image + opt, 0x20bU);
-    put32(image + opt + 32U, 0x1000U);
+    put32(image + opt + 32U, 0x200U);
     put32(image + opt + 56U, 0x5000U);
     /* .text: executable, .rdata: read-only, .data: writable */
     put32(image + sections + 8U, 0x800U);
