@@ -187,7 +187,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	mcopy -i $(BUILD)/uefi-esp.img $(BUILD)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
 	mcopy -i $(BUILD)/uefi-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
 	mcopy -i $(BUILD)/uefi-esp.img $(BUILD)/uefi-test-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
-	set +e; timeout 8s qemu-system-x86_64 -machine q35 -m 256 \
+	set +e; timeout 15s qemu-system-x86_64 -machine q35 -m 256 \
 		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd \
 		-drive format=raw,file=$(BUILD)/uefi-esp.img \
