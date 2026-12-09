@@ -2,14 +2,15 @@
 
 **StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted desktop OS with its own kernel, system services, application model, and a permissioned native integration for Fyxa AI.
 
-## Current milestone: custom BIOS boot chain
+## Current milestone: BIOS boot and kernel diagnostics
 
 The initial implementation targets x86 PCs using legacy BIOS and QEMU:
 
 1. A 512-byte first-stage boot sector uses BIOS INT 13h extensions to load stage two.
 2. A custom second-stage loader reads the kernel from disk, enables A20, installs a GDT, and enters 32-bit protected mode.
 3. A tiny assembly entry point establishes a known stack and calls the freestanding C kernel.
-4. The kernel writes directly to VGA text memory.
+4. The kernel writes directly to VGA text memory and initializes COM1 serial output for diagnostics.
+5. The boot stages explicitly clear the CPU direction flag before using string instructions.
 
 This is deliberately a small first milestone. It does not use GRUB or another OS kernel. It does use standard development tools (NASM, GCC, GNU binutils, Make, and QEMU).
 
@@ -29,14 +30,22 @@ make
 make run
 ```
 
-The disk image is created at `build/starstruckos.img`. QEMU runs it as a virtual disk; no physical disk is modified.
+To run the automated boot smoke test:
+
+```bash
+make test
+```
+
+The test boots the image in QEMU, captures COM1 output, and checks for kernel startup messages. The disk image is created at `build/starstruckos.img`. QEMU runs it as a virtual disk; no physical disk is modified.
+
+GitHub Actions runs the same build and boot smoke test for pushes to the development branches and pull requests targeting `main`.
 
 ## Current technical boundaries
 
 - Legacy BIOS boot only; UEFI is a future milestone.
 - 32-bit protected mode; x86-64 long mode is not implemented yet.
 - Fixed disk layout and fixed-size kernel load for the bootstrap milestone.
-- No paging, interrupts, drivers, filesystem, user mode, or multitasking yet.
+- No paging, IDT, exception handlers, hardware interrupts, drivers, filesystem, user mode, or multitasking yet.
 - This is experimental educational software, not suitable for production or installation on a real machine.
 
 See [docs/architecture/overview.md](docs/architecture/overview.md) for the architecture and [docs/architecture/fyxa.md](docs/architecture/fyxa.md) for the planned AI integration.
@@ -44,9 +53,9 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the archi
 ## Roadmap
 
 - [x] Define a from-scratch BIOS boot chain and freestanding kernel scaffold.
-- [ ] Build and verify the first boot in QEMU.
-- [ ] Add serial diagnostics and a panic path.
-- [ ] Implement the IDT, CPU exception handlers, and PIC/APIC support.
+- [x] Add COM1 serial diagnostics and a QEMU boot smoke-test workflow.
+- [ ] Verify the boot image on the hosted CI runner and inspect the serial log.
+- [ ] Add an IDT, CPU exception handlers, and a panic path.
 - [ ] Discover the BIOS memory map and implement physical memory allocation.
 - [ ] Add paging and a kernel heap.
 - [ ] Add timer and keyboard drivers.
