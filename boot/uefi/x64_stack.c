@@ -24,10 +24,6 @@ enum starstruck_x64_stack_result starstruck_x64_stack_layout_build(
         return STARSTRUCK_X64_STACK_LIMIT;
     if ((allocation_base % STARSTRUCK_X64_STACK_PAGE_SIZE) != 0)
         return STARSTRUCK_X64_STACK_ALIGNMENT;
-    if ((uint64_t)allocation_page_count >
-        UINT64_MAX / STARSTRUCK_X64_STACK_PAGE_SIZE)
-        return STARSTRUCK_X64_STACK_RANGE;
-
     allocation_size = (uint64_t)allocation_page_count *
                       STARSTRUCK_X64_STACK_PAGE_SIZE;
     if (allocation_base > UINT64_MAX - allocation_size)
