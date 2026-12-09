@@ -9,7 +9,7 @@ CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -nostdinc
 
-.PHONY: all run test-boot-abi test-boot-state test-crash-record clean
+.PHONY: all run test-boot-abi test-boot-state test-crash-record test-recovery-validate clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -65,3 +65,9 @@ test-crash-record: | $(BUILD)
 		boot/state/boot_state.c boot/state/crash_record.c \
 		boot/tests/crash_record_test.c -o $(BUILD)/crash_record_test
 	$(BUILD)/crash_record_test
+
+test-recovery-validate: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Iboot/state \
+		boot/state/recovery_validate.c boot/tests/recovery_validate_test.c \
+		-o $(BUILD)/recovery_validate_test
+	$(BUILD)/recovery_validate_test
