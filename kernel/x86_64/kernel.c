@@ -27,6 +27,7 @@ static struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
     __attribute__((aligned(16)));
 
 extern void starstruck_isr_default(void);
+extern void (*const starstruck_isr_stub_table[32])(void);
 
 static void debug_write(const char *text)
 {
@@ -50,6 +51,31 @@ static void debug_write_u64(uint64_t value)
     }
 }
 
+static void debug_write_hex64(uint64_t value)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    unsigned int shift;
+
+    for (shift = 60U;; shift -= 4U) {
+        char character = digits[(value >> shift) & 0x0FU];
+        __asm__ __volatile__("outb %0, %1" : : "a"(character), "Nd"(0xE9));
+        if (shift == 0U)
+            break;
+    }
+}
+
+__attribute__((noreturn))
+void starstruck_exception_panic(uint64_t vector, uint64_t error_code)
+{
+    debug_write("STARSTRUCKOS: exception vector 0x");
+    debug_write_hex64(vector);
+    debug_write(" error 0x");
+    debug_write_hex64(error_code);
+    debug_write("\r\nSTARSTRUCKOS: halted after exception\r\n");
+    kernel_halt();
+}
+
+
 static __attribute__((noreturn)) void kernel_halt(void)
 {
     __asm__ __volatile__("cli");
@@ -64,26 +90,33 @@ static __attribute__((noreturn)) void kernel_panic(const char *message)
     kernel_halt();
 }
 
+static void idt_set_gate(size_t vector, uintptr_t handler)
+{
+    struct starstruck_idt_entry *entry = &starstruck_idt[vector];
+    entry->offset_low = (uint16_t)(handler & 0xFFFFU);
+    entry->selector = 0x08U;
+    entry->ist = 0U;
+    entry->type_attributes = 0x8EU;
+    entry->offset_middle = (uint16_t)((handler >> 16) & 0xFFFFU);
+    entry->offset_high = (uint32_t)(handler >> 32);
+    entry->reserved = 0U;
+}
+
 static void install_idt(void)
 {
-    uintptr_t handler = (uintptr_t)&starstruck_isr_default;
+    uintptr_t fallback = (uintptr_t)&starstruck_isr_default;
     size_t i;
     struct starstruck_idtr idtr;
 
-    for (i = 0U; i < STARSTRUCK_IDT_ENTRIES; ++i) {
-        struct starstruck_idt_entry *entry = &starstruck_idt[i];
-        entry->offset_low = (uint16_t)(handler & 0xFFFFU);
-        entry->selector = 0x08U;
-        entry->ist = 0U;
-        entry->type_attributes = 0x8EU;
-        entry->offset_middle = (uint16_t)((handler >> 16) & 0xFFFFU);
-        entry->offset_high = (uint32_t)(handler >> 32);
-        entry->reserved = 0U;
-    }
+    for (i = 0U; i < STARSTRUCK_IDT_ENTRIES; ++i)
+        idt_set_gate(i, fallback);
+
+    for (i = 0U; i < 32U; ++i)
+        idt_set_gate(i, (uintptr_t)starstruck_isr_stub_table[i]);
 
     idtr.limit = (uint16_t)(sizeof(starstruck_idt) - 1U);
     idtr.base = (uint64_t)(uintptr_t)starstruck_idt;
-    __asm__ __volatile__("lidt %0" : : "m"(idtr));
+    __asm__ __volatile__("lidt %0" : : "m"(idtr) : "memory");
 }
 
 static int validate_boot_information(
@@ -179,5 +212,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     debug_write("\r\n");
     debug_write("STARSTRUCKOS: kernel online\r\n");
 
+    /* Exercise the installed vector-3 gate and fatal exception path. */
+    __asm__ __volatile__("int3");
     kernel_halt();
 }
