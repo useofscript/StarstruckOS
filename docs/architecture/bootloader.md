@@ -300,3 +300,19 @@ A portable, host-testable four-level x86-64 page-table builder now exists in `bo
 Host tests cover identity mapping, executable/read-only and writable/NX leaf permissions, a deliberately unmapped guard-page hole, invalid alignment and flags, canonical-address overflow, overlapping ranges, page-table-pool overlap, and pool exhaustion. The Makefile and UEFI CI workflow run these tests.
 
 This is a builder foundation only. The UEFI application does not yet allocate or populate this page-table pool, enumerate all handoff ranges, map the EFI image and transition stub, activate CR3, enable NXE, switch stacks, or call `ExitBootServices`. The helper has not been integrated into a live firmware transition. The next integration step must derive ranges from validated loaded segments and persistent boot artifacts, include the loader's transition code and required data, verify the guard page is absent, and test the resulting mappings under OVMF without transferring control to the kernel.
+
+
+## 22. Current x86-64 handoff mapping-plan status
+
+A portable mapping-plan helper now derives explicit identity-map ranges from the validated ELF load plan, loaded segment records, persistent boot artifacts, reserved kernel stack, page-table pool, and caller-supplied loader code/data ranges.
+
+- Kernel segment permissions are translated from ELF flags into read, write, and execute permissions. Writable+executable segments are rejected.
+- The boot-information record and normalized memory map are mapped read-only.
+- The page-table pool and usable kernel stack are mapped read/write and non-executable.
+- Loader transition code is mapped read/execute; loader transition data is mapped read/write and non-executable.
+- The stack mapping begins at the usable-stack base, not the allocation base. The reserved leading guard page is therefore intentionally absent.
+- All ranges are checked for page alignment, nonzero size, overflow, lower-half canonical bounds, and overlap. The helper checks that the loaded segment list matches the validated ELF plan.
+
+The helper requires the caller to supply accurate loader-code and loader-data physical ranges. It does not guess EFI image section boundaries or assume the entire EFI application has uniform permissions. Host tests cover permission translation, segment/plan mismatches, W+X rejection, invalid regions, overlap, capacity, and the omitted guard page. The test is included in the Makefile and UEFI CI.
+
+This remains a mapping-plan milestone, not an activated address space. The UEFI application does not yet call this helper, derive real EFI image/transition ranges, allocate the page-table pool, activate CR3, enable EFER.NXE, switch stacks, or call `ExitBootServices`. The next integration must obtain trustworthy EFI image section boundaries and transition-stub ranges, retain all referenced allocations, build the tables, and verify the exact mappings under OVMF while leaving the current firmware address space active.
