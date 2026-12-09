@@ -56,7 +56,7 @@ static void make_image(uint8_t *image)
     image[0] = 0x7f; image[1] = 'E'; image[2] = 'L'; image[3] = 'F';
     image[4] = 2; image[5] = 1; image[6] = 1;
     put16(image + 16, 2); put16(image + 18, 62); put32(image + 20, 1);
-    put64(image + 24, 0x100100); put64(image + 32, 64);
+    put64(image + 24, 0x100000); put64(image + 32, 64);
     put16(image + 52, 64); put16(image + 54, 56); put16(image + 56, 1);
     ph = image + 64;
     put32(ph, 1); put32(ph + 4, 5);
@@ -73,7 +73,7 @@ int main(void)
     make_image(image);
     CHECK(starstruck_elf64_validate(image, sizeof(image), &plan) == STARSTRUCK_ELF64_OK);
     CHECK(plan.segment_count == 1U);
-    CHECK(plan.entry_point == 0x100100U);
+    CHECK(plan.entry_point == 0x100000U);
     CHECK(plan.segments[0].file_offset == 256U);
     CHECK(plan.segments[0].file_size == 16U);
     CHECK(plan.segments[0].memory_size == 32U);
@@ -85,7 +85,7 @@ int main(void)
                                     test_allocate, test_release, NULL, &loaded) ==
               STARSTRUCK_ELF64_OK);
         CHECK(loaded.segment_count == 1U);
-        CHECK(loaded.entry_point == 0x100100U);
+        CHECK(loaded.entry_point == 0x100000U);
         mapping = loaded.segments[0].mapping;
         CHECK(((uint8_t *)mapping)[0] == 0x90U);
         CHECK(((uint8_t *)mapping)[15] == 0x90U);
