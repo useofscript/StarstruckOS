@@ -164,7 +164,7 @@ Automated tests should cover:
 - ELF header and program-header validation, including malformed and overflow cases.
 - Configuration parser bounds, invalid syntax, defaults, and timeout behavior.
 - Memory-map normalization and ABI version/size checks.
-- Recovery-record version, size, pointer, and range validation. The current crash-record unit test covers structure validation, bounded fields, flags, and CRC-32; panic-path capture and reserved-memory handoff remain future integration tests.
+- Recovery-record version, size, pointer, and range validation. The current crash-record unit test covers structure validation, bounded fields, flags, and CRC-32; the recovery-range test covers reserved-region containment and overflow rejection. Panic-path capture and actual physical-memory mapping remain future integration tests.
 - Boot-attempt record corruption, interrupted writes, sequence ordering, and health confirmation. The current unit test covers record validation, CRC-32, slot selection, and sequence edge cases; storage interruption and health-confirmation integration remain future tests.
 - Kernel segment loading and zero-fill behavior.
 - UEFI boot under OVMF in QEMU, including missing and malformed kernel and recovery images.
