@@ -378,15 +378,15 @@ static EFI_STATUS exit_boot_services_with_retry(
         a->normalized_count = (UINTN)count;
 
         /* No allocation, free, console, protocol, or other firmware call here. */
-        debug_write("STARSTRUCK UEFI: attempting ExitBootServices with fresh map key\\r\\n");
+        debug_write("STARSTRUCK UEFI: attempting ExitBootServices with fresh map key\r\n");
         status = uefi_call_wrapper(bs->ExitBootServices, 2, image_handle, map_key);
         if (!EFI_ERROR(status)) {
-            debug_write("STARSTRUCK UEFI: ExitBootServices succeeded\\r\\n");
+            debug_write("STARSTRUCK UEFI: ExitBootServices succeeded\r\n");
             return EFI_SUCCESS;
         }
         if (status != EFI_INVALID_PARAMETER)
             halt_after_exit_boot_services_failure();
-        debug_write("STARSTRUCK UEFI: ExitBootServices map key changed; retrying\\r\\n");
+        debug_write("STARSTRUCK UEFI: ExitBootServices map key changed; retrying\r\n");
     }
 
     halt_after_exit_boot_services_failure();
