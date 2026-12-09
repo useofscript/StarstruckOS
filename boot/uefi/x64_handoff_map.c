@@ -25,6 +25,9 @@ static int valid_stack(const struct starstruck_x64_stack_layout *stack)
         stack->allocation_size == 0U ||
         (stack->allocation_base % PAGE_SIZE) != 0U ||
         (stack->allocation_size % PAGE_SIZE) != 0U ||
+        stack->allocation_base >= STARSTRUCK_X64_PAGING_LOWER_CANONICAL_LIMIT ||
+        stack->allocation_size > UINT64_MAX - stack->allocation_base ||
+        stack->guard_base > UINT64_MAX - PAGE_SIZE ||
         stack->guard_base != stack->allocation_base ||
         stack->allocation_size < 2U * PAGE_SIZE ||
         stack->usable_base != stack->guard_base + PAGE_SIZE ||
