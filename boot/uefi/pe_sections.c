@@ -103,7 +103,7 @@ enum starstruck_pe_sections_status starstruck_pe_sections_parse(
     size_of_image = read_u32(bytes + optional_offset + 56U);
     if (!power_of_two(section_alignment) || size_of_image == 0U ||
         (uint64_t)size_of_image > loaded_image_size ||
-        (uint64_t)physical_image_base > UINT64_MAX - size_of_image) {
+        (uint64_t)physical_image_base > UINT64_MAX - loaded_image_size) {
         return STARSTRUCK_PE_SECTIONS_RANGE;
     }
     section_table = optional_offset + optional_size;
@@ -130,7 +130,7 @@ enum starstruck_pe_sections_status starstruck_pe_sections_parse(
         }
         section_end = (uint64_t)virtual_address + extent;
         page_start = align_down(virtual_address);
-        if (!align_up(section_end, &page_end) || page_end > size_of_image ||
+        if (!align_up(section_end, &page_end) || page_end > loaded_image_size ||
             physical_image_base > UINT64_MAX - page_start) {
             return STARSTRUCK_PE_SECTIONS_RANGE;
         }
