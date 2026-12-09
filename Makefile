@@ -18,7 +18,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
-        uefi-app test-uefi test-uefi-config test-uefi-elf64 audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -108,6 +108,11 @@ test-uefi-elf64: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
 		boot/uefi/elf64.c boot/uefi/elf64_test.c -o $(BUILD)/uefi_elf64_test
 	$(BUILD)/uefi_elf64_test
+
+test-uefi-memory-map: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Iboot/uefi \
+		boot/uefi/memory_map.c boot/uefi/memory_map_test.c -o $(BUILD)/uefi_memory_map_test
+	$(BUILD)/uefi_memory_map_test
 
 $(BUILD)/uefi-test-kernel.o: boot/uefi/test_kernel.S | $(BUILD)
 	as --64 $< -o $@
