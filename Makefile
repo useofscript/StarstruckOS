@@ -134,8 +134,8 @@ test-uefi-stack: | $(BUILD)
 	$(BUILD)/uefi_stack_test
 
 test-uefi-handoff-map: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \\
-		boot/uefi/x64_handoff_map.c boot/uefi/x64_handoff_map_test.c \\
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
+		boot/uefi/x64_handoff_map.c boot/uefi/x64_handoff_map_test.c \
 		-o $(BUILD)/uefi_handoff_map_test
 	$(BUILD)/uefi_handoff_map_test
 
