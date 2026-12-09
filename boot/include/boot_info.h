@@ -4,17 +4,19 @@
 /*
  * StarstruckOS bootloader-to-kernel handoff ABI.
  *
- * Version 1 uses fixed-width fields. All address fields are physical
- * addresses unless their names explicitly state otherwise. The memory map
- * uses StarstruckOS-normalized entries, not raw EFI descriptors.
+ * Version 2 adds a pointer to a separately versioned recovery handoff record.
+ * All address fields are physical addresses. Memory-map entries are normalized
+ * StarstruckOS entries, not raw firmware descriptors.
  *
- * The bootloader must zero-initialize the structure and set structure_size.
- * The kernel must validate version and structure_size before reading fields.
+ * The bootloader zero-initializes all structures and sets their sizes.
+ * The kernel validates versions, sizes, counts, and every referenced range
+ * before reading memory. The recovery record is optional on ordinary boots.
  */
 
 #include <stdint.h>
 
-#define STARSTRUCK_BOOT_INFO_VERSION 1u
+#define STARSTRUCK_BOOT_INFO_VERSION 2u
+#define STARSTRUCK_RECOVERY_INFO_VERSION 1u
 
 #define STARSTRUCK_BOOT_FLAG_UEFI          (1u << 0)
 #define STARSTRUCK_BOOT_FLAG_SECURE_BOOT   (1u << 1)
@@ -22,12 +24,30 @@
 #define STARSTRUCK_BOOT_FLAG_ACPI          (1u << 3)
 #define STARSTRUCK_BOOT_FLAG_SMBIOS        (1u << 4)
 #define STARSTRUCK_BOOT_FLAG_INITRD        (1u << 5)
+#define STARSTRUCK_BOOT_FLAG_RECOVERY      (1u << 6)
+#define STARSTRUCK_BOOT_FLAG_CRASH_RECORD  (1u << 7)
 
 enum starstruck_boot_mode {
     STARSTRUCK_BOOT_MODE_UNKNOWN = 0,
     STARSTRUCK_BOOT_MODE_LEGACY_BIOS = 1,
     STARSTRUCK_BOOT_MODE_UEFI = 2
 };
+
+enum starstruck_boot_reason {
+    STARSTRUCK_BOOT_REASON_NORMAL = 0,
+    STARSTRUCK_BOOT_REASON_USER_REQUEST = 1,
+    STARSTRUCK_BOOT_REASON_FAILED_ATTEMPTS = 2,
+    STARSTRUCK_BOOT_REASON_KERNEL_PANIC = 3,
+    STARSTRUCK_BOOT_REASON_WATCHDOG = 4,
+    STARSTRUCK_BOOT_REASON_BOOT_IMAGE_INVALID = 5,
+    STARSTRUCK_BOOT_REASON_UPDATE_ROLLBACK = 6
+};
+
+#define STARSTRUCK_RECOVERY_FLAG_CPU_INFERENCE       (1u << 0)
+#define STARSTRUCK_RECOVERY_FLAG_GPU_CANDIDATE       (1u << 1)
+#define STARSTRUCK_RECOVERY_FLAG_EXTERNAL_MEDIA      (1u << 2)
+#define STARSTRUCK_RECOVERY_FLAG_NETWORK_AVAILABLE   (1u << 3)
+#define STARSTRUCK_RECOVERY_FLAG_CRASH_DATA_VALID    (1u << 4)
 
 enum starstruck_memory_type {
     STARSTRUCK_MEMORY_USABLE = 1,
@@ -67,6 +87,26 @@ struct starstruck_framebuffer_info {
     uint32_t reserved_mask;
 };
 
+/*
+ * Separate, versioned recovery metadata. The bootloader supplies a physical
+ * pointer and exact byte size in starstruck_boot_info. The crash record and
+ * previous-image ranges are untrusted input and must be validated.
+ */
+struct starstruck_recovery_info {
+    uint32_t version;
+    uint32_t structure_size;
+    uint32_t boot_reason;
+    uint32_t boot_attempt_count;
+    uint32_t flags;
+    uint32_t reserved0;
+
+    uint64_t crash_record_physical_address;
+    uint64_t crash_record_size;
+
+    uint64_t last_known_good_image_physical_base;
+    uint64_t last_known_good_image_size;
+};
+
 struct starstruck_boot_info {
     uint32_t version;
     uint32_t structure_size;
@@ -96,6 +136,10 @@ struct starstruck_boot_info {
     uint64_t bootloader_name_physical_address;
     uint32_t bootloader_name_size;
     uint32_t bootloader_version;
+
+    uint64_t recovery_info_physical_address;
+    uint32_t recovery_info_size;
+    uint32_t reserved1;
 };
 
 #endif /* STARSTRUCK_BOOT_INFO_H */
