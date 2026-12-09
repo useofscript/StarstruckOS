@@ -95,3 +95,12 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the origi
 - Preserve a verified recovery path and never overwrite the last known-good image during an update.
 - Develop in small milestones that can be tested in an emulator.
 - Never test experimental boot code against the host's physical disk.
+
+
+## System audio
+
+StarstruckOS includes an original electric-guitar sound theme for startup, shutdown, USB/device events, errors, warnings, notifications, task completion, battery alerts, screenshots, volume feedback, and the system bell. The five-second startup composition is the default; alternate startup takes and lossless masters are retained. Audio is generated reproducibly from the composition sources in audio/source/ rather than stored as opaque binary blobs in Git.
+
+Install build dependencies with sudo apt-get install -y python3-numpy python3-scipy ffmpeg. Run make audio-assets to generate the theme, make test-audio to validate it, and make install-audio DESTDIR=/tmp/starstruckos-root to stage it into a target root filesystem. See the audio integration guide at docs/AUDIO.md.
+
+The current kernel and UEFI milestones do not yet include an audio driver, sound server, graphical session, or user-session manager. The theme and optional user-session startup service are integrated without adding audio work to the kernel or boot path. Missing audio hardware or playback services never prevent boot.

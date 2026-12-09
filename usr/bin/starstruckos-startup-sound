@@ -1,0 +1,32 @@
+#!/bin/sh
+# Control startup audio for the current user.
+set -eu
+CONF_DIR="\${XDG_CONFIG_HOME:-$HOME/.config}/starstruckos"
+CONF="$CONF_DIR/startup-sound.conf"
+set_enabled() {
+  mkdir -p "$CONF_DIR"
+  if [ -f "$CONF" ] && grep -q '^ENABLED=' "$CONF"; then
+    sed "s/^ENABLED=.*/ENABLED=$1/" "$CONF" > "$CONF.tmp"
+    mv "$CONF.tmp" "$CONF"
+  else
+    printf 'ENABLED=%s\n' "$1" >> "$CONF"
+  fi
+}
+current() {
+  value=1
+  for file in /etc/starstruckos/startup-sound.conf "$CONF"; do
+    [ -r "$file" ] || continue
+    found=$(grep -E '^ENABLED=' "$file" | tail -n 1 | cut -d= -f2 || true)
+    [ -n "$found" ] && value=$found
+  done
+  printf '%s\n' "$value"
+}
+case "\${1:-}" in
+  enable) set_enabled 1; echo "Startup sound: on" ;;
+  disable) set_enabled 0; echo "Startup sound: off" ;;
+  status)
+    if [ "$(current)" = "1" ]; then echo "Startup sound: on"; else echo "Startup sound: off"; fi
+    ;;
+  test) exec /usr/lib/starstruckos/play-startup-sound --force ;;
+  *) echo "Usage: $(basename "$0") enable|disable|status|test" >&2; exit 2 ;;
+esac

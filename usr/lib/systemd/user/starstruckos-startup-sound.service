@@ -1,0 +1,13 @@
+[Unit]
+Description=StarstruckOS optional startup sound
+PartOf=graphical-session.target
+After=graphical-session.target pipewire-pulse.service pulseaudio.service wireplumber.service
+ConditionPathExists=/usr/share/sounds/starstruckos/startup/starstruckos-startup.ogg
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/starstruckos/play-startup-sound
+TimeoutStartSec=3
+
+[Install]
+WantedBy=graphical-session.target

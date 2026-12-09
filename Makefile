@@ -9,7 +9,7 @@ CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -nostdinc
 
-.PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate clean
+.PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -75,6 +75,15 @@ test-recovery-validate: | $(BUILD)
 		boot/state/recovery_validate.c boot/tests/recovery_validate_test.c \
 		-o $(BUILD)/recovery_validate_test
 	$(BUILD)/recovery_validate_test
+
+audio-assets:
+	./scripts/build-audio.sh
+
+test-audio: audio-assets
+	./scripts/test-audio.sh
+
+install-audio: audio-assets
+	./scripts/install-audio.sh
 
 clean:
 	rm -rf $(BUILD)
