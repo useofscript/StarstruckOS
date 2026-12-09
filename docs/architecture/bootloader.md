@@ -231,3 +231,15 @@ The UEFI application now opens the configured default kernel path, reads the ima
 
 This is still not a complete firmware boot path. The application does not load initrds, establish final page tables, collect the final memory map, call `ExitBootServices`, or transfer control to the kernel. The current loader requires identity-mapped virtual/physical addresses and a fixed physical load policy; it does not perform relocations or support higher-half kernels. A successful staging test must not be described as a successful kernel boot.
 
+
+## 17. Current UEFI memory-map capture status
+
+The UEFI application now performs a bounded firmware memory-map snapshot after staging the configured ELF64 kernel:
+
+- Calls `GetMemoryMap` first to obtain the required buffer size and descriptor stride.
+- Allocates a loader-data buffer with bounded descriptor slack, then retries at most three times if the map grows before the read completes.
+- Passes the returned descriptor size and version to the portable normalizer; it does not assume the firmware descriptor structure's compiler packing.
+- Rejects unsupported descriptor versions, malformed ranges, unsorted/overlapping ranges, and normalized output beyond the fixed 256-entry limit.
+- Reports the normalized range count in the UEFI console and verifies successful capture under OVMF in CI.
+
+This is a diagnostic snapshot only. The raw buffer and normalized entries are released or remain temporary, and no final boot-information structure is published. The application does not yet preserve loaded kernel pages through the firmware transition, prepare page tables, or call `ExitBootServices`. The returned map key is intentionally not used after any allocation or free operation. A later handoff change must allocate all persistent structures first, obtain a fresh map key immediately before `ExitBootServices`, and retry only by reacquiring the map without performing unrelated allocations between retrieval and the exit call.
