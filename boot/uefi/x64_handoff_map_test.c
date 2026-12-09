@@ -91,7 +91,6 @@ static void test_reject_bad_kernel_and_regions(void)
         STARSTRUCK_X64_HANDOFF_MAP_KERNEL);
 
     in = valid_inputs();
-    in.loader_data.physical_base = 0x510000ULL;
     in.boot_info.byte_size = 0U;
     assert(starstruck_x64_handoff_map_build(&in, ranges,
         STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
