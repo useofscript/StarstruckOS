@@ -1,10 +1,8 @@
 #include <efi.h>
 #include <efilib.h>
+#include "config.h"
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
-#define STARSTRUCK_CONFIG_LIMIT 4096U
-#define STARSTRUCK_DEFAULT_TIMEOUT 3U
-#define STARSTRUCK_MAX_TIMEOUT 30U
 
 static VOID debug_write(const char *text)
 {
@@ -41,59 +39,6 @@ static VOID console_write_number(EFI_SYSTEM_TABLE *system_table, UINTN value)
         character[1] = L'\0';
         console_write(system_table, character);
     }
-}
-
-static UINTN parse_timeout(const CHAR8 *buffer, UINTN size, UINTN fallback)
-{
-    UINTN offset = 0;
-
-    while (offset < size) {
-        UINTN line_start = offset;
-        UINTN line_end;
-        UINTN cursor;
-        UINTN value = 0;
-
-        while (offset < size && buffer[offset] != '\n' && buffer[offset] != '\r') {
-            ++offset;
-        }
-        line_end = offset;
-
-        if (line_end - line_start >= 8U &&
-            buffer[line_start] == 't' &&
-            buffer[line_start + 1U] == 'i' &&
-            buffer[line_start + 2U] == 'm' &&
-            buffer[line_start + 3U] == 'e' &&
-            buffer[line_start + 4U] == 'o' &&
-            buffer[line_start + 5U] == 'u' &&
-            buffer[line_start + 6U] == 't' &&
-            buffer[line_start + 7U] == '=') {
-            cursor = line_start + 8U;
-            if (cursor == line_end) {
-                return fallback;
-            }
-
-            while (cursor < line_end) {
-                UINTN digit;
-                if (buffer[cursor] < '0' || buffer[cursor] > '9') {
-                    return fallback;
-                }
-                digit = (UINTN)(buffer[cursor] - '0');
-                if (value > (STARSTRUCK_MAX_TIMEOUT - digit) / 10U) {
-                    return fallback;
-                }
-                value = value * 10U + digit;
-                ++cursor;
-            }
-
-            return value <= STARSTRUCK_MAX_TIMEOUT ? value : fallback;
-        }
-
-        while (offset < size && (buffer[offset] == '\n' || buffer[offset] == '\r')) {
-            ++offset;
-        }
-    }
-
-    return fallback;
 }
 
 static VOID draw_boot_menu(
@@ -278,8 +223,9 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
     EFI_FILE_HANDLE config = NULL;
     CHAR8 config_buffer[STARSTRUCK_CONFIG_LIMIT + 1U];
     UINTN config_size = STARSTRUCK_CONFIG_LIMIT + 1U;
-    UINTN timeout = STARSTRUCK_DEFAULT_TIMEOUT;
+    UINTN timeout = STARSTRUCK_CONFIG_DEFAULT_TIMEOUT;
     UINTN selected_option = 0U;
+    struct starstruck_boot_config parsed_config;
 
     InitializeLib(image_handle, system_table);
     debug_write("STARSTRUCK UEFI: application entered\r\n");
@@ -339,10 +285,18 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
             console_write(system_table, L"Boot configuration is invalid or too large; defaults selected.\r\n");
         } else {
             config_buffer[config_size] = '\0';
-            timeout = parse_timeout(config_buffer, config_size, STARSTRUCK_DEFAULT_TIMEOUT);
             debug_write("STARSTRUCK UEFI: bounded configuration read successfully\r\n");
-            debug_write("STARSTRUCK UEFI: menu timeout parsed\r\n");
-            console_write(system_table, L"Bounded boot configuration read successfully.\r\n");
+            if (starstruck_config_parse(
+                    (const char *)config_buffer,
+                    (size_t)config_size,
+                    &parsed_config) == STARSTRUCK_CONFIG_OK) {
+                timeout = (UINTN)parsed_config.timeout;
+                debug_write("STARSTRUCK UEFI: configuration parsed successfully\r\n");
+                console_write(system_table, L"Boot configuration validated successfully.\r\n");
+            } else {
+                debug_write("STARSTRUCK UEFI: configuration invalid; safe defaults selected\r\n");
+                console_write(system_table, L"Boot configuration invalid; using safe defaults.\r\n");
+            }
         }
         (void)uefi_call_wrapper(config->Close, 1, config);
     }
