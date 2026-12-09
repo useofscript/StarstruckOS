@@ -60,6 +60,9 @@ static void test_identity_map_and_permissions(void)
     assert((data & PTE_PRESENT) != 0U);
     assert((data & PTE_WRITE) != 0U);
     assert((data & PTE_NX) != 0U);
+    assert((lookup(result.root_physical_address, 0x10000000ULL) &
+            (PTE_PRESENT | PTE_WRITE | PTE_NX)) ==
+           (PTE_PRESENT | PTE_WRITE | PTE_NX));
 }
 
 static void test_guard_page_is_not_mapped(void)
@@ -95,6 +98,7 @@ static void test_invalid_ranges(void)
     assert(starstruck_x64_paging_build(pool, 0x10000000ULL, 32U,
         &range, 1U, &result) == STARSTRUCK_X64_PAGING_FLAGS);
 
+    range.physical_base = 0x10000000ULL;
     range.flags = STARSTRUCK_X64_MAP_READ;
     assert(starstruck_x64_paging_build(pool, 0x10000000ULL, 32U,
         &range, 1U, &result) == STARSTRUCK_X64_PAGING_OVERLAP);
