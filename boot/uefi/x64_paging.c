@@ -116,6 +116,7 @@ static enum starstruck_x64_paging_status validate_ranges(
     size_t range_count)
 {
     size_t i, j;
+    uint64_t total_mapped_pages = 0U;
     if (ranges == 0 || range_count == 0U || range_count > 128U)
         return STARSTRUCK_X64_PAGING_ARGUMENT;
 
@@ -167,7 +168,6 @@ enum starstruck_x64_paging_status starstruck_x64_paging_build(
     enum starstruck_x64_paging_status status;
     uint64_t pool_bytes, pool_end;
     size_t i;
-    uint64_t total_mapped_pages = 0U;
     uint32_t root_index;
     uint32_t pool_page;
 
