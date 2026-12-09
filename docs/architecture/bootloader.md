@@ -117,8 +117,8 @@ Global keys must appear before the first entry:
 Each `entry=<name>` starts a new named entry. Up to four entries are accepted. Entry names contain lowercase letters, digits, underscores, or hyphens. Entry fields are:
 
 - `title=<printable text>` (optional; defaults to the entry name).
-- `kernel=\\EFI\\STARSTRUCK\\kernel.elf` (required).
-- `initrd=\\EFI\\STARSTRUCK\\initrd.img` (optional).
+- `kernel=\EFI\STARSTRUCK\kernel.elf` (required).
+- `initrd=\EFI\STARSTRUCK\initrd.img` (optional).
 - `cmdline=<printable ASCII command line>` (optional).
 
 Kernel and initrd paths must be absolute UEFI-style paths, use backslashes, and contain no empty, `.`, or `..` path components. Values are length-bounded; control characters, duplicate fields, duplicate entry names, invalid paths, and unknown keys are rejected. A malformed configuration causes the UEFI application to retain safe defaults rather than partially applying settings.
