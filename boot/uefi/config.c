@@ -110,7 +110,7 @@ static int parse_decimal(const char *value, size_t size, unsigned int maximum,
             return 0;
         }
         digit = (unsigned int)(value[index] - '0');
-        if (number > (maximum - digit) / 10U) {
+        if (digit > maximum || number > (maximum - digit) / 10U) {
             return 0;
         }
         number = number * 10U + digit;
@@ -321,12 +321,15 @@ int starstruck_config_parse(
         unsigned int index;
         int default_found = 0;
         for (index = 0; index < config->entry_count; ++index) {
+            size_t entry_name_size = 0U;
             if ((entry_fields[index] & FIELD_KERNEL) == 0U) {
                 return STARSTRUCK_CONFIG_ERROR_MISSING;
             }
-            if (key_equals(config->entries[index].name,
-                           sizeof(config->entries[index].name) - 1U,
-                           default_name)) {
+            while (entry_name_size < STARSTRUCK_CONFIG_NAME_SIZE &&
+                   config->entries[index].name[entry_name_size] != '\0') {
+                ++entry_name_size;
+            }
+            if (key_equals(config->entries[index].name, entry_name_size, default_name)) {
                 config->default_entry = index;
                 default_found = 1;
             }
