@@ -37,7 +37,7 @@ static void make_image(uint8_t *image)
     put32(ph, 1); put32(ph + 4, 5);
     put64(ph + 8, 256); put64(ph + 16, 0x100000);
     put64(ph + 24, 0x100000); put64(ph + 32, 16);
-    put64(ph + 40, 32); put64(ph + 48, 0x1000);
+    put64(ph + 40, 32); put64(ph + 48, 1U);
     memset(image + 256, 0x90, 16);
 }
 
