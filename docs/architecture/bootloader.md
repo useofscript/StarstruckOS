@@ -418,7 +418,7 @@ The OVMF smoke test now requires both the boot-information validation marker and
 
 The early IDT now points CPU exception vectors 0–31 at dedicated assembly stubs. Stubs distinguish exceptions for which the CPU pushes an error code from those that do not, then normalize the stack layout to vector, error code, and saved instruction pointer.
 
-A shared non-returning handler aligns the kernel stack for the System V AMD64 ABI and calls the kernel's exception reporter. The reporter writes the vector number, error code, and saved RIP to the debug port before halting. Vectors 32–255 continue to use a generic fatal interrupt handler. Maskable interrupts remain disabled.
+A shared handler preserves the general-purpose registers, aligns the kernel stack for the System V AMD64 ABI, and calls the kernel's exception reporter. The controlled breakpoint exception (vector 3) is logged and returns with `iretq` after restoring the saved CPU state; other CPU exceptions remain fatal and halt after reporting. Vectors 32–255 continue to use a generic fatal interrupt handler. Maskable interrupts remain disabled.
 
 The OVMF kernel smoke test deliberately executes `int3` after validating the boot-information structure and memory map. The test therefore exercises the vector-3 IDT gate, normalized assembly entry, saved instruction-pointer reporting, and fatal halt path. CI requires the diagnostic and halt markers. This is a controlled breakpoint-exception test, not a test of recovery from arbitrary faults.
 
