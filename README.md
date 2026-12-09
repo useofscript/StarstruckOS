@@ -1,6 +1,10 @@
 # StarstruckOS
 
-**StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted desktop OS with its own kernel, system services, application model, and a permissioned native integration for Fyxa AI.
+**StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted, performance-first desktop OS with its own kernel, system services, application model, and a permissioned native integration for Fyxa AI.
+
+## Performance objective
+
+Performance is a core architectural requirement. StarstruckOS will prioritize native execution, low latency, multicore scalability, efficient memory and I/O, hardware-accelerated graphics, and a minimal background service footprint. Every performance claim must be backed by repeatable benchmarks. See [the performance engineering policy](docs/architecture/performance.md).
 
 ## Current milestone: BIOS boot and kernel diagnostics
 
@@ -12,7 +16,7 @@ The initial implementation targets x86 PCs using legacy BIOS and QEMU:
 4. The kernel writes directly to VGA text memory and initializes COM1 serial output for diagnostics.
 5. The boot stages explicitly clear the CPU direction flag before using string instructions.
 
-This is deliberately a small first milestone. It does not use GRUB or another OS kernel. It does use standard development tools (NASM, GCC, GNU binutils, Make, and QEMU).
+This is deliberately a small first milestone. It does not use GRUB or another OS kernel. It does use standard development tools (NASM, GCC, GNU binutils, Make, and QEMU). The 32-bit BIOS path is a bootstrap target, not the final architecture.
 
 ## Build on Windows
 
@@ -65,10 +69,13 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the archi
 - [ ] Transition to x86-64 and add an independently implemented UEFI boot path.
 - [ ] Build the graphical shell and application framework.
 - [ ] Integrate Fyxa through a permissioned user-space system service.
+- [ ] Establish reproducible performance baselines for every major subsystem.
 
 ## Project principles
 
 - Keep the kernel small and privileged code minimal.
+- Design for measurable performance, not speculative micro-optimization.
+- Preserve a safe portable baseline and gate CPU-specific optimizations by detected features.
 - Do not put AI inference or policy decisions inside the kernel.
 - Make privileged operations explicit, auditable, and permission-checked.
 - Develop in small milestones that can be tested in an emulator.
