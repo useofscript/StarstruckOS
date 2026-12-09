@@ -185,7 +185,6 @@ $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 $(BUILD)/kernel64.o: kernel/x86_64/kernel.c boot/include/boot_info.h boot/uefi/memory_map.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
 
-	readelf -l $(BUILD)/uefi-test-kernel.elf
 $(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o
 	$(LD) -nostdlib --build-id=none -static -Ttext 0x200000 -e _start -o $@ $^
 
@@ -196,6 +195,7 @@ $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 uefi-app: $(BUILD)/BOOTX64.EFI
 
 test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
+	@readelf -l $(BUILD)/uefi-test-kernel.elf
 	@command -v mkfs.vfat >/dev/null
 	@command -v mcopy >/dev/null
 	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
