@@ -99,12 +99,12 @@ uefi-app: $(BUILD)/BOOTX64.EFI
 test-uefi: uefi-app
 	@command -v mkfs.vfat >/dev/null
 	@command -v mcopy >/dev/null
-	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \\( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \\) | sort | head -n 1)"; \\
-	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \\
-	OVMF_VARS=""; \\
-	case "$$OVMF_CODE" in *4M*) OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_VARS_4M*.fd' | sort | head -n 1)" ;; esac; \\
-	if [ -z "$$OVMF_VARS" ]; then OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f \\( -name 'OVMF_VARS.fd' -o -name 'OVMF_VARS*.fd' \\) | sort | head -n 1)"; fi; \\
-	if [ -z "$$OVMF_VARS" ]; then echo "OVMF variables image not found"; exit 1; fi; \\
+	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
+	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
+	OVMF_VARS=""; \
+	case "$$OVMF_CODE" in *4M*) OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_VARS_4M*.fd' | sort | head -n 1)" ;; esac; \
+	if [ -z "$$OVMF_VARS" ]; then OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_VARS.fd' -o -name 'OVMF_VARS*.fd' \) | sort | head -n 1)"; fi; \
+	if [ -z "$$OVMF_VARS" ]; then echo "OVMF variables image not found"; exit 1; fi; \
 		cp "$$OVMF_VARS" $(BUILD)/OVMF_VARS.fd; \
 	truncate -s 64M $(BUILD)/uefi-esp.img; \
 	mkfs.vfat $(BUILD)/uefi-esp.img >/dev/null; \
