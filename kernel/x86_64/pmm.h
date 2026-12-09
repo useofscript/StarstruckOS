@@ -28,10 +28,13 @@ struct starstruck_pmm_reservation {
 struct starstruck_pmm {
     struct starstruck_pmm_range free_ranges[STARSTRUCK_PMM_MAX_RANGES];
     struct starstruck_pmm_range managed_ranges[STARSTRUCK_PMM_MAX_RANGES];
+    struct starstruck_pmm_range allocated_ranges[STARSTRUCK_PMM_MAX_RANGES];
     size_t free_range_count;
     size_t managed_range_count;
+    size_t allocated_range_count;
     uint64_t free_pages;
     uint64_t managed_pages;
+    uint64_t allocated_pages;
 };
 
 int starstruck_pmm_init(
