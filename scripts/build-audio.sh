@@ -19,13 +19,13 @@ rm -rf "$TMP" "$OUT"
 mkdir -p "$TMP/startup" "$TMP/events" "$STARTUP" "$STEREO" "$MASTERS" "$VARIATIONS"
 python3 "$SRC/compose3.py" "$TMP/startup"
 python3 "$SRC/sounds.py" "$TMP/events"
-ffmpeg -nostdin -hide_banner -loglevel error -y -i "$TMP/startup/ps2-style-8s-full-raw.wav" \
+ffmpeg -nostdin -hide_banner -loglevel error -y -i "$TMP/startup/ps2-style-5s-raw.wav" \
   -af "loudnorm=I=-18:TP=-1.5:LRA=11" -ar 48000 -ac 2 -c:a pcm_s24le "$STARTUP/starstruckos-startup.wav"
 ffmpeg -nostdin -hide_banner -loglevel error -y -i "$STARTUP/starstruckos-startup.wav" \
   -c:a libvorbis -q:a 6 "$STARTUP/starstruckos-startup.ogg"
 ffmpeg -nostdin -hide_banner -loglevel error -y -i "$STARTUP/starstruckos-startup.wav" \
   -c:a flac -compression_level 8 "$STARTUP/starstruckos-startup.flac"
-for variant in ps2-style-5s ps2-style-dark; do
+for variant in ps2-style-8s-full ps2-style-dark; do
   ffmpeg -nostdin -hide_banner -loglevel error -y -i "$TMP/startup/$variant-raw.wav" \
     -af "loudnorm=I=-18:TP=-1.5:LRA=11" -ar 48000 -ac 2 -c:a pcm_s24le \
     "$VARIATIONS/starstruckos-startup-$variant.wav"
