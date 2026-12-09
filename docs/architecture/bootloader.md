@@ -190,3 +190,18 @@ Every test report must distinguish compilation, unit tests, emulator boot, and r
 10. **BIOS compatibility adapter and security polish**: preserve legacy support without coupling it to UEFI; implement signed-image policy and broader hardware testing.
 
 No milestone should be described as universal or production-ready until its supported hardware and test matrix are published.
+
+
+## 15. Current UEFI boot-menu implementation status
+
+The experimental UEFI application now presents a text boot menu after reading its bounded configuration file.
+
+- Up and Down arrows move the selection; Enter confirms it; Escape selects the diagnostic default.
+- The default timeout is three seconds. A valid `timeout=` value from 0 through 30 is accepted; 0 waits indefinitely. Missing, malformed, or out-of-range values fall back to three seconds.
+- The timeout parser reads only the already-bounded configuration buffer and accepts decimal digits only.
+- The available actions are diagnostic continuation, firmware reboot, and firmware power-off. Reboot and power-off use the UEFI Runtime Services reset interface.
+- The diagnostic continuation is deliberately **not a kernel boot**. The ELF64 kernel loader, initrd loader, and `ExitBootServices` handoff have not yet been implemented.
+- If keyboard input or the timer service is unavailable, the application uses the safe diagnostic default rather than blocking on an unavailable menu interface.
+- OVMF CI verifies that the menu is displayed and that its default timeout path is reached. Interactive keyboard navigation still requires a dedicated injected-key emulator test and real-firmware validation.
+
+This is a functional menu prototype, not a completed boot manager. The next loader milestone must preserve the menu's bounded parsing and explicit fallback behavior while adding named, validated boot entries.
