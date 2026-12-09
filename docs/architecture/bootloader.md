@@ -410,3 +410,16 @@ The kernel performs early runtime validation before announcing itself:
 The OVMF smoke test now requires both the boot-information validation marker and the kernel-online marker. This verifies that the transition reaches compiled C code, that the new stack supports a normal function call, that the kernel can load its own IDT, and that it can safely read and validate the handoff memory map.
 
 **Still not implemented:** exception-specific diagnostics and recovery, a TSS/double-fault IST stack, interrupt-controller setup, enabling interrupts, physical/virtual memory allocators, scheduler, framebuffer/console, storage/network drivers, and the rest of the OS runtime. This is an early kernel foundation, not yet a usable desktop or general-purpose operating system.
+
+## 29. Add vector-specific x86-64 exception diagnostics
+
+The early kernel runtime now distinguishes the first 32 architectural CPU exception vectors instead of routing every IDT entry to one shared message handler.
+
+- The 256-entry IDT retains a fatal fallback gate for vectors 32–255; vectors 0–31 use dedicated assembly stubs.
+- Each stub normalizes the stack layout. Exceptions for which the processor pushes an error code preserve it; other vectors receive a synthetic zero.
+- The common assembly path clears the direction flag, saves general-purpose registers, extracts the vector and error code, aligns the stack for the System V AMD64 C ABI, and calls a non-returning kernel panic routine.
+- The panic routine prints the vector and error code to the debug port, disables interrupts, and halts.
+- The OVMF kernel smoke test executes \`int3\` after successful boot-information and memory-map validation. CI requires the exact vector-3/error-code diagnostic and halt markers, exercising the real IDT gate, assembly stub, and C panic path.
+
+Maskable interrupts remain disabled. This does not add a PIC/APIC driver, TSS, IST emergency stack, nested-exception recovery, or a general interrupt dispatcher. Double-fault handling still uses the current kernel stack and therefore cannot recover reliably if that stack is already compromised. The next safety milestone is a TSS with a dedicated double-fault IST stack and explicit validation of the complete exception frame before enabling any external interrupts.
+
