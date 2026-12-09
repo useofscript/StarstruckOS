@@ -86,6 +86,7 @@ int starstruck_elf64_validate(
 
     if (program_entry_size != ELF_PROGRAM_HEADER_SIZE ||
         program_count == 0U || program_count > ELF_MAX_PROGRAM_HEADERS ||
+        program_offset < ELF_HEADER_SIZE ||
         !range_inside(program_offset,
                       (uint64_t)program_entry_size * program_count,
                       (uint64_t)image_size)) {
@@ -121,7 +122,10 @@ int starstruck_elf64_validate(
             (flags & (PF_W | PF_X)) == (PF_W | PF_X) ||
             physical_address < STARSTRUCK_ELF64_MIN_PHYSICAL ||
             physical_address >= STARSTRUCK_ELF64_MAX_PHYSICAL ||
+            physical_address % 4096U != 0U ||
             memory_size > STARSTRUCK_ELF64_MAX_PHYSICAL - physical_address ||
+            memory_size > STARSTRUCK_ELF64_MAX_PHYSICAL -
+                          physical_address - 4095U ||
             virtual_address != physical_address) {
             return STARSTRUCK_ELF64_ERROR_SEGMENT;
         }
@@ -141,8 +145,11 @@ int starstruck_elf64_validate(
             const struct starstruck_elf64_segment *existing =
                 &plan->segments[prior];
             uint64_t existing_end = existing->physical_address + existing->memory_size;
-            if (physical_address < existing_end &&
-                existing->physical_address < end_address) {
+            uint64_t existing_page_end =
+                (existing_end + 4095U) & ~4095ULL;
+            uint64_t this_page_end = (end_address + 4095U) & ~4095ULL;
+            if (physical_address < existing_page_end &&
+                existing->physical_address < this_page_end) {
                 return STARSTRUCK_ELF64_ERROR_OVERLAP;
             }
         }
