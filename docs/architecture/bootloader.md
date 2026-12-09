@@ -341,3 +341,14 @@ This connects the two portable planning components, but the UEFI application doe
 
 
 **Page-table pool ownership clarification:** the mapping planner validates the pool and rejects overlap with every requested range, but does not emit the pool as an ordinary range. The page-table builder itself maps every page in its backing pool as writable/NX. This avoids duplicate mappings and matches the builder's contract.
+
+
+## 25. Construct the UEFI handoff page tables without activating them
+
+The UEFI application now reserves a bounded 128-page page-table pool before taking its diagnostic firmware memory-map snapshot. After the snapshot and boot-information record are prepared, it passes the validated ELF plan, loaded segment records, persistent metadata ranges, parsed PE section ranges, page-table pool, and validated kernel-stack layout into the handoff mapping planner.
+
+The mapping planner verifies the complete range set and rejects overlap with the table pool. The page-table builder then constructs four-level identity mappings in the reserved pool. The builder maps its own pool as writable/NX, maps the usable kernel stack while omitting its reserved guard page, and preserves the requested kernel and loader permissions. The UEFI application records the root physical address and pages-used count for diagnostics.
+
+The page-table pool is allocated before GetMemoryMap and retained through construction. No allocation or free is performed between the memory-map capture and table construction. The diagnostic path releases the pool and all other temporary boot allocations after validation.
+
+**Safety boundary:** the generated root is not loaded into CR3. EFER.NXE is not enabled, RSP is not switched, ExitBootServices is not called, and the kernel is not entered. The current firmware address space remains active. The builder's unit tests are now wired to a real Makefile target and the UEFI application links both the paging builder and mapping planner. This milestone validates construction only; a dedicated transition stub and complete post-firmware-exit execution contract are still required.
