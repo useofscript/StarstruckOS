@@ -400,6 +400,8 @@ The OVMF test kernel now validates that RDI is non-null and points to boot-infor
 
 The UEFI smoke-test image is now a small freestanding x86-64 kernel rather than a single assembly halt loop. Its entry stub calls a C kernel main using the documented System V AMD64 entry contract: RDI contains the version-2 boot-information pointer and RSP is 16-byte aligned.
 
+The kernel uses a dedicated linker script that places the ELF header, executable text, read-only data, and writable IDT data in separate 4 KiB-aligned PT_LOAD ranges. This satisfies the loader's strict page-aligned segment and W^X requirements. The early IDT is file-backed in the writable segment so it does not depend on an unaligned standalone BSS load segment.
+
 The kernel performs early runtime validation before announcing itself:
 - Installs a 256-entry IDT using the transition GDT's kernel code selector. All entries currently route to one fatal handler that writes a debug-port message and halts; vector-specific exception frames and recovery are not implemented.
 - Validates the boot-information version, structure size, UEFI mode/flag, kernel physical span, and kernel entry bounds.
