@@ -13,6 +13,20 @@
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 
+static VOID debug_write_u32(UINT32 value)
+{
+    char digits[10];
+    UINTN count = 0U;
+    do {
+        digits[count++] = (char)('0' + (value % 10U));
+        value /= 10U;
+    } while (value != 0U && count < sizeof(digits));
+    while (count > 0U) {
+        char character = digits[--count];
+        __asm__ __volatile__("outb %0, $0xE9" : : "a"(character));
+    }
+}
+
 static VOID debug_write(const char *text)
 {
     while (*text != '\0') {
@@ -378,10 +392,15 @@ static EFI_STATUS exit_boot_services_with_retry(
         a->normalized_count = (UINTN)count;
 
         /* No allocation, free, console, protocol, or other firmware call here. */
+        debug_write("STARSTRUCK UEFI: attempting ExitBootServices with fresh map key\r\n");
         status = uefi_call_wrapper(bs->ExitBootServices, 2, image_handle, map_key);
-        if (!EFI_ERROR(status)) return EFI_SUCCESS;
+        if (!EFI_ERROR(status)) {
+            debug_write("STARSTRUCK UEFI: ExitBootServices succeeded\r\n");
+            return EFI_SUCCESS;
+        }
         if (status != EFI_INVALID_PARAMETER)
             halt_after_exit_boot_services_failure();
+        debug_write("STARSTRUCK UEFI: ExitBootServices map key changed; retrying\r\n");
     }
 
     halt_after_exit_boot_services_failure();
@@ -487,8 +506,11 @@ static EFI_STATUS stage_default_kernel(
         return EFI_LOAD_ERROR;
     }
 
-    if (starstruck_elf64_validate(image, (size_t)total_size, &plan) !=
-        STARSTRUCK_ELF64_OK) {
+    load_result = starstruck_elf64_validate(image, (size_t)total_size, &plan);
+    if (load_result != STARSTRUCK_ELF64_OK) {
+        debug_write("STARSTRUCK UEFI: ELF64 validation error code: ");
+        debug_write_u32((UINT32)load_result);
+        debug_write("\r\n");
         debug_write("STARSTRUCK UEFI: configured kernel is not a supported ELF64 image\r\n");
         (void)uefi_call_wrapper(
             system_table->BootServices->FreePool, 1, image);
