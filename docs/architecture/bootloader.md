@@ -394,3 +394,16 @@ The transition primitive switches to the dedicated kernel stack, enables NXE and
 The OVMF test kernel now validates that RDI is non-null and points to boot-information version 2 with the expected 184-byte structure size. It writes the marker STARSTRUCK KERNEL: handoff reached to the debug port and halts. The QEMU/OVMF smoke test requires this marker, so it now proves that the loader exited firmware services, switched address spaces and stacks, and reached the kernel entry rather than merely staging the ELF image.
 
 **Scope and limitations:** this is a minimal synthetic kernel-entry proof under OVMF, not a complete operating system boot. The kernel still needs an IDT and exception handlers, interrupt-controller setup, physical memory management, page allocator, framebuffer/console, device drivers, and a defined runtime ABI. The kernel must establish its own IDT and FS/GS bases immediately. No real-hardware firmware compatibility claim is made yet.
+
+## 28. Initial x86-64 kernel exception handling
+
+The synthetic UEFI kernel now installs a minimal Interrupt Descriptor Table before proceeding with kernel initialization.
+
+- IDT entries 0–31 point to dedicated assembly stubs for the architectural CPU exception vectors.
+- Stubs normalize the stack layout by supplying a synthetic zero error code for exceptions where the processor does not push one. Exceptions with hardware error codes retain the processor-provided value.
+- A common entry path clears the direction flag, saves general-purpose registers, and calls a non-returning C panic routine with the vector and error code.
+- The panic path writes the exception vector and error code to the QEMU debug port, then disables interrupts and halts.
+- The OVMF synthetic kernel deliberately executes `int3` after installing the IDT. CI requires both the IDT-installed marker and the vector-3 panic marker, exercising the actual gate, assembly stub, and C diagnostic path.
+
+This is an early exception foundation, not complete interrupt management. The kernel keeps maskable interrupts disabled and does not install external IRQ handlers, a PIC/APIC driver, a TSS, or IST-backed emergency stacks. In particular, double-fault recovery is not guaranteed if the current kernel stack is already unusable. The next kernel milestone must add a TSS and dedicated IST stacks, validate exception-frame diagnostics, and only then introduce interrupt-controller initialization and controlled interrupt enablement.
+
