@@ -1,7 +1,7 @@
 # StarstruckOS system audio
 
 StarstruckOS has an original electric-guitar sound identity, using the selected
-five-second startup composition and a coordinated set of system event sounds.
+eight-second PS2-style startup composition and a coordinated set of system event sounds.
 The startup riff is original and takes only broad atmospheric inspiration from
 classic console startup audio; it does not sample or reproduce another product's
 sound.
@@ -30,10 +30,10 @@ and sound-event frameworks to discover the assets.
 
 ## Formats and generated files
 
-The official startup master is 48 kHz, stereo, 24-bit PCM WAV, with Ogg Vorbis
-and FLAC playback/distribution encodings. The default startup take is five
-seconds. The eight-second and darker five-second variations are retained as
-WAVs under startup/variations/.
+The official startup master is the full eight-second PS2-style take, encoded as
+48 kHz, stereo, 24-bit PCM WAV, with Ogg Vorbis and FLAC playback/distribution
+formats. The five-second and darker five-second takes are retained as WAVs under
+startup/variations/.
 
 System events are installed as 48 kHz stereo Ogg Vorbis files in
 /usr/share/sounds/starstruckos/stereo/; lossless event masters are retained
