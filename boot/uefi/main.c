@@ -158,30 +158,29 @@ static EFI_STATUS show_boot_menu(
             NULL,
             NULL,
             &timer_event);
-        if (!EFI_ERROR(status) && timer_event != NULL) {
-            status = uefi_call_wrapper(
-                system_table->BootServices->SetTimer,
-                3,
-                timer_event,
-                TimerPeriodic,
-                10000000U);
-            if (!EFI_ERROR(status)) {
-                event_count = 2U;
-            } else {
-                (void)uefi_call_wrapper(
-                    system_table->BootServices->CloseEvent,
-                    1,
-                    timer_event);
-                timer_event = NULL;
-            }
+        if (EFI_ERROR(status) || timer_event == NULL) {
+            return EFI_UNSUPPORTED;
         }
+
+        status = uefi_call_wrapper(
+            system_table->BootServices->SetTimer,
+            3,
+            timer_event,
+            TimerPeriodic,
+            10000000U);
+        if (EFI_ERROR(status)) {
+            (void)uefi_call_wrapper(
+                system_table->BootServices->CloseEvent,
+                1,
+                timer_event);
+            return status;
+        }
+        event_count = 2U;
     }
 
     events[0] = system_table->ConIn->WaitForKey;
     if (event_count == 2U) {
         events[1] = timer_event;
-    } else {
-        remaining = 0U;
     }
 
     draw_boot_menu(system_table, selected, remaining, event_count == 2U);
