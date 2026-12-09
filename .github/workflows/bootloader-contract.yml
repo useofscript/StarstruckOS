@@ -1,0 +1,17 @@
+name: Bootloader contract
+
+on:
+  push:
+    branches:
+      - main
+      - bootloader/modular-boot-architecture
+  pull_request:
+
+jobs:
+  boot-info-abi:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Compile boot information ABI checks
+        run: make test-boot-abi
