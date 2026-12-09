@@ -2,7 +2,17 @@
 
 **StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted desktop OS with its own kernel, system services, application model, and a permissioned native integration for Fyxa AI.
 
-## Current milestone: custom BIOS boot chain
+## Bootloader direction
+
+StarstruckOS is developing a first-party modular bootloader. The target architecture uses a native x86-64 UEFI entry path, a shared boot core, a versioned kernel handoff ABI, validated ELF64 kernel loading, clear recovery behavior, and a separately maintained legacy BIOS compatibility path.
+
+The current BIOS implementation remains an experimental 16-bit/32-bit bootstrap. It is not yet a universal or production-ready bootloader. See the [bootloader architecture](docs/architecture/bootloader.md) and [boot information ABI](boot/include/boot_info.h).
+
+## Performance objective
+
+Performance is a core architectural requirement. StarstruckOS will prioritize native execution, low latency, multicore scalability, efficient memory and I/O, hardware-accelerated graphics, and a minimal background service footprint. Every performance claim must be backed by repeatable benchmarks. See the [performance engineering policy](docs/architecture/performance.md).
+
+## Current bootstrap milestone
 
 The initial implementation targets x86 PCs using legacy BIOS and QEMU:
 
@@ -11,40 +21,26 @@ The initial implementation targets x86 PCs using legacy BIOS and QEMU:
 3. A tiny assembly entry point establishes a known stack and calls the freestanding C kernel.
 4. The kernel writes directly to VGA text memory.
 
-This is deliberately a small first milestone. It does not use GRUB or another OS kernel. It does use standard development tools (NASM, GCC, GNU binutils, Make, and QEMU).
+This is a deliberately small experiment. It does not yet implement UEFI, x86-64 long mode, a filesystem, paging, interrupts, drivers, user mode, or multitasking. It is not suitable for installation on real hardware.
 
 ## Build on Windows
 
-Use WSL2 with Ubuntu, then install:
+Use WSL2 with Ubuntu, then install NASM, Make, GCC, GNU binutils, and QEMU:
 
-```bash
-sudo apt update
-sudo apt install -y nasm make gcc binutils qemu-system-x86
-```
+    sudo apt update
+    sudo apt install -y nasm make gcc binutils qemu-system-x86
 
 From the repository root:
 
-```bash
-make
-make run
-```
+    make
+    make run
 
-The disk image is created at `build/starstruckos.img`. QEMU runs it as a virtual disk; no physical disk is modified.
-
-## Current technical boundaries
-
-- Legacy BIOS boot only; UEFI is a future milestone.
-- 32-bit protected mode; x86-64 long mode is not implemented yet.
-- Fixed disk layout and fixed-size kernel load for the bootstrap milestone.
-- No paging, interrupts, drivers, filesystem, user mode, or multitasking yet.
-- This is experimental educational software, not suitable for production or installation on a real machine.
-
-See [docs/architecture/overview.md](docs/architecture/overview.md) for the architecture and [docs/architecture/fyxa.md](docs/architecture/fyxa.md) for the planned AI integration.
+The disk image is created at build/starstruckos.img. QEMU runs it as a virtual disk; no physical disk is modified.
 
 ## Roadmap
 
 - [x] Define a from-scratch BIOS boot chain and freestanding kernel scaffold.
-- [ ] Build and verify the first boot in QEMU.
+- [ ] Build and verify the first BIOS boot in QEMU.
 - [ ] Add serial diagnostics and a panic path.
 - [ ] Implement the IDT, CPU exception handlers, and PIC/APIC support.
 - [ ] Discover the BIOS memory map and implement physical memory allocation.
@@ -53,13 +49,18 @@ See [docs/architecture/overview.md](docs/architecture/overview.md) for the archi
 - [ ] Build a shell and basic user-mode execution.
 - [ ] Design and implement a filesystem.
 - [ ] Add process scheduling, IPC, and networking.
-- [ ] Transition to x86-64 and add an independently implemented UEFI boot path.
+- [ ] Implement the x86-64 UEFI loader and ELF64 kernel handoff.
+- [ ] Add the boot menu, configuration, recovery, and diagnostics.
+- [ ] Maintain a legacy BIOS compatibility adapter where practical.
 - [ ] Build the graphical shell and application framework.
 - [ ] Integrate Fyxa through a permissioned user-space system service.
+- [ ] Establish reproducible performance baselines for every major subsystem.
 
 ## Project principles
 
 - Keep the kernel small and privileged code minimal.
+- Design for measurable performance, not speculative micro-optimization.
+- Preserve a safe portable baseline and gate CPU-specific optimizations by detected features.
 - Do not put AI inference or policy decisions inside the kernel.
 - Make privileged operations explicit, auditable, and permission-checked.
 - Develop in small milestones that can be tested in an emulator.
