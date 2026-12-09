@@ -122,6 +122,7 @@ int starstruck_elf64_validate(
             (flags & (PF_W | PF_X)) == (PF_W | PF_X) ||
             physical_address < STARSTRUCK_ELF64_MIN_PHYSICAL ||
             physical_address >= STARSTRUCK_ELF64_MAX_PHYSICAL ||
+            physical_address > STARSTRUCK_ELF64_MAX_PHYSICAL - 4095U ||
             physical_address % 4096U != 0U ||
             memory_size > STARSTRUCK_ELF64_MAX_PHYSICAL - physical_address ||
             memory_size > STARSTRUCK_ELF64_MAX_PHYSICAL -
@@ -180,6 +181,7 @@ int starstruck_elf64_load(
     struct starstruck_elf64_loaded_image *loaded)
 {
     const uint8_t *bytes = (const uint8_t *)image;
+    struct starstruck_elf64_plan verified_plan;
     uint32_t index;
 
     if (image == NULL || plan == NULL || allocate_pages == NULL ||
@@ -194,11 +196,14 @@ int starstruck_elf64_load(
         }
     }
     if (image_size == 0U || image_size > STARSTRUCK_ELF64_MAX_IMAGE_SIZE ||
-        plan->image_size != (uint64_t)image_size ||
-        plan->segment_count == 0U ||
-        plan->segment_count > STARSTRUCK_ELF64_MAX_SEGMENTS) {
+        starstruck_elf64_validate(image, image_size, &verified_plan) !=
+            STARSTRUCK_ELF64_OK ||
+        plan->image_size != verified_plan.image_size ||
+        plan->entry_point != verified_plan.entry_point ||
+        plan->segment_count != verified_plan.segment_count) {
         return STARSTRUCK_ELF64_ERROR_SIZE;
     }
+    plan = &verified_plan;
 
     loaded->entry_point = plan->entry_point;
     for (index = 0; index < plan->segment_count; ++index) {
@@ -213,8 +218,10 @@ int starstruck_elf64_load(
             !range_inside(segment->file_offset, segment->file_size, (uint64_t)image_size) ||
             segment->physical_address < STARSTRUCK_ELF64_MIN_PHYSICAL ||
             segment->physical_address >= STARSTRUCK_ELF64_MAX_PHYSICAL ||
+            segment->physical_address >
+                STARSTRUCK_ELF64_MAX_PHYSICAL - 4095U ||
             segment->memory_size >
-                STARSTRUCK_ELF64_MAX_PHYSICAL - segment->physical_address ||
+                STARSTRUCK_ELF64_MAX_PHYSICAL - segment->physical_address - 4095U ||
             segment->physical_address % 4096U != 0U) {
             starstruck_elf64_unload(release_pages, context, loaded);
             return STARSTRUCK_ELF64_ERROR_SEGMENT;
