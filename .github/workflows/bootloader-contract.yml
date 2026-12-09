@@ -26,3 +26,5 @@ jobs:
         run: make test-boot-abi
       - name: Test persistent boot-state records
         run: make test-boot-state
+      - name: Test kernel crash-record validation
+        run: make test-crash-record
