@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
 #include "elf64.h"
 
 #define CHECK(expression) do { \
@@ -22,6 +23,27 @@ static void put32(uint8_t *p, uint32_t v)
 static void put64(uint8_t *p, uint64_t v)
 {
     put32(p, (uint32_t)v); put32(p + 4, (uint32_t)(v >> 32));
+}
+
+static unsigned int allocation_count;
+static unsigned int release_count;
+static int fail_allocation;
+
+static int test_allocate(uint64_t address, uint64_t pages, void **mapping, void *context)
+{
+    (void)address; (void)context;
+    if (fail_allocation) return -1;
+    *mapping = calloc((size_t)pages, 4096U);
+    if (*mapping == NULL) return -1;
+    ++allocation_count;
+    return 0;
+}
+
+static void test_release(uint64_t address, uint64_t pages, void *context)
+{
+    (void)address; (void)pages; (void)context;
+    ++release_count;
+    /* The test fixture uses one allocation and keeps its pointer for assertions. */
 }
 
 static void make_image(uint8_t *image)
@@ -52,6 +74,25 @@ int main(void)
     CHECK(plan.segments[0].file_offset == 256U);
     CHECK(plan.segments[0].file_size == 16U);
     CHECK(plan.segments[0].memory_size == 32U);
+
+    {
+        struct starstruck_elf64_loaded_image loaded;
+        void *mapping = NULL;
+        CHECK(starstruck_elf64_load(image, sizeof(image), &plan,
+                                    test_allocate, test_release, NULL, &loaded) ==
+              STARSTRUCK_ELF64_OK);
+        CHECK(loaded.segment_count == 1U);
+        CHECK(loaded.entry_point == 0x100100U);
+        mapping = loaded.segments[0].mapping;
+        CHECK(((uint8_t *)mapping)[0] == 0x90U);
+        CHECK(((uint8_t *)mapping)[15] == 0x90U);
+        CHECK(((uint8_t *)mapping)[16] == 0U);
+        CHECK(((uint8_t *)mapping)[31] == 0U);
+        free(mapping);
+        loaded.segments[0].mapping = NULL;
+        allocation_count = 0U;
+        release_count = 0U;
+    }
 
     CHECK(starstruck_elf64_validate(NULL, sizeof(image), &plan) ==
           STARSTRUCK_ELF64_ERROR_ARGUMENT);
@@ -94,6 +135,6 @@ int main(void)
     CHECK(starstruck_elf64_validate(image, sizeof(image), &plan) ==
           STARSTRUCK_ELF64_ERROR_SEGMENT);
 
-    puts("ELF64 loader validation tests passed.");
+    CHECK(allocation_count == 1U);\n    puts("ELF64 loader validation tests passed.");
     return 0;
 }
