@@ -59,6 +59,18 @@ int main(void)
     assert(ranges[2].physical_base == 0x103000U);
     assert(ranges[2].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE));
 
+    /* A final section may end before the firmware's page-rounded allocation end. */
+    make_image(image);
+    put32(image + 0x80U + 24U + 56U, 0x4400U);
+    put32(image + 0x80U + 24U + 0xf0U + 80U + 8U, 0x400U);
+    put32(image + 0x80U + 24U + 0xf0U + 80U + 12U, 0x4000U);
+    put32(image + 0x80U + 24U + 0xf0U + 80U + 16U, 0x400U);
+    assert(starstruck_pe_sections_parse(image, sizeof(image), 0x100000U,
+        ranges, STARSTRUCK_PE_MAX_SECTIONS, &count) == STARSTRUCK_PE_SECTIONS_OK);
+    assert(count == 3U);
+    assert(ranges[2].physical_base == 0x104000U);
+    assert(ranges[2].byte_size == 0x1000U);
+
     /* Adjacent virtual sections sharing one 4 KiB page combine permissions. */
     put32(image + 0x80U + 24U + 0xf0U + 40U + 12U, 0x1800U);
     assert(starstruck_pe_sections_parse(image, sizeof(image), 0x100000U,
