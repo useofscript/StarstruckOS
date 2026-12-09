@@ -137,8 +137,7 @@ test-uefi-stack: | $(BUILD)
 	$(BUILD)/uefi_stack_test
 
 test-uefi-paging: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \\
-		boot/uefi/x64_paging.c boot/uefi/x64_paging_test.c -o $(BUILD)/uefi_paging_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi boot/uefi/x64_paging.c boot/uefi/x64_paging_test.c -o $(BUILD)/uefi_paging_test
 	$(BUILD)/uefi_paging_test
 
 test-uefi-handoff-map: | $(BUILD)
