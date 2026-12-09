@@ -9,7 +9,7 @@ static void test_reservations_and_allocation(void)
     struct starstruck_memory_map_entry map[] = {
         {0x00100000U, 16U, STARSTRUCK_MEMORY_USABLE, 0U},
         {0x00200000U, 4U, STARSTRUCK_MEMORY_RESERVED, 0U},
-        {0x00300000U, 4U, STARSTRUCK_MEMORY_USABLE, 0U}
+        {0x00300000U, 1U, STARSTRUCK_MEMORY_USABLE, 0U}
     };
     struct starstruck_pmm_reservation reservations[] = {
         {0x00104100U, 0x100U},
@@ -21,12 +21,13 @@ static void test_reservations_and_allocation(void)
 
     memset(&pmm, 0xA5, sizeof(pmm));
     assert(starstruck_pmm_init(&pmm, map, 3U, reservations, 3U));
-    assert(pmm.managed_pages == 13U);
-    assert(pmm.free_pages == 13U);
+    assert(pmm.managed_pages == 14U);
+    assert(pmm.free_pages == 14U);
     assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00100000U);
     assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00101000U);
     assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00102000U);
     assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00103000U);
+    assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00107000U);
     assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00108000U);
     assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00109000U);
     assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x0010A000U);
