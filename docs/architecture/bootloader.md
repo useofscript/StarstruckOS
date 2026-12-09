@@ -325,3 +325,16 @@ The UEFI adapter now inspects the already-loaded EFI application's in-memory PE3
 Each non-empty section is converted into a 4 KiB identity-map candidate. The parser translates PE read/write/execute characteristics into the x86-64 mapping flags, sorts the ranges, and merges sections that occupy the same hardware page. Because x86-64 page permissions apply to whole pages, merged permissions are the union of every section sharing that page. A page that would become writable and executable is rejected rather than silently weakening W^X.
 
 The current UEFI application reports the validated section-range count for diagnostics. The ranges are not yet passed into the handoff-map builder. That integration must preserve multiple discontiguous code/data ranges, account for image headers and any transition stub, and validate that every address remains allocated and identity mapped. This parser does not authenticate the EFI executable, change firmware page permissions, activate CR3, enable EFER.NXE, call `ExitBootServices`, or transfer control. OVMF validates the inspection path; real-firmware behavior remains unverified.
+
+
+## 24. Integrate PE section permissions into the handoff mapping planner
+
+The handoff mapping-plan API now accepts the bounded PE parser's complete list of loaded EFI image section ranges instead of a guessed single loader-code range and loader-data range.
+
+- Each discontiguous section range retains its actual page-level read/write/execute flags.
+- The planner validates every loader range for alignment, nonzero size, overflow, lower-half canonical bounds, required read permission, supported flags, and W^X.
+- Loader sections are included in the same overlap validation as kernel segments, boot metadata, the page-table pool, and usable kernel stack.
+- Capacity is bounded by the ELF segment limit, PE section limit, and fixed metadata/stack ranges.
+- Host tests verify distinct RX and RW/NX loader sections, overlap rejection, W+X rejection, and the existing omitted stack guard page.
+
+This connects the two portable planning components, but the UEFI application does not yet invoke the combined planner or activate the generated page tables. The EFI image header and any code/data outside the parsed sections still require explicit treatment before a real transition. The dedicated transition stub, loader-stack strategy, page-table-pool allocation, final memory-map capture, ExitBootServices retry, CR3 activation, EFER.NXE enablement, and kernel entry remain unimplemented.
