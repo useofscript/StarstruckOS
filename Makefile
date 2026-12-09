@@ -9,7 +9,7 @@ CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
           -fno-pie -fno-pic -fno-stack-protector -fno-builtin \
           -fno-asynchronous-unwind-tables -fno-unwind-tables -nostdinc
 
-.PHONY: all run clean
+.PHONY: all run test clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -47,6 +47,13 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
+
+test: $(BUILD)/starstruckos.img
+	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
+	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
+	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
+	@grep -q "STARSTRUCKOS: VGA console initialized" $(BUILD)/serial.log
+	@echo "QEMU boot smoke test passed."
 
 clean:
 	rm -rf $(BUILD)

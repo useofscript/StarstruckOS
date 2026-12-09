@@ -11,6 +11,7 @@ stage2_start:
     mov es, ax
     mov ss, ax
     mov sp, 0x7C00
+    cld
     sti
 
     mov [boot_drive], dl
