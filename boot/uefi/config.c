@@ -185,10 +185,8 @@ int starstruck_config_parse(
 
         for (index = key_start; index < key_end; ++index) {
             if (buffer[index] == '=') {
-                if (equals != (size_t)-1) {
-                    return STARSTRUCK_CONFIG_ERROR_SYNTAX;
-                }
                 equals = index;
+                break;
             }
         }
         if (equals == (size_t)-1 || equals == key_start) {
