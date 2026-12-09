@@ -95,6 +95,12 @@ int main(void)
         starstruck_elf64_unload(test_release, NULL, &loaded);
         CHECK(loaded.segment_count == 0U);
         CHECK(release_count == 1U);
+        fail_allocation = 1;
+        CHECK(starstruck_elf64_load(image, sizeof(image), &plan,
+                                    test_allocate, test_release, NULL, &loaded) ==
+              STARSTRUCK_ELF64_ERROR_SEGMENT);
+        CHECK(loaded.segment_count == 0U);
+        fail_allocation = 0;
     }
 
     CHECK(starstruck_elf64_validate(NULL, sizeof(image), &plan) ==
@@ -121,6 +127,11 @@ int main(void)
     make_image(image); put64(image + 64 + 40, 0U);
     CHECK(starstruck_elf64_validate(image, sizeof(image), &plan) ==
           STARSTRUCK_ELF64_ERROR_SEGMENT);
+
+    make_image(image); put64(image + 64 + 40, STARSTRUCK_ELF64_MAX_IMAGE_SIZE + 1U);
+    CHECK(starstruck_elf64_validate(image, sizeof(image), &plan) ==
+          STARSTRUCK_ELF64_ERROR_SEGMENT);
+
 
     make_image(image); put64(image + 64 + 24, 0x100008);
     CHECK(starstruck_elf64_validate(image, sizeof(image), &plan) ==
