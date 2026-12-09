@@ -2,6 +2,7 @@
 #include <efilib.h>
 #include "config.h"
 #include "elf64.h"
+#include "memory_map.h"
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 
@@ -90,6 +91,61 @@ static VOID uefi_release_kernel_pages(
     }
 }
 
+#define STARSTRUCK_MEMORY_MAP_RETRIES 3U
+#define STARSTRUCK_MEMORY_MAP_SLACK_DESCRIPTORS 8U
+
+static EFI_STATUS capture_and_validate_memory_map(EFI_BOOT_SERVICES *boot_services, EFI_SYSTEM_TABLE *system_table)
+{
+    EFI_STATUS status;
+    UINTN map_size = 0U, map_key = 0U, descriptor_size = 0U;
+    UINT32 descriptor_version = 0U;
+    UINTN attempt, allocation_size;
+    VOID *raw_map = NULL;
+    struct starstruck_memory_map_entry entries[STARSTRUCK_MEMORY_MAP_MAX_ENTRIES];
+    size_t entry_count = 0U;
+
+    if (boot_services == NULL || system_table == NULL) return EFI_INVALID_PARAMETER;
+    status = uefi_call_wrapper(boot_services->GetMemoryMap, 5, &map_size, NULL, &map_key, &descriptor_size, &descriptor_version);
+    if (status != EFI_BUFFER_TOO_SMALL || descriptor_size == 0U ||
+        descriptor_size > ((UINTN)~0U) / STARSTRUCK_MEMORY_MAP_SLACK_DESCRIPTORS) {
+        debug_write("STARSTRUCK UEFI: initial memory-map size query failed\r\n");
+        return EFI_DEVICE_ERROR;
+    }
+
+    for (attempt = 0U; attempt < STARSTRUCK_MEMORY_MAP_RETRIES; ++attempt) {
+        UINTN slack = descriptor_size * STARSTRUCK_MEMORY_MAP_SLACK_DESCRIPTORS;
+        if (map_size > ((UINTN)~0U) - slack) return EFI_OUT_OF_RESOURCES;
+        allocation_size = map_size + slack;
+        status = uefi_call_wrapper(boot_services->AllocatePool, 3, EfiLoaderData, allocation_size, &raw_map);
+        if (EFI_ERROR(status) || raw_map == NULL) return EFI_OUT_OF_RESOURCES;
+        map_size = allocation_size;
+        status = uefi_call_wrapper(boot_services->GetMemoryMap, 5, &map_size, raw_map, &map_key, &descriptor_size, &descriptor_version);
+        if (status == EFI_BUFFER_TOO_SMALL) {
+            (void)uefi_call_wrapper(boot_services->FreePool, 1, raw_map);
+            raw_map = NULL;
+            if (descriptor_size == 0U) return EFI_DEVICE_ERROR;
+            continue;
+        }
+        if (EFI_ERROR(status)) {
+            (void)uefi_call_wrapper(boot_services->FreePool, 1, raw_map);
+            return status;
+        }
+        if (starstruck_memory_map_normalize(raw_map, (size_t)map_size, (size_t)descriptor_size, descriptor_version,
+                entries, STARSTRUCK_MEMORY_MAP_MAX_ENTRIES, &entry_count) != STARSTRUCK_MEMORY_MAP_OK) {
+            debug_write("STARSTRUCK UEFI: firmware memory map failed normalization\r\n");
+            (void)uefi_call_wrapper(boot_services->FreePool, 1, raw_map);
+            return EFI_COMPROMISED_DATA;
+        }
+        debug_write("STARSTRUCK UEFI: firmware memory map captured and normalized\r\n");
+        console_write(system_table, L"Firmware memory-map ranges validated: ");
+        console_write_number(system_table, (UINTN)entry_count);
+        console_write(system_table, L".\r\n");
+        (void)uefi_call_wrapper(boot_services->FreePool, 1, raw_map);
+        return EFI_SUCCESS;
+    }
+    debug_write("STARSTRUCK UEFI: memory map changed beyond bounded retries\r\n");
+    return EFI_BUFFER_TOO_SMALL;
+}
 static EFI_STATUS stage_default_kernel(
     EFI_FILE_HANDLE root,
     EFI_SYSTEM_TABLE *system_table,
@@ -208,6 +264,11 @@ static EFI_STATUS stage_default_kernel(
     }
 
     debug_write("STARSTRUCK UEFI: kernel image segments staged successfully\r\n");
+    status = capture_and_validate_memory_map(system_table->BootServices, system_table);
+    if (EFI_ERROR(status)) {
+        console_write(system_table, L"Firmware memory map could not be validated; kernel handoff remains disabled.\r\n");
+        debug_write("STARSTRUCK UEFI: memory-map capture failed; handoff remains disabled\r\n");
+    }
     console_write(system_table, L"Kernel image validated and staged. Segments: ");
     console_write_number(system_table, (UINTN)loaded.segment_count);
     console_write(system_table, L".\r\n");
