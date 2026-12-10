@@ -581,3 +581,14 @@ The kernel now has a small command-table dispatcher above the terminal event loo
 The dispatcher reports empty input, unknown commands, invalid command-table entries, and handler failures as distinct results. It does not provide built-in commands or assume a console output device; command handlers remain responsible for their own policy and I/O. Host tests cover whitespace handling, empty arguments, exact command matching, unknown commands, handler errors, and invalid inputs.
 
 **Current limits:** the dispatcher is a host-tested component and is not yet connected to the UEFI kernel's final boot path. There is still no framebuffer handoff, text renderer, shell prompt, command history, process execution, or persistent interactive session. The PS/2 controller remains disabled until display output and safe foreground input activation are ready.
+
+
+## 44. Discover and hand off the UEFI framebuffer
+
+The UEFI loader now locates the active Graphics Output Protocol (GOP) mode without changing the firmware-selected mode. It copies the framebuffer physical base, byte size, visible resolution, pixels-per-scanline, pixel format, and channel masks into boot-info v2. RGBX, BGRX, and explicit bitmask layouts are recognized; BLT-only and unsupported formats are rejected without preventing the diagnostic boot path from continuing.
+
+Before handoff, the loader validates the geometry, stride, minimum backing size, physical range, pixel masks, and lower-canonical address limit. It rounds the framebuffer extent to pages and includes it in the initial identity-mapping plan as writable, non-executable memory. The framebuffer is also reserved from the physical page allocator. If GOP is absent or the mode is unsupported, the framebuffer flag remains clear and the kernel continues without a display surface.
+
+The kernel validates the framebuffer metadata before accepting boot-info. Host tests cover supported formats, invalid stride and size, unaligned physical bases, unsupported formats, overlapping channel masks, page rounding, and optional handoff mapping.
+
+**Current limits:** this milestone only establishes a safe framebuffer handoff. It does not draw pixels, implement a font or terminal renderer, change display modes, configure cache attributes, provide a compositor, or enable GPU acceleration. The framebuffer mapping currently uses conservative page-table attributes; write-combining policy and a renderer are separate follow-up work.

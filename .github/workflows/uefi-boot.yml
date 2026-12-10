@@ -2,7 +2,7 @@ name: UEFI application boot test
 
 on:
   push:
-    branches: [main, "bootloader/**", "kernel/**"]
+    branches: [main, "bootloader/**", "kernel/**", "graphics/**"]
   pull_request:
     branches: [main, "bootloader/**", "kernel/**"]
 
@@ -33,6 +33,8 @@ jobs:
         run: make test-uefi-memory-map
       - name: Test UEFI boot-information builder
         run: make test-uefi-boot-info
+      - name: Test validated UEFI framebuffer metadata
+        run: make test-uefi-framebuffer
       - name: Test x86-64 kernel stack layout
         run: make test-uefi-stack
       - name: Test x86-64 page-table builder

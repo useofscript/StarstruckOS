@@ -23,7 +23,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
-        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-interrupts test-x64-keyboard test-x64-ps2 test-x64-terminal test-x64-event-loop test-x64-shell audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-interrupts test-x64-keyboard test-x64-ps2 test-x64-terminal test-x64-event-loop test-x64-shell audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -62,7 +62,7 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-terminal test-x64-event-loop test-x64-shell $(BUILD)/starstruckos.img
+test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-terminal test-x64-event-loop test-x64-shell $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
@@ -90,7 +90,7 @@ test-recovery-validate: | $(BUILD)
 		-o $(BUILD)/recovery_validate_test
 	$(BUILD)/recovery_validate_test
 
-$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h | $(BUILD)
+$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
 $(BUILD)/uefi-config.o: boot/uefi/config.c boot/uefi/config.h | $(BUILD)
@@ -114,15 +114,21 @@ $(BUILD)/uefi-pe-sections.o: boot/uefi/pe_sections.c boot/uefi/pe_sections.h boo
 $(BUILD)/uefi-x64-paging.o: boot/uefi/x64_paging.c boot/uefi/x64_paging.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
+$(BUILD)/uefi-framebuffer.o: boot/uefi/framebuffer.c boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
+
+$(BUILD)/uefi-gop.o: boot/uefi/gop.c boot/uefi/gop.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
+
 $(BUILD)/uefi-transition.o: boot/uefi/x64_transition.S | $(BUILD)
 	as --64 $< -o $@
 
 $(BUILD)/uefi-x64-handoff-map.o: boot/uefi/x64_handoff_map.c boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
-$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-transition.o
+$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o
 	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
-		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-transition.o \
+		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o \
 		-L/usr/lib -lefi -lgnuefi -o $@
 
 test-uefi-config: | $(BUILD)
@@ -144,6 +150,11 @@ test-uefi-boot-info: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Iboot/uefi \
 		boot/uefi/boot_info_builder.c boot/uefi/boot_info_builder_test.c -o $(BUILD)/uefi_boot_info_test
 	$(BUILD)/uefi_boot_info_test
+
+test-uefi-framebuffer: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Iboot/uefi \
+		boot/uefi/framebuffer.c boot/uefi/framebuffer_test.c -o $(BUILD)/uefi_framebuffer_test
+	$(BUILD)/uefi_framebuffer_test
 
 test-uefi-stack: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
@@ -244,8 +255,11 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h | $(BUILD)
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
+
+$(BUILD)/kernel64-framebuffer.o: boot/uefi/framebuffer.c boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
 
 $(BUILD)/kernel64-tss.o: kernel/x86_64/tss.c kernel/x86_64/tss.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
@@ -277,8 +291,8 @@ $(BUILD)/kernel64-ps2.o: kernel/x86_64/ps2.c kernel/x86_64/ps2.h | $(BUILD)
 $(BUILD)/kernel64-heap-memory.o: kernel/x86_64/heap_memory.c kernel/x86_64/heap_memory.h kernel/x86_64/heap.h kernel/x86_64/pmm.h kernel/x86_64/vmm.h kernel/x86_64/virtual_range.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o kernel/x86_64/linker.ld
-	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \

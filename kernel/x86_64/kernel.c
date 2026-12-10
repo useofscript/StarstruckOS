@@ -12,6 +12,7 @@
 #include "interrupts.h"
 #include "keyboard.h"
 #include "ps2.h"
+#include "framebuffer.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
@@ -428,6 +429,21 @@ static int validate_boot_information(
     if (map_end > STARSTRUCK_X64_LOWER_CANONICAL_LIMIT)
         return 0;
 
+    if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U) {
+        struct starstruck_framebuffer_mapping framebuffer_mapping;
+        if (!starstruck_framebuffer_validate(&info->framebuffer) ||
+            !starstruck_framebuffer_mapping_range(
+                &info->framebuffer, &framebuffer_mapping))
+            return 0;
+    } else {
+        const struct starstruck_framebuffer_info empty_framebuffer = {0};
+        const uint8_t *fb = (const uint8_t *)&info->framebuffer;
+        const uint8_t *empty = (const uint8_t *)&empty_framebuffer;
+        size_t fb_index;
+        for (fb_index = 0U; fb_index < sizeof(info->framebuffer); ++fb_index)
+            if (fb[fb_index] != empty[fb_index]) return 0;
+    }
+
     entries = (const struct starstruck_memory_map_entry *)(uintptr_t)
         info->memory_map_physical_address;
     for (i = 0U; i < info->memory_map_entry_count; ++i) {
@@ -602,6 +618,9 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
             (const struct starstruck_memory_map_entry *)(uintptr_t)
                 info->memory_map_physical_address))
         kernel_panic("physical page allocator rejected boot reservations");
+
+    if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U)
+        debug_write("STARSTRUCKOS: GOP framebuffer handoff validated\r\n");
 
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();
