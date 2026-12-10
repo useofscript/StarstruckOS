@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**"]
   pull_request:
-    branches: [main, "bootloader/**", "kernel/**", "input/**"]
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**"]
 
 permissions:
   contents: read
