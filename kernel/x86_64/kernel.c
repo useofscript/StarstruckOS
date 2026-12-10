@@ -20,6 +20,7 @@
 #include "desktop_layout.h"
 #include "desktop_manager.h"
 #include "shell.h"
+#include "vfs.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
 
@@ -83,6 +84,8 @@ static uint8_t starstruck_desktop_layout_ready;
 static uint8_t starstruck_desktop_manager_ready;
 static uint8_t starstruck_desktop_redraw_pending;
 static char starstruck_terminal_status[64] = "TYPE HELP";
+static char starstruck_explorer_listing[64];
+static struct starstruck_vfs starstruck_vfs_state;
 static uint8_t starstruck_keyboard_ready;
 static uint8_t starstruck_mouse_ready;
 static uint8_t starstruck_cursor_drawn;
@@ -736,6 +739,214 @@ static void cursor_draw_at(int32_t x, int32_t y)
 
 static void set_terminal_status(const char *value, size_t length);
 
+static void refresh_explorer_listing(void)
+{
+    struct starstruck_vfs_entry entries[8];
+    size_t count = 0U;
+    size_t position = 0U;
+    size_t i;
+
+    starstruck_explorer_listing[0] = '\0';
+    if (!starstruck_vfs_list_directory(
+            &starstruck_vfs_state, "/", entries, 8U, &count)) {
+        set_terminal_status("DIRECTORY TOO LARGE", 19U);
+        return;
+    }
+
+    for (i = 0U; i < count; ++i) {
+        size_t j = 0U;
+        while (entries[i].name[j] != '\0' &&
+               position + 2U < sizeof(starstruck_explorer_listing))
+            starstruck_explorer_listing[position++] = entries[i].name[j++];
+        if (entries[i].type == STARSTRUCK_VFS_DIRECTORY &&
+            position + 2U < sizeof(starstruck_explorer_listing))
+            starstruck_explorer_listing[position++] = '/';
+        if (i + 1U < count &&
+            position + 2U < sizeof(starstruck_explorer_listing))
+            starstruck_explorer_listing[position++] = ' ';
+    }
+    starstruck_explorer_listing[position] = '\0';
+}
+
+static int split_vfs_path(
+    const char *path,
+    size_t length,
+    char parent[STARSTRUCK_VFS_PATH_CAPACITY],
+    char name[STARSTRUCK_VFS_NAME_CAPACITY])
+{
+    size_t slash = length;
+    size_t name_length;
+    size_t i;
+    size_t parent_length;
+
+    if (path == 0 || length == 0U ||
+        length >= STARSTRUCK_VFS_PATH_CAPACITY || path[0] != '/')
+        return 0;
+    while (slash > 0U && path[slash - 1U] != '/')
+        --slash;
+    if (slash == 0U || slash == length)
+        return 0;
+
+    name_length = length - slash;
+    if (name_length == 0U || name_length >= STARSTRUCK_VFS_NAME_CAPACITY)
+        return 0;
+    parent_length = slash == 1U ? 1U : slash - 1U;
+    for (i = 0U; i < parent_length; ++i)
+        parent[i] = path[i];
+    parent[parent_length] = '\0';
+    for (i = 0U; i < name_length; ++i)
+        name[i] = path[slash + i];
+    name[name_length] = '\0';
+    return 1;
+}
+
+static int terminal_command_ls(
+    void *context, const char *arguments, size_t length)
+{
+    struct starstruck_vfs_entry entries[8];
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    size_t count = 0U, i, position = 0U;
+    (void)context;
+
+    if (length == 0U) {
+        path[0] = '/';
+        path[1] = '\0';
+    } else {
+        if (length >= sizeof(path)) {
+            set_terminal_status("PATH TOO LONG", 13U);
+            return 0;
+        }
+        for (i = 0U; i < length; ++i)
+            path[i] = arguments[i];
+        path[length] = '\0';
+    }
+
+    if (!starstruck_vfs_list_directory(
+            &starstruck_vfs_state, path, entries, 8U, &count)) {
+        set_terminal_status("LS FAILED", 9U);
+        return 0;
+    }
+    starstruck_terminal_status[0] = '\0';
+    for (i = 0U; i < count; ++i) {
+        size_t j = 0U;
+        while (entries[i].name[j] != '\0' &&
+               position + 2U < sizeof(starstruck_terminal_status))
+            starstruck_terminal_status[position++] = entries[i].name[j++];
+        if (entries[i].type == STARSTRUCK_VFS_DIRECTORY &&
+            position + 2U < sizeof(starstruck_terminal_status))
+            starstruck_terminal_status[position++] = '/';
+        if (i + 1U < count &&
+            position + 2U < sizeof(starstruck_terminal_status))
+            starstruck_terminal_status[position++] = ' ';
+    }
+    starstruck_terminal_status[position] = '\0';
+    return 0;
+}
+
+static int terminal_command_mkdir(
+    void *context, const char *arguments, size_t length)
+{
+    char parent[STARSTRUCK_VFS_PATH_CAPACITY];
+    char name[STARSTRUCK_VFS_NAME_CAPACITY];
+    (void)context;
+    if (!split_vfs_path(arguments, length, parent, name) ||
+        !starstruck_vfs_create_directory(
+            &starstruck_vfs_state, parent, name)) {
+        set_terminal_status("MKDIR FAILED", 12U);
+        return 0;
+    }
+    set_terminal_status("DIRECTORY CREATED", 17U);
+    refresh_explorer_listing();
+    return 0;
+}
+
+static int terminal_command_touch(
+    void *context, const char *arguments, size_t length)
+{
+    char parent[STARSTRUCK_VFS_PATH_CAPACITY];
+    char name[STARSTRUCK_VFS_NAME_CAPACITY];
+    (void)context;
+    if (!split_vfs_path(arguments, length, parent, name) ||
+        !starstruck_vfs_create_file(&starstruck_vfs_state, parent, name)) {
+        set_terminal_status("TOUCH FAILED", 12U);
+        return 0;
+    }
+    set_terminal_status("FILE CREATED", 12U);
+    refresh_explorer_listing();
+    return 0;
+}
+
+static int terminal_command_cat(
+    void *context, const char *arguments, size_t length)
+{
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    char content[STARSTRUCK_VFS_CONTENT_CAPACITY];
+    size_t content_length = 0U, i;
+    (void)context;
+    if (length == 0U || length >= sizeof(path)) {
+        set_terminal_status("CAT PATH INVALID", 16U);
+        return 0;
+    }
+    for (i = 0U; i < length; ++i)
+        path[i] = arguments[i];
+    path[length] = '\0';
+    if (!starstruck_vfs_read_file(
+            &starstruck_vfs_state, path, content,
+            sizeof(content), &content_length)) {
+        set_terminal_status("CAT FAILED", 10U);
+        return 0;
+    }
+    set_terminal_status(content, content_length);
+    return 0;
+}
+
+static int terminal_command_write(
+    void *context, const char *arguments, size_t length)
+{
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    char parent[STARSTRUCK_VFS_PATH_CAPACITY];
+    char name[STARSTRUCK_VFS_NAME_CAPACITY];
+    size_t path_length = 0U;
+    size_t content_offset;
+    (void)context;
+
+    while (path_length < length && arguments[path_length] != ' ' &&
+           arguments[path_length] != '\t')
+        ++path_length;
+    if (!split_vfs_path(arguments, path_length, parent, name)) {
+        set_terminal_status("WRITE PATH INVALID", 18U);
+        return 0;
+    }
+    content_offset = path_length;
+    while (content_offset < length &&
+           (arguments[content_offset] == ' ' ||
+            arguments[content_offset] == '\t'))
+        ++content_offset;
+    if (length - content_offset > STARSTRUCK_VFS_CONTENT_CAPACITY) {
+        set_terminal_status("CONTENT TOO LONG", 16U);
+        return 0;
+    }
+
+    path[0] = '\0';
+    {
+        size_t i;
+        for (i = 0U; i < path_length; ++i)
+            path[i] = arguments[i];
+        path[path_length] = '\0';
+    }
+    (void)starstruck_vfs_create_file(
+        &starstruck_vfs_state, parent, name);
+    if (!starstruck_vfs_write_file(
+            &starstruck_vfs_state, path,
+            arguments + content_offset, length - content_offset)) {
+        set_terminal_status("WRITE FAILED", 12U);
+        return 0;
+    }
+    set_terminal_status("FILE WRITTEN", 12U);
+    refresh_explorer_listing();
+    return 0;
+}
+
 static void desktop_redraw(void)
 {
     if (starstruck_renderer_ready == 0U ||
@@ -743,6 +954,9 @@ static void desktop_redraw(void)
         return;
 
     starstruck_cursor_drawn = 0U;
+    if (starstruck_desktop_manager_state.active_app ==
+        STARSTRUCK_DESKTOP_APP_FILE_EXPLORER)
+        refresh_explorer_listing();
     starstruck_renderer2d_desktop_background(&starstruck_desktop_renderer);
     if (starstruck_desktop_manager_state.window_visible != 0U) {
         starstruck_renderer2d_app_window(
@@ -752,6 +966,7 @@ static void desktop_redraw(void)
             starstruck_desktop_manager_state.window.width,
             starstruck_desktop_manager_state.window.height,
             (uint32_t)starstruck_desktop_manager_state.active_app,
+            starstruck_explorer_listing,
             starstruck_terminal.line,
             starstruck_terminal_status);
     }
@@ -806,7 +1021,7 @@ static int terminal_command_help(
     (void)context;
     (void)arguments;
     (void)length;
-    set_terminal_status("HELP ABOUT CLEAR ECHO", 21U);
+    set_terminal_status("HELP ABOUT CLEAR ECHO LS MKDIR TOUCH CAT WRITE", 46U);
     return 0;
 }
 
@@ -844,7 +1059,12 @@ static void desktop_command_line(void *context, const char *line, size_t length)
         {"help", terminal_command_help, 0},
         {"about", terminal_command_about, 0},
         {"clear", terminal_command_clear, 0},
-        {"echo", terminal_command_echo, 0}
+        {"echo", terminal_command_echo, 0},
+        {"ls", terminal_command_ls, 0},
+        {"mkdir", terminal_command_mkdir, 0},
+        {"touch", terminal_command_touch, 0},
+        {"cat", terminal_command_cat, 0},
+        {"write", terminal_command_write, 0}
     };
     enum starstruck_shell_result result;
     (void)context;
@@ -874,6 +1094,10 @@ static __attribute__((noreturn)) void start_desktop_session(void)
     uint8_t master_mask = 0xFEU;
     uint8_t slave_mask = 0xFFU;
     size_t processed;
+
+    if (!starstruck_vfs_init(&starstruck_vfs_state))
+        kernel_panic("unable to initialize in-memory VFS");
+    refresh_explorer_listing();
 
     if (starstruck_renderer_ready != 0U) {
         if (!starstruck_pointer_state_init(
