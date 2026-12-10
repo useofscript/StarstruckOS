@@ -103,8 +103,7 @@ static __attribute__((noreturn)) void kernel_panic(const char *message)
 {
     debug_write("STARSTRUCKOS: PANIC: ");
     debug_write(message);
-    debug_write("\r
-");
+    debug_write("\r\n");
     kernel_halt();
 }
 
@@ -144,30 +143,18 @@ static int install_tss(void)
     gdtr.base = (uint64_t)(uintptr_t)&starstruck_gdt[0];
 
     __asm__ __volatile__(
-        "lgdt (%0)
-"
-        "pushq $0x08
-"
-        "leaq 1f(%%rip), %%rax
-"
-        "pushq %%rax
-"
-        "lretq
-"
-        "1:
-"
-        "movw $0x10, %%ax
-"
-        "movw %%ax, %%ds
-"
-        "movw %%ax, %%es
-"
-        "movw %%ax, %%ss
-"
-        "movw $0x18, %%ax
-"
-        "ltr %%ax
-"
+        "lgdt (%0)\n"
+        "pushq $0x08\n"
+        "leaq 1f(%%rip), %%rax\n"
+        "pushq %%rax\n"
+        "lretq\n"
+        "1:\n"
+        "movw $0x10, %%ax\n"
+        "movw %%ax, %%ds\n"
+        "movw %%ax, %%es\n"
+        "movw %%ax, %%ss\n"
+        "movw $0x18, %%ax\n"
+        "ltr %%ax\n"
         :
         : "r"(&gdtr)
         : "rax", "memory");
@@ -208,15 +195,13 @@ int starstruck_exception_report(
     debug_write_u64(error_code);
     debug_write(" rip=");
     debug_write_hex_u64(instruction_pointer);
-    debug_write("\r
-");
+    debug_write("\r\n");
 
     /* #BP is a trap: after logging it is safe to resume at the saved RIP. */
     if (vector == 3U)
         return 1;
 
-    debug_write("STARSTRUCKOS: halted after exception\r
-");
+    debug_write("STARSTRUCKOS: halted after exception\r\n");
     kernel_halt();
 }
 
@@ -229,10 +214,8 @@ void starstruck_ist_test_report(uint64_t entry_stack_pointer)
     if (entry_stack_pointer < stack_base || entry_stack_pointer >= stack_top)
         kernel_panic("IST1 stack switch failed");
 
-    debug_write("STARSTRUCKOS: TSS loaded; double-fault IST1 stack active\r
-");
-    debug_write("STARSTRUCKOS: IST1 synthetic probe passed\r
-");
+    debug_write("STARSTRUCKOS: TSS loaded; double-fault IST1 stack active\r\n");
+    debug_write("STARSTRUCKOS: IST1 synthetic probe passed\r\n");
     kernel_halt();
 }
 
@@ -335,8 +318,7 @@ static void test_physical_allocator_runtime(void)
         starstruck_physical_memory.allocated_pages != 0U)
         kernel_panic("physical allocator runtime free test failed");
 
-    debug_write("STARSTRUCKOS: physical allocator invariants and allocate/free test passed\r
-");
+    debug_write("STARSTRUCKOS: physical allocator invariants and allocate/free test passed\r\n");
 }
 
 
@@ -380,8 +362,7 @@ static void test_virtual_memory_runtime(void)
         !starstruck_pmm_validate(&starstruck_physical_memory))
         kernel_panic("unable to unmap and release runtime page");
 
-    debug_write("STARSTRUCKOS: non-identity virtual page mapped, zeroed, unmapped and freed\r
-");
+    debug_write("STARSTRUCKOS: non-identity virtual page mapped, zeroed, unmapped and freed\r\n");
 }
 
 static void test_kernel_heap_runtime(void)
@@ -463,20 +444,16 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();
     test_kernel_heap_runtime();
-    debug_write("STARSTRUCKOS: boot-info v2 validated\r
-");
+    debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
     debug_write("; free pages: ");
     debug_write_u64(starstruck_physical_memory.free_pages);
-    debug_write("\r
-");
+    debug_write("\r\n");
     debug_write("STARSTRUCKOS: usable memory MiB: ");
     debug_write_u64(usable_pages / 256U);
-    debug_write("\r
-");
-    debug_write("STARSTRUCKOS: kernel online\r
-");
+    debug_write("\r\n");
+    debug_write("STARSTRUCKOS: kernel online\r\n");
 
     /* Exercise vector 3, then verify hardware switches to IST1 on vector 0x81. */
     __asm__ __volatile__("int3");
