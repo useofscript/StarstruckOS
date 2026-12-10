@@ -52,6 +52,8 @@ static void test_alloc_zero_unmap_and_free(void)
         (page | 0x001ULL | 0x002ULL | (1ULL << 63)));
 
     ((volatile uint8_t *)(uintptr_t)page)[17] = 0x5AU;
+    /* Hardware may set accessed/dirty bits after the mapping is used. */
+    *leaf_for(root, page) |= 0x020ULL | 0x040ULL;
     assert(starstruck_vmm_free_page(&vmm, &pmm, page));
     assert(*leaf_for(root, page) == 0U);
     assert(!starstruck_pmm_page_is_allocated(&pmm, page));
