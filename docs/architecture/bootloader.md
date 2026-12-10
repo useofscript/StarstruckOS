@@ -657,3 +657,12 @@ The 2D framebuffer renderer now exposes a bounded pointer-cursor drawing primiti
 Host tests verify the outline and interior pixel encoding, negative-coordinate clipping, and rejection of extreme positive coordinates.
 
 **Current limits:** the cursor is a drawing primitive only. It is not yet rendered by the live boot path, moved from pointer state, or redrawn with background restoration/damage tracking. It is not an interactive cursor until the pointer event loop and compositor are connected to a persistent graphical session.
+
+
+## 52. Add bounded Aero desktop layout and hit testing
+
+A fixed geometry helper now computes the preview's glass shelf, five dock icon bounds, centered Aero window, titlebar, and three window-control hit regions from the framebuffer dimensions. Hit testing prioritizes window controls and window surfaces before dock icons, matching the renderer's current draw order when the compact preview causes overlap.
+
+The helper returns semantic targets for the five dock slots, close/minimize/maximize controls, titlebar, and window body. It performs no rendering, allocation, application launch, or window-state mutation. Host tests cover 1280x800 and compact 640x400/320x200 layouts, all three window controls, titlebar/body classification, dock slots, and invalid dimensions.
+
+**Current limits:** these are hit-test results only. They are not yet consumed by a live pointer click handler, and window dragging, minimize/maximize/close behavior, dock application launch, and focus management are not implemented.
