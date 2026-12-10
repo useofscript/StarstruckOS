@@ -83,6 +83,13 @@ static void test_reject_unowned_and_invalid_pages(void)
         (uint64_t)(uintptr_t)tables, tables, 4U));
     assert(!starstruck_vmm_map_allocated_page(&vmm, &pmm,
         (uint64_t)(uintptr_t)physical));
+    {
+        uint64_t page;
+        struct starstruck_vmm uninitialized = {0};
+        assert(starstruck_pmm_alloc_page(&pmm, &page));
+        assert(!starstruck_vmm_map_allocated_page(&uninitialized, &pmm, page));
+        assert(starstruck_pmm_free_page(&pmm, page));
+    }
     assert(!starstruck_vmm_map_allocated_page(&vmm, &pmm, 0U));
     assert(!starstruck_vmm_init(&vmm, 0U, root,
         (uint64_t)(uintptr_t)tables, tables, 4U));
