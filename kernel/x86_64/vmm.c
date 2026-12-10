@@ -39,7 +39,9 @@ int starstruck_vmm_init(
     if (!valid_page(root_physical_address) ||
         !valid_page(table_pool_physical_address) ||
         ((uintptr_t)root_table_identity_pointer & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
-        ((uintptr_t)table_pool_identity_pointer & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U)
+        ((uintptr_t)table_pool_identity_pointer & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
+        (uint64_t)(uintptr_t)root_table_identity_pointer != root_physical_address ||
+        (uint64_t)(uintptr_t)table_pool_identity_pointer != table_pool_physical_address)
         return 0;
 
     pool_bytes = (uint64_t)table_pool_page_count * STARSTRUCK_VMM_PAGE_SIZE;
