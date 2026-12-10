@@ -108,21 +108,41 @@ void starstruck_renderer2d_pixel(
     renderer->pixels[offset] = encode_rgb(renderer->info, rgb);
 }
 
+static int clip_rectangle(
+    const struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    int32_t *left, int32_t *top, int32_t *right, int32_t *bottom)
+{
+    int64_t x0 = x, y0 = y;
+    int64_t x1 = x0 + (int64_t)width;
+    int64_t y1 = y0 + (int64_t)height;
+    if (renderer == NULL || renderer->info == NULL ||
+        width == 0U || height == 0U)
+        return 0;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > renderer->info->width) x1 = renderer->info->width;
+    if (y1 > renderer->info->height) y1 = renderer->info->height;
+    if (x0 >= x1 || y0 >= y1) return 0;
+    *left = (int32_t)x0;
+    *top = (int32_t)y0;
+    *right = (int32_t)x1;
+    *bottom = (int32_t)y1;
+    return 1;
+}
+
 void starstruck_renderer2d_fill(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t rgb)
 {
-    uint32_t row, column;
-    if (renderer == NULL || renderer->info == NULL) return;
-    for (row = 0U; row < height; ++row) {
-        int64_t py = (int64_t)y + row;
-        if (py < 0 || py >= renderer->info->height) continue;
-        for (column = 0U; column < width; ++column) {
-            int64_t px = (int64_t)x + column;
-            if (px >= 0 && px < renderer->info->width)
-                starstruck_renderer2d_pixel(renderer, (int32_t)px, (int32_t)py, rgb);
-        }
-    }
+    int32_t left, top, right, bottom, row, column;
+    if (renderer == NULL || renderer->pixels == NULL ||
+        !clip_rectangle(renderer, x, y, width, height,
+            &left, &top, &right, &bottom))
+        return;
+    for (row = top; row < bottom; ++row)
+        for (column = left; column < right; ++column)
+            starstruck_renderer2d_pixel(renderer, column, row, rgb);
 }
 
 void starstruck_renderer2d_blend(
@@ -130,31 +150,28 @@ void starstruck_renderer2d_blend(
     int32_t x, int32_t y, uint32_t width, uint32_t height,
     uint32_t rgb, uint8_t alpha)
 {
-    uint32_t row, column;
-    if (renderer == NULL || renderer->pixels == NULL || renderer->info == NULL)
+    int32_t left, top, right, bottom, row, column;
+    if (renderer == NULL || renderer->pixels == NULL ||
+        !clip_rectangle(renderer, x, y, width, height,
+            &left, &top, &right, &bottom))
         return;
     if (alpha == 255U) {
         starstruck_renderer2d_fill(renderer, x, y, width, height, rgb);
         return;
     }
     if (alpha == 0U) return;
-    for (row = 0U; row < height; ++row) {
-        int64_t py = (int64_t)y + row;
-        if (py < 0 || py >= renderer->info->height) continue;
-        for (column = 0U; column < width; ++column) {
-            int64_t px = (int64_t)x + column;
-            uint64_t offset;
-            uint32_t old_rgb;
-            uint8_t r, g, b;
-            if (px < 0 || px >= renderer->info->width) continue;
-            offset = (uint64_t)(uint32_t)py * renderer->info->pixels_per_scanline +
-                (uint32_t)px;
-            old_rgb = decode_rgb(renderer->info, renderer->pixels[offset]);
-            r = blend_channel((uint8_t)(rgb >> 16), (uint8_t)(old_rgb >> 16), alpha);
-            g = blend_channel((uint8_t)(rgb >> 8), (uint8_t)(old_rgb >> 8), alpha);
-            b = blend_channel((uint8_t)rgb, (uint8_t)old_rgb, alpha);
+    for (row = top; row < bottom; ++row) {
+        for (column = left; column < right; ++column) {
+            uint64_t offset = (uint64_t)(uint32_t)row *
+                renderer->info->pixels_per_scanline + (uint32_t)column;
+            uint32_t old_rgb = decode_rgb(renderer->info, renderer->pixels[offset]);
+            uint8_t red = blend_channel((uint8_t)(rgb >> 16),
+                (uint8_t)(old_rgb >> 16), alpha);
+            uint8_t green = blend_channel((uint8_t)(rgb >> 8),
+                (uint8_t)(old_rgb >> 8), alpha);
+            uint8_t blue = blend_channel((uint8_t)rgb, (uint8_t)old_rgb, alpha);
             renderer->pixels[offset] = encode_rgb(renderer->info,
-                ((uint32_t)r << 16) | ((uint32_t)g << 8) | b);
+                ((uint32_t)red << 16) | ((uint32_t)green << 8) | blue);
         }
     }
 }
@@ -164,22 +181,28 @@ void starstruck_renderer2d_round_rect(
     int32_t x, int32_t y, uint32_t width, uint32_t height,
     uint32_t radius, uint32_t rgb, uint8_t alpha)
 {
-    uint32_t row, column;
-    if (renderer == NULL || width == 0U || height == 0U) return;
+    int32_t left, top, right, bottom, row, column;
+    if (renderer == NULL || renderer->pixels == NULL ||
+        !clip_rectangle(renderer, x, y, width, height,
+            &left, &top, &right, &bottom))
+        return;
     if (radius > width / 2U) radius = width / 2U;
     if (radius > height / 2U) radius = height / 2U;
-    for (row = 0U; row < height; ++row) {
-        for (column = 0U; column < width; ++column) {
+    for (row = top; row < bottom; ++row) {
+        int64_t local_y = (int64_t)row - y;
+        for (column = left; column < right; ++column) {
+            int64_t local_x = (int64_t)column - x;
             int64_t dx = 0, dy = 0;
-            uint64_t distance;
-            if (column < radius) dx = (int64_t)radius - column - 1;
-            else if (column >= width - radius) dx = (int64_t)column - (width - radius);
-            if (row < radius) dy = (int64_t)radius - row - 1;
-            else if (row >= height - radius) dy = (int64_t)row - (height - radius);
-            distance = (uint64_t)(dx * dx + dy * dy);
-            if (distance <= (uint64_t)radius * radius)
-                starstruck_renderer2d_blend(renderer, x + (int32_t)column,
-                    y + (int32_t)row, 1U, 1U, rgb, alpha);
+            if ((uint64_t)local_x < radius)
+                dx = (int64_t)radius - local_x - 1;
+            else if ((uint64_t)local_x >= (uint64_t)width - radius)
+                dx = local_x - ((int64_t)width - radius);
+            if ((uint64_t)local_y < radius)
+                dy = (int64_t)radius - local_y - 1;
+            else if ((uint64_t)local_y >= (uint64_t)height - radius)
+                dy = local_y - ((int64_t)height - radius);
+            if ((uint64_t)(dx * dx + dy * dy) <= (uint64_t)radius * radius)
+                starstruck_renderer2d_blend(renderer, column, row, 1U, 1U, rgb, alpha);
         }
     }
 }
