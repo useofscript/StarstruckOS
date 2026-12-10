@@ -774,6 +774,11 @@ static void desktop_pointer_event(
         if (changed != 0) {
             starstruck_desktop_redraw_pending = 1U;
             if (previous_app != starstruck_desktop_manager_state.active_app) {
+                if (starstruck_desktop_manager_state.active_app ==
+                    STARSTRUCK_DESKTOP_APP_TERMINAL) {
+                    starstruck_tty_init(&starstruck_terminal);
+                    set_terminal_status("TYPE HELP", 9U);
+                }
                 debug_write("STARSTRUCKOS: active desktop app changed\\r\\n");
             }
             return;
