@@ -488,6 +488,12 @@ void starstruck_renderer2d_app_window(
         starstruck_renderer2d_text(
             renderer, body_x + 140, body_y + 34,
             "UP ONE LEVEL", 0x45677AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 260, body_y + 34,
+            "NEW FOLDER", 0x45677AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 370, body_y + 34,
+            "NEW FILE", 0x45677AU, 1U);
         if (explorer_entries != 0) {
             size_t i;
             size_t shown = explorer_entry_count < 7U ?
