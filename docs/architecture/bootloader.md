@@ -695,3 +695,11 @@ A host-tested window manager now maps the four primary dock slots to File Explor
 Window geometry updates are synchronized with the desktop hit-test layout, so subsequent pointer events target the moved or maximized window controls correctly. Host tests cover dock activation, maximize/restore, dragging, release, minimize/reopen, close, and invalid arguments.
 
 **Current limits:** this PR implements window state and hit testing, not application rendering or application functionality. The manager is not yet connected to the live kernel pointer callback. Dock slots do not yet launch actual File Explorer, Browser, Terminal, or Store processes, and window changes are not yet redrawn on the framebuffer.
+
+## 56. Render live Aero app windows and connect dock actions
+
+The live desktop now redraws the Frutiger Aero background and glass shelf separately from the boot-preview window. The pointer event path is connected to the window manager: dock slots select File Explorer, Browser, Terminal, or Store; close and minimize hide the active window; maximize/restore updates its bounds; and titlebar dragging moves it within the display. The renderer redraws the affected desktop state and restores the cursor over the new frame.
+
+The first app surfaces are intentionally labeled as early placeholders: File Explorer reports that filesystem operations are not implemented, Browser reports that its engine is not implemented, and Store reports that the app catalog is still pending. The Terminal window accepts keyboard input and implements help, about, clear, and echo, with the current input and command result drawn in the window.
+
+**Current limits:** the filesystem, browser engine, package manager/catalog, process isolation, window focus, multiple simultaneous windows, compositor damage tracking, and full terminal scrollback are not implemented. These are visible application shells, not complete replacements for the requested system applications.
