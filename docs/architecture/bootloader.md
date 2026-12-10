@@ -485,3 +485,14 @@ The mapping interface enforces the following constraints:
 - The host test exercises map, zero, write, unmap, and free; it also rejects mapping an unallocated page and invalid physical addresses. The OVMF kernel test reads back all 4 KiB as zero, writes a test byte, unmaps the page, and verifies allocator ownership is returned.
 
 The runtime table reserve is statically bounded and is not dynamically reclaimed when empty intermediate tables remain. The implementation assumes the current single-processor early-kernel environment with maskable interrupts disabled; SMP requires page-table locking and cross-core TLB shootdowns before this interface can be used concurrently. It does not yet provide arbitrary virtual mappings, demand paging, copy-on-write, user mappings, or a general kernel heap.
+
+
+## 35. Map allocated physical pages at independent virtual addresses
+
+The early x86-64 VMM now supports mapping a PMM-owned physical page at a separately selected lower-half virtual address. The mapping remains supervisor-only, writable, and non-executable. The unmap operation verifies the exact physical frame and permissions, tolerates hardware-managed accessed/dirty bits, clears the leaf, and invalidates the selected virtual address before the physical page can be released.
+
+The identity-mapping helpers remain available as compatibility wrappers. A new allocate-zeroed-at-address helper allocates a physical page, installs the requested virtual mapping, zeroes the page through that virtual address, and returns the physical frame separately. If mapping fails, the physical allocation is returned to the PMM. The caller must choose an unused virtual address; existing mappings and huge-page collisions fail closed.
+
+The OVMF smoke test now maps a PMM page at a dedicated lower-half test address (64 TiB), reads and verifies all 4 KiB through that virtual address, writes a test byte, then unmaps and frees the physical frame. Host tests independently verify the page-table leaf contains the requested physical frame and that unmapping restores PMM ownership.
+
+This is still a single-CPU early-boot facility, not a virtual-address-space manager. It has no virtual-range reservation allocator, page-table reclamation, user mappings, demand paging, SMP locking, or cross-core TLB shootdowns. The test address is reserved by convention for this smoke test only; a future virtual memory manager must own range selection and collision tracking.
