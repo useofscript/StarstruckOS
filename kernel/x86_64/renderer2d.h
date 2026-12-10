@@ -1,0 +1,41 @@
+#ifndef STARSTRUCK_X86_64_RENDERER2D_H
+#define STARSTRUCK_X86_64_RENDERER2D_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include "boot_info.h"
+
+struct starstruck_renderer2d {
+    volatile uint32_t *pixels;
+    const struct starstruck_framebuffer_info *info;
+    uint64_t mapped_bytes;
+};
+
+int starstruck_renderer2d_init(
+    struct starstruck_renderer2d *renderer,
+    volatile void *pixels,
+    uint64_t mapped_bytes,
+    const struct starstruck_framebuffer_info *info);
+
+void starstruck_renderer2d_pixel(
+    struct starstruck_renderer2d *renderer, int32_t x, int32_t y, uint32_t rgb);
+void starstruck_renderer2d_fill(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t rgb);
+void starstruck_renderer2d_blend(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    uint32_t rgb, uint8_t alpha);
+void starstruck_renderer2d_round_rect(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    uint32_t radius, uint32_t rgb, uint8_t alpha);
+void starstruck_renderer2d_gradient(
+    struct starstruck_renderer2d *renderer,
+    uint32_t top_rgb, uint32_t bottom_rgb);
+void starstruck_renderer2d_text(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, const char *text, uint32_t rgb, uint32_t scale);
+void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer);
+
+#endif
