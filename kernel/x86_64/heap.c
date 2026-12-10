@@ -79,6 +79,7 @@ int starstruck_heap_validate(const struct starstruck_heap *heap)
     size_t previous_size = 0U;
     size_t allocated_bytes = 0U;
     size_t allocation_count = 0U;
+    uint32_t previous_state = 0U;
 
     if (!heap_header_valid(heap))
         return 0;
@@ -96,7 +97,7 @@ int starstruck_heap_validate(const struct starstruck_heap *heap)
             return 0;
         payload_capacity = block->block_size - BLOCK_HEADER_SIZE;
         if (block->state == BLOCK_FREE) {
-            if (block->requested_size != 0U)
+            if (block->requested_size != 0U || previous_state == BLOCK_FREE)
                 return 0;
         } else {
             if (block->requested_size == 0U || block->requested_size > payload_capacity ||
@@ -107,6 +108,7 @@ int starstruck_heap_validate(const struct starstruck_heap *heap)
             ++allocation_count;
         }
         previous_size = block->block_size;
+        previous_state = block->state;
         offset += block->block_size;
     }
     return offset == heap->size && allocated_bytes == heap->allocated_bytes &&
