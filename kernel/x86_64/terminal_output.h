@@ -1,0 +1,29 @@
+#ifndef STARSTRUCK_X86_64_TERMINAL_OUTPUT_H
+#define STARSTRUCK_X86_64_TERMINAL_OUTPUT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define STARSTRUCK_TERMINAL_OUTPUT_LINES 8U
+#define STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY 64U
+
+struct starstruck_terminal_output {
+    char lines[STARSTRUCK_TERMINAL_OUTPUT_LINES]
+        [STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY];
+    uint8_t next;
+    uint8_t count;
+};
+
+void starstruck_terminal_output_init(
+    struct starstruck_terminal_output *output);
+void starstruck_terminal_output_clear(
+    struct starstruck_terminal_output *output);
+int starstruck_terminal_output_write(
+    struct starstruck_terminal_output *output,
+    const char *text,
+    size_t length);
+const char *starstruck_terminal_output_line(
+    const struct starstruck_terminal_output *output,
+    size_t index);
+
+#endif
