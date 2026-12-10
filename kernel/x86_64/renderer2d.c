@@ -388,9 +388,20 @@ void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
         starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 4,
             (int32_t)iy + 4, icon_size - 8U, icon_size - 8U, 6U,
             colors[i], 255U);
-        /* Soft reflected icon below the shelf. */
-        starstruck_renderer2d_blend(renderer, (int32_t)ix + 7,
-            (int32_t)(shelf_y + 66U), icon_size - 14U, 3U, colors[i], 45U);
+        /* Mirrored icon silhouette, fading as it falls below the glass shelf. */
+        {
+            uint32_t reflection_row;
+            for (reflection_row = 0U; reflection_row < 12U; ++reflection_row) {
+                uint32_t edge = reflection_row < 2U ? (2U - reflection_row) * 4U :
+                    (reflection_row >= 10U ? (reflection_row - 9U) * 4U : 0U);
+                uint32_t reflection_width = icon_size - 8U - edge * 2U;
+                uint8_t reflection_alpha = (uint8_t)(48U - reflection_row * 3U);
+                starstruck_renderer2d_blend(renderer,
+                    (int32_t)(ix + 4U + edge),
+                    (int32_t)(shelf_y + 66U + reflection_row),
+                    reflection_width, 1U, colors[i], reflection_alpha);
+            }
+        }
     }
 
     if (width >= 640U && height >= 400U) {
