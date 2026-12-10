@@ -56,6 +56,8 @@ int starstruck_terminal_output_write(
         output->next >= STARSTRUCK_TERMINAL_OUTPUT_LINES ||
         output->count > STARSTRUCK_TERMINAL_OUTPUT_LINES)
         return 0;
+    if (length == 0U)
+        return 1;
 
     for (i = 0U; i <= length; ++i) {
         if (i == length || text[i] == '\n') {
