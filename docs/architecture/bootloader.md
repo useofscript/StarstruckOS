@@ -512,3 +512,14 @@ The allocator:
 Host tests cover range trimming, first-fit splitting, multi-page allocations, exhaustion, fragmentation, coalescing, invalid windows, overflow, partial release, double free, and allocator invariants.
 
 **Integration boundary:** this allocator reserves virtual address space only. It does not create or remove page-table mappings, allocate physical frames, reclaim empty page tables, or select a process address space. The caller must provide a window that is not already occupied by kernel mappings. It remains single-CPU early-kernel code with no SMP synchronization. The 64 TiB VMM smoke-test address remains outside the allocator's test window and is not implicitly claimed by this allocator.
+
+
+## 37. Bounded x86-64 kernel heap
+
+The kernel now includes a bounded arena allocator with 16-byte payload alignment and in-arena boundary metadata. Its public interface provides `starstruck_kmalloc`, `starstruck_kcalloc`, `starstruck_kfree`, initialization, and full-heap invariant validation.
+
+The allocator uses contiguous blocks with size and previous-size metadata. It performs first-fit allocation, splits sufficiently large free blocks, coalesces adjacent free blocks on release, zeroes calloc allocations, rejects multiplication/addition overflow, and requires an exact live allocation pointer for free. The heap is caller-supplied; it does not acquire pages itself. Metadata is contained in the supplied arena, so no bootstrap allocator or libc is required.
+
+Host tests cover alignment, splitting and reuse, zero initialization, overflow, exhaustion, invalid/interior pointers, double free, fragmentation, coalescing, and accounting invariants. The heap implementation is also compiled into the freestanding x86-64 kernel image.
+
+**Integration boundary:** the heap is not yet initialized by the live kernel entry path. The current handoff does not yet provide a dedicated, collision-checked heap virtual window with complete physical backing. Initializing it over an arbitrary address would risk overwriting kernel, bootloader, page-table, or device mappings. A later integration change must reserve a virtual range, allocate and map PMM pages, roll back partial failures, and only then pass the mapped arena to heap initialization. The allocator remains single-CPU and has no SMP lock, guard pages, demand paging, or user-space heaps.
