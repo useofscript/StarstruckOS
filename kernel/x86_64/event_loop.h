@@ -12,11 +12,18 @@
 typedef void (*starstruck_command_handler)(
     void *context, const char *line, size_t length);
 
+typedef void (*starstruck_pointer_event_handler)(
+    void *context,
+    const struct starstruck_mouse_event *event,
+    const struct starstruck_pointer_state *state);
+
 struct starstruck_event_loop {
     struct starstruck_keyboard *keyboard;
     struct starstruck_tty *terminal;
     struct starstruck_pointer_queue *pointer_queue;
     struct starstruck_pointer_state *pointer_state;
+    starstruck_pointer_event_handler pointer_handler;
+    void *pointer_context;
     uint64_t dispatched_lines;
 };
 
@@ -30,6 +37,10 @@ int starstruck_event_loop_attach_pointer(
     struct starstruck_event_loop *loop,
     struct starstruck_pointer_queue *queue,
     struct starstruck_pointer_state *state);
+int starstruck_event_loop_set_pointer_handler(
+    struct starstruck_event_loop *loop,
+    starstruck_pointer_event_handler handler,
+    void *context);
 
 /*
  * Perform one non-blocking foreground pass. Keyboard and pointer events share
