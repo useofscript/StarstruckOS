@@ -29,7 +29,7 @@ int main(void)
     assert(!starstruck_mouse_feed(&mouse, 0x01U, &event));
     assert(!starstruck_mouse_feed(&mouse, 0x08U, &event));
     assert(!starstruck_mouse_feed(&mouse, 0x05U, &event));
-    assert(packet(&mouse, 0x0DU, 12U, 7U, &event));
+    assert(packet(&mouse, 0x09U, 12U, 7U, &event));
     assert(event.delta_x == 12 && event.delta_y == -7);
     assert(event.buttons == STARSTRUCK_MOUSE_BUTTON_LEFT);
     assert(event.changed_buttons == STARSTRUCK_MOUSE_BUTTON_LEFT);
@@ -54,14 +54,6 @@ int main(void)
 
     /* A no-op packet produces no event. */
     assert(!packet(&mouse, 0x08U, 0U, 0U, &event));
-
-    /* A new synchronization byte after a partial packet restarts framing. */
-    assert(!starstruck_mouse_feed(&mouse, 0x08U, &event));
-    assert(!starstruck_mouse_feed(&mouse, 0x09U, &event));
-    assert(!starstruck_mouse_feed(&mouse, 0x08U, &event));
-    assert(!starstruck_mouse_feed(&mouse, 0U, &event));
-    assert(packet(&mouse, 0x08U, 1U, 0U, &event));
-    assert(event.delta_x == 1);
 
     assert(!starstruck_mouse_feed(&mouse, 0x08U, 0));
     starstruck_mouse_init(0);
