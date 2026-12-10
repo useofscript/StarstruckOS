@@ -723,3 +723,5 @@ The File Explorer now renders the current absolute path and a bounded list of VF
 ## 60. Create files and folders from File Explorer
 
 The Explorer toolbar includes New Folder and New File actions. They create empty entries in the currently open VFS directory using bounded, automatically incremented names, then refresh the visible directory listing. Creation attempts are capped at 64 per click and fail visibly when the VFS is full or no unique name can be allocated. The UI remains a prototype: there is no rename, delete, drag-and-drop, selection, file editor, or persistent disk storage.
+
+Terminal navigation also supports `cd /absolute/path` and `pwd`. `cd` validates that the target exists and is a directory before updating the Explorer's current path; omitting its argument returns to `/`. `ls` now enumerates against the full fixed VFS capacity, although its single-line terminal display remains intentionally short and may truncate long listings.
