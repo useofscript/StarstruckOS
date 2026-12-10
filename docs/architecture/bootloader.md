@@ -572,3 +572,12 @@ The kernel now has a non-blocking foreground event-loop step above the keyboard 
 The event loop deliberately performs one bounded pass rather than blocking or enabling interrupts itself. This makes it suitable for deterministic tests and provides a scheduling boundary for future console, timer, and device work.
 
 **Current limits:** the event-loop module is host-tested but is not yet wired into the UEFI kernel's final boot path. It does not enable PS/2 scanning, unmask IRQ1, execute shell commands, render or echo text, sleep, schedule tasks, or provide SMP synchronization. Hardware interrupt activation remains deferred until the runtime is changed from its current smoke-test-and-halt flow to a persistent foreground session.
+
+
+## 43. Add a bounded shell command dispatcher
+
+The kernel now has a small command-table dispatcher above the terminal event loop. It parses one completed line without allocating memory, identifies the command token, trims surrounding spaces and tabs from the argument slice, and invokes only a caller-registered handler. Command names are matched exactly, so a prefix such as `echoes` cannot accidentally invoke `echo`.
+
+The dispatcher reports empty input, unknown commands, invalid command-table entries, and handler failures as distinct results. It does not provide built-in commands or assume a console output device; command handlers remain responsible for their own policy and I/O. Host tests cover whitespace handling, empty arguments, exact command matching, unknown commands, handler errors, and invalid inputs.
+
+**Current limits:** the dispatcher is a host-tested component and is not yet connected to the UEFI kernel's final boot path. There is still no framebuffer handoff, text renderer, shell prompt, command history, process execution, or persistent interactive session. The PS/2 controller remains disabled until display output and safe foreground input activation are ready.
