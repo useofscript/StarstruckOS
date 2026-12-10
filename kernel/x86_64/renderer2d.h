@@ -41,5 +41,7 @@ void starstruck_renderer2d_aero_window(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height,
     const char *title);
+void starstruck_renderer2d_pointer_cursor(
+    struct starstruck_renderer2d *renderer, int32_t x, int32_t y);
 
 #endif
