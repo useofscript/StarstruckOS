@@ -50,7 +50,7 @@ int starstruck_terminal_output_write(
     size_t length)
 {
     size_t start = 0U;
-    size_t i;
+    size_t i = 0U;
     if (output == 0 || (text == 0 && length != 0U) ||
         length > STARSTRUCK_TERMINAL_OUTPUT_MAX_WRITE ||
         output->next >= STARSTRUCK_TERMINAL_OUTPUT_LINES ||
@@ -59,12 +59,25 @@ int starstruck_terminal_output_write(
     if (length == 0U)
         return 1;
 
-    for (i = 0U; i <= length; ++i) {
-        if (i == length || text[i] == '\n') {
-            push_line(output, text == 0 ? "" : text + start, i - start);
-            start = i + 1U;
+    while (i < length) {
+        if (text[i] == '\n') {
+            push_line(output, text + start, i - start);
+            ++i;
+            start = i;
+            continue;
         }
+        if (i - start == STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U) {
+            push_line(
+                output, text + start,
+                STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U);
+            start = i;
+        }
+        ++i;
     }
+    if (start < length)
+        push_line(output, text + start, length - start);
+    else if (text[length - 1U] == '\n')
+        push_line(output, "", 0U);
     return 1;
 }
 
