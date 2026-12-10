@@ -973,6 +973,8 @@ static int terminal_command_cd(
             path[i] = arguments[i];
         path[length] = '\0';
     }
+    while (length > 1U && path[length - 1U] == '/')
+        path[--length] = '\0';
     if (!starstruck_vfs_list_directory(
             &starstruck_vfs_state, path, entries,
             STARSTRUCK_VFS_MAX_NODES, &count)) {
@@ -1239,7 +1241,7 @@ static int terminal_command_help(
     (void)context;
     (void)arguments;
     (void)length;
-    set_terminal_status("HELP ABOUT CLEAR ECHO PWD CD LS MKDIR TOUCH CAT WRITE", 54U);
+    set_terminal_status("HELP ABOUT CLEAR ECHO PWD CD LS MKDIR TOUCH CAT WRITE", 53U);
     return 0;
 }
 
