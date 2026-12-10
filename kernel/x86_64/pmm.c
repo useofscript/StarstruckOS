@@ -7,6 +7,24 @@ struct normalized_reservation {
     uint64_t end;
 };
 
+/* Volatile byte loops keep this freestanding subsystem independent of libc. */
+static void zero_bytes(void *destination, size_t size)
+{
+    volatile uint8_t *out = (volatile uint8_t *)destination;
+    size_t i;
+    for (i = 0U; i < size; ++i)
+        out[i] = 0U;
+}
+
+static void copy_bytes(void *destination, const void *source, size_t size)
+{
+    volatile uint8_t *out = (volatile uint8_t *)destination;
+    const volatile uint8_t *in = (const volatile uint8_t *)source;
+    size_t i;
+    for (i = 0U; i < size; ++i)
+        out[i] = in[i];
+}
+
 static int checked_range_end(uint64_t base, uint64_t pages, uint64_t *end_out)
 {
     uint64_t bytes;
@@ -177,10 +195,12 @@ int starstruck_pmm_init(
     size_t reservation_count)
 {
     struct normalized_reservation normalized[STARSTRUCK_PMM_MAX_RESERVATIONS];
-    struct starstruck_pmm candidate = {0};
+    struct starstruck_pmm candidate;
     uint64_t previous_map_end = 0U;
     size_t normalized_count = 0U;
     size_t i;
+
+    zero_bytes(&candidate, sizeof(candidate));
 
     if (pmm == NULL || entries == NULL || entry_count == 0U ||
         entry_count > STARSTRUCK_PMM_MAX_MAP_ENTRIES ||
@@ -275,7 +295,7 @@ int starstruck_pmm_init(
         }
     }
 
-    *pmm = candidate;
+    copy_bytes(pmm, &candidate, sizeof(candidate));
     return 1;
 }
 
