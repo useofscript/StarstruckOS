@@ -603,3 +603,12 @@ The first boot splash uses a blue sky gradient, soft sun, layered green landscap
 The renderer is invoked only when the bootloader has supplied a validated framebuffer and the handoff page tables include its identity mapping. If GOP is unavailable, the kernel skips rendering and retains serial diagnostics. Host tests exercise pixel channel ordering, bitmask conversion, clipping, fill, alpha blending, rounded rectangles, text, and rejection of undersized mappings.
 
 **Current limits:** drawing is synchronous CPU work; there is no GPU acceleration, double buffering, vsync, damage tracking, font shaping, input-driven UI, compositor, or window system. The framebuffer mapping uses the current conservative page attributes; cache policy and a real display driver remain separate work.
+
+
+## 46. Add Aero window chrome and a bounded software compositor
+
+The 2D renderer now draws a Windows 7 Aero-inspired glass window for the desktop preview. It includes a translucent blue title bar, bright glass edge, soft shadow, rounded frame, and colored window-control indicators. The boot preview places this sample window above the Frutiger Aero landscape and centered glass application shelf on displays large enough to show the full composition.
+
+A separate host-tested software compositor manages up to 16 caller-owned ARGB surfaces. It supports bounded surface validation, clipping, per-pixel alpha and surface opacity, stable insertion order, raising a surface, removing a surface, and full state validation. It does not allocate surface memory; owners must keep backing buffers alive while registered. The compositor uses the existing framebuffer renderer for final pixel blending.
+
+**Current limits:** the compositor is not yet wired into the kernel boot path or a user-space process model. It has no damage tracking, background blur, double buffering, vsync, input routing, window dragging, minimize/maximize behavior, or application lifecycle. The rendered Aero window is a visual prototype, not an interactive desktop window.
