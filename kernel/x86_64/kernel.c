@@ -667,6 +667,213 @@ static void test_kernel_heap_runtime(void)
     debug_write("STARSTRUCKOS: PMM/VMM-backed kernel heap allocate, zero, free and release passed\r\n");
 }
 
+
+static void cursor_restore_background(void)
+{
+    uint32_t row, column;
+    struct starstruck_renderer2d *renderer = &starstruck_desktop_renderer;
+
+    if (starstruck_cursor_drawn == 0U || renderer->pixels == 0 ||
+        renderer->info == 0)
+        return;
+
+    for (row = 0U; row < 19U; ++row) {
+        for (column = 0U; column < 13U; ++column) {
+            int64_t x = (int64_t)starstruck_cursor_x + column;
+            int64_t y = (int64_t)starstruck_cursor_y + row;
+            uint64_t offset;
+            if (x < 0 || y < 0 ||
+                x >= renderer->info->width || y >= renderer->info->height)
+                continue;
+            offset = (uint64_t)y * renderer->info->pixels_per_scanline +
+                (uint64_t)x;
+            if (offset < renderer->mapped_bytes / sizeof(uint32_t))
+                renderer->pixels[offset] =
+                    starstruck_cursor_background[row * 13U + column];
+        }
+    }
+    starstruck_cursor_drawn = 0U;
+}
+
+static void cursor_draw_at(int32_t x, int32_t y)
+{
+    uint32_t row, column;
+    struct starstruck_renderer2d *renderer = &starstruck_desktop_renderer;
+
+    if (starstruck_renderer_ready == 0U ||
+        renderer->pixels == 0 || renderer->info == 0)
+        return;
+
+    cursor_restore_background();
+    for (row = 0U; row < 19U; ++row) {
+        for (column = 0U; column < 13U; ++column) {
+            int64_t px = (int64_t)x + column;
+            int64_t py = (int64_t)y + row;
+            uint64_t offset;
+            uint32_t index = row * 13U + column;
+            starstruck_cursor_background[index] = 0U;
+            if (px < 0 || py < 0 ||
+                px >= renderer->info->width || py >= renderer->info->height)
+                continue;
+            offset = (uint64_t)py * renderer->info->pixels_per_scanline +
+                (uint64_t)px;
+            if (offset < renderer->mapped_bytes / sizeof(uint32_t))
+                starstruck_cursor_background[index] = renderer->pixels[offset];
+        }
+    }
+
+    starstruck_renderer2d_pointer_cursor(renderer, x, y);
+    starstruck_cursor_x = x;
+    starstruck_cursor_y = y;
+    starstruck_cursor_drawn = 1U;
+}
+
+static void desktop_pointer_event(
+    void *context,
+    const struct starstruck_mouse_event *event,
+    const struct starstruck_pointer_state *state)
+{
+    enum starstruck_desktop_hit hit;
+    (void)context;
+
+    cursor_draw_at(state->x, state->y);
+    if ((event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) == 0U ||
+        (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) == 0U ||
+        starstruck_desktop_layout_ready == 0U)
+        return;
+
+    hit = starstruck_desktop_hit_test(
+        &starstruck_desktop_layout_state, state->x, state->y);
+    switch (hit) {
+    case STARSTRUCK_DESKTOP_HIT_DOCK_0:
+        debug_write("STARSTRUCKOS: pointer selected dock slot 0 (File Explorer target)\\r\\n");
+        break;
+    case STARSTRUCK_DESKTOP_HIT_DOCK_1:
+        debug_write("STARSTRUCKOS: pointer selected dock slot 1 (Browser target)\\r\\n");
+        break;
+    case STARSTRUCK_DESKTOP_HIT_DOCK_2:
+        debug_write("STARSTRUCKOS: pointer selected dock slot 2 (Terminal target)\\r\\n");
+        break;
+    case STARSTRUCK_DESKTOP_HIT_DOCK_3:
+        debug_write("STARSTRUCKOS: pointer selected dock slot 3 (Store target)\\r\\n");
+        break;
+    case STARSTRUCK_DESKTOP_HIT_DOCK_4:
+        debug_write("STARSTRUCKOS: pointer selected dock slot 4\\r\\n");
+        break;
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:
+        debug_write("STARSTRUCKOS: pointer hit window close control\\r\\n");
+        break;
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE:
+        debug_write("STARSTRUCKOS: pointer hit window minimize control\\r\\n");
+        break;
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE:
+        debug_write("STARSTRUCKOS: pointer hit window maximize control\\r\\n");
+        break;
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_TITLEBAR:
+        debug_write("STARSTRUCKOS: pointer hit window titlebar\\r\\n");
+        break;
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_BODY:
+        debug_write("STARSTRUCKOS: pointer hit window body\\r\\n");
+        break;
+    default:
+        break;
+    }
+}
+
+static void desktop_command_line(void *context, const char *line, size_t length)
+{
+    (void)context;
+    (void)length;
+    debug_write("STARSTRUCKOS: terminal input: ");
+    debug_write(line);
+    debug_write("\\r\\n");
+}
+
+static __attribute__((noreturn)) void start_desktop_session(void)
+{
+    const struct starstruck_ps2_io io = {
+        0, ps2_read_status, ps2_read_data, ps2_write_command, ps2_write_data
+    };
+    uint8_t keyboard_active = 0U;
+    uint8_t mouse_active = 0U;
+    uint8_t master_mask = 0xFEU;
+    uint8_t slave_mask = 0xFFU;
+    size_t processed;
+
+    if (starstruck_renderer_ready != 0U) {
+        if (!starstruck_pointer_state_init(
+                &starstruck_pointer,
+                starstruck_desktop_renderer.info->width,
+                starstruck_desktop_renderer.info->height))
+            kernel_panic("unable to initialize desktop pointer state");
+        starstruck_desktop_layout_ready = (uint8_t)
+            starstruck_desktop_layout_init(
+                &starstruck_desktop_layout_state,
+                starstruck_desktop_renderer.info->width,
+                starstruck_desktop_renderer.info->height);
+        cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
+    } else {
+        if (!starstruck_pointer_state_init(&starstruck_pointer, 640U, 400U))
+            kernel_panic("unable to initialize headless pointer state");
+        starstruck_desktop_layout_ready = 0U;
+    }
+
+    starstruck_tty_init(&starstruck_terminal);
+    starstruck_event_loop_init(
+        &starstruck_event_loop_state,
+        &starstruck_keyboard_state,
+        &starstruck_terminal);
+    if (!starstruck_event_loop_attach_pointer(
+            &starstruck_event_loop_state,
+            &starstruck_pointer_events,
+            &starstruck_pointer) ||
+        !starstruck_event_loop_set_pointer_handler(
+            &starstruck_event_loop_state, desktop_pointer_event, 0))
+        kernel_panic("unable to attach desktop input handlers");
+
+    /* Configure controller IRQ bits while PIC lines are still masked. */
+    if (!starstruck_ps2_set_device_irqs(
+            &io, &starstruck_ps2_state,
+            starstruck_keyboard_ready != 0U,
+            starstruck_mouse_ready != 0U))
+        debug_write("STARSTRUCKOS: unable to configure PS/2 controller IRQ bits\\r\\n");
+
+    if (starstruck_keyboard_ready != 0U)
+        keyboard_active = (uint8_t)starstruck_ps2_keyboard_command(&io, 0xF4U);
+    if (starstruck_mouse_ready != 0U)
+        mouse_active = (uint8_t)starstruck_ps2_mouse_enable_scanning(
+            &io, &starstruck_ps2_mouse_state);
+
+    /* Disable controller IRQ generation for devices whose scanning did not start. */
+    if (!starstruck_ps2_set_device_irqs(
+            &io, &starstruck_ps2_state, keyboard_active, mouse_active))
+        kernel_panic("unable to finalize PS/2 controller IRQ configuration");
+
+    if (keyboard_active != 0U) {
+        master_mask = (uint8_t)(master_mask & (uint8_t)~0x02U);
+        debug_write("STARSTRUCKOS: PS/2 keyboard scanning enabled\\r\\n");
+    }
+    if (mouse_active != 0U) {
+        master_mask = (uint8_t)(master_mask & (uint8_t)~0x04U);
+        slave_mask = (uint8_t)(slave_mask & (uint8_t)~0x10U);
+        debug_write("STARSTRUCKOS: PS/2 mouse scanning and IRQ12 enabled\\r\\n");
+    }
+
+    pic_set_masks(master_mask, slave_mask);
+    debug_write("STARSTRUCKOS: persistent foreground input session started\\r\\n");
+    __asm__ __volatile__("sti" : : : "memory");
+
+    for (;;) {
+        processed = starstruck_event_loop_step(
+            &starstruck_event_loop_state,
+            STARSTRUCK_EVENT_LOOP_MAX_EVENTS,
+            desktop_command_line,
+            0);
+        if (processed == 0U)
+            __asm__ __volatile__("hlt" : : : "memory");
+    }
+}
+
 __attribute__((noreturn))
 void starstruck_kernel_main(struct starstruck_boot_info *info)
 {
@@ -708,5 +915,5 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     /* Exercise vector 3, then verify hardware switches to IST1 on vector 0x81. */
     __asm__ __volatile__("int3");
     __asm__ __volatile__("int $0x81");
-    kernel_halt();
+    start_desktop_session();
 }
