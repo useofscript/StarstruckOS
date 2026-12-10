@@ -734,6 +734,8 @@ static void cursor_draw_at(int32_t x, int32_t y)
     starstruck_cursor_drawn = 1U;
 }
 
+static void set_terminal_status(const char *value, size_t length);
+
 static void desktop_redraw(void)
 {
     if (starstruck_renderer_ready == 0U ||
@@ -795,7 +797,7 @@ static void set_terminal_status(
         length = sizeof(starstruck_terminal_status) - 1U;
     for (i = 0U; i < length; ++i)
         starstruck_terminal_status[i] = value[i];
-    starstruck_terminal_status[length] = '\\0';
+    starstruck_terminal_status[length] = '\0';
 }
 
 static int terminal_command_help(
