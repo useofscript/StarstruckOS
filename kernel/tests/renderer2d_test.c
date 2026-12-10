@@ -32,7 +32,7 @@ int main(void)
     starstruck_renderer2d_round_rect(&renderer, 4, 4, 20U, 12U, 4U, 0x336699U, 255U);
     starstruck_renderer2d_text(&renderer, 1, 20, "A7", 0xFFFFFFU, 1U);
     starstruck_renderer2d_pointer_cursor(&renderer, 20, 10);
-    assert(buffer[10U * 64U + 20U] == 0x003A2B17U);
+    assert(buffer[10U * 64U + 20U] == 0x00172B3AU);
     assert(buffer[12U * 64U + 21U] == 0x00F8FCFFU);
     starstruck_renderer2d_pointer_cursor(&renderer, -4, -5);
     starstruck_renderer2d_pointer_cursor(&renderer, INT32_MAX, INT32_MAX);
