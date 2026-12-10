@@ -563,3 +563,12 @@ The kernel now has a small terminal input line discipline above the keyboard dec
 The keyboard polling helper consumes at most a caller-specified budget, capped at 32 events per call, so a future foreground event loop can service input without allowing an unbounded drain to monopolize execution. Completed lines are copied to caller-owned storage only when the destination capacity is sufficient; otherwise the pending line remains intact. Host tests cover editing, cancellation, non-printable and release-event filtering, buffer limits, destination sizing, and keyboard-to-terminal polling.
 
 **Current limits:** this is line editing and input buffering, not a full terminal emulator or shell. It has no display renderer, cursor management, ANSI escape handling, command history, Unicode, echo policy, process model, or scheduler integration. The PS/2 device remains disabled until a foreground loop and safe interrupt activation are added.
+
+
+## 42. Add a bounded foreground event loop
+
+The kernel now has a non-blocking foreground event-loop step above the keyboard queue and terminal line discipline. Each pass consumes no more than 32 decoded keyboard events and dispatches at most one completed input line to a caller-supplied handler. The handler receives a temporary, NUL-terminated copy and its exact length. The loop tracks successfully dispatched lines and safely ignores missing loop, keyboard, or terminal state.
+
+The event loop deliberately performs one bounded pass rather than blocking or enabling interrupts itself. This makes it suitable for deterministic tests and provides a scheduling boundary for future console, timer, and device work.
+
+**Current limits:** the event-loop module is host-tested but is not yet wired into the UEFI kernel's final boot path. It does not enable PS/2 scanning, unmask IRQ1, execute shell commands, render or echo text, sleep, schedule tasks, or provide SMP synchronization. Hardware interrupt activation remains deferred until the runtime is changed from its current smoke-test-and-halt flow to a persistent foreground session.

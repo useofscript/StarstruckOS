@@ -51,6 +51,8 @@ jobs:
         run: make test-x64-ps2
       - name: Test x86-64 terminal line discipline
         run: make test-x64-terminal
+      - name: Test x86-64 foreground event loop
+        run: make test-x64-event-loop
       - name: Test x86-64 TSS descriptor and IST stack helpers
         run: make test-x64-tss
       - name: Test x86-64 physical page allocator
