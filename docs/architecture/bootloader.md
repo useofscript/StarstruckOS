@@ -469,3 +469,19 @@ The x86-64 physical allocator now exposes a bounded integrity validator. It chec
 The host test suite deliberately corrupts an allocated extent and the free-page counter, confirms that validation rejects both states, restores the values, and verifies the allocator becomes valid again.
 
 The OVMF kernel smoke test now performs a real allocator exercise after boot-handoff initialization: it allocates two distinct physical pages, validates the ownership ledgers, frees the pages in reverse order, and confirms the original free-page count is restored. It never dereferences either physical address. This proves allocation and ownership bookkeeping in the live kernel without pretending that physical pages are already mapped into the virtual address space.
+
+
+## 34. Map and zero allocated physical pages at runtime
+
+The kernel now extends the active four-level x86-64 identity map for individual physical pages owned by the PMM. A bounded 64-page page-table reserve resides in the kernel's zero-initialized image, which is already identity mapped and reserved by the boot handoff. The runtime mapper uses this reserve only for missing intermediate page-table levels; existing page-table pages are accessed through their established identity mappings.
+
+The mapping interface enforces the following constraints:
+
+- Only page-aligned, lower-half canonical physical addresses currently present in the PMM allocated-page ledger may be mapped.
+- New leaves are supervisor-only, writable, non-executable identity mappings. Existing mappings and huge-page collisions are rejected.
+- Page-table reserve exhaustion fails closed. No page is returned as usable if the mapping cannot be installed.
+- Newly mapped pages are zeroed through a volatile byte loop before the allocation API returns.
+- Freeing through the VMM first verifies and removes the exact identity mapping, invalidates that virtual page in the local TLB, and only then returns the page to the PMM. A failed PMM release leaves the page unmapped but still owned, which is a safe leak.
+- The host test exercises map, zero, write, unmap, and free; it also rejects mapping an unallocated page and invalid physical addresses. The OVMF kernel test reads back all 4 KiB as zero, writes a test byte, unmaps the page, and verifies allocator ownership is returned.
+
+The runtime table reserve is statically bounded and is not dynamically reclaimed when empty intermediate tables remain. The implementation assumes the current single-processor early-kernel environment with maskable interrupts disabled; SMP requires page-table locking and cross-core TLB shootdowns before this interface can be used concurrently. It does not yet provide arbitrary virtual mappings, demand paging, copy-on-write, user mappings, or a general kernel heap.
