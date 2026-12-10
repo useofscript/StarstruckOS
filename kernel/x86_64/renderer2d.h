@@ -46,6 +46,7 @@ void starstruck_renderer2d_app_window(
     uint32_t width,
     uint32_t height,
     uint32_t app_id,
+    const char *explorer_listing,
     const char *terminal_input,
     const char *terminal_status);
 void starstruck_renderer2d_aero_window(
