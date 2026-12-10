@@ -122,7 +122,6 @@ static void insert_free(
 {
     size_t index = 0U;
     size_t i;
-    uint64_t end;
     while (index < allocator->free_range_count &&
            allocator->free_ranges[index].virtual_base < base)
         ++index;
