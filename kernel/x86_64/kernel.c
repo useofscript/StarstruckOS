@@ -746,34 +746,34 @@ static void desktop_pointer_event(
         &starstruck_desktop_layout_state, state->x, state->y);
     switch (hit) {
     case STARSTRUCK_DESKTOP_HIT_DOCK_0:
-        debug_write("STARSTRUCKOS: pointer selected dock slot 0 (File Explorer target)\\r\\n");
+        debug_write("STARSTRUCKOS: pointer selected dock slot 0 (File Explorer target)\r\n");
         break;
     case STARSTRUCK_DESKTOP_HIT_DOCK_1:
-        debug_write("STARSTRUCKOS: pointer selected dock slot 1 (Browser target)\\r\\n");
+        debug_write("STARSTRUCKOS: pointer selected dock slot 1 (Browser target)\r\n");
         break;
     case STARSTRUCK_DESKTOP_HIT_DOCK_2:
-        debug_write("STARSTRUCKOS: pointer selected dock slot 2 (Terminal target)\\r\\n");
+        debug_write("STARSTRUCKOS: pointer selected dock slot 2 (Terminal target)\r\n");
         break;
     case STARSTRUCK_DESKTOP_HIT_DOCK_3:
-        debug_write("STARSTRUCKOS: pointer selected dock slot 3 (Store target)\\r\\n");
+        debug_write("STARSTRUCKOS: pointer selected dock slot 3 (Store target)\r\n");
         break;
     case STARSTRUCK_DESKTOP_HIT_DOCK_4:
-        debug_write("STARSTRUCKOS: pointer selected dock slot 4\\r\\n");
+        debug_write("STARSTRUCKOS: pointer selected dock slot 4\r\n");
         break;
     case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:
-        debug_write("STARSTRUCKOS: pointer hit window close control\\r\\n");
+        debug_write("STARSTRUCKOS: pointer hit window close control\r\n");
         break;
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE:
-        debug_write("STARSTRUCKOS: pointer hit window minimize control\\r\\n");
+        debug_write("STARSTRUCKOS: pointer hit window minimize control\r\n");
         break;
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE:
-        debug_write("STARSTRUCKOS: pointer hit window maximize control\\r\\n");
+        debug_write("STARSTRUCKOS: pointer hit window maximize control\r\n");
         break;
     case STARSTRUCK_DESKTOP_HIT_WINDOW_TITLEBAR:
-        debug_write("STARSTRUCKOS: pointer hit window titlebar\\r\\n");
+        debug_write("STARSTRUCKOS: pointer hit window titlebar\r\n");
         break;
     case STARSTRUCK_DESKTOP_HIT_WINDOW_BODY:
-        debug_write("STARSTRUCKOS: pointer hit window body\\r\\n");
+        debug_write("STARSTRUCKOS: pointer hit window body\r\n");
         break;
     default:
         break;
@@ -786,7 +786,7 @@ static void desktop_command_line(void *context, const char *line, size_t length)
     (void)length;
     debug_write("STARSTRUCKOS: terminal input: ");
     debug_write(line);
-    debug_write("\\r\\n");
+    debug_write("\r\n");
 }
 
 static __attribute__((noreturn)) void start_desktop_session(void)
@@ -848,26 +848,26 @@ static __attribute__((noreturn)) void start_desktop_session(void)
                 &io, &starstruck_ps2_state, keyboard_active, mouse_active)) {
             keyboard_active = 0U;
             mouse_active = 0U;
-            debug_write("STARSTRUCKOS: unable to finalize PS/2 IRQ configuration; input disabled\\r\\n");
+            debug_write("STARSTRUCKOS: unable to finalize PS/2 IRQ configuration; input disabled\r\n");
         }
     } else {
         keyboard_active = 0U;
         mouse_active = 0U;
-        debug_write("STARSTRUCKOS: PS/2 controller IRQ setup unavailable; input disabled\\r\\n");
+        debug_write("STARSTRUCKOS: PS/2 controller IRQ setup unavailable; input disabled\r\n");
     }
 
     if (keyboard_active != 0U) {
         master_mask = (uint8_t)(master_mask & (uint8_t)~0x02U);
-        debug_write("STARSTRUCKOS: PS/2 keyboard scanning enabled\\r\\n");
+        debug_write("STARSTRUCKOS: PS/2 keyboard scanning enabled\r\n");
     }
     if (mouse_active != 0U) {
         master_mask = (uint8_t)(master_mask & (uint8_t)~0x04U);
         slave_mask = (uint8_t)(slave_mask & (uint8_t)~0x10U);
-        debug_write("STARSTRUCKOS: PS/2 mouse scanning and IRQ12 enabled\\r\\n");
+        debug_write("STARSTRUCKOS: PS/2 mouse scanning and IRQ12 enabled\r\n");
     }
 
     pic_set_masks(master_mask, slave_mask);
-    debug_write("STARSTRUCKOS: persistent foreground input session started\\r\\n");
+    debug_write("STARSTRUCKOS: persistent foreground input session started\r\n");
     __asm__ __volatile__("sti" : : : "memory");
 
     for (;;) {
