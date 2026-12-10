@@ -1,0 +1,285 @@
+#include "vfs.h"
+
+static size_t bounded_length(const char *text, size_t limit)
+{
+    size_t length = 0U;
+    if (text == 0)
+        return limit;
+    while (length < limit && text[length] != '\0')
+        ++length;
+    return length;
+}
+
+static int valid_name(const char *name, size_t *length_out)
+{
+    size_t length, i;
+    if (name == 0 || length_out == 0)
+        return 0;
+    length = bounded_length(name, STARSTRUCK_VFS_NAME_CAPACITY);
+    if (length == 0U || length >= STARSTRUCK_VFS_NAME_CAPACITY)
+        return 0;
+    if ((length == 1U && name[0] == '.') ||
+        (length == 2U && name[0] == '.' && name[1] == '.'))
+        return 0;
+    for (i = 0U; i < length; ++i) {
+        unsigned char value = (unsigned char)name[i];
+        if (value < 0x21U || value > 0x7EU || value == '/')
+            return 0;
+    }
+    *length_out = length;
+    return 1;
+}
+
+static int find_child(
+    const struct starstruck_vfs *fs,
+    uint16_t parent,
+    const char *name,
+    size_t name_length)
+{
+    uint16_t i;
+    for (i = 1U; i < fs->count; ++i) {
+        const struct starstruck_vfs_node *node = &fs->nodes[i];
+        size_t existing_length;
+        if (node->used == 0U || node->parent != parent)
+            continue;
+        existing_length = bounded_length(node->name,
+            STARSTRUCK_VFS_NAME_CAPACITY);
+        if (existing_length == name_length) {
+            size_t j;
+            for (j = 0U; j < name_length; ++j) {
+                if (node->name[j] != name[j])
+                    break;
+            }
+            if (j == name_length)
+                return (int)i;
+        }
+    }
+    return -1;
+}
+
+static int resolve_path(
+    const struct starstruck_vfs *fs,
+    const char *path)
+{
+    size_t path_length, offset = 1U;
+    uint16_t current = 0U;
+
+    if (fs == 0 || path == 0 || path[0] != '/')
+        return -1;
+    path_length = bounded_length(path, STARSTRUCK_VFS_PATH_CAPACITY);
+    if (path_length == 0U || path_length >= STARSTRUCK_VFS_PATH_CAPACITY)
+        return -1;
+
+    while (offset < path_length) {
+        char component[STARSTRUCK_VFS_NAME_CAPACITY];
+        size_t length = 0U;
+        int child;
+
+        while (offset < path_length && path[offset] == '/')
+            ++offset;
+        if (offset >= path_length)
+            break;
+        while (offset < path_length && path[offset] != '/') {
+            if (length >= STARSTRUCK_VFS_NAME_CAPACITY - 1U)
+                return -1;
+            component[length++] = path[offset++];
+        }
+        component[length] = '\0';
+
+        if (length == 1U && component[0] == '.')
+            continue;
+        if (length == 2U && component[0] == '.' && component[1] == '.') {
+            current = fs->nodes[current].parent;
+            continue;
+        }
+        child = find_child(fs, current, component, length);
+        if (child < 0)
+            return -1;
+        current = (uint16_t)child;
+    }
+    return (int)current;
+}
+
+static int create_node(
+    struct starstruck_vfs *fs,
+    const char *parent_path,
+    const char *name,
+    uint8_t type)
+{
+    int parent;
+    size_t name_length;
+    struct starstruck_vfs_node *node;
+
+    if (fs == 0 || fs->count == 0U ||
+        !valid_name(name, &name_length) ||
+        (type != STARSTRUCK_VFS_DIRECTORY && type != STARSTRUCK_VFS_FILE))
+        return 0;
+    parent = resolve_path(fs, parent_path);
+    if (parent < 0 ||
+        fs->nodes[parent].type != STARSTRUCK_VFS_DIRECTORY ||
+        find_child(fs, (uint16_t)parent, name, name_length) >= 0 ||
+        fs->count >= STARSTRUCK_VFS_MAX_NODES)
+        return 0;
+
+    node = &fs->nodes[fs->count];
+    node->name[0] = '\0';
+    node->content[0] = '\0';
+    node->parent = (uint16_t)parent;
+    node->size = 0U;
+    node->type = type;
+    node->used = 1U;
+    {
+        size_t i;
+        for (i = 0U; i < name_length; ++i)
+            node->name[i] = name[i];
+        node->name[name_length] = '\0';
+    }
+    ++fs->count;
+    return 1;
+}
+
+int starstruck_vfs_init(struct starstruck_vfs *fs)
+{
+    uint16_t i;
+    if (fs == 0)
+        return 0;
+    for (i = 0U; i < STARSTRUCK_VFS_MAX_NODES; ++i) {
+        fs->nodes[i].name[0] = '\0';
+        fs->nodes[i].content[0] = '\0';
+        fs->nodes[i].parent = 0U;
+        fs->nodes[i].size = 0U;
+        fs->nodes[i].type = 0U;
+        fs->nodes[i].used = 0U;
+    }
+    fs->count = 1U;
+    fs->nodes[0].type = STARSTRUCK_VFS_DIRECTORY;
+    fs->nodes[0].used = 1U;
+
+    if (!starstruck_vfs_create_directory(fs, "/", "home") ||
+        !starstruck_vfs_create_directory(fs, "/", "system") ||
+        !starstruck_vfs_create_directory(fs, "/", "apps") ||
+        !starstruck_vfs_create_file(fs, "/", "welcome.txt") ||
+        !starstruck_vfs_create_file(fs, "/system", "readme.txt"))
+        return 0;
+
+    if (!starstruck_vfs_write_file(
+            fs, "/welcome.txt", "WELCOME TO STARSTRUCKOS", 23U) ||
+        !starstruck_vfs_write_file(
+            fs, "/system/readme.txt", "VOLATILE MEMORY FILESYSTEM", 26U))
+        return 0;
+    return 1;
+}
+
+int starstruck_vfs_create_directory(
+    struct starstruck_vfs *fs,
+    const char *parent_path,
+    const char *name)
+{
+    return create_node(fs, parent_path, name, STARSTRUCK_VFS_DIRECTORY);
+}
+
+int starstruck_vfs_create_file(
+    struct starstruck_vfs *fs,
+    const char *parent_path,
+    const char *name)
+{
+    return create_node(fs, parent_path, name, STARSTRUCK_VFS_FILE);
+}
+
+int starstruck_vfs_write_file(
+    struct starstruck_vfs *fs,
+    const char *path,
+    const char *content,
+    size_t length)
+{
+    int index;
+    size_t i;
+    struct starstruck_vfs_node *node;
+
+    if (fs == 0 || length > STARSTRUCK_VFS_CONTENT_CAPACITY ||
+        (content == 0 && length != 0U))
+        return 0;
+    index = resolve_path(fs, path);
+    if (index < 0)
+        return 0;
+    node = &fs->nodes[index];
+    if (node->type != STARSTRUCK_VFS_FILE)
+        return 0;
+    for (i = 0U; i < length; ++i)
+        node->content[i] = content[i];
+    if (length < STARSTRUCK_VFS_CONTENT_CAPACITY)
+        node->content[length] = '\0';
+    node->size = (uint16_t)length;
+    return 1;
+}
+
+int starstruck_vfs_read_file(
+    const struct starstruck_vfs *fs,
+    const char *path,
+    char *buffer,
+    size_t capacity,
+    size_t *length_out)
+{
+    int index;
+    size_t i;
+    const struct starstruck_vfs_node *node;
+
+    if (length_out == 0)
+        return 0;
+    index = resolve_path(fs, path);
+    if (index < 0)
+        return 0;
+    node = &fs->nodes[index];
+    if (node->type != STARSTRUCK_VFS_FILE)
+        return 0;
+    *length_out = node->size;
+    if (capacity < node->size || (buffer == 0 && node->size != 0U))
+        return 0;
+    for (i = 0U; i < node->size; ++i)
+        buffer[i] = node->content[i];
+    if (node->size < capacity)
+        buffer[node->size] = '\0';
+    return 1;
+}
+
+int starstruck_vfs_list_directory(
+    const struct starstruck_vfs *fs,
+    const char *path,
+    struct starstruck_vfs_entry *entries,
+    size_t capacity,
+    size_t *count_out)
+{
+    int index;
+    size_t count = 0U;
+    uint16_t i;
+
+    if (count_out == 0)
+        return 0;
+    index = resolve_path(fs, path);
+    if (index < 0 || fs->nodes[index].type != STARSTRUCK_VFS_DIRECTORY)
+        return 0;
+
+    for (i = 1U; i < fs->count; ++i) {
+        const struct starstruck_vfs_node *node = &fs->nodes[i];
+        if (node->used != 0U && node->parent == (uint16_t)index)
+            ++count;
+    }
+    *count_out = count;
+    if (count > capacity || (entries == 0 && count != 0U))
+        return 0;
+
+    count = 0U;
+    for (i = 1U; i < fs->count; ++i) {
+        const struct starstruck_vfs_node *node = &fs->nodes[i];
+        size_t j;
+        if (node->used == 0U || node->parent != (uint16_t)index)
+            continue;
+        for (j = 0U; j < STARSTRUCK_VFS_NAME_CAPACITY; ++j)
+            entries[count].name[j] = node->name[j];
+        entries[count].size = node->size;
+        entries[count].type = node->type;
+        ++count;
+    }
+    *count_out = count;
+    return 1;
+}
