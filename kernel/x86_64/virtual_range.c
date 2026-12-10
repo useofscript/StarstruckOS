@@ -160,9 +160,10 @@ static void insert_free(
     ++allocator->free_range_count;
 
     if (index > 0U) {
-        uint64_t left_end;
+        uint64_t left_end = 0U;
         struct starstruck_vrange *left = &allocator->free_ranges[index - 1U];
-        (void)range_end(left->virtual_base, left->page_count, &left_end);
+        if (!range_end(left->virtual_base, left->page_count, &left_end))
+            return;
         if (left_end == allocator->free_ranges[index].virtual_base) {
             left->page_count += allocator->free_ranges[index].page_count;
             for (i = index; i + 1U < allocator->free_range_count; ++i)
@@ -174,7 +175,8 @@ static void insert_free(
     if (index + 1U < allocator->free_range_count) {
         uint64_t current_end = 0U;
         struct starstruck_vrange *current = &allocator->free_ranges[index];
-        (void)range_end(current->virtual_base, current->page_count, &current_end);
+        if (!range_end(current->virtual_base, current->page_count, &current_end))
+            return;
         if (current_end == allocator->free_ranges[index + 1U].virtual_base) {
             current->page_count += allocator->free_ranges[index + 1U].page_count;
             for (i = index + 1U; i + 1U < allocator->free_range_count; ++i)
