@@ -414,6 +414,26 @@ int starstruck_pmm_validate(const struct starstruck_pmm *pmm)
     return 1;
 }
 
+int starstruck_pmm_page_is_allocated(
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address)
+{
+    size_t i;
+    if (pmm == NULL ||
+        (physical_address & (STARSTRUCK_PMM_PAGE_SIZE - 1U)) != 0U)
+        return 0;
+    for (i = 0U; i < pmm->allocated_range_count; ++i) {
+        uint64_t end;
+        if (!checked_range_end(pmm->allocated_ranges[i].physical_base,
+                               pmm->allocated_ranges[i].page_count, &end))
+            return 0;
+        if (physical_address >= pmm->allocated_ranges[i].physical_base &&
+            physical_address < end)
+            return 1;
+    }
+    return 0;
+}
+
 int starstruck_pmm_alloc_page(
     struct starstruck_pmm *pmm,
     uint64_t *physical_address_out)
