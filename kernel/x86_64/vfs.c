@@ -75,6 +75,8 @@ static int resolve_path(
         size_t length = 0U;
         int child;
 
+        if (fs->nodes[current].type != STARSTRUCK_VFS_DIRECTORY)
+            return -1;
         while (offset < path_length && path[offset] == '/')
             ++offset;
         if (offset >= path_length)
@@ -111,6 +113,7 @@ static int create_node(
     struct starstruck_vfs_node *node;
 
     if (fs == 0 || fs->count == 0U ||
+        fs->count > STARSTRUCK_VFS_MAX_NODES ||
         !valid_name(name, &name_length) ||
         (type != STARSTRUCK_VFS_DIRECTORY && type != STARSTRUCK_VFS_FILE))
         return 0;
