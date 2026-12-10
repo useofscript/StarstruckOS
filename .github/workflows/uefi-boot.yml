@@ -57,6 +57,8 @@ jobs:
         run: make test-x64-ps2-mouse
       - name: Test bounded pointer event queue and cursor state
         run: make test-x64-pointer
+      - name: Test Aero desktop layout and hit testing
+        run: make test-x64-desktop-layout
       - name: Test x86-64 terminal line discipline
         run: make test-x64-terminal
       - name: Test x86-64 foreground event loop
