@@ -289,6 +289,30 @@ static int validate_boot_information(
     return 1;
 }
 
+
+static void test_physical_allocator_runtime(void)
+{
+    uint64_t initial_free = starstruck_physical_memory.free_pages;
+    uint64_t first_page;
+    uint64_t second_page;
+
+    if (!starstruck_pmm_validate(&starstruck_physical_memory) ||
+        !starstruck_pmm_alloc_page(&starstruck_physical_memory, &first_page) ||
+        !starstruck_pmm_alloc_page(&starstruck_physical_memory, &second_page) ||
+        first_page == second_page ||
+        !starstruck_pmm_validate(&starstruck_physical_memory))
+        kernel_panic("physical allocator runtime allocation test failed");
+
+    if (!starstruck_pmm_free_page(&starstruck_physical_memory, second_page) ||
+        !starstruck_pmm_free_page(&starstruck_physical_memory, first_page) ||
+        !starstruck_pmm_validate(&starstruck_physical_memory) ||
+        starstruck_physical_memory.free_pages != initial_free ||
+        starstruck_physical_memory.allocated_pages != 0U)
+        kernel_panic("physical allocator runtime free test failed");
+
+    debug_write("STARSTRUCKOS: physical allocator invariants and allocate/free test passed\\r\\n");
+}
+
 __attribute__((noreturn))
 void starstruck_kernel_main(struct starstruck_boot_info *info)
 {
