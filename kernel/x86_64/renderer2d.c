@@ -499,12 +499,12 @@ void starstruck_renderer2d_app_window(
                     "DIR " : "FILE ";
                 size_t j = 0U;
                 size_t p = 0U;
+                size_t n = 0U;
                 while (prefix[p] != '\0')
                     label[j++] = prefix[p++];
-                while (explorer_entries[i].name[p = 0U], 
-                       explorer_entries[i].name[p] != '\0' &&
+                while (explorer_entries[i].name[n] != '\0' &&
                        j + 1U < sizeof(label))
-                    label[j++] = explorer_entries[i].name[p++];
+                    label[j++] = explorer_entries[i].name[n++];
                 label[j] = '\0';
                 starstruck_renderer2d_text(
                     renderer, body_x + 140, body_y + 54 + (int32_t)i * 18,
