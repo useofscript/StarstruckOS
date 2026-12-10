@@ -59,7 +59,7 @@ static void test_pointer_bounds(void)
     assert(state.x == 420 && state.y == 285);
     assert(state.buttons == STARSTRUCK_MOUSE_BUTTON_LEFT);
 
-    movement = event(50000, 50000, STARSTRUCK_MOUSE_BUTTON_RIGHT);
+    movement = event(32767, 32767, STARSTRUCK_MOUSE_BUTTON_RIGHT);
     assert(starstruck_pointer_state_apply(&state, &movement));
     assert(state.x == 799 && state.y == 599);
     assert(state.buttons == STARSTRUCK_MOUSE_BUTTON_RIGHT);
