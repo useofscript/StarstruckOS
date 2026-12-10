@@ -37,6 +37,17 @@ int main(void)
     starstruck_renderer2d_pixel(&renderer, 0, 0, 0x123456U);
     assert(buffer[0] == 0x00563412U);
 
+    {
+        uint32_t i;
+        for (i = 0U; i < 64U * 48U; ++i) buffer[i] = 0U;
+        fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        fb.width = 60U;
+        assert(starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), &fb));
+        starstruck_renderer2d_pixel(&renderer, 0, 1, 0xFF0000U);
+        assert(buffer[64] == 0x00FF0000U);
+        assert(buffer[60] == 0U);
+    }
+
     fb = info(STARSTRUCK_PIXEL_FORMAT_BITMASK);
     fb.red_mask = 0x0000F800U;
     fb.green_mask = 0x000007E0U;
