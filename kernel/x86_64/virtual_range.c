@@ -74,7 +74,7 @@ static int insert_allocated(
 {
     size_t index = allocated_insert_index(allocator, base);
     size_t i;
-    if (allocator->allocated_range_count >= STARSTRUCK_VRANGE_MAX_RANGES)
+    if (allocator->allocated_range_count >= STARSTRUCK_VRANGE_MAX_ALLOCATIONS)
         return 0;
     for (i = allocator->allocated_range_count; i > index; --i)
         allocator->allocated_ranges[i] = allocator->allocated_ranges[i - 1U];
@@ -263,7 +263,7 @@ int starstruck_vrange_validate(
         !range_end(allocator->managed_base, allocator->managed_pages, &managed_end) ||
         managed_end > STARSTRUCK_VRANGE_LOWER_LIMIT ||
         allocator->free_range_count > STARSTRUCK_VRANGE_MAX_RANGES ||
-        allocator->allocated_range_count > STARSTRUCK_VRANGE_MAX_RANGES)
+        allocator->allocated_range_count > STARSTRUCK_VRANGE_MAX_ALLOCATIONS)
         return 0;
     for (i = 0U; i < allocator->free_range_count; ++i) {
         const struct starstruck_vrange *range = &allocator->free_ranges[i];
