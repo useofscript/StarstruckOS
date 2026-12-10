@@ -23,7 +23,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
-        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-vrange audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -62,7 +62,7 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm $(BUILD)/starstruckos.img
+test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-vrange $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
@@ -181,6 +181,12 @@ test-x64-vmm: | $(BUILD)
 	kernel/x86_64/pmm.c kernel/x86_64/vmm.c kernel/tests/vmm_test.c \
 	-o $(BUILD)/x64_vmm_test
 	$(BUILD)/x64_vmm_test
+
+test-x64-vrange: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
+		kernel/x86_64/virtual_range.c kernel/tests/virtual_range_test.c \
+		-o $(BUILD)/x64_virtual_range_test
+	$(BUILD)/x64_virtual_range_test
 
 test-x64-pmm: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \

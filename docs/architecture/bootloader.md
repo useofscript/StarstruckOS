@@ -496,3 +496,19 @@ The identity-mapping helpers remain available as compatibility wrappers. A new a
 The OVMF smoke test now maps a PMM page at a dedicated lower-half test address (64 TiB), reads and verifies all 4 KiB through that virtual address, writes a test byte, then unmaps and frees the physical frame. Host tests independently verify the page-table leaf contains the requested physical frame and that unmapping restores PMM ownership.
 
 This is still a single-CPU early-boot facility, not a virtual-address-space manager. It has no virtual-range reservation allocator, page-table reclamation, user mappings, demand paging, SMP locking, or cross-core TLB shootdowns. The test address is reserved by convention for this smoke test only; a future virtual memory manager must own range selection and collision tracking.
+
+
+## 36. Add a bounded virtual-address range allocator
+
+The kernel now has a standalone fixed-capacity virtual-address extent allocator for lower-half canonical addresses. It manages virtual ranges independently of physical frames and page-table mappings, so future kernel heap and driver allocations can reserve contiguous virtual space before mapping physical pages.
+
+The allocator:
+- Accepts a caller-selected nonzero virtual window and trims partial leading/trailing pages inward.
+- Uses bounded metadata (128 free extents and 256 allocated extents) and first-fit contiguous allocation; allocation can return multiple adjacent pages as one extent.
+- Rejects zero-sized requests, invalid alignment, arithmetic overflow, noncanonical windows, exhaustion, partial frees, and double frees.
+- Keeps free and allocated extents sorted, validates that they are contained in the managed window and never overlap, and checks page-accounting invariants.
+- Coalesces adjacent free extents on release, including the full-metadata-capacity case without writing beyond its fixed arrays.
+
+Host tests cover range trimming, first-fit splitting, multi-page allocations, exhaustion, fragmentation, coalescing, invalid windows, overflow, partial release, double free, and allocator invariants.
+
+**Integration boundary:** this allocator reserves virtual address space only. It does not create or remove page-table mappings, allocate physical frames, reclaim empty page tables, or select a process address space. The caller must provide a window that is not already occupied by kernel mappings. It remains single-CPU early-kernel code with no SMP synchronization. The 64 TiB VMM smoke-test address remains outside the allocator's test window and is not implicitly claimed by this allocator.
