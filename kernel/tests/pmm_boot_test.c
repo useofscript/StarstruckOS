@@ -43,5 +43,12 @@ int main(void)
 
     info.initrd_size = 0U;
     assert(!starstruck_pmm_bootstrap(&pmm, &info, test_map));
+
+    info.initrd_physical_base = 0U;
+    info.recovery_info_physical_address = 0x00105000U;
+    info.recovery_info_size = 4096U;
+    info.flags = STARSTRUCK_BOOT_FLAG_RECOVERY;
+    /* Recovery memory is rejected until its full mapping contract exists. */
+    assert(!starstruck_pmm_bootstrap(&pmm, &info, test_map));
     return 0;
 }
