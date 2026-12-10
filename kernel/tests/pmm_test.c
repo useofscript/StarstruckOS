@@ -22,6 +22,7 @@ static void test_reservations_and_allocation(void)
     memset(&pmm, 0xA5, sizeof(pmm));
     assert(starstruck_pmm_init(&pmm, map, 3U, reservations, 3U));
     assert(pmm.managed_pages == 14U);
+    assert(starstruck_pmm_validate(&pmm));
     assert(pmm.free_pages == 14U);
     assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00100000U);
     assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00101000U);
@@ -58,9 +59,41 @@ static void test_free_and_coalesce(void)
     assert(!starstruck_pmm_free_page(&pmm, a));
     assert(starstruck_pmm_free_page(&pmm, c));
     assert(pmm.free_pages == 4U);
+    assert(starstruck_pmm_validate(&pmm));
     assert(pmm.free_range_count == 1U);
     assert(pmm.free_ranges[0].physical_base == 0x00400000U);
     assert(pmm.free_ranges[0].page_count == 4U);
+}
+
+static void test_allocator_invariants(void)
+{
+    struct starstruck_memory_map_entry map[] = {
+        {0x00800000U, 4U, STARSTRUCK_MEMORY_USABLE, 0U}
+    };
+    struct starstruck_pmm pmm;
+    uint64_t page;
+    uint64_t saved_base;
+    uint64_t saved_free;
+
+    assert(starstruck_pmm_init(&pmm, map, 1U, NULL, 0U));
+    assert(starstruck_pmm_validate(&pmm));
+    assert(starstruck_pmm_alloc_page(&pmm, &page));
+    assert(starstruck_pmm_validate(&pmm));
+
+    saved_base = pmm.allocated_ranges[0].physical_base;
+    pmm.allocated_ranges[0].physical_base += STARSTRUCK_PMM_PAGE_SIZE;
+    assert(!starstruck_pmm_validate(&pmm));
+    pmm.allocated_ranges[0].physical_base = saved_base;
+    assert(starstruck_pmm_validate(&pmm));
+
+    saved_free = pmm.free_pages;
+    --pmm.free_pages;
+    assert(!starstruck_pmm_validate(&pmm));
+    pmm.free_pages = saved_free;
+    assert(starstruck_pmm_validate(&pmm));
+
+    assert(starstruck_pmm_free_page(&pmm, page));
+    assert(starstruck_pmm_validate(&pmm));
 }
 
 static void test_reject_invalid_inputs(void)
@@ -101,5 +134,6 @@ int main(void)
     test_reservations_and_allocation();
     test_free_and_coalesce();
     test_reject_invalid_inputs();
+    test_allocator_invariants();
     return 0;
 }
