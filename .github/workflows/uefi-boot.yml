@@ -47,6 +47,8 @@ jobs:
         run: make test-x64-tss
       - name: Test x86-64 physical page allocator
         run: make test-x64-pmm
+      - name: Test x86-64 virtual address range allocator
+        run: make test-x64-vrange
       - name: Build UEFI application
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF
