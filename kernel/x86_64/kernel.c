@@ -336,27 +336,29 @@ static void test_virtual_memory_runtime(void)
             STARSTRUCK_VMM_MAX_TABLE_PAGES))
         kernel_panic("unable to initialize runtime identity mapper");
 
-    if (!starstruck_vmm_alloc_zeroed_page(
+    if (!starstruck_vmm_alloc_zeroed_page_at(
             &starstruck_virtual_memory,
             &starstruck_physical_memory,
+            STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS,
             &page))
-        kernel_panic("unable to allocate and map a zeroed physical page");
+        kernel_panic("unable to allocate and map a zeroed virtual page");
 
     for (i = 0U; i < STARSTRUCK_VMM_PAGE_SIZE; ++i) {
-        if (((volatile uint8_t *)(uintptr_t)page)[i] != 0U)
-            kernel_panic("allocated page was not zero initialized");
+        if (((volatile uint8_t *)(uintptr_t)STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS)[i] != 0U)
+            kernel_panic("allocated virtual page was not zero initialized");
     }
-    ((volatile uint8_t *)(uintptr_t)page)[0] = 0xA5U;
+    ((volatile uint8_t *)(uintptr_t)STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS)[0] = 0xA5U;
 
-    if (!starstruck_vmm_free_page(
+    if (!starstruck_vmm_free_page_at(
             &starstruck_virtual_memory,
             &starstruck_physical_memory,
-            page) ||
+            page,
+            STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS) ||
         starstruck_pmm_page_is_allocated(&starstruck_physical_memory, page) ||
         !starstruck_pmm_validate(&starstruck_physical_memory))
         kernel_panic("unable to unmap and release runtime page");
 
-    debug_write("STARSTRUCKOS: allocated page identity-mapped, zeroed, unmapped and freed\r\n");
+    debug_write("STARSTRUCKOS: non-identity virtual page mapped, zeroed, unmapped and freed\r\n");
 }
 
 __attribute__((noreturn))
