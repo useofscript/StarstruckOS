@@ -24,7 +24,7 @@ jobs:
         run: |
           sudo find /etc/apt/sources.list.d -type f -exec grep -l "packages.microsoft.com" {} + | xargs -r sudo rm -f
           if [ -f /etc/apt/sources.list ]; then
-            sudo sed -i '\\|packages.microsoft.com|d' /etc/apt/sources.list
+            sudo sed -i '\|packages.microsoft.com|d' /etc/apt/sources.list
           fi
       - name: Install UEFI toolchain and emulator
         run: |
