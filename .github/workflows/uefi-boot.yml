@@ -45,6 +45,10 @@ jobs:
         run: make test-uefi-pe-sections
       - name: Test x86-64 PIT divisor calculations
         run: make test-x64-interrupts
+      - name: Test x86-64 keyboard queue and scan decoder
+        run: make test-x64-keyboard
+      - name: Test bounded PS/2 controller polling
+        run: make test-x64-ps2
       - name: Test x86-64 TSS descriptor and IST stack helpers
         run: make test-x64-tss
       - name: Test x86-64 physical page allocator

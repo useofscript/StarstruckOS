@@ -10,6 +10,8 @@
 #include "virtual_range.h"
 #include "heap_memory.h"
 #include "interrupts.h"
+#include "keyboard.h"
+#include "ps2.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
@@ -55,6 +57,8 @@ static uint8_t starstruck_runtime_page_tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * S
 
 static volatile uint64_t starstruck_timer_ticks;
 static volatile uint64_t starstruck_unexpected_irq_count;
+static struct starstruck_keyboard starstruck_keyboard_state;
+static struct starstruck_ps2_controller starstruck_ps2_state;
 
 static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
     __attribute__((aligned(16), section(".data"))) = {
@@ -68,9 +72,46 @@ extern void (*starstruck_irq_stub_table[16])(void);
 static __attribute__((noreturn)) void kernel_panic(const char *message);
 static void debug_write(const char *text);
 
+static inline uint8_t port_in8(uint16_t port)
+{
+    uint8_t value;
+    __asm__ __volatile__("inb %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
 static inline void port_out8(uint16_t port, uint8_t value)
 {
     __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static int ps2_read_status(void *context, uint8_t *value)
+{
+    (void)context;
+    if (value == 0) return 0;
+    *value = port_in8(0x64U);
+    return 1;
+}
+
+static int ps2_read_data(void *context, uint8_t *value)
+{
+    (void)context;
+    if (value == 0) return 0;
+    *value = port_in8(0x60U);
+    return 1;
+}
+
+static int ps2_write_command(void *context, uint8_t value)
+{
+    (void)context;
+    port_out8(0x64U, value);
+    return 1;
+}
+
+static int ps2_write_data(void *context, uint8_t value)
+{
+    (void)context;
+    port_out8(0x60U, value);
+    return 1;
 }
 
 static void io_wait(void)
@@ -121,16 +162,39 @@ static void pit_start(uint32_t frequency_hz)
 
 void starstruck_irq_dispatch(uint64_t vector)
 {
-    if (vector == 0x20U)
+    if (vector == 0x20U) {
         ++starstruck_timer_ticks;
-    else
+    } else if (vector == 0x21U) {
+        uint8_t status = port_in8(0x64U);
+        if ((status & 0x01U) != 0U) {
+            uint8_t scancode = port_in8(0x60U);
+            if ((status & 0xC0U) == 0U)
+                (void)starstruck_keyboard_enqueue(&starstruck_keyboard_state, scancode);
+        }
+    } else {
         ++starstruck_unexpected_irq_count;
+    }
 
     /* Acknowledge the slave first for cascaded IRQs, then the master. */
     if (vector >= 0x28U && vector <= 0x2FU)
         port_out8(0xA0U, 0x20U);
     if (vector >= 0x20U && vector <= 0x2FU)
         port_out8(0x20U, 0x20U);
+}
+
+static void test_ps2_keyboard_controller(void)
+{
+    const struct starstruck_ps2_io io = {
+        0, ps2_read_status, ps2_read_data, ps2_write_command, ps2_write_data
+    };
+
+    starstruck_keyboard_init(&starstruck_keyboard_state);
+    if (starstruck_ps2_initialize_keyboard(&io, &starstruck_ps2_state)) {
+        debug_write("STARSTRUCKOS: PS/2 controller and keyboard configured; scanning deferred\r\n");
+    } else {
+        debug_write("STARSTRUCKOS: PS/2 controller unavailable; keyboard remains disabled\r\n");
+    }
+    debug_write("STARSTRUCKOS: PS/2 bounded controller probe completed\r\n");
 }
 
 static void test_legacy_timer_interrupt(void)
@@ -543,6 +607,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     test_virtual_memory_runtime();
     test_kernel_heap_runtime();
     test_legacy_timer_interrupt();
+    test_ps2_keyboard_controller();
     debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);

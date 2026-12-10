@@ -543,3 +543,14 @@ For the first live test, the kernel unmasks only IRQ0. The PIT channel-0 divisor
 The OVMF runtime test briefly enables maskable interrupts, waits for at least three timer ticks within a bounded spin loop, disables interrupts again, and masks both PICs. It fails the boot test if the expected ticks do not arrive or if any unexpected IRQ is observed. Host tests cover valid PIT frequencies, divisor bounds, rounding, and invalid arguments.
 
 **Current limits:** this is a legacy PIC/PIT bring-up path for early single-CPU testing, not the final interrupt architecture. Only IRQ0 is unmasked; keyboard and other device IRQs remain masked. There is no APIC/IOAPIC or MSI support, SMP routing, scheduler, preemption, interrupt-safe locking, or general device-driver dispatch yet. Global interrupts are enabled only during the bounded timer smoke test and are disabled immediately afterward.
+
+
+## 40. Establish a bounded PS/2 keyboard input path
+
+The early x86-64 kernel now has a bounded single-producer/single-consumer scancode queue and a deferred Set-1 decoder. The IRQ-side enqueue operation performs no allocation, formatting, blocking, or key translation. It drops new scancodes when the fixed 127-entry usable queue is full and increments a diagnostic drop counter. Mainline code can consume queued bytes and translate make/break events, left/right modifier state, Caps Lock, extended-key prefixes, and the multi-byte Pause sequence.
+
+The controller layer uses callback-based port I/O and bounded status polling. It disables both ports while probing, drains a limited amount of stale output, checks the controller self-test and first-port test responses, enables Set-2 keyboard mode, and enables the controller's Set-1 translation. Device commands handle ACK and bounded RESEND retries. A missing or nonresponsive controller is treated as an unavailable device rather than a boot-fatal error.
+
+The current kernel probes the controller during the OVMF boot test and reports whether it is available. It initializes the software queue and routes IRQ1 scancodes into it, but deliberately leaves keyboard scanning and the PIC IRQ1 line disabled. Activation is deferred until the kernel has an event loop that can consume input; this prevents enabling a device interrupt with no foreground consumer or enabling global interrupts permanently just to test the keyboard. Host tests cover queue capacity/overflow, make and break events, Shift/Caps Lock, extended prefixes, Pause-sequence consumption, and bounded controller polling.
+
+**Current limits:** this is an early PS/2/Set-1 input foundation, not a complete input subsystem. It does not provide USB HID, mouse input, key-repeat policy, layout selection, Unicode/IME input, SMP-safe queues, or an interactive kernel console. Modern systems without an i8042-compatible controller will report PS/2 unavailable and require a later USB HID path.
