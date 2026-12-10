@@ -125,3 +125,51 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
 
     return STARSTRUCK_DESKTOP_HIT_NONE;
 }
+
+int starstruck_desktop_layout_set_window(
+    struct starstruck_desktop_layout *layout,
+    int32_t x,
+    int32_t y,
+    uint32_t width,
+    uint32_t height)
+{
+    int64_t right, bottom;
+    int32_t centers[3];
+    uint32_t i;
+
+    if (layout == 0 || x < 0 || y < 0 ||
+        width < 120U || height < 60U)
+        return 0;
+    right = (int64_t)x + width;
+    bottom = (int64_t)y + height;
+    if (right > layout->width || bottom > layout->height)
+        return 0;
+
+    layout->window.x = x;
+    layout->window.y = y;
+    layout->window.width = width;
+    layout->window.height = height;
+    layout->titlebar.x = x;
+    layout->titlebar.y = y;
+    layout->titlebar.width = width;
+    layout->titlebar.height = height < 42U ? height : 42U;
+
+    centers[0] = x + (int32_t)width - 66;
+    centers[1] = x + (int32_t)width - 44;
+    centers[2] = x + (int32_t)width - 22;
+    for (i = 0U; i < 3U; ++i) {
+        layout->controls[i].x = centers[i] - 8;
+        layout->controls[i].y = y + 12;
+        layout->controls[i].width = 16U;
+        layout->controls[i].height = 16U;
+    }
+    layout->has_window = 1U;
+    return 1;
+}
+
+void starstruck_desktop_layout_hide_window(
+    struct starstruck_desktop_layout *layout)
+{
+    if (layout != 0)
+        layout->has_window = 0U;
+}
