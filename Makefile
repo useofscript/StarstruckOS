@@ -172,8 +172,7 @@ test-uefi-transition: $(BUILD)/uefi-transition.o
 	grep -q "jmp.*%r11" $(BUILD)/uefi-transition.dis
 
 test-x64-interrupts: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \\
-		kernel/x86_64/interrupts.c kernel/tests/interrupts_test.c -o $(BUILD)/x64_interrupts_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/interrupts.c kernel/tests/interrupts_test.c -o $(BUILD)/x64_interrupts_test
 	$(BUILD)/x64_interrupts_test
 
 test-x64-tss: | $(BUILD)
