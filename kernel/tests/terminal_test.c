@@ -25,10 +25,10 @@ int main(void)
     unsigned int i;
 
     starstruck_tty_init(&tty);
-    feed(&tty, 'h'); feed(&tty, 'i'); feed(&tty, '\\b'); feed(&tty, 'e'); feed(&tty, '\\n');
+    feed(&tty, 'h'); feed(&tty, 'i'); feed(&tty, '\b'); feed(&tty, 'e'); feed(&tty, '\n');
     assert(tty.line_ready && tty.length == 2U);
     assert(starstruck_tty_read_line(&tty, output, sizeof(output), &length));
-    assert(length == 2U && output[0] == 'h' && output[1] == 'e' && output[2] == '\\0');
+    assert(length == 2U && output[0] == 'h' && output[1] == 'e' && output[2] == '\0');
     assert(!tty.line_ready && tty.length == 0U);
 
     feed(&tty, 'x');
@@ -46,7 +46,7 @@ int main(void)
     assert(tty.length == STARSTRUCK_TTY_LINE_CAPACITY - 1U);
     feed(&tty, 'b');
     assert(tty.length == STARSTRUCK_TTY_LINE_CAPACITY - 1U && tty.dropped_lines == 1U);
-    feed(&tty, '\\r');
+    feed(&tty, '\r');
     assert(!starstruck_tty_read_line(&tty, output, 2U, &length));
     assert(starstruck_tty_read_line(&tty, output, sizeof(output), &length));
     assert(length == STARSTRUCK_TTY_LINE_CAPACITY - 1U);
