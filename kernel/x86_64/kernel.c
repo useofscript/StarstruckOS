@@ -18,6 +18,8 @@
 #include "terminal.h"
 #include "event_loop.h"
 #include "desktop_layout.h"
+#include "desktop_manager.h"
+#include "shell.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
 
@@ -74,9 +76,13 @@ static struct starstruck_pointer_state starstruck_pointer;
 static struct starstruck_tty starstruck_terminal;
 static struct starstruck_event_loop starstruck_event_loop_state;
 static struct starstruck_desktop_layout starstruck_desktop_layout_state;
+static struct starstruck_desktop_manager starstruck_desktop_manager_state;
 static struct starstruck_renderer2d starstruck_desktop_renderer;
 static uint8_t starstruck_renderer_ready;
 static uint8_t starstruck_desktop_layout_ready;
+static uint8_t starstruck_desktop_manager_ready;
+static uint8_t starstruck_desktop_redraw_pending;
+static char starstruck_terminal_status[64] = "TYPE HELP";
 static uint8_t starstruck_keyboard_ready;
 static uint8_t starstruck_mouse_ready;
 static uint8_t starstruck_cursor_drawn;
@@ -728,65 +734,127 @@ static void cursor_draw_at(int32_t x, int32_t y)
     starstruck_cursor_drawn = 1U;
 }
 
+static void desktop_redraw(void)
+{
+    if (starstruck_renderer_ready == 0U ||
+        starstruck_desktop_manager_ready == 0U)
+        return;
+
+    starstruck_cursor_drawn = 0U;
+    starstruck_renderer2d_desktop_background(&starstruck_desktop_renderer);
+    if (starstruck_desktop_manager_state.window_visible != 0U) {
+        starstruck_renderer2d_app_window(
+            &starstruck_desktop_renderer,
+            starstruck_desktop_manager_state.window.x,
+            starstruck_desktop_manager_state.window.y,
+            starstruck_desktop_manager_state.window.width,
+            starstruck_desktop_manager_state.window.height,
+            (uint32_t)starstruck_desktop_manager_state.active_app,
+            starstruck_terminal.line,
+            starstruck_terminal_status);
+    }
+    cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
+}
+
 static void desktop_pointer_event(
     void *context,
     const struct starstruck_mouse_event *event,
     const struct starstruck_pointer_state *state)
 {
-    enum starstruck_desktop_hit hit;
+    enum starstruck_desktop_app previous_app;
+    int changed = 0;
     (void)context;
 
-    cursor_draw_at(state->x, state->y);
-    if ((event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) == 0U ||
-        (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) == 0U ||
-        starstruck_desktop_layout_ready == 0U)
-        return;
-
-    hit = starstruck_desktop_hit_test(
-        &starstruck_desktop_layout_state, state->x, state->y);
-    switch (hit) {
-    case STARSTRUCK_DESKTOP_HIT_DOCK_0:
-        debug_write("STARSTRUCKOS: pointer selected dock slot 0 (File Explorer target)\r\n");
-        break;
-    case STARSTRUCK_DESKTOP_HIT_DOCK_1:
-        debug_write("STARSTRUCKOS: pointer selected dock slot 1 (Browser target)\r\n");
-        break;
-    case STARSTRUCK_DESKTOP_HIT_DOCK_2:
-        debug_write("STARSTRUCKOS: pointer selected dock slot 2 (Terminal target)\r\n");
-        break;
-    case STARSTRUCK_DESKTOP_HIT_DOCK_3:
-        debug_write("STARSTRUCKOS: pointer selected dock slot 3 (Store target)\r\n");
-        break;
-    case STARSTRUCK_DESKTOP_HIT_DOCK_4:
-        debug_write("STARSTRUCKOS: pointer selected dock slot 4\r\n");
-        break;
-    case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:
-        debug_write("STARSTRUCKOS: pointer hit window close control\r\n");
-        break;
-    case STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE:
-        debug_write("STARSTRUCKOS: pointer hit window minimize control\r\n");
-        break;
-    case STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE:
-        debug_write("STARSTRUCKOS: pointer hit window maximize control\r\n");
-        break;
-    case STARSTRUCK_DESKTOP_HIT_WINDOW_TITLEBAR:
-        debug_write("STARSTRUCKOS: pointer hit window titlebar\r\n");
-        break;
-    case STARSTRUCK_DESKTOP_HIT_WINDOW_BODY:
-        debug_write("STARSTRUCKOS: pointer hit window body\r\n");
-        break;
-    default:
-        break;
+    if (starstruck_desktop_manager_ready != 0U) {
+        previous_app = starstruck_desktop_manager_state.active_app;
+        changed = starstruck_desktop_manager_handle_pointer(
+            &starstruck_desktop_manager_state,
+            &starstruck_desktop_layout_state,
+            event, state);
+        if (changed != 0) {
+            starstruck_desktop_redraw_pending = 1U;
+            if (previous_app != starstruck_desktop_manager_state.active_app) {
+                debug_write("STARSTRUCKOS: active desktop app changed\\r\\n");
+            }
+            return;
+        }
     }
+    cursor_draw_at(state->x, state->y);
+}
+
+static void set_terminal_status(
+    const char *value, size_t length)
+{
+    size_t i;
+    if (length >= sizeof(starstruck_terminal_status))
+        length = sizeof(starstruck_terminal_status) - 1U;
+    for (i = 0U; i < length; ++i)
+        starstruck_terminal_status[i] = value[i];
+    starstruck_terminal_status[length] = '\\0';
+}
+
+static int terminal_command_help(
+    void *context, const char *arguments, size_t length)
+{
+    (void)context;
+    (void)arguments;
+    (void)length;
+    set_terminal_status("HELP ABOUT CLEAR ECHO", 21U);
+    return 0;
+}
+
+static int terminal_command_about(
+    void *context, const char *arguments, size_t length)
+{
+    (void)context;
+    (void)arguments;
+    (void)length;
+    set_terminal_status("STARSTRUCKOS EARLY DESKTOP", 26U);
+    return 0;
+}
+
+static int terminal_command_clear(
+    void *context, const char *arguments, size_t length)
+{
+    (void)context;
+    (void)arguments;
+    (void)length;
+    set_terminal_status("", 0U);
+    return 0;
+}
+
+static int terminal_command_echo(
+    void *context, const char *arguments, size_t length)
+{
+    (void)context;
+    set_terminal_status(arguments, length);
+    return 0;
 }
 
 static void desktop_command_line(void *context, const char *line, size_t length)
 {
+    static const struct starstruck_shell_command commands[] = {
+        {"help", terminal_command_help, 0},
+        {"about", terminal_command_about, 0},
+        {"clear", terminal_command_clear, 0},
+        {"echo", terminal_command_echo, 0}
+    };
+    enum starstruck_shell_result result;
     (void)context;
-    (void)length;
+
+    result = starstruck_shell_execute(
+        line, length, commands,
+        sizeof(commands) / sizeof(commands[0]));
+    if (result == STARSTRUCK_SHELL_UNKNOWN_COMMAND)
+        set_terminal_status("UNKNOWN COMMAND", 15U);
+    else if (result == STARSTRUCK_SHELL_INVALID ||
+             result == STARSTRUCK_SHELL_HANDLER_FAILED)
+        set_terminal_status("COMMAND ERROR", 13U);
+
     debug_write("STARSTRUCKOS: terminal input: ");
     debug_write(line);
-    debug_write("\r\n");
+    debug_write("\\r\\n");
+    starstruck_desktop_redraw_pending = 1U;
 }
 
 static __attribute__((noreturn)) void start_desktop_session(void)
@@ -811,11 +879,17 @@ static __attribute__((noreturn)) void start_desktop_session(void)
                 &starstruck_desktop_layout_state,
                 starstruck_desktop_renderer.info->width,
                 starstruck_desktop_renderer.info->height);
-        cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
+        if (starstruck_desktop_layout_ready != 0U)
+            starstruck_desktop_manager_ready = (uint8_t)
+                starstruck_desktop_manager_init(
+                    &starstruck_desktop_manager_state,
+                    &starstruck_desktop_layout_state);
+        starstruck_desktop_redraw_pending = 1U;
     } else {
         if (!starstruck_pointer_state_init(&starstruck_pointer, 640U, 400U))
             kernel_panic("unable to initialize headless pointer state");
         starstruck_desktop_layout_ready = 0U;
+        starstruck_desktop_manager_ready = 0U;
     }
 
     starstruck_tty_init(&starstruck_terminal);
@@ -830,6 +904,10 @@ static __attribute__((noreturn)) void start_desktop_session(void)
         !starstruck_event_loop_set_pointer_handler(
             &starstruck_event_loop_state, desktop_pointer_event, 0))
         kernel_panic("unable to attach desktop input handlers");
+    if (starstruck_desktop_redraw_pending != 0U) {
+        desktop_redraw();
+        starstruck_desktop_redraw_pending = 0U;
+    }
 
     /* Configure controller IRQ bits while PIC lines are still masked. */
     if (starstruck_ps2_set_device_irqs(
@@ -876,6 +954,13 @@ static __attribute__((noreturn)) void start_desktop_session(void)
             STARSTRUCK_EVENT_LOOP_MAX_EVENTS,
             desktop_command_line,
             0);
+        if (starstruck_desktop_redraw_pending != 0U ||
+            (processed != 0U &&
+             starstruck_desktop_manager_state.active_app ==
+                STARSTRUCK_DESKTOP_APP_TERMINAL)) {
+            desktop_redraw();
+            starstruck_desktop_redraw_pending = 0U;
+        }
         if (processed == 0U)
             __asm__ __volatile__("hlt" : : : "memory");
     }
