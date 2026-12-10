@@ -87,6 +87,7 @@ static char starstruck_terminal_status[64] = "TYPE HELP";
 static char starstruck_explorer_current_path[STARSTRUCK_VFS_PATH_CAPACITY] = "/";
 static struct starstruck_vfs_entry starstruck_explorer_entries[STARSTRUCK_VFS_MAX_NODES];
 static size_t starstruck_explorer_entry_count;
+static uint8_t starstruck_explorer_new_item_id;
 static char starstruck_explorer_status[64];
 static struct starstruck_vfs starstruck_vfs_state;
 static uint8_t starstruck_keyboard_ready;
@@ -795,24 +796,64 @@ static int desktop_explorer_click(
         return 0;
     row = (uint32_t)(relative_y / 18);
     if (row == 0U) {
-        size_t length = 0U;
-        size_t slash;
-        while (length < sizeof(starstruck_explorer_current_path) &&
-               starstruck_explorer_current_path[length] != '\0')
-            ++length;
-        if (length <= 1U)
-            return 0;
-        slash = length;
-        while (slash > 0U &&
-               starstruck_explorer_current_path[slash - 1U] != '/')
-            --slash;
-        if (slash <= 1U)
-            starstruck_explorer_current_path[1] = '\0';
-        else
-            starstruck_explorer_current_path[slash - 1U] = '\0';
-        set_terminal_status("UP ONE LEVEL", 12U);
-        refresh_explorer_listing();
-        return 1;
+        if (pointer->x >= window->x + 278 &&
+            pointer->x < window->x + 378) {
+            unsigned int attempt;
+            for (attempt = 0U; attempt < 64U; ++attempt) {
+                unsigned int value = starstruck_explorer_new_item_id++;
+                char name[9] = {'F','o','l','d','e','r',
+                    (char)('0' + (value / 10U) % 10U),
+                    (char)('0' + value % 10U), '\0'};
+                if (starstruck_vfs_create_directory(
+                        &starstruck_vfs_state,
+                        starstruck_explorer_current_path, name)) {
+                    set_terminal_status("FOLDER CREATED", 14U);
+                    refresh_explorer_listing();
+                    return 1;
+                }
+            }
+            set_terminal_status("CANNOT CREATE FOLDER", 20U);
+            return 1;
+        }
+        if (pointer->x >= window->x + 378) {
+            unsigned int attempt;
+            for (attempt = 0U; attempt < 64U; ++attempt) {
+                unsigned int value = starstruck_explorer_new_item_id++;
+                char name[11] = {'F','i','l','e',
+                    (char)('0' + (value / 10U) % 10U),
+                    (char)('0' + value % 10U), '.','t','x','t','\0'};
+                if (starstruck_vfs_create_file(
+                        &starstruck_vfs_state,
+                        starstruck_explorer_current_path, name)) {
+                    set_terminal_status("FILE CREATED", 12U);
+                    refresh_explorer_listing();
+                    return 1;
+                }
+            }
+            set_terminal_status("CANNOT CREATE FILE", 18U);
+            return 1;
+        }
+
+        {
+            size_t length = 0U;
+            size_t slash;
+            while (length < sizeof(starstruck_explorer_current_path) &&
+                   starstruck_explorer_current_path[length] != '\0')
+                ++length;
+            if (length <= 1U)
+                return 0;
+            slash = length;
+            while (slash > 0U &&
+                   starstruck_explorer_current_path[slash - 1U] != '/')
+                --slash;
+            if (slash <= 1U)
+                starstruck_explorer_current_path[1] = '\0';
+            else
+                starstruck_explorer_current_path[slash - 1U] = '\0';
+            set_terminal_status("UP ONE LEVEL", 12U);
+            refresh_explorer_listing();
+            return 1;
+        }
     }
 
     if (row > 7U || row - 1U >= starstruck_explorer_entry_count)
