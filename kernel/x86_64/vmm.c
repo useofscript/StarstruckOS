@@ -170,20 +170,51 @@ static void invalidate_page(uint64_t address)
 #endif
 }
 
+int starstruck_vmm_map_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t *leaf;
+    if (!vmm_ready(vmm) || !valid_page(physical_address) ||
+        !valid_page(virtual_address) ||
+        !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
+        !walk_to_leaf(vmm, virtual_address, 1, &leaf) ||
+        (*leaf & PTE_PRESENT) != 0U)
+        return 0;
+    *leaf = physical_address | PTE_PRESENT | PTE_WRITE | PTE_NX;
+    invalidate_page(virtual_address);
+    return 1;
+}
+
+int starstruck_vmm_unmap_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t *leaf;
+    uint64_t expected;
+    if (!vmm_ready(vmm) || !valid_page(physical_address) ||
+        !valid_page(virtual_address) ||
+        !starstruck_pmm_page_is_allocated(pmm, physical_address))
+        return 0;
+    expected = physical_address | PTE_PRESENT | PTE_WRITE | PTE_NX;
+    if (!walk_to_leaf(vmm, virtual_address, 0, &leaf) ||
+        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY)) != expected)
+        return 0;
+    *leaf = 0U;
+    invalidate_page(virtual_address);
+    return 1;
+}
+
 int starstruck_vmm_map_allocated_page(
     struct starstruck_vmm *vmm,
     const struct starstruck_pmm *pmm,
     uint64_t physical_address)
 {
-    uint64_t *leaf;
-    if (!vmm_ready(vmm) || !valid_page(physical_address) ||
-        !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
-        !walk_to_leaf(vmm, physical_address, 1, &leaf) ||
-        (*leaf & PTE_PRESENT) != 0U)
-        return 0;
-    *leaf = physical_address | PTE_PRESENT | PTE_WRITE | PTE_NX;
-    invalidate_page(physical_address);
-    return 1;
+    return starstruck_vmm_map_page(vmm, pmm, physical_address, physical_address);
 }
 
 int starstruck_vmm_unmap_allocated_page(
@@ -191,16 +222,39 @@ int starstruck_vmm_unmap_allocated_page(
     const struct starstruck_pmm *pmm,
     uint64_t physical_address)
 {
-    uint64_t *leaf;
-    uint64_t expected = physical_address | PTE_PRESENT | PTE_WRITE | PTE_NX;
-    if (vmm == NULL || !valid_page(physical_address) ||
-        !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
-        !walk_to_leaf(vmm, physical_address, 0, &leaf) ||
-        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY)) != expected)
+    return starstruck_vmm_unmap_page(vmm, pmm, physical_address, physical_address);
+}
+
+int starstruck_vmm_alloc_zeroed_page_at(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t virtual_address,
+    uint64_t *physical_address_out)
+{
+    uint64_t physical_address;
+    if (physical_address_out == NULL || !valid_page(virtual_address) ||
+        !starstruck_pmm_alloc_page(pmm, &physical_address))
         return 0;
-    *leaf = 0U;
-    invalidate_page(physical_address);
+    if (!starstruck_vmm_map_page(vmm, pmm, physical_address, virtual_address)) {
+        (void)starstruck_pmm_free_page(pmm, physical_address);
+        return 0;
+    }
+    zero_bytes((volatile uint8_t *)(uintptr_t)virtual_address,
+               (size_t)STARSTRUCK_VMM_PAGE_SIZE);
+    *physical_address_out = physical_address;
     return 1;
+}
+
+int starstruck_vmm_free_page_at(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    if (!starstruck_vmm_unmap_page(vmm, pmm, physical_address, virtual_address))
+        return 0;
+    /* A failed PMM release is a safe leak: the page remains owned, not mapped. */
+    return starstruck_pmm_free_page(pmm, physical_address);
 }
 
 int starstruck_vmm_alloc_zeroed_page(
@@ -208,18 +262,10 @@ int starstruck_vmm_alloc_zeroed_page(
     struct starstruck_pmm *pmm,
     uint64_t *physical_address_out)
 {
-    uint64_t physical_address;
-    if (physical_address_out == NULL ||
-        !starstruck_pmm_alloc_page(pmm, &physical_address))
+    if (physical_address_out == NULL)
         return 0;
-    if (!starstruck_vmm_map_allocated_page(vmm, pmm, physical_address)) {
-        (void)starstruck_pmm_free_page(pmm, physical_address);
-        return 0;
-    }
-    zero_bytes((volatile uint8_t *)(uintptr_t)physical_address,
-               (size_t)STARSTRUCK_VMM_PAGE_SIZE);
-    *physical_address_out = physical_address;
-    return 1;
+    return starstruck_vmm_alloc_zeroed_page_at(
+        vmm, pmm, 0U, physical_address_out);
 }
 
 int starstruck_vmm_free_page(
@@ -227,8 +273,6 @@ int starstruck_vmm_free_page(
     struct starstruck_pmm *pmm,
     uint64_t physical_address)
 {
-    if (!starstruck_vmm_unmap_allocated_page(vmm, pmm, physical_address))
-        return 0;
-    /* A failed PMM release is a safe leak: the page remains owned, not mapped. */
-    return starstruck_pmm_free_page(pmm, physical_address);
+    return starstruck_vmm_free_page_at(
+        vmm, pmm, physical_address, physical_address);
 }
