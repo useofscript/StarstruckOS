@@ -32,7 +32,7 @@ static void test_reject_invalid_and_double_free(void)
     assert(!starstruck_vrange_init(&a, BASE, 0U));
     assert(!starstruck_vrange_init(&a, STARSTRUCK_VRANGE_LOWER_LIMIT - PAGE, 2U * PAGE));
     assert(!starstruck_vrange_init(&a, UINT64_MAX - PAGE, 4U * PAGE));
-    assert(starstruck_vrange_init(&a, BASE + 1U, 4U * PAGE + 1U));
+    assert(starstruck_vrange_init(&a, BASE + 1U, 5U * PAGE + 1U));
     assert(a.managed_base == BASE + PAGE);
     assert(a.managed_pages == 4U);
     assert(starstruck_vrange_alloc(&a, 2U, &x));
@@ -48,9 +48,9 @@ static void test_reject_invalid_and_double_free(void)
 static void test_fragmentation_and_coalescing(void)
 {
     struct starstruck_vrange_allocator a;
-    uint64_t p[4], q;
+    uint64_t p[8], q;
     assert(starstruck_vrange_init(&a, BASE, 16U * PAGE));
-    for (size_t i = 0U; i < 4U; ++i)
+    for (size_t i = 0U; i < 8U; ++i)
         assert(starstruck_vrange_alloc(&a, 2U, &p[i]));
     assert(starstruck_vrange_free(&a, p[1], 2U));
     assert(starstruck_vrange_free(&a, p[3], 2U));
