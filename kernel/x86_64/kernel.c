@@ -64,16 +64,9 @@ static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIE
 extern void starstruck_isr_default(void);
 extern void (*starstruck_isr_stub_table[32])(void);\nextern void (*starstruck_irq_stub_table[16])(void);
 
-static inline void port_out8(uint16_t port, uint8_t value)
+static __attribute__((noreturn)) void kernel_panic(const char *message);\n\nstatic inline void port_out8(uint16_t port, uint8_t value)
 {
     __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
-}
-
-static inline uint8_t port_in8(uint16_t port)
-{
-    uint8_t value;
-    __asm__ __volatile__("inb %1, %0" : "=a"(value) : "Nd"(port));
-    return value;
 }
 
 static void io_wait(void)
