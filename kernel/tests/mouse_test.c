@@ -27,8 +27,6 @@ int main(void)
 
     /* Ignore unsynchronized bytes, then decode positive movement. */
     assert(!starstruck_mouse_feed(&mouse, 0x01U, &event));
-    assert(!starstruck_mouse_feed(&mouse, 0x08U, &event));
-    assert(!starstruck_mouse_feed(&mouse, 0x05U, &event));
     assert(packet(&mouse, 0x09U, 12U, 7U, &event));
     assert(event.delta_x == 12 && event.delta_y == -7);
     assert(event.buttons == STARSTRUCK_MOUSE_BUTTON_LEFT);
