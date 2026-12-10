@@ -3,6 +3,8 @@
 #define PTE_PRESENT 0x001ULL
 #define PTE_WRITE   0x002ULL
 #define PTE_HUGE    0x080ULL
+#define PTE_ACCESSED 0x020ULL
+#define PTE_DIRTY    0x040ULL
 #define PTE_NX      (1ULL << 63)
 #define PTE_ADDRESS 0x000ffffffffff000ULL
 
@@ -194,7 +196,7 @@ int starstruck_vmm_unmap_allocated_page(
     if (vmm == NULL || !valid_page(physical_address) ||
         !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
         !walk_to_leaf(vmm, physical_address, 0, &leaf) ||
-        *leaf != expected)
+        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY)) != expected)
         return 0;
     *leaf = 0U;
     invalidate_page(physical_address);
