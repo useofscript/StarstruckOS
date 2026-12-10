@@ -75,6 +75,8 @@ static int move_window(
 
     manager->window.x = (int32_t)x;
     manager->window.y = (int32_t)y;
+    if (manager->maximized == 0U)
+        manager->restore_window = manager->window;
     return starstruck_desktop_layout_set_window(
         layout, manager->window.x, manager->window.y,
         manager->window.width, manager->window.height);
@@ -122,6 +124,7 @@ int starstruck_desktop_manager_handle_pointer(
         manager->window_visible = 0U;
         manager->minimized = 0U;
         manager->active_app = STARSTRUCK_DESKTOP_APP_NONE;
+        manager->maximized = 0U;
         manager->dragging = 0U;
         starstruck_desktop_layout_hide_window(layout);
         return 1;
