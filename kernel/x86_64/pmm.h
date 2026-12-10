@@ -44,6 +44,8 @@ int starstruck_pmm_init(
     const struct starstruck_pmm_reservation *reservations,
     size_t reservation_count);
 
+int starstruck_pmm_validate(const struct starstruck_pmm *pmm);
+
 int starstruck_pmm_alloc_page(
     struct starstruck_pmm *pmm,
     uint64_t *physical_address_out);
