@@ -460,3 +460,12 @@ Reservation ranges are checked for nonzero sizes, address overflow, and the lowe
 The UEFI loader's raw firmware map, loader image, kernel stack allocation (including its guard page), and page-table pool remain classified as reserved or other non-usable memory by the current UEFI memory-map normalizer. They are therefore excluded from the allocator. This milestone does not reclaim those ranges after `ExitBootServices`; reclamation requires a later explicit ownership-transfer design and additional handoff metadata.
 
 The OVMF boot smoke test now requires the physical-allocator initialization marker. Host tests verify that kernel, map, and optional initrd ranges are excluded before the allocator reports free pages, and that unsupported recovery metadata is rejected without dereferencing an unmapped physical pointer.
+
+
+## 33. Validate physical allocator ownership invariants
+
+The x86-64 physical allocator now exposes a bounded integrity validator. It checks that every range is page-aligned, non-empty, ordered, non-overlapping, and free of arithmetic overflow; that range totals match the recorded page counters; that free and allocated extents are contained within the managed extents; and that free and allocated extents never overlap. It also verifies the accounting identity: managed pages equal free pages plus allocated pages.
+
+The host test suite deliberately corrupts an allocated extent and the free-page counter, confirms that validation rejects both states, restores the values, and verifies the allocator becomes valid again.
+
+The OVMF kernel smoke test now performs a real allocator exercise after boot-handoff initialization: it allocates two distinct physical pages, validates the ownership ledgers, frees the pages in reverse order, and confirms the original free-page count is restored. It never dereferences either physical address. This proves allocation and ownership bookkeeping in the live kernel without pretending that physical pages are already mapped into the virtual address space.
