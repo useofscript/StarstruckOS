@@ -6,7 +6,9 @@
 #include "pmm.h"
 #include "pmm_boot.h"
 #include "tss.h"
-#include "vmm.h"\n#include "virtual_range.h"\n#include "heap_memory.h"
+#include "vmm.h"
+#include "virtual_range.h"
+#include "heap_memory.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
@@ -44,7 +46,9 @@ static uint8_t starstruck_double_fault_stack[STARSTRUCK_IST_STACK_SIZE]
 extern void starstruck_ist_test_stub(void);
 
 static struct starstruck_pmm starstruck_physical_memory;
-static struct starstruck_vmm starstruck_virtual_memory;\nstatic struct starstruck_vrange_allocator starstruck_heap_virtual_ranges;\nstatic struct starstruck_heap_memory starstruck_kernel_heap_memory;
+static struct starstruck_vmm starstruck_virtual_memory;
+static struct starstruck_vrange_allocator starstruck_heap_virtual_ranges;
+static struct starstruck_heap_memory starstruck_kernel_heap_memory;
 static uint8_t starstruck_runtime_page_tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * STARSTRUCK_VMM_PAGE_SIZE]
     __attribute__((aligned(4096), section(".bss")));
 
@@ -99,7 +103,8 @@ static __attribute__((noreturn)) void kernel_panic(const char *message)
 {
     debug_write("STARSTRUCKOS: PANIC: ");
     debug_write(message);
-    debug_write("\r\n");
+    debug_write("\r
+");
     kernel_halt();
 }
 
@@ -139,18 +144,30 @@ static int install_tss(void)
     gdtr.base = (uint64_t)(uintptr_t)&starstruck_gdt[0];
 
     __asm__ __volatile__(
-        "lgdt (%0)\n"
-        "pushq $0x08\n"
-        "leaq 1f(%%rip), %%rax\n"
-        "pushq %%rax\n"
-        "lretq\n"
-        "1:\n"
-        "movw $0x10, %%ax\n"
-        "movw %%ax, %%ds\n"
-        "movw %%ax, %%es\n"
-        "movw %%ax, %%ss\n"
-        "movw $0x18, %%ax\n"
-        "ltr %%ax\n"
+        "lgdt (%0)
+"
+        "pushq $0x08
+"
+        "leaq 1f(%%rip), %%rax
+"
+        "pushq %%rax
+"
+        "lretq
+"
+        "1:
+"
+        "movw $0x10, %%ax
+"
+        "movw %%ax, %%ds
+"
+        "movw %%ax, %%es
+"
+        "movw %%ax, %%ss
+"
+        "movw $0x18, %%ax
+"
+        "ltr %%ax
+"
         :
         : "r"(&gdtr)
         : "rax", "memory");
@@ -191,13 +208,15 @@ int starstruck_exception_report(
     debug_write_u64(error_code);
     debug_write(" rip=");
     debug_write_hex_u64(instruction_pointer);
-    debug_write("\r\n");
+    debug_write("\r
+");
 
     /* #BP is a trap: after logging it is safe to resume at the saved RIP. */
     if (vector == 3U)
         return 1;
 
-    debug_write("STARSTRUCKOS: halted after exception\r\n");
+    debug_write("STARSTRUCKOS: halted after exception\r
+");
     kernel_halt();
 }
 
@@ -210,8 +229,10 @@ void starstruck_ist_test_report(uint64_t entry_stack_pointer)
     if (entry_stack_pointer < stack_base || entry_stack_pointer >= stack_top)
         kernel_panic("IST1 stack switch failed");
 
-    debug_write("STARSTRUCKOS: TSS loaded; double-fault IST1 stack active\r\n");
-    debug_write("STARSTRUCKOS: IST1 synthetic probe passed\r\n");
+    debug_write("STARSTRUCKOS: TSS loaded; double-fault IST1 stack active\r
+");
+    debug_write("STARSTRUCKOS: IST1 synthetic probe passed\r
+");
     kernel_halt();
 }
 
@@ -314,7 +335,8 @@ static void test_physical_allocator_runtime(void)
         starstruck_physical_memory.allocated_pages != 0U)
         kernel_panic("physical allocator runtime free test failed");
 
-    debug_write("STARSTRUCKOS: physical allocator invariants and allocate/free test passed\r\n");
+    debug_write("STARSTRUCKOS: physical allocator invariants and allocate/free test passed\r
+");
 }
 
 
@@ -358,7 +380,66 @@ static void test_virtual_memory_runtime(void)
         !starstruck_pmm_validate(&starstruck_physical_memory))
         kernel_panic("unable to unmap and release runtime page");
 
-    debug_write("STARSTRUCKOS: non-identity virtual page mapped, zeroed, unmapped and freed\r\n");
+    debug_write("STARSTRUCKOS: non-identity virtual page mapped, zeroed, unmapped and freed\r
+");
+}
+
+static void test_kernel_heap_runtime(void)
+{
+    const uint64_t heap_window_base = 0x0000600000000000ULL;
+    const uint64_t heap_window_size = 16ULL * 1024ULL * 1024ULL;
+    const size_t heap_arena_size = 64U * 1024U;
+    uint8_t *first;
+    uint8_t *zeroed;
+    size_t i;
+
+    if (!starstruck_vrange_init(
+            &starstruck_heap_virtual_ranges,
+            heap_window_base,
+            heap_window_size))
+        kernel_panic("unable to initialize kernel heap virtual window");
+
+    if (!starstruck_heap_memory_init(
+            &starstruck_kernel_heap_memory,
+            &starstruck_heap_virtual_ranges,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            heap_arena_size))
+        kernel_panic("unable to reserve and back kernel heap arena");
+
+    if (!starstruck_heap_memory_validate(
+            &starstruck_kernel_heap_memory,
+            &starstruck_heap_virtual_ranges,
+            &starstruck_physical_memory))
+        kernel_panic("kernel heap backing validation failed");
+
+    first = (uint8_t *)starstruck_kmalloc(
+        &starstruck_kernel_heap_memory.heap, 257U);
+    zeroed = (uint8_t *)starstruck_kcalloc(
+        &starstruck_kernel_heap_memory.heap, 32U, 8U);
+    if (first == NULL || zeroed == NULL)
+        kernel_panic("kernel heap allocation failed");
+
+    for (i = 0U; i < 257U; ++i)
+        first[i] = (uint8_t)(i ^ 0x5AU);
+    for (i = 0U; i < 256U; ++i) {
+        if (zeroed[i] != 0U)
+            kernel_panic("kernel heap calloc did not zero memory");
+    }
+
+    if (!starstruck_kfree(&starstruck_kernel_heap_memory.heap, zeroed) ||
+        !starstruck_kfree(&starstruck_kernel_heap_memory.heap, first) ||
+        !starstruck_heap_validate(&starstruck_kernel_heap_memory.heap) ||
+        !starstruck_heap_memory_destroy(
+            &starstruck_kernel_heap_memory,
+            &starstruck_heap_virtual_ranges,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory) ||
+        !starstruck_vrange_validate(&starstruck_heap_virtual_ranges) ||
+        !starstruck_pmm_validate(&starstruck_physical_memory))
+        kernel_panic("kernel heap free/release validation failed");
+
+    debug_write("STARSTRUCKOS: PMM/VMM-backed kernel heap allocate, zero, free and release passed\r\n");
 }
 
 __attribute__((noreturn))
@@ -381,16 +462,21 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
 
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();
-    debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
+    test_kernel_heap_runtime();
+    debug_write("STARSTRUCKOS: boot-info v2 validated\r
+");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
     debug_write("; free pages: ");
     debug_write_u64(starstruck_physical_memory.free_pages);
-    debug_write("\r\n");
+    debug_write("\r
+");
     debug_write("STARSTRUCKOS: usable memory MiB: ");
     debug_write_u64(usable_pages / 256U);
-    debug_write("\r\n");
-    debug_write("STARSTRUCKOS: kernel online\r\n");
+    debug_write("\r
+");
+    debug_write("STARSTRUCKOS: kernel online\r
+");
 
     /* Exercise vector 3, then verify hardware switches to IST1 on vector 0x81. */
     __asm__ __volatile__("int3");
