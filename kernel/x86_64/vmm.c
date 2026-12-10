@@ -64,6 +64,25 @@ int starstruck_vmm_init(
     return 1;
 }
 
+
+static int vmm_ready(const struct starstruck_vmm *vmm)
+{
+    uint64_t pool_bytes;
+    if (vmm == NULL || vmm->root_table == NULL || vmm->table_pool == NULL ||
+        vmm->table_pool_page_count == 0U ||
+        vmm->table_pool_page_count > STARSTRUCK_VMM_MAX_TABLE_PAGES ||
+        vmm->table_pool_pages_used > vmm->table_pool_page_count ||
+        !valid_page(vmm->root_physical_address) ||
+        !valid_page(vmm->table_pool_physical_address) ||
+        (uint64_t)(uintptr_t)vmm->root_table != vmm->root_physical_address ||
+        (uint64_t)(uintptr_t)vmm->table_pool != vmm->table_pool_physical_address)
+        return 0;
+    pool_bytes = (uint64_t)vmm->table_pool_page_count * STARSTRUCK_VMM_PAGE_SIZE;
+    return pool_bytes <= UINT64_MAX - vmm->table_pool_physical_address &&
+        vmm->table_pool_physical_address + pool_bytes <=
+            STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT;
+}
+
 static uint64_t *pool_table(struct starstruck_vmm *vmm, uint32_t index)
 {
     return (uint64_t *)(void *)(vmm->table_pool +
@@ -155,7 +174,7 @@ int starstruck_vmm_map_allocated_page(
     uint64_t physical_address)
 {
     uint64_t *leaf;
-    if (vmm == NULL || !valid_page(physical_address) ||
+    if (!vmm_ready(vmm) || !valid_page(physical_address) ||
         !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
         !walk_to_leaf(vmm, physical_address, 1, &leaf) ||
         (*leaf & PTE_PRESENT) != 0U)
