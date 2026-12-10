@@ -70,6 +70,8 @@ jobs:
         run: make test-x64-vfs
       - name: Test x86-64 terminal line discipline
         run: make test-x64-terminal
+      - name: Test bounded terminal scrollback
+        run: make test-x64-terminal-output
       - name: Test x86-64 foreground event loop
         run: make test-x64-event-loop
       - name: Test bounded x86-64 2D framebuffer renderer
