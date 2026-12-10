@@ -103,7 +103,8 @@ int main(void)
         starstruck_renderer2d_desktop_background(&renderer);
         background_pixel = desktop_buffer[55U * 640U + 300U];
         starstruck_renderer2d_app_window(
-            &renderer, 60, 55, 520U, 290U, 3U, "HELP", "HELP ABOUT CLEAR ECHO");
+            &renderer, 60, 55, 520U, 290U, 3U,
+            "HOME SYSTEM APPS WELCOME.TXT", "HELP", "HELP ABOUT CLEAR ECHO");
         assert(desktop_buffer[55U * 640U + 300U] != background_pixel);
         assert(desktop_buffer[145U * 640U + 100U] != 0U);
         starstruck_renderer2d_desktop_background(&renderer);
