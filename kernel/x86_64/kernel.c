@@ -215,11 +215,11 @@ static void test_ps2_keyboard_controller(void)
         debug_write("STARSTRUCKOS: PS/2 controller unavailable; keyboard remains disabled\r\n");
     }
     if (starstruck_ps2_initialize_mouse(&io, &starstruck_ps2_mouse_state)) {
-        debug_write("STARSTRUCKOS: PS/2 standard mouse configured; scanning and IRQ12 deferred\\r\\n");
+        debug_write("STARSTRUCKOS: PS/2 standard mouse configured; scanning and IRQ12 deferred\r\n");
     } else {
-        debug_write("STARSTRUCKOS: PS/2 auxiliary mouse unavailable; IRQ12 remains masked\\r\\n");
+        debug_write("STARSTRUCKOS: PS/2 auxiliary mouse unavailable; IRQ12 remains masked\r\n");
     }
-    debug_write("STARSTRUCKOS: PS/2 keyboard and mouse probes completed\\r\\n");
+    debug_write("STARSTRUCKOS: PS/2 keyboard and mouse probes completed\r\n");
 }
 
 static void test_legacy_timer_interrupt(void)
