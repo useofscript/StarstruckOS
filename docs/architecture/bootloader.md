@@ -457,6 +457,6 @@ After validating boot-info v2 and the normalized memory map, the x86-64 kernel n
 
 Reservation ranges are checked for nonzero sizes, address overflow, and the lower-canonical physical-address ceiling. The allocator rounds reservations outward to 4 KiB boundaries and admits only normalized `STARSTRUCK_MEMORY_USABLE` entries. The kernel does not allocate or dereference a page from the allocator in this milestone; initialization and accounting are the only live-kernel operations.
 
-The UEFI loader's raw firmware map, loader image, kernel stack allocation (including its guard page), and page-table pool remain represented as `STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE` or other non-usable memory. They are therefore excluded from the allocator. This milestone does not reclaim those ranges after `ExitBootServices`; reclamation requires a later explicit ownership-transfer design and additional handoff metadata.
+The UEFI loader's raw firmware map, loader image, kernel stack allocation (including its guard page), and page-table pool remain classified as reserved or other non-usable memory by the current UEFI memory-map normalizer. They are therefore excluded from the allocator. This milestone does not reclaim those ranges after `ExitBootServices`; reclamation requires a later explicit ownership-transfer design and additional handoff metadata.
 
 The OVMF boot smoke test now requires the physical-allocator initialization marker. Host tests verify that kernel, map, and optional initrd ranges are excluded before the allocator reports free pages.
