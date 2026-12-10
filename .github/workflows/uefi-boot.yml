@@ -2,7 +2,7 @@ name: UEFI application boot test
 
 on:
   push:
-    branches: [main, "bootloader/**", "kernel/**"]
+    branches: [main, "bootloader/**", "kernel/**", "input/**"]
   pull_request:
     branches: [main, "bootloader/**", "kernel/**"]
 
