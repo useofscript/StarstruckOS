@@ -57,6 +57,8 @@ jobs:
         run: make test-x64-event-loop
       - name: Test bounded x86-64 2D framebuffer renderer
         run: make test-x64-renderer2d
+      - name: Test bounded x86-64 software compositor
+        run: make test-x64-compositor
       - name: Test x86-64 shell command dispatcher
         run: make test-x64-shell
       - name: Test x86-64 TSS descriptor and IST stack helpers
