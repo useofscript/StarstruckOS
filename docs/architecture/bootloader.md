@@ -592,3 +592,14 @@ Before handoff, the loader validates the geometry, stride, minimum backing size,
 The kernel validates the framebuffer metadata before accepting boot-info. Host tests cover supported formats, invalid stride and size, unaligned physical bases, unsupported formats, overlapping channel masks, page rounding, and optional handoff mapping.
 
 **Current limits:** this milestone only establishes a safe framebuffer handoff. It does not draw pixels, implement a font or terminal renderer, change display modes, configure cache attributes, provide a compositor, or enable GPU acceleration. The framebuffer mapping currently uses conservative page-table attributes; write-combining policy and a renderer are separate follow-up work.
+
+
+## 45. Add the first CPU framebuffer renderer
+
+The x86-64 kernel now includes a bounded CPU-only 2D renderer for the validated GOP framebuffer. It supports RGBX, BGRX, and arbitrary non-overlapping bitmask channels; checks the mapped byte extent; respects pixels-per-scanline; clips off-screen drawing; and provides pixel, fill, alpha blend, rounded rectangle, vertical gradient, and a compact 5x7 uppercase/digit text renderer.
+
+The first boot splash uses a blue sky gradient, soft sun, layered green landscape, and a centered translucent glass shelf with five glossy application placeholders and a subtle reflected accent. It is intentionally a visual bring-up screen, not the final interactive desktop. The layout establishes the Aero/Frutiger Aero direction while the window manager, Start menu, taskbar behavior, file explorer, browser, terminal application, and app store remain future work.
+
+The renderer is invoked only when the bootloader has supplied a validated framebuffer and the handoff page tables include its identity mapping. If GOP is unavailable, the kernel skips rendering and retains serial diagnostics. Host tests exercise pixel channel ordering, bitmask conversion, clipping, fill, alpha blending, rounded rectangles, text, and rejection of undersized mappings.
+
+**Current limits:** drawing is synchronous CPU work; there is no GPU acceleration, double buffering, vsync, damage tracking, font shaping, input-driven UI, compositor, or window system. The framebuffer mapping uses the current conservative page attributes; cache policy and a real display driver remain separate work.
