@@ -6,6 +6,7 @@
 #include "pmm.h"
 #include "pmm_boot.h"
 #include "tss.h"
+#include "vmm.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
@@ -43,6 +44,9 @@ static uint8_t starstruck_double_fault_stack[STARSTRUCK_IST_STACK_SIZE]
 extern void starstruck_ist_test_stub(void);
 
 static struct starstruck_pmm starstruck_physical_memory;
+static struct starstruck_vmm starstruck_virtual_memory;
+static uint8_t starstruck_runtime_page_tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * STARSTRUCK_VMM_PAGE_SIZE]
+    __attribute__((aligned(4096), section(".bss")));
 
 static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
     __attribute__((aligned(16), section(".data"))) = {
@@ -313,6 +317,48 @@ static void test_physical_allocator_runtime(void)
     debug_write("STARSTRUCKOS: physical allocator invariants and allocate/free test passed\r\n");
 }
 
+
+static void test_virtual_memory_runtime(void)
+{
+    uint64_t cr3;
+    uint64_t root_physical;
+    uint64_t page;
+    size_t i;
+
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
+    root_physical = cr3 & 0x000ffffffffff000ULL;
+    if (!starstruck_vmm_init(
+            &starstruck_virtual_memory,
+            root_physical,
+            (uint64_t *)(uintptr_t)root_physical,
+            (uint64_t)(uintptr_t)&starstruck_runtime_page_tables[0],
+            &starstruck_runtime_page_tables[0],
+            STARSTRUCK_VMM_MAX_TABLE_PAGES))
+        kernel_panic("unable to initialize runtime identity mapper");
+
+    if (!starstruck_vmm_alloc_zeroed_page(
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            &page))
+        kernel_panic("unable to allocate and map a zeroed physical page");
+
+    for (i = 0U; i < STARSTRUCK_VMM_PAGE_SIZE; ++i) {
+        if (((volatile uint8_t *)(uintptr_t)page)[i] != 0U)
+            kernel_panic("allocated page was not zero initialized");
+    }
+    ((volatile uint8_t *)(uintptr_t)page)[0] = 0xA5U;
+
+    if (!starstruck_vmm_free_page(
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            page) ||
+        starstruck_pmm_page_is_allocated(&starstruck_physical_memory, page) ||
+        !starstruck_pmm_validate(&starstruck_physical_memory))
+        kernel_panic("unable to unmap and release runtime page");
+
+    debug_write("STARSTRUCKOS: allocated page identity-mapped, zeroed, unmapped and freed\\r\\n");
+}
+
 __attribute__((noreturn))
 void starstruck_kernel_main(struct starstruck_boot_info *info)
 {
@@ -332,6 +378,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
         kernel_panic("physical page allocator rejected boot reservations");
 
     test_physical_allocator_runtime();
+    test_virtual_memory_runtime();
     debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
