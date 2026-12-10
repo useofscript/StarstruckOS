@@ -57,6 +57,19 @@ int main(void)
     starstruck_renderer2d_pixel(&renderer, 0, 0, 0xFF0000U);
     assert((buffer[0] & 0x0000F800U) == 0x0000F800U);
 
+    {
+        uint32_t splash_buffer[320U * 200U + 1024U] = {0U};
+        fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        fb.width = 320U;
+        fb.height = 200U;
+        fb.pixels_per_scanline = 320U;
+        fb.byte_size = 320ULL * 200ULL * 4ULL;
+        assert(starstruck_renderer2d_init(
+            &renderer, splash_buffer, sizeof(splash_buffer), &fb));
+        starstruck_renderer2d_boot_splash(&renderer);
+        assert(splash_buffer[77U * 320U + 52U] == 0x00FFFFFFU);
+    }
+
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
     assert(!starstruck_renderer2d_init(&renderer, buffer, 16U, &fb));
     assert(!starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), 0));
