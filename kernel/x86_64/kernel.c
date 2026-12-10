@@ -190,11 +190,11 @@ static void test_ps2_keyboard_controller(void)
 
     starstruck_keyboard_init(&starstruck_keyboard_state);
     if (starstruck_ps2_initialize_keyboard(&io, &starstruck_ps2_state)) {
-        debug_write("STARSTRUCKOS: PS/2 controller and keyboard configured; scanning deferred\\r\\n");
+        debug_write("STARSTRUCKOS: PS/2 controller and keyboard configured; scanning deferred\r\n");
     } else {
-        debug_write("STARSTRUCKOS: PS/2 controller unavailable; keyboard remains disabled\\r\\n");
+        debug_write("STARSTRUCKOS: PS/2 controller unavailable; keyboard remains disabled\r\n");
     }
-    debug_write("STARSTRUCKOS: PS/2 bounded controller probe completed\\r\\n");
+    debug_write("STARSTRUCKOS: PS/2 bounded controller probe completed\r\n");
 }
 
 static void test_legacy_timer_interrupt(void)
