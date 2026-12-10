@@ -51,6 +51,8 @@ jobs:
         run: make test-x64-vrange
       - name: Test x86-64 kernel heap allocator
         run: make test-x64-heap
+      - name: Test x86-64 PMM/VMM heap backing calculations
+        run: make test-x64-heap-memory
       - name: Build UEFI application
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF
