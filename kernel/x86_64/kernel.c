@@ -310,7 +310,7 @@ static void test_physical_allocator_runtime(void)
         starstruck_physical_memory.allocated_pages != 0U)
         kernel_panic("physical allocator runtime free test failed");
 
-    debug_write("STARSTRUCKOS: physical allocator invariants and allocate/free test passed\\r\\n");
+    debug_write("STARSTRUCKOS: physical allocator invariants and allocate/free test passed\r\n");
 }
 
 __attribute__((noreturn))
@@ -331,6 +331,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
                 info->memory_map_physical_address))
         kernel_panic("physical page allocator rejected boot reservations");
 
+    test_physical_allocator_runtime();
     debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
