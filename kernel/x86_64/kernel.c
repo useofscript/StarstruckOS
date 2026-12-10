@@ -356,7 +356,7 @@ static void test_virtual_memory_runtime(void)
         !starstruck_pmm_validate(&starstruck_physical_memory))
         kernel_panic("unable to unmap and release runtime page");
 
-    debug_write("STARSTRUCKOS: allocated page identity-mapped, zeroed, unmapped and freed\\r\\n");
+    debug_write("STARSTRUCKOS: allocated page identity-mapped, zeroed, unmapped and freed\r\n");
 }
 
 __attribute__((noreturn))
