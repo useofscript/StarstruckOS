@@ -442,6 +442,7 @@ void starstruck_renderer2d_app_window(
     size_t explorer_entry_count,
     const char *explorer_status,
     const char *terminal_input,
+    const struct starstruck_terminal_output *terminal_output,
     const char *terminal_status)
 {
     const char *title = "STARSTRUCKOS";
@@ -546,10 +547,25 @@ void starstruck_renderer2d_app_window(
             starstruck_renderer2d_text(
                 renderer, body_x + 60, body_y + 42,
                 terminal_input, 0xFFFFFFU, 1U);
-        if (terminal_status != 0)
+        if (terminal_output != 0) {
+            size_t i;
+            size_t count = terminal_output->count <
+                STARSTRUCK_TERMINAL_OUTPUT_LINES ?
+                terminal_output->count : STARSTRUCK_TERMINAL_OUTPUT_LINES;
+            for (i = 0U; i < count; ++i) {
+                const char *line =
+                    starstruck_terminal_output_line(terminal_output, i);
+                if (line != 0)
+                    starstruck_renderer2d_text(
+                        renderer, body_x + 18,
+                        body_y + 64 + (int32_t)i * 18,
+                        line, 0xA8D6E8U, 1U);
+            }
+        } else if (terminal_status != 0) {
             starstruck_renderer2d_text(
                 renderer, body_x + 18, body_y + 64,
                 terminal_status, 0xA8D6E8U, 1U);
+        }
     } else if (app_id == 4U) {
         uint32_t card_width = (body_width - 32U) / 2U;
         starstruck_renderer2d_round_rect(
