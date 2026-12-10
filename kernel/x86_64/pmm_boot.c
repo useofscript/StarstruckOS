@@ -97,7 +97,7 @@ int starstruck_pmm_bootstrap(
 
     /*
      * The UEFI stack, page-table pool, raw firmware map, and loader image are
-     * retained as BOOTLOADER_RECLAIMABLE descriptors. The PMM admits only
+     * classified as reserved by the current UEFI normalizer. The PMM admits only
      * USABLE descriptors, so those live allocations cannot enter its pool.
      * They remain unreclaimed until a later, separately validated reclaim pass.
      */
