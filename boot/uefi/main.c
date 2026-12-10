@@ -10,6 +10,8 @@
 #include "x64_handoff_map.h"
 #include "x64_paging.h"
 #include "x64_transition.h"
+#include "framebuffer.h"
+#include "gop.h"
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 
@@ -130,6 +132,9 @@ struct starstruck_boot_artifacts {
     UINT64 kernel_base;
     UINT64 kernel_size;
     UINT64 kernel_entry;
+    struct starstruck_framebuffer_info framebuffer;
+    UINT64 framebuffer_mapping_size;
+    BOOLEAN has_framebuffer;
     UINTN page_table_pool_pages;
     UINTN page_table_pages_used;
     UINTN raw_map_pages;
@@ -171,6 +176,8 @@ static EFI_STATUS prepare_persistent_boot_info(
     const struct starstruck_elf64_loaded_image *loaded,
     const struct starstruck_x64_map_range *loader_ranges,
     size_t loader_range_count,
+    const struct starstruck_framebuffer_info *framebuffer,
+    BOOLEAN has_framebuffer,
     struct starstruck_boot_artifacts *a)
 {
     EFI_STATUS status;
@@ -185,6 +192,7 @@ static EFI_STATUS prepare_persistent_boot_info(
     struct starstruck_x64_handoff_inputs handoff_inputs;
     struct starstruck_x64_map_range handoff_ranges[STARSTRUCK_X64_HANDOFF_MAX_RANGES];
     struct starstruck_x64_paging_result paging_result;
+    struct starstruck_framebuffer_mapping framebuffer_mapping;
     size_t handoff_count = 0U;
 
     if (a == NULL) return EFI_INVALID_PARAMETER;
@@ -195,7 +203,7 @@ static EFI_STATUS prepare_persistent_boot_info(
     }
     if (bs == NULL || plan == NULL || loaded == NULL ||
         loader_ranges == NULL || loader_range_count == 0U ||
-        loaded->segment_count == 0U)
+        loaded->segment_count == 0U || (has_framebuffer && framebuffer == NULL))
         return EFI_INVALID_PARAMETER;
 
     a->raw_map_pages = STARSTRUCK_RAW_MAP_PAGES;
@@ -280,6 +288,17 @@ static EFI_STATUS prepare_persistent_boot_info(
             STARSTRUCK_BOOT_INFO_BUILD_OK) {
         status = EFI_COMPROMISED_DATA; goto fail;
     }
+    if (has_framebuffer) {
+        if (!starstruck_framebuffer_mapping_range(framebuffer, &framebuffer_mapping)) {
+            status = EFI_COMPROMISED_DATA; goto fail;
+        }
+        info->framebuffer = *framebuffer;
+        info->flags |= STARSTRUCK_BOOT_FLAG_FRAMEBUFFER;
+        a->framebuffer = *framebuffer;
+        a->framebuffer_mapping_size = framebuffer_mapping.byte_size;
+        a->has_framebuffer = TRUE;
+        debug_write("STARSTRUCK UEFI: GOP framebuffer metadata validated\r\n");
+    }
     a->normalized_count = (UINTN)count;
 
     if (starstruck_x64_stack_layout_build(a->stack_allocation_address,
@@ -294,6 +313,11 @@ static EFI_STATUS prepare_persistent_boot_info(
     handoff_inputs.memory_map.byte_size = a->memory_map_pages * STARSTRUCK_UEFI_PAGE_SIZE;
     handoff_inputs.page_table_pool.physical_base = a->page_table_pool_address;
     handoff_inputs.page_table_pool.byte_size = a->page_table_pool_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+    handoff_inputs.has_framebuffer = has_framebuffer ? 1 : 0;
+    if (has_framebuffer) {
+        handoff_inputs.framebuffer.physical_base = framebuffer_mapping.physical_base;
+        handoff_inputs.framebuffer.byte_size = framebuffer_mapping.byte_size;
+    }
     handoff_inputs.loader_image_ranges = loader_ranges;
     handoff_inputs.loader_image_range_count = loader_range_count;
     handoff_inputs.stack = stack_layout;
@@ -389,6 +413,10 @@ static EFI_STATUS exit_boot_services_with_retry(
             if (attempt != 0U) halt_after_exit_boot_services_failure();
             return EFI_COMPROMISED_DATA;
         }
+        if (a->has_framebuffer) {
+            info->framebuffer = a->framebuffer;
+            info->flags |= STARSTRUCK_BOOT_FLAG_FRAMEBUFFER;
+        }
         a->normalized_count = (UINTN)count;
 
         /* No allocation, free, console, protocol, or other firmware call here. */
@@ -426,6 +454,8 @@ static EFI_STATUS stage_default_kernel(
     struct starstruck_elf64_loaded_image loaded;
     int load_result;
     struct starstruck_boot_artifacts artifacts;
+    struct starstruck_framebuffer_info framebuffer;
+    BOOLEAN has_framebuffer;
     EFI_FILE_HANDLE root;
 
     if (root_handle == NULL || *root_handle == NULL || system_table == NULL ||
@@ -533,8 +563,13 @@ static EFI_STATUS stage_default_kernel(
     }
 
     debug_write("STARSTRUCK UEFI: kernel image segments staged successfully\r\n");
+    has_framebuffer = starstruck_gop_capture(
+        system_table->BootServices, &framebuffer) ? TRUE : FALSE;
+    if (!has_framebuffer)
+        debug_write("STARSTRUCK UEFI: GOP unavailable or unsupported; framebuffer omitted\r\n");
     status = prepare_persistent_boot_info(system_table->BootServices, &plan, &loaded,
-        loader_ranges, loader_range_count, &artifacts);
+        loader_ranges, loader_range_count, has_framebuffer ? &framebuffer : NULL,
+        has_framebuffer, &artifacts);
     if (EFI_ERROR(status)) {
         console_write(system_table, L"Boot metadata or page-table construction failed; continuing to diagnostics.\r\n");
         debug_write("STARSTRUCK UEFI: boot preparation failed; safe diagnostic fallback\r\n");
