@@ -62,10 +62,31 @@ static void test_fragmentation_and_coalescing(void)
     assert(starstruck_vrange_validate(&a));
 }
 
+
+static void test_full_metadata_coalescing(void)
+{
+    struct starstruck_vrange_allocator a;
+    uint64_t pages[256];
+    assert(starstruck_vrange_init(&a, BASE, 256U * PAGE));
+    for (size_t i = 0U; i < 256U; ++i)
+        assert(starstruck_vrange_alloc(&a, 1U, &pages[i]));
+    for (size_t i = 1U; i < 256U; i += 2U)
+        assert(starstruck_vrange_free(&a, pages[i], 1U));
+    assert(a.free_range_count == STARSTRUCK_VRANGE_MAX_RANGES);
+    assert(starstruck_vrange_free(&a, pages[0], 1U));
+    assert(a.free_range_count == STARSTRUCK_VRANGE_MAX_RANGES);
+    assert(starstruck_vrange_free(&a, pages[2], 1U));
+    assert(a.free_range_count == STARSTRUCK_VRANGE_MAX_RANGES - 1U);
+    assert(a.free_ranges[0].virtual_base == BASE);
+    assert(a.free_ranges[0].page_count == 4U);
+    assert(starstruck_vrange_validate(&a));
+}
+
 int main(void)
 {
     test_split_exhaust_and_reuse();
     test_reject_invalid_and_double_free();
     test_fragmentation_and_coalescing();
+    test_full_metadata_coalescing();
     return 0;
 }
