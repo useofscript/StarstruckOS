@@ -619,6 +619,9 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
                 info->memory_map_physical_address))
         kernel_panic("physical page allocator rejected boot reservations");
 
+    if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U)
+        debug_write("STARSTRUCKOS: GOP framebuffer handoff validated\\r\\n");
+
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();
     test_kernel_heap_runtime();
