@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "vfs.h"
+#include "terminal_output.h"
 #include "boot_info.h"
 
 struct starstruck_renderer2d {
@@ -53,6 +54,7 @@ void starstruck_renderer2d_app_window(
     size_t explorer_entry_count,
     const char *explorer_status,
     const char *terminal_input,
+    const struct starstruck_terminal_output *terminal_output,
     const char *terminal_status);
 void starstruck_renderer2d_aero_window(
     struct starstruck_renderer2d *renderer,
