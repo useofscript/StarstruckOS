@@ -62,9 +62,12 @@ static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIE
     };
 
 extern void starstruck_isr_default(void);
-extern void (*starstruck_isr_stub_table[32])(void);\nextern void (*starstruck_irq_stub_table[16])(void);
+extern void (*starstruck_isr_stub_table[32])(void);
+extern void (*starstruck_irq_stub_table[16])(void);
 
-static __attribute__((noreturn)) void kernel_panic(const char *message);\n\nstatic inline void port_out8(uint16_t port, uint8_t value)
+static __attribute__((noreturn)) void kernel_panic(const char *message);
+
+static inline void port_out8(uint16_t port, uint8_t value)
 {
     __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
 }
@@ -266,6 +269,8 @@ static void install_idt(void)
 
     for (i = 0U; i < 32U; ++i)
         idt_set_gate(i, (uintptr_t)starstruck_isr_stub_table[i], 0U);
+    for (i = 0U; i < 16U; ++i)
+        idt_set_gate(0x20U + i, (uintptr_t)starstruck_irq_stub_table[i], 0U);
 
     /* Vector 8 is the real double-fault gate; 0x81 safely probes the same IST. */
     idt_set_gate(8U, (uintptr_t)starstruck_isr_stub_table[8], 1U);
@@ -536,6 +541,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();
     test_kernel_heap_runtime();
+    test_legacy_timer_interrupt();
     debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
