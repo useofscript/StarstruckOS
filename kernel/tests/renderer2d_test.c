@@ -1,0 +1,50 @@
+#include <assert.h>
+#include <stdint.h>
+#include "renderer2d.h"
+
+static struct starstruck_framebuffer_info info(uint32_t format)
+{
+    struct starstruck_framebuffer_info value = {
+        0xE0000000ULL, 64ULL * 48ULL * 4ULL,
+        64U, 48U, 64U, format, 0U, 0U, 0U, 0U
+    };
+    return value;
+}
+
+int main(void)
+{
+    uint32_t buffer[64U * 48U] = {0U};
+    struct starstruck_renderer2d renderer;
+    struct starstruck_framebuffer_info fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+
+    assert(starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), &fb));
+    starstruck_renderer2d_pixel(&renderer, 1, 1, 0x123456U);
+    assert(buffer[65] == 0x00123456U);
+    starstruck_renderer2d_pixel(&renderer, -1, 1, 0xFFFFFFU);
+    assert(buffer[64] == 0U);
+    starstruck_renderer2d_fill(&renderer, -2, -2, 4U, 4U, 0x00FF00U);
+    assert(buffer[0] == 0x0000FF00U);
+    starstruck_renderer2d_blend(&renderer, 1, 1, 1U, 1U, 0xFFFFFFU, 128U);
+    assert(buffer[65] != 0x00123456U);
+    starstruck_renderer2d_round_rect(&renderer, 4, 4, 20U, 12U, 4U, 0x336699U, 255U);
+    starstruck_renderer2d_text(&renderer, 1, 20, "A7", 0xFFFFFFU, 1U);
+
+    fb = info(STARSTRUCK_PIXEL_FORMAT_RGBX8);
+    assert(starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), &fb));
+    starstruck_renderer2d_pixel(&renderer, 0, 0, 0x123456U);
+    assert(buffer[0] == 0x00563412U);
+
+    fb = info(STARSTRUCK_PIXEL_FORMAT_BITMASK);
+    fb.red_mask = 0x0000F800U;
+    fb.green_mask = 0x000007E0U;
+    fb.blue_mask = 0x0000001FU;
+    fb.byte_size = sizeof(buffer);
+    assert(starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), &fb));
+    starstruck_renderer2d_pixel(&renderer, 0, 0, 0xFF0000U);
+    assert((buffer[0] & 0x0000F800U) == 0x0000F800U);
+
+    fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+    assert(!starstruck_renderer2d_init(&renderer, buffer, 16U, &fb));
+    assert(!starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), 0));
+    return 0;
+}
