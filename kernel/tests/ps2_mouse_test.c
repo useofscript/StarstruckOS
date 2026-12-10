@@ -100,6 +100,9 @@ int main(void)
     assert(mock.aux_bytes[1] == 0xF6U);
     assert(mock.aux_bytes[2] == 0xF2U);
     assert(mock.command_count >= 5U);
+    assert(!starstruck_ps2_initialize_mouse(0, &mouse));
+    assert(mouse.initialized == 0U);
+    assert(mouse.device_id == 0xFFU);
 
     memset(&mock, 0, sizeof(mock));
     mock.config = 0x61U;
