@@ -438,3 +438,14 @@ The x86-64 kernel now installs its own Global Descriptor Table and 104-byte Task
 The OVMF kernel test uses a separate software interrupt at vector `0x81`, also configured to use IST1. Its assembly entry captures the hardware-provided stack pointer, and the C reporter verifies that the pointer lies within the dedicated emergency stack before printing the success marker. This is a synthetic IST stack-switch test; it does **not** simulate a real CPU double fault or prove recovery from a corrupted stack.
 
 Host tests cover the 104-byte TSS layout, IST stack alignment and bounds, descriptor access/type bits, base encoding, and invalid inputs. The BIOS/UEFI build and OVMF test verify the privileged GDT/TSS/IDT setup. There is still no general exception recovery, interrupt-controller setup, scheduler, or interrupt enabling.
+
+
+## 31. Add a bounded early physical page allocator
+
+The kernel now has a fixed-capacity physical page allocator that consumes the normalized boot memory map. It admits only `STARSTRUCK_MEMORY_USABLE` ranges; reserved, runtime, ACPI, bad, framebuffer, and other non-usable ranges are never added to the free pool.
+
+Before admitting pages, the initializer subtracts caller-supplied reservations. Reservation byte ranges are rounded outward to page boundaries so a partially covered page is excluded in full. The range builder validates alignment, overflow, descriptor ordering, overlap, memory types, and metadata capacity. Adjacent free extents are coalesced.
+
+The allocator uses bounded static metadata rather than heap allocation. Allocation returns one physical page address. Freeing requires page alignment, membership in the initialized managed ranges, and proof that the page is not already free; adjacent extents are coalesced. Invalid frees and double frees are rejected.
+
+This is an early physical allocator only. It does not create a direct physical map, map pages into the kernel virtual address space, allocate page-table structures, or make a returned physical address safe to dereference. Kernel integration and explicit reservation of every live boot artifact are the next step.

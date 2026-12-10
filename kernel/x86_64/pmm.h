@@ -1,0 +1,55 @@
+#ifndef STARSTRUCK_X64_PMM_H
+#define STARSTRUCK_X64_PMM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "boot_info.h"
+
+#define STARSTRUCK_PMM_PAGE_SIZE 4096ULL
+#define STARSTRUCK_PMM_MAX_RANGES 512U
+#define STARSTRUCK_PMM_MAX_MAP_ENTRIES 512U
+#define STARSTRUCK_PMM_MAX_RESERVATIONS 16U
+
+struct starstruck_pmm_range {
+    uint64_t physical_base;
+    uint64_t page_count;
+};
+
+struct starstruck_pmm_reservation {
+    uint64_t physical_base;
+    uint64_t byte_size;
+};
+
+/*
+ * Fixed-capacity early physical-page allocator.
+ * Returned values are physical addresses, not automatically mapped pointers.
+ */
+struct starstruck_pmm {
+    struct starstruck_pmm_range free_ranges[STARSTRUCK_PMM_MAX_RANGES];
+    struct starstruck_pmm_range managed_ranges[STARSTRUCK_PMM_MAX_RANGES];
+    struct starstruck_pmm_range allocated_ranges[STARSTRUCK_PMM_MAX_RANGES];
+    size_t free_range_count;
+    size_t managed_range_count;
+    size_t allocated_range_count;
+    uint64_t free_pages;
+    uint64_t managed_pages;
+    uint64_t allocated_pages;
+};
+
+int starstruck_pmm_init(
+    struct starstruck_pmm *pmm,
+    const struct starstruck_memory_map_entry *entries,
+    size_t entry_count,
+    const struct starstruck_pmm_reservation *reservations,
+    size_t reservation_count);
+
+int starstruck_pmm_alloc_page(
+    struct starstruck_pmm *pmm,
+    uint64_t *physical_address_out);
+
+int starstruck_pmm_free_page(
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address);
+
+#endif
