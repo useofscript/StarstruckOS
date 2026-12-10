@@ -16,6 +16,7 @@
 #include "mouse.h"
 #include "pointer.h"
 #include "terminal.h"
+#include "terminal_output.h"
 #include "event_loop.h"
 #include "desktop_layout.h"
 #include "desktop_manager.h"
@@ -84,6 +85,7 @@ static uint8_t starstruck_desktop_layout_ready;
 static uint8_t starstruck_desktop_manager_ready;
 static uint8_t starstruck_desktop_redraw_pending;
 static char starstruck_terminal_status[64] = "TYPE HELP";
+static struct starstruck_terminal_output starstruck_terminal_output_state;
 static char starstruck_explorer_current_path[STARSTRUCK_VFS_PATH_CAPACITY] = "/";
 static struct starstruck_vfs_entry starstruck_explorer_entries[STARSTRUCK_VFS_MAX_NODES];
 static size_t starstruck_explorer_entry_count;
@@ -1174,6 +1176,7 @@ static void desktop_redraw(void)
             starstruck_explorer_entry_count,
             starstruck_explorer_status,
             starstruck_terminal.line,
+            &starstruck_terminal_output_state,
             starstruck_terminal_status);
     }
     cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
@@ -1233,6 +1236,8 @@ static void set_terminal_status(
     for (i = 0U; i < length; ++i)
         starstruck_terminal_status[i] = value[i];
     starstruck_terminal_status[length] = '\0';
+    (void)starstruck_terminal_output_write(
+        &starstruck_terminal_output_state, value, length);
 }
 
 static int terminal_command_help(
@@ -1261,7 +1266,8 @@ static int terminal_command_clear(
     (void)context;
     (void)arguments;
     (void)length;
-    set_terminal_status("", 0U);
+    starstruck_terminal_output_clear(&starstruck_terminal_output_state);
+    starstruck_terminal_status[0] = '\0';
     return 0;
 }
 
@@ -1317,6 +1323,7 @@ static __attribute__((noreturn)) void start_desktop_session(void)
     uint8_t slave_mask = 0xFFU;
     size_t processed;
 
+    starstruck_terminal_output_init(&starstruck_terminal_output_state);
     if (!starstruck_vfs_init(&starstruck_vfs_state))
         kernel_panic("unable to initialize in-memory VFS");
     refresh_explorer_listing();
