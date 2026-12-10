@@ -67,7 +67,7 @@ int main(void)
         assert(starstruck_renderer2d_init(
             &renderer, splash_buffer, sizeof(splash_buffer), &fb));
         starstruck_renderer2d_boot_splash(&renderer);
-        assert(splash_buffer[77U * 320U + 52U] == 0x00FFFFFFU);
+        assert(splash_buffer[79U * 320U + 52U] == 0x00FFFFFFU);
     }
 
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
