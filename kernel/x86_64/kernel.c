@@ -13,6 +13,7 @@
 #include "keyboard.h"
 #include "ps2.h"
 #include "framebuffer.h"
+#include "renderer2d.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
@@ -543,6 +544,27 @@ static void test_virtual_memory_runtime(void)
     debug_write("STARSTRUCKOS: non-identity virtual page mapped, zeroed, unmapped and freed\r\n");
 }
 
+static void render_boot_splash(const struct starstruck_boot_info *info)
+{
+    struct starstruck_framebuffer_mapping mapping;
+    struct starstruck_renderer2d renderer;
+
+    if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) == 0U) {
+        debug_write("STARSTRUCKOS: no GOP framebuffer; display renderer skipped\r\n");
+        return;
+    }
+    if (!starstruck_framebuffer_mapping_range(&info->framebuffer, &mapping) ||
+        !starstruck_renderer2d_init(
+            &renderer,
+            (volatile void *)(uintptr_t)info->framebuffer.physical_base,
+            mapping.byte_size,
+            &info->framebuffer))
+        kernel_panic("unable to initialize mapped GOP framebuffer renderer");
+
+    starstruck_renderer2d_boot_splash(&renderer);
+    debug_write("STARSTRUCKOS: first Aero-style framebuffer screen rendered\r\n");
+}
+
 static void test_kernel_heap_runtime(void)
 {
     const uint64_t heap_window_base = 0x0000600000000000ULL;
@@ -624,6 +646,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
 
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();
+    render_boot_splash(info);
     test_kernel_heap_runtime();
     test_legacy_timer_interrupt();
     test_ps2_keyboard_controller();
