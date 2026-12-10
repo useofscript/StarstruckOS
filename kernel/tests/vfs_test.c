@@ -56,16 +56,25 @@ int main(void)
     assert(count == 4U);
     assert(!starstruck_vfs_list_directory(&fs, "/", 0, 8U, &count));
     assert(!starstruck_vfs_read_file(&fs, "/", buffer, sizeof(buffer), &length));
+    assert(!starstruck_vfs_read_file(
+        &fs, "/welcome.txt/..", buffer, sizeof(buffer), &length));
     assert(!starstruck_vfs_create_file(&fs, "/", "name-that-is-definitely-too-long-123"));
     assert(!starstruck_vfs_init(0));
 
     /* Fixed node capacity rejects new entries without corrupting the tree. */
-    while (fs.count < STARSTRUCK_VFS_MAX_NODES)
-        assert(starstruck_vfs_create_file(&fs, "/", "fill"));
+    while (fs.count < STARSTRUCK_VFS_MAX_NODES) {
+        char name[4];
+        unsigned int value = fs.count;
+        name[0] = 'f';
+        name[1] = (char)('0' + value / 10U);
+        name[2] = (char)('0' + value % 10U);
+        name[3] = '\0';
+        assert(starstruck_vfs_create_file(&fs, "/", name));
+    }
     assert(!starstruck_vfs_create_file(&fs, "/", "overflow"));
     assert(starstruck_vfs_list_directory(
         &fs, "/", entries, 8U, &count) == 0);
-    assert(count == STARSTRUCK_VFS_MAX_NODES - 2U);
+    assert(count == STARSTRUCK_VFS_MAX_NODES - 4U);
 
     puts("x86-64 bounded VFS tests passed");
     return 0;
