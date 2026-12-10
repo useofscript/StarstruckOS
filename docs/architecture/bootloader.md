@@ -554,3 +554,12 @@ The controller layer uses callback-based port I/O and bounded status polling. It
 The current kernel probes the controller during the OVMF boot test and reports whether it is available. It initializes the software queue and routes IRQ1 scancodes into it, but deliberately leaves keyboard scanning and the PIC IRQ1 line disabled. Activation is deferred until the kernel has an event loop that can consume input; this prevents enabling a device interrupt with no foreground consumer or enabling global interrupts permanently just to test the keyboard. Host tests cover queue capacity/overflow, make and break events, Shift/Caps Lock, extended prefixes, Pause-sequence consumption, and bounded controller polling.
 
 **Current limits:** this is an early PS/2/Set-1 input foundation, not a complete input subsystem. It does not provide USB HID, mouse input, key-repeat policy, layout selection, Unicode/IME input, SMP-safe queues, or an interactive kernel console. Modern systems without an i8042-compatible controller will report PS/2 unavailable and require a later USB HID path.
+
+
+## 41. Add bounded terminal line discipline
+
+The kernel now has a small terminal input line discipline above the keyboard decoder. It accepts printable ASCII make events, supports backspace, completes a line on Enter, and supports Ctrl+C to cancel the current line. The fixed input buffer holds at most 255 characters plus a terminating NUL. Input is ignored while a completed line awaits consumption, preventing a second command from overwriting the first.
+
+The keyboard polling helper consumes at most a caller-specified budget, capped at 32 events per call, so a future foreground event loop can service input without allowing an unbounded drain to monopolize execution. Completed lines are copied to caller-owned storage only when the destination capacity is sufficient; otherwise the pending line remains intact. Host tests cover editing, cancellation, non-printable and release-event filtering, buffer limits, destination sizing, and keyboard-to-terminal polling.
+
+**Current limits:** this is line editing and input buffering, not a full terminal emulator or shell. It has no display renderer, cursor management, ANSI escape handling, command history, Unicode, echo policy, process model, or scheduler integration. The PS/2 device remains disabled until a foreground loop and safe interrupt activation are added.
