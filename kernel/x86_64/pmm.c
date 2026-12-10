@@ -419,7 +419,7 @@ int starstruck_pmm_page_is_allocated(
     uint64_t physical_address)
 {
     size_t i;
-    if (pmm == NULL ||
+    if (pmm == NULL || !starstruck_pmm_validate(pmm) ||
         (physical_address & (STARSTRUCK_PMM_PAGE_SIZE - 1U)) != 0U)
         return 0;
     for (i = 0U; i < pmm->allocated_range_count; ++i) {
