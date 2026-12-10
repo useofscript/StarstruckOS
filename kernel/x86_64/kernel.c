@@ -956,7 +956,7 @@ static int split_vfs_path(
 static int terminal_command_ls(
     void *context, const char *arguments, size_t length)
 {
-    struct starstruck_vfs_entry entries[8];
+    struct starstruck_vfs_entry entries[STARSTRUCK_VFS_MAX_NODES];
     char path[STARSTRUCK_VFS_PATH_CAPACITY];
     size_t count = 0U, i, position = 0U;
     (void)context;
@@ -975,7 +975,8 @@ static int terminal_command_ls(
     }
 
     if (!starstruck_vfs_list_directory(
-            &starstruck_vfs_state, path, entries, 8U, &count)) {
+            &starstruck_vfs_state, path, entries,
+            STARSTRUCK_VFS_MAX_NODES, &count)) {
         set_terminal_status("LS FAILED", 9U);
         return 0;
     }
