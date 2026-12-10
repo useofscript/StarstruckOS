@@ -401,6 +401,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: EXCEPTION vector=3 error=0 rip=0x" $(BUILD)/uefi-debug.log || { echo "Missing vector-3 exception diagnostic"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: TSS loaded; double-fault IST1 stack active" $(BUILD)/uefi-debug.log || { echo "Missing TSS/IST1 activation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: IST1 synthetic probe passed" $(BUILD)/uefi-debug.log || { echo "Missing IST1 stack-switch test marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: persistent foreground input session started" $(BUILD)/uefi-debug.log || { echo "Missing persistent input-session marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
