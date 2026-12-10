@@ -89,6 +89,27 @@ int main(void)
         assert(window_buffer[70U * 640U + 76U] == 0x00FFFFFFU);
     }
 
+    {
+        static uint32_t desktop_buffer[640U * 400U];
+        struct starstruck_framebuffer_info desktop_fb =
+            info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        uint32_t background_pixel;
+        desktop_fb.width = 640U;
+        desktop_fb.height = 400U;
+        desktop_fb.pixels_per_scanline = 640U;
+        desktop_fb.byte_size = sizeof(desktop_buffer);
+        assert(starstruck_renderer2d_init(
+            &renderer, desktop_buffer, sizeof(desktop_buffer), &desktop_fb));
+        starstruck_renderer2d_desktop_background(&renderer);
+        background_pixel = desktop_buffer[55U * 640U + 300U];
+        starstruck_renderer2d_app_window(
+            &renderer, 60, 55, 520U, 290U, 3U, "HELP", "HELP ABOUT CLEAR ECHO");
+        assert(desktop_buffer[55U * 640U + 300U] != background_pixel);
+        assert(desktop_buffer[145U * 640U + 100U] != 0U);
+        starstruck_renderer2d_desktop_background(&renderer);
+        assert(desktop_buffer[55U * 640U + 300U] == background_pixel);
+    }
+
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
     assert(!starstruck_renderer2d_init(&renderer, buffer, 16U, &fb));
     assert(!starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), 0));
