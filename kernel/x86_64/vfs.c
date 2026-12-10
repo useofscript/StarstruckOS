@@ -64,7 +64,9 @@ static int resolve_path(
     size_t path_length, offset = 1U;
     uint16_t current = 0U;
 
-    if (fs == 0 || path == 0 || path[0] != '/')
+    if (fs == 0 || fs->count == 0U ||
+        fs->count > STARSTRUCK_VFS_MAX_NODES ||
+        path == 0 || path[0] != '/')
         return -1;
     path_length = bounded_length(path, STARSTRUCK_VFS_PATH_CAPACITY);
     if (path_length == 0U || path_length >= STARSTRUCK_VFS_PATH_CAPACITY)
@@ -99,6 +101,9 @@ static int resolve_path(
             return -1;
         current = (uint16_t)child;
     }
+    if (path_length > 1U && path[path_length - 1U] == '/' &&
+        fs->nodes[current].type != STARSTRUCK_VFS_DIRECTORY)
+        return -1;
     return (int)current;
 }
 
