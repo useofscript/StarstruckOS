@@ -77,6 +77,26 @@ static void test_mapping_plan_and_guard_hole(void)
     }
 }
 
+static void test_optional_framebuffer_mapping(void)
+{
+    struct starstruck_x64_handoff_inputs in = valid_inputs();
+    struct starstruck_x64_map_range ranges[STARSTRUCK_X64_HANDOFF_MAX_RANGES];
+    size_t count = 0U;
+    in.has_framebuffer = 1;
+    in.framebuffer = (struct starstruck_x64_handoff_region){0x700000ULL, 4U * PAGE};
+    assert(starstruck_x64_handoff_map_build(&in, ranges,
+        STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) == STARSTRUCK_X64_HANDOFF_MAP_OK);
+    assert(count == 8U);
+    assert(ranges[4].physical_base == 0x700000ULL);
+    assert(ranges[4].byte_size == 4U * PAGE);
+    assert(ranges[4].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE));
+
+    in.framebuffer.physical_base = in.boot_info.physical_base;
+    assert(starstruck_x64_handoff_map_build(&in, ranges,
+        STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
+        STARSTRUCK_X64_HANDOFF_MAP_OVERLAP);
+}
+
 static void test_reject_bad_kernel_and_regions(void)
 {
     struct starstruck_x64_handoff_inputs in = valid_inputs();
@@ -140,6 +160,7 @@ static void test_capacity_and_arguments(void)
 int main(void)
 {
     test_mapping_plan_and_guard_hole();
+    test_optional_framebuffer_mapping();
     test_reject_bad_kernel_and_regions();
     test_capacity_and_arguments();
     puts("x86-64 handoff mapping plan tests passed.");
