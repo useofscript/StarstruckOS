@@ -741,7 +741,7 @@ static void set_terminal_status(const char *value, size_t length);
 
 static void refresh_explorer_listing(void)
 {
-    struct starstruck_vfs_entry entries[8];
+    struct starstruck_vfs_entry entries[STARSTRUCK_VFS_MAX_NODES];
     size_t count = 0U;
     size_t position = 0U;
     size_t i;
