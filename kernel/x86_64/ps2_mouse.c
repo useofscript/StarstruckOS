@@ -89,11 +89,14 @@ int starstruck_ps2_initialize_mouse(
     uint8_t configuration;
     uint8_t response;
 
-    if (!valid_io(io) || mouse == 0)
+    if (mouse == 0)
         return 0;
 
     mouse->initialized = 0U;
     mouse->device_id = 0xFFU;
+    mouse->configuration = 0U;
+    if (!valid_io(io))
+        return 0;
 
     /* Start from a quiescent auxiliary port and enable it without IRQ delivery. */
     if (!write_controller_command(io, 0xA7U) ||
