@@ -499,10 +499,10 @@ void starstruck_renderer2d_app_window(
             "STARSTRUCKOS TERMINAL", 0xD8F3FFU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 42,
-            ">", 0x7DE0A5U, 1U);
+            "INPUT:", 0x7DE0A5U, 1U);
         if (terminal_input != 0)
             starstruck_renderer2d_text(
-                renderer, body_x + 30, body_y + 42,
+                renderer, body_x + 60, body_y + 42,
                 terminal_input, 0xFFFFFFU, 1U);
         if (terminal_status != 0)
             starstruck_renderer2d_text(
