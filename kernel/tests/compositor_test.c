@@ -68,5 +68,23 @@ int main(void)
     blue.pixel_count = 1U;
     assert(!starstruck_compositor_add(&compositor, &blue, &blue_id));
     assert(!starstruck_compositor_present(0, &renderer));
+
+    {
+        struct starstruck_framebuffer_info huge_info = make_info();
+        struct starstruck_renderer2d huge_renderer;
+        struct starstruck_surface huge_surface = {
+            blue_pixels, 16384ULL * 16384ULL,
+            16384U, 16384U, 16384U, 0, 0, 255U
+        };
+        huge_info.width = 16384U;
+        huge_info.height = 16384U;
+        huge_info.pixels_per_scanline = 16384U;
+        huge_info.byte_size = 16384ULL * 16384ULL * 4ULL;
+        huge_renderer.pixels = framebuffer;
+        huge_renderer.info = &huge_info;
+        huge_renderer.mapped_bytes = huge_info.byte_size;
+        assert(starstruck_compositor_add(&compositor, &huge_surface, &blue_id));
+        assert(!starstruck_compositor_present(&compositor, &huge_renderer));
+    }
     return 0;
 }
