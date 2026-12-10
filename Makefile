@@ -180,6 +180,10 @@ test-x64-pmm: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
 		kernel/x86_64/pmm.c kernel/tests/pmm_test.c -o $(BUILD)/x64_pmm_test
 	$(BUILD)/x64_pmm_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
+		kernel/x86_64/pmm.c kernel/x86_64/pmm_boot.c kernel/tests/pmm_boot_test.c \
+		-o $(BUILD)/x64_pmm_boot_test
+	$(BUILD)/x64_pmm_boot_test
 
 test-uefi-pe-sections: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
@@ -192,14 +196,20 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/tss.h boot/include/boot_info.h boot/uefi/memory_map.h | $(BUILD)
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h boot/include/boot_info.h boot/uefi/memory_map.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 $(BUILD)/kernel64-tss.o: kernel/x86_64/tss.c kernel/x86_64/tss.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-tss.o kernel/x86_64/linker.ld
-	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-tss.o
+$(BUILD)/kernel64-pmm.o: kernel/x86_64/pmm.c kernel/x86_64/pmm.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
+
+$(BUILD)/kernel64-pmm-boot.o: kernel/x86_64/pmm_boot.c kernel/x86_64/pmm_boot.h kernel/x86_64/pmm.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
+
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -246,6 +256,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: boot menu timeout; default entry selected"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: x86_64 entry reached" $(BUILD)/uefi-debug.log || { echo "Kernel entry marker missing"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: boot-info v2 validated" $(BUILD)/uefi-debug.log || { echo "Missing kernel boot-info validation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: physical allocator initialized; managed pages:" $(BUILD)/uefi-debug.log || { echo "Missing PMM initialization marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/uefi-debug.log || { echo "Missing kernel-online marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: EXCEPTION vector=3 error=0 rip=0x" $(BUILD)/uefi-debug.log || { echo "Missing vector-3 exception diagnostic"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: TSS loaded; double-fault IST1 stack active" $(BUILD)/uefi-debug.log || { echo "Missing TSS/IST1 activation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }

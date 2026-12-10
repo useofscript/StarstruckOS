@@ -3,6 +3,8 @@
 
 #include "boot_info.h"
 #include "memory_map.h"
+#include "pmm.h"
+#include "pmm_boot.h"
 #include "tss.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
@@ -39,6 +41,8 @@ static uint8_t starstruck_double_fault_stack[STARSTRUCK_IST_STACK_SIZE]
     __attribute__((aligned(4096), section(".bss")));
 
 extern void starstruck_ist_test_stub(void);
+
+static struct starstruck_pmm starstruck_physical_memory;
 
 static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
     __attribute__((aligned(16), section(".data"))) = {
@@ -296,7 +300,19 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     if (!validate_boot_information(info, &usable_pages))
         kernel_panic("invalid boot-information or memory-map structure");
 
+    if (!starstruck_pmm_bootstrap(
+            &starstruck_physical_memory,
+            info,
+            (const struct starstruck_memory_map_entry *)(uintptr_t)
+                info->memory_map_physical_address))
+        kernel_panic("physical page allocator rejected boot reservations");
+
     debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
+    debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
+    debug_write_u64(starstruck_physical_memory.managed_pages);
+    debug_write("; free pages: ");
+    debug_write_u64(starstruck_physical_memory.free_pages);
+    debug_write("\r\n");
     debug_write("STARSTRUCKOS: usable memory MiB: ");
     debug_write_u64(usable_pages / 256U);
     debug_write("\r\n");

@@ -449,3 +449,14 @@ Before admitting pages, the initializer subtracts caller-supplied reservations. 
 The allocator uses bounded static metadata rather than heap allocation. Allocation returns one physical page address. Freeing requires page alignment, membership in the initialized managed ranges, and proof that the page is not already free; adjacent extents are coalesced. Invalid frees and double frees are rejected.
 
 This is an early physical allocator only. It does not create a direct physical map, map pages into the kernel virtual address space, allocate page-table structures, or make a returned physical address safe to dereference. Kernel integration and explicit reservation of every live boot artifact are the next step.
+
+
+## 32. Initialize the physical allocator from the boot handoff
+
+After validating boot-info v2 and the normalized memory map, the x86-64 kernel now initializes the bounded physical page manager. Before initialization, it reserves the kernel image, boot-info structure, normalized memory-map storage, and every optional artifact range currently described by the handoff: framebuffer, initrd, command line, bootloader name, recovery record, crash record, and last-known-good image.
+
+Reservation ranges are checked for nonzero sizes, address overflow, and the lower-canonical physical-address ceiling. The allocator rounds reservations outward to 4 KiB boundaries and admits only normalized `STARSTRUCK_MEMORY_USABLE` entries. The kernel does not allocate or dereference a page from the allocator in this milestone; initialization and accounting are the only live-kernel operations.
+
+The UEFI loader's raw firmware map, loader image, kernel stack allocation (including its guard page), and page-table pool remain classified as reserved or other non-usable memory by the current UEFI memory-map normalizer. They are therefore excluded from the allocator. This milestone does not reclaim those ranges after `ExitBootServices`; reclamation requires a later explicit ownership-transfer design and additional handoff metadata.
+
+The OVMF boot smoke test now requires the physical-allocator initialization marker. Host tests verify that kernel, map, and optional initrd ranges are excluded before the allocator reports free pages, and that unsupported recovery metadata is rejected without dereferencing an unmapped physical pointer.
