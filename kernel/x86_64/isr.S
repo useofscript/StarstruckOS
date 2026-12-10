@@ -110,13 +110,13 @@ starstruck_isr_common:
 
 
 .macro STARSTRUCK_IRQ vector
-.global starstruck_irq_\\vector
-.type starstruck_irq_\\vector, @function
-starstruck_irq_\\vector:
+.global starstruck_irq_\vector
+.type starstruck_irq_\vector, @function
+starstruck_irq_\vector:
     pushq $0
-    pushq $((32 + \\vector))
+    pushq $((32 + \vector))
     jmp starstruck_irq_common
-.size starstruck_irq_\\vector, .-starstruck_irq_\\vector
+.size starstruck_irq_\vector, .-starstruck_irq_\vector
 .endm
 
 STARSTRUCK_IRQ 0
