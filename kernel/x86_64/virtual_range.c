@@ -127,16 +127,18 @@ static void insert_free(
         ++index;
     if (allocator->free_range_count == STARSTRUCK_VRANGE_MAX_RANGES) {
         uint64_t left_end = 0U;
-        uint64_t new_end;
+        uint64_t new_end = 0U;
         int joins_left = 0;
         int joins_right = 0;
         if (index > 0U) {
-            (void)range_end(allocator->free_ranges[index - 1U].virtual_base,
-                            allocator->free_ranges[index - 1U].page_count,
-                            &left_end);
+            if (!range_end(allocator->free_ranges[index - 1U].virtual_base,
+                           allocator->free_ranges[index - 1U].page_count,
+                           &left_end))
+                return;
             joins_left = left_end == base;
         }
-        (void)range_end(base, pages, &new_end);
+        if (!range_end(base, pages, &new_end))
+            return;
         if (index < allocator->free_range_count)
             joins_right = new_end == allocator->free_ranges[index].virtual_base;
         if (joins_left && joins_right) {
@@ -160,9 +162,10 @@ static void insert_free(
     ++allocator->free_range_count;
 
     if (index > 0U) {
-        uint64_t left_end;
+        uint64_t left_end = 0U;
         struct starstruck_vrange *left = &allocator->free_ranges[index - 1U];
-        (void)range_end(left->virtual_base, left->page_count, &left_end);
+        if (!range_end(left->virtual_base, left->page_count, &left_end))
+            return;
         if (left_end == allocator->free_ranges[index].virtual_base) {
             left->page_count += allocator->free_ranges[index].page_count;
             for (i = index; i + 1U < allocator->free_range_count; ++i)
@@ -172,9 +175,10 @@ static void insert_free(
         }
     }
     if (index + 1U < allocator->free_range_count) {
-        uint64_t current_end;
+        uint64_t current_end = 0U;
         struct starstruck_vrange *current = &allocator->free_ranges[index];
-        (void)range_end(current->virtual_base, current->page_count, &current_end);
+        if (!range_end(current->virtual_base, current->page_count, &current_end))
+            return;
         if (current_end == allocator->free_ranges[index + 1U].virtual_base) {
             current->page_count += allocator->free_ranges[index + 1U].page_count;
             for (i = index + 1U; i + 1U < allocator->free_range_count; ++i)
@@ -289,14 +293,16 @@ int starstruck_vrange_validate(
     }
     for (i = 0U; i < allocator->free_range_count; ++i) {
         size_t j;
-        uint64_t free_end;
-        (void)range_end(allocator->free_ranges[i].virtual_base,
-                        allocator->free_ranges[i].page_count, &free_end);
+        uint64_t free_end = 0U;
+        if (!range_end(allocator->free_ranges[i].virtual_base,
+                        allocator->free_ranges[i].page_count, &free_end))
+            return 0;
         for (j = 0U; j < allocator->allocated_range_count; ++j) {
-            uint64_t allocated_end;
-            (void)range_end(allocator->allocated_ranges[j].virtual_base,
+            uint64_t allocated_end = 0U;
+            if (!range_end(allocator->allocated_ranges[j].virtual_base,
                             allocator->allocated_ranges[j].page_count,
-                            &allocated_end);
+                            &allocated_end))
+                return 0;
             if (allocator->free_ranges[i].virtual_base < allocated_end &&
                 allocator->allocated_ranges[j].virtual_base < free_end)
                 return 0;

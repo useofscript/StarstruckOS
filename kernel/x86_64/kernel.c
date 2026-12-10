@@ -7,6 +7,8 @@
 #include "pmm_boot.h"
 #include "tss.h"
 #include "vmm.h"
+#include "virtual_range.h"
+#include "heap_memory.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
@@ -45,6 +47,8 @@ extern void starstruck_ist_test_stub(void);
 
 static struct starstruck_pmm starstruck_physical_memory;
 static struct starstruck_vmm starstruck_virtual_memory;
+static struct starstruck_vrange_allocator starstruck_heap_virtual_ranges;
+static struct starstruck_heap_memory starstruck_kernel_heap_memory;
 static uint8_t starstruck_runtime_page_tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * STARSTRUCK_VMM_PAGE_SIZE]
     __attribute__((aligned(4096), section(".bss")));
 
@@ -361,6 +365,64 @@ static void test_virtual_memory_runtime(void)
     debug_write("STARSTRUCKOS: non-identity virtual page mapped, zeroed, unmapped and freed\r\n");
 }
 
+static void test_kernel_heap_runtime(void)
+{
+    const uint64_t heap_window_base = 0x0000600000000000ULL;
+    const uint64_t heap_window_size = 16ULL * 1024ULL * 1024ULL;
+    const size_t heap_arena_size = 64U * 1024U;
+    uint8_t *first;
+    uint8_t *zeroed;
+    size_t i;
+
+    if (!starstruck_vrange_init(
+            &starstruck_heap_virtual_ranges,
+            heap_window_base,
+            heap_window_size))
+        kernel_panic("unable to initialize kernel heap virtual window");
+
+    if (!starstruck_heap_memory_init(
+            &starstruck_kernel_heap_memory,
+            &starstruck_heap_virtual_ranges,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            heap_arena_size))
+        kernel_panic("unable to reserve and back kernel heap arena");
+
+    if (!starstruck_heap_memory_validate(
+            &starstruck_kernel_heap_memory,
+            &starstruck_heap_virtual_ranges,
+            &starstruck_physical_memory))
+        kernel_panic("kernel heap backing validation failed");
+
+    first = (uint8_t *)starstruck_kmalloc(
+        &starstruck_kernel_heap_memory.heap, 257U);
+    zeroed = (uint8_t *)starstruck_kcalloc(
+        &starstruck_kernel_heap_memory.heap, 32U, 8U);
+    if (first == NULL || zeroed == NULL)
+        kernel_panic("kernel heap allocation failed");
+
+    for (i = 0U; i < 257U; ++i)
+        first[i] = (uint8_t)(i ^ 0x5AU);
+    for (i = 0U; i < 256U; ++i) {
+        if (zeroed[i] != 0U)
+            kernel_panic("kernel heap calloc did not zero memory");
+    }
+
+    if (!starstruck_kfree(&starstruck_kernel_heap_memory.heap, zeroed) ||
+        !starstruck_kfree(&starstruck_kernel_heap_memory.heap, first) ||
+        !starstruck_heap_validate(&starstruck_kernel_heap_memory.heap) ||
+        !starstruck_heap_memory_destroy(
+            &starstruck_kernel_heap_memory,
+            &starstruck_heap_virtual_ranges,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory) ||
+        !starstruck_vrange_validate(&starstruck_heap_virtual_ranges) ||
+        !starstruck_pmm_validate(&starstruck_physical_memory))
+        kernel_panic("kernel heap free/release validation failed");
+
+    debug_write("STARSTRUCKOS: PMM/VMM-backed kernel heap allocate, zero, free and release passed\r\n");
+}
+
 __attribute__((noreturn))
 void starstruck_kernel_main(struct starstruck_boot_info *info)
 {
@@ -381,6 +443,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
 
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();
+    test_kernel_heap_runtime();
     debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
