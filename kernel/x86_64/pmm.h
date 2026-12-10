@@ -46,7 +46,7 @@ int starstruck_pmm_init(
 
 int starstruck_pmm_validate(const struct starstruck_pmm *pmm);
 
-int starstruck_pmm_alloc_page(
+int starstruck_pmm_page_is_allocated(\n    const struct starstruck_pmm *pmm,\n    uint64_t physical_address);\n\nint starstruck_pmm_alloc_page(
     struct starstruck_pmm *pmm,
     uint64_t *physical_address_out);
 
