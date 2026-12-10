@@ -10,8 +10,6 @@ static int valid_surface(const struct starstruck_surface *surface)
         surface->height > STARSTRUCK_COMPOSITOR_MAX_DIMENSION ||
         surface->stride < surface->width)
         return 0;
-    if ((uint64_t)surface->stride > UINT64_MAX / surface->height)
-        return 0;
     required = (uint64_t)surface->stride * surface->height;
     return required <= surface->pixel_count;
 }
@@ -119,9 +117,27 @@ int starstruck_compositor_present(
     struct starstruck_renderer2d *renderer)
 {
     size_t i;
+    uint64_t total_pixels = 0U;
     if (!starstruck_compositor_validate(compositor) ||
         renderer == NULL || renderer->pixels == NULL || renderer->info == NULL)
         return 0;
+
+    /* Preflight all visible surfaces so an over-budget frame draws nothing. */
+    for (i = 0U; i < compositor->count; ++i) {
+        const struct starstruck_surface *surface = &compositor->slots[i].surface;
+        int64_t x0 = surface->x, y0 = surface->y;
+        int64_t x1 = x0 + surface->width, y1 = y0 + surface->height;
+        int64_t left = x0 < 0 ? 0 : x0;
+        int64_t top = y0 < 0 ? 0 : y0;
+        int64_t right = x1 > renderer->info->width ? renderer->info->width : x1;
+        int64_t bottom = y1 > renderer->info->height ? renderer->info->height : y1;
+        uint64_t area;
+        if (left >= right || top >= bottom) continue;
+        area = (uint64_t)(right - left) * (uint64_t)(bottom - top);
+        if (area > STARSTRUCK_COMPOSITOR_MAX_PRESENT_PIXELS - total_pixels)
+            return 0;
+        total_pixels += area;
+    }
 
     for (i = 0U; i < compositor->count; ++i) {
         const struct starstruck_surface *surface = &compositor->slots[i].surface;
