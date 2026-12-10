@@ -1231,13 +1231,13 @@ static void set_terminal_status(
     const char *value, size_t length)
 {
     size_t i;
+    (void)starstruck_terminal_output_write(
+        &starstruck_terminal_output_state, value, length);
     if (length >= sizeof(starstruck_terminal_status))
         length = sizeof(starstruck_terminal_status) - 1U;
     for (i = 0U; i < length; ++i)
         starstruck_terminal_status[i] = value[i];
     starstruck_terminal_status[length] = '\0';
-    (void)starstruck_terminal_output_write(
-        &starstruck_terminal_output_state, value, length);
 }
 
 static int terminal_command_help(
