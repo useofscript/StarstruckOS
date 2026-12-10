@@ -8,7 +8,21 @@ void starstruck_event_loop_init(
     if (loop == 0) return;
     loop->keyboard = keyboard;
     loop->terminal = terminal;
+    loop->pointer_queue = 0;
+    loop->pointer_state = 0;
     loop->dispatched_lines = 0U;
+}
+
+int starstruck_event_loop_attach_pointer(
+    struct starstruck_event_loop *loop,
+    struct starstruck_pointer_queue *queue,
+    struct starstruck_pointer_state *state)
+{
+    if (loop == 0 || (queue == 0) != (state == 0))
+        return 0;
+    loop->pointer_queue = queue;
+    loop->pointer_state = state;
+    return 1;
 }
 
 size_t starstruck_event_loop_step(
@@ -29,6 +43,17 @@ size_t starstruck_event_loop_step(
 
     processed = starstruck_tty_poll_keyboard(
         loop->terminal, loop->keyboard, event_budget);
+
+    while (processed < event_budget &&
+           loop->pointer_queue != 0 && loop->pointer_state != 0) {
+        struct starstruck_mouse_event pointer_event;
+        if (!starstruck_pointer_queue_pop(
+                loop->pointer_queue, &pointer_event))
+            break;
+        (void)starstruck_pointer_state_apply(
+            loop->pointer_state, &pointer_event);
+        ++processed;
+    }
 
     if (handler != 0 &&
         starstruck_tty_read_line(
