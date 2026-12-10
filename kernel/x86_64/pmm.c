@@ -299,6 +299,121 @@ int starstruck_pmm_init(
     return 1;
 }
 
+
+static int range_array_valid(
+    const struct starstruck_pmm_range *ranges,
+    size_t count,
+    uint64_t expected_pages)
+{
+    uint64_t total = 0U;
+    uint64_t previous_end = 0U;
+    size_t i;
+
+    if (count > STARSTRUCK_PMM_MAX_RANGES ||
+        (count != 0U && ranges == NULL))
+        return 0;
+
+    for (i = 0U; i < count; ++i) {
+        uint64_t end;
+        if (ranges[i].physical_base % STARSTRUCK_PMM_PAGE_SIZE != 0U ||
+            !checked_range_end(ranges[i].physical_base,
+                               ranges[i].page_count, &end) ||
+            (i != 0U && ranges[i].physical_base < previous_end) ||
+            ranges[i].page_count > UINT64_MAX - total)
+            return 0;
+        total += ranges[i].page_count;
+        previous_end = end;
+    }
+    return total == expected_pages;
+}
+
+static int ranges_within_managed(
+    const struct starstruck_pmm_range *ranges,
+    size_t count,
+    const struct starstruck_pmm_range *managed,
+    size_t managed_count)
+{
+    size_t i;
+    size_t m = 0U;
+
+    for (i = 0U; i < count; ++i) {
+        uint64_t end;
+        int contained = 0;
+        if (!checked_range_end(ranges[i].physical_base,
+                               ranges[i].page_count, &end))
+            return 0;
+        while (m < managed_count) {
+            uint64_t managed_end;
+            if (!checked_range_end(managed[m].physical_base,
+                                   managed[m].page_count, &managed_end))
+                return 0;
+            if (managed_end <= ranges[i].physical_base) {
+                ++m;
+                continue;
+            }
+            if (managed[m].physical_base <= ranges[i].physical_base &&
+                end <= managed_end)
+                contained = 1;
+            break;
+        }
+        if (!contained)
+            return 0;
+    }
+    return 1;
+}
+
+static int range_sets_disjoint(
+    const struct starstruck_pmm_range *left,
+    size_t left_count,
+    const struct starstruck_pmm_range *right,
+    size_t right_count)
+{
+    size_t i = 0U;
+    size_t j = 0U;
+
+    while (i < left_count && j < right_count) {
+        uint64_t left_end;
+        uint64_t right_end;
+        if (!checked_range_end(left[i].physical_base, left[i].page_count,
+                               &left_end) ||
+            !checked_range_end(right[j].physical_base, right[j].page_count,
+                               &right_end))
+            return 0;
+        if (left_end <= right[j].physical_base) {
+            ++i;
+        } else if (right_end <= left[i].physical_base) {
+            ++j;
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int starstruck_pmm_validate(const struct starstruck_pmm *pmm)
+{
+    if (pmm == NULL ||
+        pmm->free_pages > UINT64_MAX - pmm->allocated_pages ||
+        pmm->free_pages + pmm->allocated_pages != pmm->managed_pages ||
+        !range_array_valid(pmm->managed_ranges, pmm->managed_range_count,
+                           pmm->managed_pages) ||
+        !range_array_valid(pmm->free_ranges, pmm->free_range_count,
+                           pmm->free_pages) ||
+        !range_array_valid(pmm->allocated_ranges, pmm->allocated_range_count,
+                           pmm->allocated_pages) ||
+        !ranges_within_managed(pmm->free_ranges, pmm->free_range_count,
+                               pmm->managed_ranges, pmm->managed_range_count) ||
+        !ranges_within_managed(pmm->allocated_ranges,
+                               pmm->allocated_range_count,
+                               pmm->managed_ranges,
+                               pmm->managed_range_count) ||
+        !range_sets_disjoint(pmm->free_ranges, pmm->free_range_count,
+                             pmm->allocated_ranges,
+                             pmm->allocated_range_count))
+        return 0;
+    return 1;
+}
+
 int starstruck_pmm_alloc_page(
     struct starstruck_pmm *pmm,
     uint64_t *physical_address_out)
