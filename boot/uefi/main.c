@@ -133,7 +133,6 @@ struct starstruck_boot_artifacts {
     UINT64 kernel_size;
     UINT64 kernel_entry;
     struct starstruck_framebuffer_info framebuffer;
-    UINT64 framebuffer_mapping_size;
     BOOLEAN has_framebuffer;
     UINTN page_table_pool_pages;
     UINTN page_table_pages_used;
@@ -295,7 +294,6 @@ static EFI_STATUS prepare_persistent_boot_info(
         info->framebuffer = *framebuffer;
         info->flags |= STARSTRUCK_BOOT_FLAG_FRAMEBUFFER;
         a->framebuffer = *framebuffer;
-        a->framebuffer_mapping_size = framebuffer_mapping.byte_size;
         a->has_framebuffer = TRUE;
         debug_write("STARSTRUCK UEFI: GOP framebuffer metadata validated\r\n");
     }
