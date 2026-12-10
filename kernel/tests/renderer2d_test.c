@@ -22,6 +22,9 @@ int main(void)
     assert(buffer[65] == 0x00123456U);
     starstruck_renderer2d_pixel(&renderer, -1, 1, 0xFFFFFFU);
     assert(buffer[64] == 0U);
+    starstruck_renderer2d_fill(&renderer, -1, -1, UINT32_MAX, UINT32_MAX, 0x102030U);
+    assert(buffer[0] == 0x00102030U);
+    starstruck_renderer2d_round_rect(&renderer, -4, -4, UINT32_MAX, UINT32_MAX, 12U, 0x203040U, 255U);
     starstruck_renderer2d_fill(&renderer, -2, -2, 4U, 4U, 0x00FF00U);
     assert(buffer[0] == 0x0000FF00U);
     starstruck_renderer2d_blend(&renderer, 1, 1, 1U, 1U, 0xFFFFFFU, 128U);
