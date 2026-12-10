@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include "framebuffer.h"
 
 int starstruck_framebuffer_validate(const struct starstruck_framebuffer_info *info)
