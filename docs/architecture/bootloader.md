@@ -712,6 +712,6 @@ All storage is statically bounded; there is no heap allocation, disk driver, on-
 
 ## 58. Connect the VFS to File Explorer and Terminal
 
-The persistent desktop session now initializes the volatile VFS before opening the desktop. File Explorer displays the root directory entries, and the Terminal shell adds `ls`, `mkdir`, `touch`, `cat`, and `write` alongside `help`, `about`, `clear`, and `echo`. File creation and writes update the Explorer listing when it is opened; directory paths are absolute, and file content remains bounded by the VFS limits.
+The persistent desktop session now initializes the volatile VFS before opening the desktop. File Explorer displays the root directory entries, and the Terminal shell adds `ls`, `mkdir`, `touch`, `cat`, and `write` alongside `help`, `about`, `clear`, and `echo`. File creation and writes update the Explorer listing when it is opened; Terminal file paths are absolute, and file content remains bounded by the VFS limits.
 
 This is an in-memory filesystem only. File and directory changes are lost on reboot, Explorer currently shows a bounded root listing without interactive directory navigation, and the terminal displays a single status/output line rather than scrollback. There is no disk persistence, mount system, permissions, deletion, rename, or concurrent access yet.
