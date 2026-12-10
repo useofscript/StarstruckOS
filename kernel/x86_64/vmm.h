@@ -9,6 +9,7 @@
 #define STARSTRUCK_VMM_PAGE_SIZE 4096ULL
 #define STARSTRUCK_VMM_MAX_TABLE_PAGES 64U
 #define STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
+#define STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS 0x0000400000000000ULL
 
 struct starstruck_vmm {
     uint64_t *root_table;
@@ -27,7 +28,21 @@ int starstruck_vmm_init(
     void *table_pool_identity_pointer,
     uint32_t table_pool_page_count);
 
-/* Maps only a page currently owned by the PMM; the mapping is identity RW/NX. */
+/* Maps a PMM-owned physical page at a lower-half virtual address as supervisor RW/NX. */
+int starstruck_vmm_map_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address);
+
+/* Removes the exact supervisor RW/NX mapping installed by map_page. */
+int starstruck_vmm_unmap_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address);
+
+/* Compatibility helpers for identity mappings. */
 int starstruck_vmm_map_allocated_page(
     struct starstruck_vmm *vmm,
     const struct starstruck_pmm *pmm,
@@ -38,6 +53,18 @@ int starstruck_vmm_unmap_allocated_page(
     struct starstruck_vmm *vmm,
     const struct starstruck_pmm *pmm,
     uint64_t physical_address);
+
+int starstruck_vmm_alloc_zeroed_page_at(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t virtual_address,
+    uint64_t *physical_address_out);
+
+int starstruck_vmm_free_page_at(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address);
 
 int starstruck_vmm_alloc_zeroed_page(
     struct starstruck_vmm *vmm,
