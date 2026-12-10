@@ -67,3 +67,33 @@ int starstruck_ps2_initialize_keyboard(const struct starstruck_ps2_io *io,struct
  controller->initialized=1U;
  return 1;
 }
+
+int starstruck_ps2_set_device_irqs(
+    const struct starstruck_ps2_io *io,
+    struct starstruck_ps2_controller *controller,
+    int keyboard_enabled,
+    int mouse_enabled)
+{
+    uint8_t configuration;
+
+    if (!valid(io) || controller == 0)
+        return 0;
+    if (!command(io, 0x20U) || !read_data(io, &configuration))
+        return 0;
+
+    configuration = (uint8_t)(configuration & (uint8_t)~0x23U);
+    if (keyboard_enabled)
+        configuration = (uint8_t)(configuration | 0x01U);
+    if (mouse_enabled)
+        configuration = (uint8_t)(configuration | 0x02U);
+    if (mouse_enabled)
+        configuration = (uint8_t)(configuration & (uint8_t)~0x20U);
+    else
+        configuration = (uint8_t)(configuration | 0x20U);
+
+    if (!command(io, 0x60U) || !write_data(io, configuration))
+        return 0;
+
+    controller->configuration = configuration;
+    return 1;
+}
