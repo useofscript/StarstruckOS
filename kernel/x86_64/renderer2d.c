@@ -415,3 +415,49 @@ void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
             "STARSTRUCKOS", 0xFFFFFFU, 1U);
     }
 }
+
+void starstruck_renderer2d_pointer_cursor(
+    struct starstruck_renderer2d *renderer, int32_t x, int32_t y)
+{
+    static const uint16_t shape[18] = {
+        0x001U, 0x003U, 0x007U, 0x00FU, 0x01FU, 0x03FU,
+        0x07FU, 0x0FFU, 0x1FFU, 0x1FFU, 0x3FFU, 0x7FEU,
+        0xFFCU, 0xFF8U, 0xFF0U, 0xFE0U, 0xDC0U, 0x380U
+    };
+    uint32_t row, column;
+
+    if (renderer == 0 || renderer->pixels == 0 || renderer->info == 0)
+        return;
+
+    /* Draw a subtle offset shadow first, then a dark edge and bright glass-white fill. */
+    for (row = 0U; row < 18U; ++row) {
+        for (column = 0U; column < 12U; ++column) {
+            if ((shape[row] & (1U << column)) != 0U)
+                starstruck_renderer2d_blend(
+                    renderer, x + (int32_t)column + 1,
+                    y + (int32_t)row + 1, 1U, 1U, 0x26394AU, 150U);
+        }
+    }
+
+    for (row = 0U; row < 18U; ++row) {
+        for (column = 0U; column < 12U; ++column) {
+            uint16_t bit = (uint16_t)(1U << column);
+            int edge;
+
+            if ((shape[row] & bit) == 0U)
+                continue;
+
+            edge = column == 0U || column == 11U ||
+                (shape[row] & (uint16_t)(1U << (column - (column != 0U)))) == 0U ||
+                (column < 11U &&
+                 (shape[row] & (uint16_t)(1U << (column + 1U))) == 0U) ||
+                row == 0U || row == 17U ||
+                (row > 0U && (shape[row - 1U] & bit) == 0U) ||
+                (row < 17U && (shape[row + 1U] & bit) == 0U);
+
+            starstruck_renderer2d_pixel(
+                renderer, x + (int32_t)column, y + (int32_t)row,
+                edge ? 0x172B3AU : 0xF8FCFFU);
+        }
+    }
+}
