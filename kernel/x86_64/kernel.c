@@ -550,7 +550,7 @@ static void render_boot_splash(const struct starstruck_boot_info *info)
     struct starstruck_renderer2d renderer;
 
     if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) == 0U) {
-        debug_write("STARSTRUCKOS: no GOP framebuffer; display renderer skipped\\r\\n");
+        debug_write("STARSTRUCKOS: no GOP framebuffer; display renderer skipped\r\n");
         return;
     }
     if (!starstruck_framebuffer_mapping_range(&info->framebuffer, &mapping) ||
