@@ -832,22 +832,29 @@ static __attribute__((noreturn)) void start_desktop_session(void)
         kernel_panic("unable to attach desktop input handlers");
 
     /* Configure controller IRQ bits while PIC lines are still masked. */
-    if (!starstruck_ps2_set_device_irqs(
+    if (starstruck_ps2_set_device_irqs(
             &io, &starstruck_ps2_state,
             starstruck_keyboard_ready != 0U,
-            starstruck_mouse_ready != 0U))
-        debug_write("STARSTRUCKOS: unable to configure PS/2 controller IRQ bits\\r\\n");
+            starstruck_mouse_ready != 0U)) {
+        if (starstruck_keyboard_ready != 0U)
+            keyboard_active = (uint8_t)
+                starstruck_ps2_keyboard_command(&io, 0xF4U);
+        if (starstruck_mouse_ready != 0U)
+            mouse_active = (uint8_t)starstruck_ps2_mouse_enable_scanning(
+                &io, &starstruck_ps2_mouse_state);
 
-    if (starstruck_keyboard_ready != 0U)
-        keyboard_active = (uint8_t)starstruck_ps2_keyboard_command(&io, 0xF4U);
-    if (starstruck_mouse_ready != 0U)
-        mouse_active = (uint8_t)starstruck_ps2_mouse_enable_scanning(
-            &io, &starstruck_ps2_mouse_state);
-
-    /* Disable controller IRQ generation for devices whose scanning did not start. */
-    if (!starstruck_ps2_set_device_irqs(
-            &io, &starstruck_ps2_state, keyboard_active, mouse_active))
-        kernel_panic("unable to finalize PS/2 controller IRQ configuration");
+        /* Disable controller IRQ generation for devices whose scanning failed. */
+        if (!starstruck_ps2_set_device_irqs(
+                &io, &starstruck_ps2_state, keyboard_active, mouse_active)) {
+            keyboard_active = 0U;
+            mouse_active = 0U;
+            debug_write("STARSTRUCKOS: unable to finalize PS/2 IRQ configuration; input disabled\\r\\n");
+        }
+    } else {
+        keyboard_active = 0U;
+        mouse_active = 0U;
+        debug_write("STARSTRUCKOS: PS/2 controller IRQ setup unavailable; input disabled\\r\\n");
+    }
 
     if (keyboard_active != 0U) {
         master_mask = (uint8_t)(master_mask & (uint8_t)~0x02U);
