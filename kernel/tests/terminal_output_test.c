@@ -39,5 +39,6 @@ int main(void)
     assert(!starstruck_terminal_output_write(
         &output, oversized, sizeof(oversized)));
     assert(starstruck_terminal_output_write(&output, 0, 0U));
+    assert(output.count == STARSTRUCK_TERMINAL_OUTPUT_LINES);
     return 0;
 }
