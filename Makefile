@@ -177,9 +177,10 @@ test-x64-tss: | $(BUILD)
 	$(BUILD)/x64_tss_test
 
 test-x64-vmm: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \\
-		kernel/x86_64/pmm.c kernel/x86_64/vmm.c kernel/tests/vmm_test.c \\
-		-o $(BUILD)/x64_vmm_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
+	kernel/x86_64/pmm.c kernel/x86_64/vmm.c kernel/tests/vmm_test.c \
+	-o $(BUILD)/x64_vmm_test
+	$(BUILD)/x64_vmm_test
 	$(BUILD)/x64_vmm_test
 
 test-x64-pmm: | $(BUILD)
