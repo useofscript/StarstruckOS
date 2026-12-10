@@ -350,6 +350,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: boot-info v2 validated" $(BUILD)/uefi-debug.log || { echo "Missing kernel boot-info validation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: physical allocator invariants and allocate/free test passed" $(BUILD)/uefi-debug.log || { echo "Missing PMM runtime test marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: non-identity virtual page mapped, zeroed, unmapped and freed" $(BUILD)/uefi-debug.log || { echo "Missing non-identity runtime page mapping marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: GOP framebuffer handoff validated" $(BUILD)/uefi-debug.log || { echo "Missing GOP framebuffer handoff marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: first Aero-style framebuffer screen rendered" $(BUILD)/uefi-debug.log || { echo "Missing framebuffer renderer marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: PMM/VMM-backed kernel heap allocate, zero, free and release passed" $(BUILD)/uefi-debug.log || { echo "Missing PMM/VMM-backed heap runtime marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: legacy PIC remapped; IRQ0 timer delivered and acknowledged" $(BUILD)/uefi-debug.log || { echo "Missing PIC/PIT runtime marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: PS/2 bounded controller probe completed" $(BUILD)/uefi-debug.log || { echo "Missing PS/2 controller probe marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
