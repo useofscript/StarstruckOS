@@ -21,7 +21,9 @@ void starstruck_keyboard_init(struct starstruck_keyboard *k)
     if (k == 0) return;
     for (i=0; i<STARSTRUCK_KEYBOARD_QUEUE_SIZE; ++i) k->queue[i]=0;
     k->head=0; k->tail=0; k->dropped_scancodes=0;
-    k->shift_down=0; k->ctrl_down=0; k->alt_down=0; k->caps_lock=0;
+    k->left_shift_down=0; k->right_shift_down=0;
+    k->left_ctrl_down=0; k->right_ctrl_down=0;
+    k->left_alt_down=0; k->right_alt_down=0; k->caps_lock=0;
     k->extended_prefix=0; k->pause_bytes_remaining=0;
 }
 
@@ -60,20 +62,23 @@ int starstruck_keyboard_next_event(struct starstruck_keyboard *k, struct starstr
         if (raw==0xE0U) { k->extended_prefix=1U; continue; }
         extended=k->extended_prefix; k->extended_prefix=0;
         released=(uint8_t)((raw&0x80U)!=0U); code=(uint8_t)(raw&0x7FU);
-        if (!extended && (code==0x2AU || code==0x36U)) k->shift_down=(uint8_t)!released;
-        else if (code==0x1DU) k->ctrl_down=(uint8_t)!released;
-        else if (code==0x38U) k->alt_down=(uint8_t)!released;
+        if (!extended && code==0x2AU) k->left_shift_down=(uint8_t)!released;
+        else if (!extended && code==0x36U) k->right_shift_down=(uint8_t)!released;
+        else if (code==0x1DU && extended) k->right_ctrl_down=(uint8_t)!released;
+        else if (code==0x1DU) k->left_ctrl_down=(uint8_t)!released;
+        else if (code==0x38U && extended) k->right_alt_down=(uint8_t)!released;
+        else if (code==0x38U) k->left_alt_down=(uint8_t)!released;
         else if (!extended && code==0x3AU && !released) k->caps_lock=(uint8_t)!k->caps_lock;
         mods=0;
-        if(k->shift_down) mods|=STARSTRUCK_KEYBOARD_MOD_SHIFT;
-        if(k->ctrl_down) mods|=STARSTRUCK_KEYBOARD_MOD_CTRL;
-        if(k->alt_down) mods|=STARSTRUCK_KEYBOARD_MOD_ALT;
+        if(k->left_shift_down || k->right_shift_down) mods|=STARSTRUCK_KEYBOARD_MOD_SHIFT;
+        if(k->left_ctrl_down || k->right_ctrl_down) mods|=STARSTRUCK_KEYBOARD_MOD_CTRL;
+        if(k->left_alt_down || k->right_alt_down) mods|=STARSTRUCK_KEYBOARD_MOD_ALT;
         if(k->caps_lock) mods|=STARSTRUCK_KEYBOARD_MOD_CAPS;
         ascii=0;
         if(!extended && !released) {
-            ascii=k->shift_down ? shifted[code] : unshifted[code];
+            ascii=(k->left_shift_down || k->right_shift_down) ? shifted[code] : unshifted[code];
             if(is_letter(unshifted[code]))
-                ascii=(k->shift_down != k->caps_lock) ? shifted[code] : unshifted[code];
+                ascii=((k->left_shift_down || k->right_shift_down) != k->caps_lock) ? shifted[code] : unshifted[code];
         }
         out->scancode=code; out->extended=extended; out->pressed=(uint8_t)!released;
         out->ascii=ascii; out->modifiers=mods;
