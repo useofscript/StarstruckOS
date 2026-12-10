@@ -523,3 +523,12 @@ The allocator uses contiguous blocks with size and previous-size metadata. It pe
 Host tests cover alignment, splitting and reuse, zero initialization, overflow, exhaustion, invalid/interior pointers, double free, fragmentation, coalescing, and accounting invariants. The heap implementation is also compiled into the freestanding x86-64 kernel image.
 
 **Integration boundary:** the heap is not yet initialized by the live kernel entry path. The current handoff does not yet provide a dedicated, collision-checked heap virtual window with complete physical backing. Initializing it over an arbitrary address would risk overwriting kernel, bootloader, page-table, or device mappings. A later integration change must reserve a virtual range, allocate and map PMM pages, roll back partial failures, and only then pass the mapped arena to heap initialization. The allocator remains single-CPU and has no SMP lock, guard pages, demand paging, or user-space heaps.
+
+
+## 38. PMM/VMM-backed kernel heap arena
+
+The early heap now receives a bounded 64 KiB arena from a dedicated 16 MiB lower-half virtual window beginning at 0x0000600000000000. The virtual-range allocator reserves the exact page extent; the PMM supplies each physical frame; the VMM maps each frame supervisor read/write and non-executable; and the mapped pages are zeroed before heap initialization. The allocator never dereferences a physical address as though it were a virtual pointer.
+
+Initialization records every reserved range, allocated frame, and installed mapping. If a later allocation, mapping, or heap initialization step fails, cleanup walks the completed work in reverse, unmaps before returning frames, and releases the virtual extent only after all backing frames are safely returned. If cleanup cannot prove a release succeeded, the range and ownership metadata remain reserved for a retry rather than being reused unsafely.
+
+The UEFI runtime smoke test exercises heap allocation, calloc zeroing, free/coalescing validation, then destroys the heap arena and verifies PMM and virtual-range accounting. The 16 MiB window is a bounded early-kernel allocation region, not a process address-space layout. This remains single-CPU code: no SMP locking, demand paging, guard pages, or user heaps are provided. The current test does not claim that all physical/virtual address-space collisions are impossible; each leaf mapping is checked by the VMM and any collision aborts initialization.
