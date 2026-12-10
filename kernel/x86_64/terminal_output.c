@@ -1,0 +1,82 @@
+#include "terminal_output.h"
+
+static void clear_line(char *line)
+{
+    size_t i;
+    for (i = 0U; i < STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY; ++i)
+        line[i] = '\0';
+}
+
+void starstruck_terminal_output_init(
+    struct starstruck_terminal_output *output)
+{
+    size_t i;
+    if (output == 0)
+        return;
+    output->next = 0U;
+    output->count = 0U;
+    for (i = 0U; i < STARSTRUCK_TERMINAL_OUTPUT_LINES; ++i)
+        clear_line(output->lines[i]);
+}
+
+void starstruck_terminal_output_clear(
+    struct starstruck_terminal_output *output)
+{
+    starstruck_terminal_output_init(output);
+}
+
+static void push_line(
+    struct starstruck_terminal_output *output,
+    const char *text,
+    size_t length)
+{
+    char *line = output->lines[output->next];
+    size_t i;
+    size_t copy_length = length;
+    if (copy_length >= STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY)
+        copy_length = STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U;
+    clear_line(line);
+    for (i = 0U; i < copy_length; ++i)
+        line[i] = text[i];
+    output->next = (uint8_t)(
+        (output->next + 1U) % STARSTRUCK_TERMINAL_OUTPUT_LINES);
+    if (output->count < STARSTRUCK_TERMINAL_OUTPUT_LINES)
+        ++output->count;
+}
+
+int starstruck_terminal_output_write(
+    struct starstruck_terminal_output *output,
+    const char *text,
+    size_t length)
+{
+    size_t start = 0U;
+    size_t i;
+    if (output == 0 || (text == 0 && length != 0U) ||
+        output->next >= STARSTRUCK_TERMINAL_OUTPUT_LINES ||
+        output->count > STARSTRUCK_TERMINAL_OUTPUT_LINES)
+        return 0;
+
+    for (i = 0U; i <= length; ++i) {
+        if (i == length || text[i] == '\n') {
+            push_line(output, text == 0 ? "" : text + start, i - start);
+            start = i + 1U;
+        }
+    }
+    return 1;
+}
+
+const char *starstruck_terminal_output_line(
+    const struct starstruck_terminal_output *output,
+    size_t index)
+{
+    size_t oldest;
+    size_t slot;
+    if (output == 0 || output->count > STARSTRUCK_TERMINAL_OUTPUT_LINES ||
+        index >= output->count ||
+        output->next >= STARSTRUCK_TERMINAL_OUTPUT_LINES)
+        return 0;
+    oldest = (output->next + STARSTRUCK_TERMINAL_OUTPUT_LINES -
+        output->count) % STARSTRUCK_TERMINAL_OUTPUT_LINES;
+    slot = (oldest + index) % STARSTRUCK_TERMINAL_OUTPUT_LINES;
+    return output->lines[slot];
+}
