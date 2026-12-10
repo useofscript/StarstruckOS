@@ -10,7 +10,9 @@ int main(void){
  push(&k,0x1E);e=next(&k);assert(e.pressed&&e.ascii=='a'&&!e.extended);
  push(&k,0x9E);e=next(&k);assert(!e.pressed&&e.ascii==0);
  push(&k,0x2A);push(&k,0x1E);e=next(&k);assert(e.ascii==0);e=next(&k);assert(e.ascii=='A'&&(e.modifiers&STARSTRUCK_KEYBOARD_MOD_SHIFT));
- push(&k,0xAA);(void)next(&k);push(&k,0x3A);e=next(&k);assert(e.modifiers&STARSTRUCK_KEYBOARD_MOD_CAPS);
+ push(&k,0x36);push(&k,0xAA);push(&k,0x1E);e=next(&k);assert(e.ascii==0);e=next(&k);assert(e.ascii=='A');
+ push(&k,0xB6);(void)next(&k);
+ push(&k,0x3A);e=next(&k);assert(e.modifiers&STARSTRUCK_KEYBOARD_MOD_CAPS);
  push(&k,0x1E);e=next(&k);assert(e.ascii=='A');
  push(&k,0xE0);push(&k,0x1D);e=next(&k);assert(e.extended&&e.pressed&&e.ascii==0&&(e.modifiers&STARSTRUCK_KEYBOARD_MOD_CTRL));
  push(&k,0xE0);push(&k,0x9D);e=next(&k);assert(e.extended&&!e.pressed);
