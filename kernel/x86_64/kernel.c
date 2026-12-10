@@ -422,7 +422,7 @@ void starstruck_ist_test_report(uint64_t entry_stack_pointer)
 
     debug_write("STARSTRUCKOS: TSS loaded; double-fault IST1 stack active\r\n");
     debug_write("STARSTRUCKOS: IST1 synthetic probe passed\r\n");
-    kernel_halt();
+    return;
 }
 
 static int validate_boot_information(
