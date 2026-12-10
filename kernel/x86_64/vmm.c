@@ -262,10 +262,18 @@ int starstruck_vmm_alloc_zeroed_page(
     struct starstruck_pmm *pmm,
     uint64_t *physical_address_out)
 {
-    if (physical_address_out == NULL)
+    uint64_t physical_address;
+    if (physical_address_out == NULL ||
+        !starstruck_pmm_alloc_page(pmm, &physical_address))
         return 0;
-    return starstruck_vmm_alloc_zeroed_page_at(
-        vmm, pmm, 0U, physical_address_out);
+    if (!starstruck_vmm_map_allocated_page(vmm, pmm, physical_address)) {
+        (void)starstruck_pmm_free_page(pmm, physical_address);
+        return 0;
+    }
+    zero_bytes((volatile uint8_t *)(uintptr_t)physical_address,
+               (size_t)STARSTRUCK_VMM_PAGE_SIZE);
+    *physical_address_out = physical_address;
+    return 1;
 }
 
 int starstruck_vmm_free_page(
