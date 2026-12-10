@@ -1,0 +1,211 @@
+#include "vmm.h"
+
+#define PTE_PRESENT 0x001ULL
+#define PTE_WRITE   0x002ULL
+#define PTE_HUGE    0x080ULL
+#define PTE_NX      (1ULL << 63)
+#define PTE_ADDRESS 0x000ffffffffff000ULL
+
+static void zero_bytes(volatile uint8_t *bytes, size_t size)
+{
+    size_t i;
+    for (i = 0U; i < size; ++i)
+        bytes[i] = 0U;
+}
+
+static int valid_page(uint64_t address)
+{
+    return (address & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) == 0U &&
+        address != 0U &&
+        address < STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT;
+}
+
+int starstruck_vmm_init(
+    struct starstruck_vmm *vmm,
+    uint64_t root_physical_address,
+    uint64_t *root_table_identity_pointer,
+    uint64_t table_pool_physical_address,
+    void *table_pool_identity_pointer,
+    uint32_t table_pool_page_count)
+{
+    uint64_t pool_bytes;
+    uint64_t pool_end;
+    uint64_t root_end;
+
+    if (vmm == NULL || root_table_identity_pointer == NULL ||
+        table_pool_identity_pointer == NULL || table_pool_page_count == 0U ||
+        table_pool_page_count > STARSTRUCK_VMM_MAX_TABLE_PAGES)
+        return 0;
+    if (!valid_page(root_physical_address) ||
+        !valid_page(table_pool_physical_address) ||
+        ((uintptr_t)root_table_identity_pointer & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
+        ((uintptr_t)table_pool_identity_pointer & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U)
+        return 0;
+
+    pool_bytes = (uint64_t)table_pool_page_count * STARSTRUCK_VMM_PAGE_SIZE;
+    if (pool_bytes > UINT64_MAX - table_pool_physical_address ||
+        STARSTRUCK_VMM_PAGE_SIZE > UINT64_MAX - root_physical_address)
+        return 0;
+    pool_end = table_pool_physical_address + pool_bytes;
+    root_end = root_physical_address + STARSTRUCK_VMM_PAGE_SIZE;
+    if (pool_end > STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT ||
+        (root_physical_address < pool_end &&
+         table_pool_physical_address < root_end))
+        return 0;
+
+    vmm->root_table = root_table_identity_pointer;
+    vmm->root_physical_address = root_physical_address;
+    vmm->table_pool = (uint8_t *)table_pool_identity_pointer;
+    vmm->table_pool_physical_address = table_pool_physical_address;
+    vmm->table_pool_page_count = table_pool_page_count;
+    vmm->table_pool_pages_used = 0U;
+    return 1;
+}
+
+static uint64_t *pool_table(struct starstruck_vmm *vmm, uint32_t index)
+{
+    return (uint64_t *)(void *)(vmm->table_pool +
+        ((size_t)index * (size_t)STARSTRUCK_VMM_PAGE_SIZE));
+}
+
+static int allocate_table(struct starstruck_vmm *vmm, uint64_t *physical_out,
+                          uint64_t **pointer_out)
+{
+    uint32_t index;
+    if (vmm->table_pool_pages_used >= vmm->table_pool_page_count)
+        return 0;
+    index = vmm->table_pool_pages_used++;
+    zero_bytes((volatile uint8_t *)pool_table(vmm, index),
+               (size_t)STARSTRUCK_VMM_PAGE_SIZE);
+    *physical_out = vmm->table_pool_physical_address +
+        ((uint64_t)index * STARSTRUCK_VMM_PAGE_SIZE);
+    *pointer_out = pool_table(vmm, index);
+    return 1;
+}
+
+static int child_table(
+    struct starstruck_vmm *vmm,
+    uint64_t *parent_entry,
+    uint64_t **child_out)
+{
+    uint64_t entry = *parent_entry;
+    if ((entry & PTE_PRESENT) != 0U) {
+        uint64_t address;
+        if ((entry & PTE_HUGE) != 0U)
+            return 0;
+        address = entry & PTE_ADDRESS;
+        if (!valid_page(address))
+            return 0;
+        *child_out = (uint64_t *)(uintptr_t)address;
+        return 1;
+    } else {
+        uint64_t physical;
+        uint64_t *child;
+        if (!allocate_table(vmm, &physical, &child))
+            return 0;
+        *parent_entry = physical | PTE_PRESENT | PTE_WRITE;
+        *child_out = child;
+        return 1;
+    }
+}
+
+static int walk_to_leaf(
+    struct starstruck_vmm *vmm,
+    uint64_t virtual_address,
+    int create,
+    uint64_t **leaf_out)
+{
+    uint64_t *pml4 = vmm->root_table;
+    uint64_t *pdpt;
+    uint64_t *pd;
+    uint64_t *pt;
+    uint64_t *entry;
+    uint64_t i4 = (virtual_address >> 39) & 0x1ffU;
+    uint64_t i3 = (virtual_address >> 30) & 0x1ffU;
+    uint64_t i2 = (virtual_address >> 21) & 0x1ffU;
+    uint64_t i1 = (virtual_address >> 12) & 0x1ffU;
+
+    entry = &pml4[i4];
+    if (( *entry & PTE_PRESENT) == 0U && !create) return 0;
+    if (!child_table(vmm, entry, &pdpt)) return 0;
+    entry = &pdpt[i3];
+    if ((*entry & PTE_PRESENT) == 0U && !create) return 0;
+    if (!child_table(vmm, entry, &pd)) return 0;
+    entry = &pd[i2];
+    if ((*entry & PTE_PRESENT) == 0U && !create) return 0;
+    if (!child_table(vmm, entry, &pt)) return 0;
+    *leaf_out = &pt[i1];
+    return 1;
+}
+
+static void invalidate_page(uint64_t address)
+{
+#ifdef STARSTRUCK_VMM_FREESTANDING
+    __asm__ __volatile__("invlpg (%0)" : : "r"((uintptr_t)address) : "memory");
+#else
+    (void)address;
+#endif
+}
+
+int starstruck_vmm_map_allocated_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address)
+{
+    uint64_t *leaf;
+    if (vmm == NULL || !valid_page(physical_address) ||
+        !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
+        !walk_to_leaf(vmm, physical_address, 1, &leaf) ||
+        (*leaf & PTE_PRESENT) != 0U)
+        return 0;
+    *leaf = physical_address | PTE_PRESENT | PTE_WRITE | PTE_NX;
+    invalidate_page(physical_address);
+    return 1;
+}
+
+int starstruck_vmm_unmap_allocated_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address)
+{
+    uint64_t *leaf;
+    uint64_t expected = physical_address | PTE_PRESENT | PTE_WRITE | PTE_NX;
+    if (vmm == NULL || !valid_page(physical_address) ||
+        !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
+        !walk_to_leaf(vmm, physical_address, 0, &leaf) ||
+        *leaf != expected)
+        return 0;
+    *leaf = 0U;
+    invalidate_page(physical_address);
+    return 1;
+}
+
+int starstruck_vmm_alloc_zeroed_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t *physical_address_out)
+{
+    uint64_t physical_address;
+    if (physical_address_out == NULL ||
+        !starstruck_pmm_alloc_page(pmm, &physical_address))
+        return 0;
+    if (!starstruck_vmm_map_allocated_page(vmm, pmm, physical_address)) {
+        (void)starstruck_pmm_free_page(pmm, physical_address);
+        return 0;
+    }
+    zero_bytes((volatile uint8_t *)(uintptr_t)physical_address,
+               (size_t)STARSTRUCK_VMM_PAGE_SIZE);
+    *physical_address_out = physical_address;
+    return 1;
+}
+
+int starstruck_vmm_free_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address)
+{
+    if (!starstruck_vmm_unmap_allocated_page(vmm, pmm, physical_address))
+        return 0;
+    /* A failed PMM release is a safe leak: the page remains owned, not mapped. */
+    return starstruck_pmm_free_page(pmm, physical_address);
+}
