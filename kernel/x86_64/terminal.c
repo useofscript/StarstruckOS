@@ -4,7 +4,7 @@ static void clear_line(struct starstruck_tty *tty)
 {
     size_t i;
     for (i = 0U; i < STARSTRUCK_TTY_LINE_CAPACITY; ++i)
-        tty->line[i] = '\\0';
+        tty->line[i] = '\0';
     tty->length = 0U;
 }
 
@@ -30,14 +30,14 @@ enum starstruck_tty_feed_result starstruck_tty_feed(
         return STARSTRUCK_TTY_CANCELLED;
     }
     ch = event->ascii;
-    if (ch == '\\b' || ch == 0x7FU) {
+    if (ch == '\b' || ch == 0x7FU) {
         if (tty->length == 0U) return STARSTRUCK_TTY_IGNORED;
         --tty->length;
-        tty->line[tty->length] = '\\0';
+        tty->line[tty->length] = '\0';
         return STARSTRUCK_TTY_CHANGED;
     }
-    if (ch == '\\r' || ch == '\\n') {
-        tty->line[tty->length] = '\\0';
+    if (ch == '\r' || ch == '\n') {
+        tty->line[tty->length] = '\0';
         tty->line_ready = 1U;
         return STARSTRUCK_TTY_LINE_READY;
     }
@@ -47,7 +47,7 @@ enum starstruck_tty_feed_result starstruck_tty_feed(
         return STARSTRUCK_TTY_IGNORED;
     }
     tty->line[tty->length++] = (char)ch;
-    tty->line[tty->length] = '\\0';
+    tty->line[tty->length] = '\0';
     return STARSTRUCK_TTY_CHANGED;
 }
 
