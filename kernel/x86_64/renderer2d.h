@@ -37,5 +37,9 @@ void starstruck_renderer2d_text(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, const char *text, uint32_t rgb, uint32_t scale);
 void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer);
+void starstruck_renderer2d_aero_window(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    const char *title);
 
 #endif
