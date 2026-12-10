@@ -288,8 +288,9 @@ $(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_
 
 test-x64-compositor: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/renderer2d.c kernel/x86_64/compositor.c \
-		boot/uefi/framebuffer.c kernel/tests/compositor_test.c \
+		kernel/x86_64/renderer2d.c kernel/x86_64/terminal_output.c \
+		kernel/x86_64/compositor.c boot/uefi/framebuffer.c \
+		kernel/tests/compositor_test.c \
 		-o $(BUILD)/x64_compositor_test
 	$(BUILD)/x64_compositor_test
 
