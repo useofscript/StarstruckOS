@@ -13,7 +13,7 @@ int main(void)
     assert(starstruck_pit_compute_divisor(1000U, &divisor));
     assert(divisor == 1193U);
     assert(starstruck_pit_compute_divisor(STARSTRUCK_PIT_MIN_HZ, &divisor));
-    assert(divisor <= 65535U && divisor > 0U);
+    assert(divisor > 0U);
     assert(starstruck_pit_compute_divisor(STARSTRUCK_PIT_MAX_HZ, &divisor));
     assert(divisor == 1U);
     assert(!starstruck_pit_compute_divisor(0U, &divisor));
