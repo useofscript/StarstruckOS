@@ -719,3 +719,7 @@ This is an in-memory filesystem only. File and directory changes are lost on reb
 ## 59. Interactive File Explorer navigation
 
 The File Explorer now renders the current absolute path and a bounded list of VFS entries. Left-clicking a directory opens it, the Up One Level row navigates to its parent, and left-clicking a file reads its contents into the desktop status/output line. The click handler validates the constructed file path before reading and refreshes the listing after navigation. The view displays at most seven entries per page; scrolling and pagination are not implemented yet. The filesystem remains volatile RAM storage.
+
+## 60. Create files and folders from File Explorer
+
+The Explorer toolbar includes New Folder and New File actions. They create empty entries in the currently open VFS directory using bounded, automatically incremented names, then refresh the visible directory listing. Creation attempts are capped at 64 per click and fail visibly when the VFS is full or no unique name can be allocated. The UI remains a prototype: there is no rename, delete, drag-and-drop, selection, file editor, or persistent disk storage.
