@@ -192,7 +192,7 @@ int starstruck_vrange_alloc(
     size_t i;
     if (allocator == NULL || virtual_base_out == NULL || page_count == 0U ||
         !starstruck_vrange_validate(allocator) ||
-        allocator->allocated_range_count >= STARSTRUCK_VRANGE_MAX_RANGES)
+        allocator->allocated_range_count >= STARSTRUCK_VRANGE_MAX_ALLOCATIONS)
         return 0;
     for (i = 0U; i < allocator->free_range_count; ++i) {
         struct starstruck_vrange *range = &allocator->free_ranges[i];
