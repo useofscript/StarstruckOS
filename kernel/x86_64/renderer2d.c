@@ -437,6 +437,7 @@ void starstruck_renderer2d_app_window(
     uint32_t width,
     uint32_t height,
     uint32_t app_id,
+    const char *explorer_listing,
     const char *terminal_input,
     const char *terminal_status)
 {
@@ -477,9 +478,14 @@ void starstruck_renderer2d_app_window(
         starstruck_renderer2d_text(
             renderer, body_x + 140, body_y + 24,
             "FILESYSTEM VIEW IS NEXT", 0x23445AU, 1U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 140, body_y + 46,
-            "NO FILE OPERATIONS YET", 0x45677AU, 1U);
+        if (explorer_listing != 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 140, body_y + 46,
+                explorer_listing, 0x45677AU, 1U);
+        else
+            starstruck_renderer2d_text(
+                renderer, body_x + 140, body_y + 46,
+                "FILESYSTEM EMPTY", 0x45677AU, 1U);
     } else if (app_id == 2U) {
         starstruck_renderer2d_round_rect(
             renderer, body_x + 8, body_y + 8, body_width - 16U,
