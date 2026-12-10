@@ -562,7 +562,7 @@ static void render_boot_splash(const struct starstruck_boot_info *info)
         kernel_panic("unable to initialize mapped GOP framebuffer renderer");
 
     starstruck_renderer2d_boot_splash(&renderer);
-    debug_write("STARSTRUCKOS: first Aero-style framebuffer screen rendered\\r\\n");
+    debug_write("STARSTRUCKOS: first Aero-style framebuffer screen rendered\r\n");
 }
 
 static void test_kernel_heap_runtime(void)
