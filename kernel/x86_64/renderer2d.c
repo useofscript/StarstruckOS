@@ -322,9 +322,9 @@ void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
     }
 
     starstruck_renderer2d_text(renderer,
-        (int32_t)(width / 2U) - 66, (int32_t)(height / 2U) - 24,
+        (int32_t)(width / 2U) - 108, (int32_t)(height / 2U) - 24,
         "STARSTRUCKOS", 0xFFFFFFU, 3U);
     starstruck_renderer2d_text(renderer,
-        (int32_t)(width / 2U) - 90, (int32_t)(height / 2U) + 8,
+        (int32_t)(width / 2U) - 72, (int32_t)(height / 2U) + 8,
         "AERO GRAPHICS INITIALIZED", 0xE9FAFFU, 1U);
 }
