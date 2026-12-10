@@ -181,7 +181,6 @@ test-x64-vmm: | $(BUILD)
 	kernel/x86_64/pmm.c kernel/x86_64/vmm.c kernel/tests/vmm_test.c \
 	-o $(BUILD)/x64_vmm_test
 	$(BUILD)/x64_vmm_test
-	$(BUILD)/x64_vmm_test
 
 test-x64-pmm: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
