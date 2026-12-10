@@ -853,11 +853,19 @@ static int desktop_explorer_click(
                     starstruck_explorer_current_path[path_length];
                 ++path_length;
             }
-            if (path_length > 1U)
-                path[path_length++] = '/';
-            for (i = 0U; entry->name[i] != '\0'; ++i)
-                path[path_length++] = entry->name[i];
-            path[path_length] = '\0';
+            {
+                size_t name_length = 0U;
+                while (entry->name[name_length] != '\0')
+                    ++name_length;
+                if (path_length + (path_length > 1U ? 1U : 0U) +
+                    name_length >= sizeof(path))
+                    return 0;
+                if (path_length > 1U)
+                    path[path_length++] = '/';
+                for (i = 0U; i < name_length; ++i)
+                    path[path_length++] = entry->name[i];
+                path[path_length] = '\0';
+            }
             if (!starstruck_vfs_read_file(
                     &starstruck_vfs_state, path, content,
                     sizeof(content), &content_length)) {
@@ -1105,6 +1113,20 @@ static void desktop_pointer_event(
                 }
                 debug_write("STARSTRUCKOS: active desktop app changed\\r\\n");
             }
+            return;
+        }
+    }
+
+    if (starstruck_desktop_manager_ready != 0U &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER &&
+        (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+        (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U) {
+        if (desktop_explorer_click(state)) {
+            starstruck_desktop_redraw_pending = 1U;
+            desktop_redraw();
+            starstruck_desktop_redraw_pending = 0U;
             return;
         }
     }
