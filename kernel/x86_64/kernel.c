@@ -15,6 +15,9 @@
 #include "ps2_mouse.h"
 #include "mouse.h"
 #include "pointer.h"
+#include "terminal.h"
+#include "event_loop.h"
+#include "desktop_layout.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
 
@@ -67,6 +70,19 @@ static struct starstruck_ps2_controller starstruck_ps2_state;
 static struct starstruck_ps2_mouse_controller starstruck_ps2_mouse_state;
 static struct starstruck_ps2_mouse starstruck_mouse_decoder;
 static struct starstruck_pointer_queue starstruck_pointer_events;
+static struct starstruck_pointer_state starstruck_pointer;
+static struct starstruck_tty starstruck_terminal;
+static struct starstruck_event_loop starstruck_event_loop_state;
+static struct starstruck_desktop_layout starstruck_desktop_layout_state;
+static struct starstruck_renderer2d starstruck_desktop_renderer;
+static uint8_t starstruck_renderer_ready;
+static uint8_t starstruck_desktop_layout_ready;
+static uint8_t starstruck_keyboard_ready;
+static uint8_t starstruck_mouse_ready;
+static uint8_t starstruck_cursor_drawn;
+static int32_t starstruck_cursor_x;
+static int32_t starstruck_cursor_y;
+static uint32_t starstruck_cursor_background[13U * 19U];
 
 static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
     __attribute__((aligned(16), section(".data"))) = {
@@ -209,12 +225,16 @@ static void test_ps2_keyboard_controller(void)
     starstruck_keyboard_init(&starstruck_keyboard_state);
     starstruck_mouse_init(&starstruck_mouse_decoder);
     starstruck_pointer_queue_init(&starstruck_pointer_events);
-    if (starstruck_ps2_initialize_keyboard(&io, &starstruck_ps2_state)) {
+    starstruck_keyboard_ready = (uint8_t)starstruck_ps2_initialize_keyboard(
+        &io, &starstruck_ps2_state);
+    if (starstruck_keyboard_ready != 0U) {
         debug_write("STARSTRUCKOS: PS/2 controller and keyboard configured; scanning deferred\r\n");
     } else {
         debug_write("STARSTRUCKOS: PS/2 controller unavailable; keyboard remains disabled\r\n");
     }
-    if (starstruck_ps2_initialize_mouse(&io, &starstruck_ps2_mouse_state)) {
+    starstruck_mouse_ready = (uint8_t)starstruck_ps2_initialize_mouse(
+        &io, &starstruck_ps2_mouse_state);
+    if (starstruck_mouse_ready != 0U) {
         debug_write("STARSTRUCKOS: PS/2 standard mouse configured; scanning and IRQ12 deferred\r\n");
     } else {
         debug_write("STARSTRUCKOS: PS/2 auxiliary mouse unavailable; IRQ12 remains masked\r\n");
@@ -392,7 +412,6 @@ int starstruck_exception_report(
     kernel_halt();
 }
 
-__attribute__((noreturn))
 void starstruck_ist_test_report(uint64_t entry_stack_pointer)
 {
     uint64_t stack_base = (uint64_t)(uintptr_t)&starstruck_double_fault_stack[0];
@@ -570,15 +589,16 @@ static void test_virtual_memory_runtime(void)
 static void render_boot_splash(const struct starstruck_boot_info *info)
 {
     struct starstruck_framebuffer_mapping mapping;
-    struct starstruck_renderer2d renderer;
+    struct starstruck_renderer2d *renderer = &starstruck_desktop_renderer;
 
+    starstruck_renderer_ready = 0U;
     if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) == 0U) {
         debug_write("STARSTRUCKOS: no GOP framebuffer; display renderer skipped\r\n");
         return;
     }
     if (!starstruck_framebuffer_mapping_range(&info->framebuffer, &mapping) ||
         !starstruck_renderer2d_init(
-            &renderer,
+            renderer,
             (volatile void *)(uintptr_t)info->framebuffer.physical_base,
             mapping.byte_size,
             &info->framebuffer))
