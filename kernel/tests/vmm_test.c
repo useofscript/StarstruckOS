@@ -100,9 +100,48 @@ static void test_reject_unowned_and_invalid_pages(void)
     free(physical);
 }
 
+static void test_non_identity_mapping(void)
+{
+    uint8_t *physical = aligned_alloc(4096U, 4U * 4096U);
+    uint64_t *root = aligned_alloc(4096U, 4096U);
+    uint8_t *tables = aligned_alloc(4096U, 8U * 4096U);
+    struct starstruck_memory_map_entry map;
+    struct starstruck_pmm pmm;
+    struct starstruck_vmm vmm;
+    uint64_t page;
+    uint64_t initial_free;
+    const uint64_t virtual_address = 0x0000400000000000ULL;
+
+    assert(physical != NULL && root != NULL && tables != NULL);
+    for (size_t i = 0U; i < 4096U; ++i) ((uint8_t *)root)[i] = 0U;
+    map.physical_base = (uint64_t)(uintptr_t)physical;
+    map.page_count = 4U;
+    map.type = STARSTRUCK_MEMORY_USABLE;
+    map.attributes = 0U;
+    assert(starstruck_pmm_init(&pmm, &map, 1U, NULL, 0U));
+    initial_free = pmm.free_pages;
+    assert(starstruck_vmm_init(&vmm, (uint64_t)(uintptr_t)root, root,
+        (uint64_t)(uintptr_t)tables, tables, 8U));
+    assert(starstruck_pmm_alloc_page(&pmm, &page));
+    assert(starstruck_vmm_map_page(&vmm, &pmm, page, virtual_address));
+    assert(*leaf_for(root, virtual_address) ==
+        (page | 0x001ULL | 0x002ULL | (1ULL << 63)));
+    *leaf_for(root, virtual_address) |= 0x020ULL | 0x040ULL;
+    assert(starstruck_vmm_unmap_page(&vmm, &pmm, page, virtual_address));
+    assert(*leaf_for(root, virtual_address) == 0U);
+    assert(starstruck_pmm_free_page(&pmm, page));
+    assert(pmm.free_pages == initial_free);
+    assert(starstruck_pmm_validate(&pmm));
+
+    free(tables);
+    free(root);
+    free(physical);
+}
+
 int main(void)
 {
     test_alloc_zero_unmap_and_free();
     test_reject_unowned_and_invalid_pages();
+    test_non_identity_mapping();
     return 0;
 }
