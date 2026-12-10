@@ -2,7 +2,9 @@
 #define STARSTRUCK_X86_64_RENDERER2D_H
 
 #include <stddef.h>
+#include <stddef.h>
 #include <stdint.h>
+#include "vfs.h"
 #include "boot_info.h"
 
 struct starstruck_renderer2d {
@@ -46,7 +48,10 @@ void starstruck_renderer2d_app_window(
     uint32_t width,
     uint32_t height,
     uint32_t app_id,
-    const char *explorer_listing,
+    const char *explorer_path,
+    const struct starstruck_vfs_entry *explorer_entries,
+    size_t explorer_entry_count,
+    const char *explorer_status,
     const char *terminal_input,
     const char *terminal_status);
 void starstruck_renderer2d_aero_window(
