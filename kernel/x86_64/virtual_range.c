@@ -284,7 +284,7 @@ int starstruck_vrange_validate(
         if (!valid_extent(range->virtual_base, range->page_count) ||
             !range_end(range->virtual_base, range->page_count, &end) ||
             range->virtual_base < allocator->managed_base || end > managed_end ||
-            (i != 0U && range->virtual_base <= previous_end) ||
+            (i != 0U && range->virtual_base < previous_end) ||
             allocated_total > UINT64_MAX - range->page_count)
             return 0;
         previous_end = end;
@@ -305,6 +305,8 @@ int starstruck_vrange_validate(
                 return 0;
         }
     }
+    if (free_total > UINT64_MAX - allocated_total)
+        return 0;
     return free_total == allocator->free_pages &&
         allocated_total == allocator->allocated_pages &&
         allocator->managed_pages == free_total + allocated_total;
