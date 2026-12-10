@@ -1,0 +1,40 @@
+#include <assert.h>
+#include <stddef.h>
+#include <string.h>
+#include "terminal_output.h"
+
+int main(void)
+{
+    struct starstruck_terminal_output output;
+    size_t i;
+    char long_line[STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY + 12U];
+
+    starstruck_terminal_output_init(&output);
+    assert(output.count == 0U);
+    assert(starstruck_terminal_output_write(&output, "one\ntwo\nthree", 13U));
+    assert(output.count == 3U);
+    assert(strcmp(starstruck_terminal_output_line(&output, 0U), "one") == 0);
+    assert(strcmp(starstruck_terminal_output_line(&output, 2U), "three") == 0);
+    assert(starstruck_terminal_output_line(&output, 3U) == 0);
+
+    for (i = 0U; i < sizeof(long_line); ++i)
+        long_line[i] = 'x';
+    assert(starstruck_terminal_output_write(
+        &output, long_line, sizeof(long_line)));
+    assert(strlen(starstruck_terminal_output_line(&output, 3U)) ==
+        STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U);
+
+    starstruck_terminal_output_clear(&output);
+    assert(output.count == 0U);
+    for (i = 0U; i < 10U; ++i) {
+        char digit = (char)('0' + i);
+        assert(starstruck_terminal_output_write(&output, &digit, 1U));
+    }
+    assert(output.count == STARSTRUCK_TERMINAL_OUTPUT_LINES);
+    assert(strcmp(starstruck_terminal_output_line(&output, 0U), "2") == 0);
+    assert(strcmp(starstruck_terminal_output_line(&output, 7U), "9") == 0);
+    assert(!starstruck_terminal_output_write(0, "x", 1U));
+    assert(!starstruck_terminal_output_write(&output, 0, 1U));
+    assert(starstruck_terminal_output_write(&output, 0, 0U));
+    return 0;
+}
