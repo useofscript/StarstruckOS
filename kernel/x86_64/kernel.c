@@ -953,6 +953,53 @@ static int split_vfs_path(
     return 1;
 }
 
+static int terminal_command_cd(
+    void *context, const char *arguments, size_t length)
+{
+    struct starstruck_vfs_entry entries[STARSTRUCK_VFS_MAX_NODES];
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    size_t count = 0U, i;
+    (void)context;
+
+    if (length == 0U) {
+        path[0] = '/';
+        path[1] = '\0';
+    } else {
+        if (length >= sizeof(path)) {
+            set_terminal_status("PATH TOO LONG", 13U);
+            return 0;
+        }
+        for (i = 0U; i < length; ++i)
+            path[i] = arguments[i];
+        path[length] = '\0';
+    }
+    if (!starstruck_vfs_list_directory(
+            &starstruck_vfs_state, path, entries,
+            STARSTRUCK_VFS_MAX_NODES, &count)) {
+        set_terminal_status("CD FAILED", 9U);
+        return 0;
+    }
+    for (i = 0U; i <= length; ++i)
+        starstruck_explorer_current_path[i] = path[i];
+    refresh_explorer_listing();
+    set_terminal_status("DIRECTORY CHANGED", 16U);
+    return 0;
+}
+
+static int terminal_command_pwd(
+    void *context, const char *arguments, size_t length)
+{
+    size_t path_length = 0U;
+    (void)context;
+    (void)arguments;
+    (void)length;
+    while (path_length < sizeof(starstruck_explorer_current_path) &&
+           starstruck_explorer_current_path[path_length] != '\0')
+        ++path_length;
+    set_terminal_status(starstruck_explorer_current_path, path_length);
+    return 0;
+}
+
 static int terminal_command_ls(
     void *context, const char *arguments, size_t length)
 {
@@ -1192,7 +1239,7 @@ static int terminal_command_help(
     (void)context;
     (void)arguments;
     (void)length;
-    set_terminal_status("HELP ABOUT CLEAR ECHO LS MKDIR TOUCH CAT WRITE", 46U);
+    set_terminal_status("HELP ABOUT CLEAR ECHO PWD CD LS MKDIR TOUCH CAT WRITE", 54U);
     return 0;
 }
 
@@ -1231,6 +1278,8 @@ static void desktop_command_line(void *context, const char *line, size_t length)
         {"about", terminal_command_about, 0},
         {"clear", terminal_command_clear, 0},
         {"echo", terminal_command_echo, 0},
+        {"pwd", terminal_command_pwd, 0},
+        {"cd", terminal_command_cd, 0},
         {"ls", terminal_command_ls, 0},
         {"mkdir", terminal_command_mkdir, 0},
         {"touch", terminal_command_touch, 0},
