@@ -437,7 +437,10 @@ void starstruck_renderer2d_app_window(
     uint32_t width,
     uint32_t height,
     uint32_t app_id,
-    const char *explorer_listing,
+    const char *explorer_path,
+    const struct starstruck_vfs_entry *explorer_entries,
+    size_t explorer_entry_count,
+    const char *explorer_status,
     const char *terminal_input,
     const char *terminal_status)
 {
@@ -476,16 +479,43 @@ void starstruck_renderer2d_app_window(
             renderer, body_x + 16, body_y + 18,
             "QUICK ACCESS", 0x23445AU, 1U);
         starstruck_renderer2d_text(
-            renderer, body_x + 140, body_y + 24,
-            "FILESYSTEM VIEW IS NEXT", 0x23445AU, 1U);
-        if (explorer_listing != 0)
+            renderer, body_x + 140, body_y + 10,
+            "PATH:", 0x23445AU, 1U);
+        if (explorer_path != 0)
             starstruck_renderer2d_text(
-                renderer, body_x + 140, body_y + 46,
-                explorer_listing, 0x45677AU, 1U);
-        else
+                renderer, body_x + 176, body_y + 10,
+                explorer_path, 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 140, body_y + 34,
+            "UP ONE LEVEL", 0x45677AU, 1U);
+        if (explorer_entries != 0) {
+            size_t i;
+            size_t shown = explorer_entry_count < 7U ?
+                explorer_entry_count : 7U;
+            for (i = 0U; i < shown; ++i) {
+                char label[STARSTRUCK_VFS_NAME_CAPACITY + 6U];
+                const char *prefix =
+                    explorer_entries[i].type == STARSTRUCK_VFS_DIRECTORY ?
+                    "DIR " : "FILE ";
+                size_t j = 0U;
+                size_t p = 0U;
+                while (prefix[p] != '\0')
+                    label[j++] = prefix[p++];
+                while (explorer_entries[i].name[p = 0U], 
+                       explorer_entries[i].name[p] != '\0' &&
+                       j + 1U < sizeof(label))
+                    label[j++] = explorer_entries[i].name[p++];
+                label[j] = '\0';
+                starstruck_renderer2d_text(
+                    renderer, body_x + 140, body_y + 54 + (int32_t)i * 18,
+                    label, 0x23445AU, 1U);
+            }
+        }
+        if (explorer_status != 0)
             starstruck_renderer2d_text(
-                renderer, body_x + 140, body_y + 46,
-                "FILESYSTEM EMPTY", 0x45677AU, 1U);
+                renderer, body_x + 140,
+                body_y + (int32_t)body_height - 18,
+                explorer_status, 0x45677AU, 1U);
     } else if (app_id == 2U) {
         starstruck_renderer2d_round_rect(
             renderer, body_x + 8, body_y + 8, body_width - 16U,
