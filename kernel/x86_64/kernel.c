@@ -66,6 +66,7 @@ extern void (*starstruck_isr_stub_table[32])(void);
 extern void (*starstruck_irq_stub_table[16])(void);
 
 static __attribute__((noreturn)) void kernel_panic(const char *message);
+static void debug_write(const char *text);
 
 static inline void port_out8(uint16_t port, uint8_t value)
 {
@@ -152,7 +153,7 @@ static void test_legacy_timer_interrupt(void)
     if (starstruck_timer_ticks < 3U || starstruck_unexpected_irq_count != 0U)
         kernel_panic("PIT interrupt delivery test failed");
 
-    debug_write("STARSTRUCKOS: legacy PIC remapped; IRQ0 timer delivered and acknowledged\\r\\n");
+    debug_write("STARSTRUCKOS: legacy PIC remapped; IRQ0 timer delivered and acknowledged\r\n");
 }
 
 static void debug_write(const char *text)
