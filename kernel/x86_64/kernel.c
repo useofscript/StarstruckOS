@@ -6,7 +6,7 @@
 #include "pmm.h"
 #include "pmm_boot.h"
 #include "tss.h"
-#include "vmm.h"
+#include "vmm.h"\n#include "virtual_range.h"\n#include "heap_memory.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
@@ -44,7 +44,7 @@ static uint8_t starstruck_double_fault_stack[STARSTRUCK_IST_STACK_SIZE]
 extern void starstruck_ist_test_stub(void);
 
 static struct starstruck_pmm starstruck_physical_memory;
-static struct starstruck_vmm starstruck_virtual_memory;
+static struct starstruck_vmm starstruck_virtual_memory;\nstatic struct starstruck_vrange_allocator starstruck_heap_virtual_ranges;\nstatic struct starstruck_heap_memory starstruck_kernel_heap_memory;
 static uint8_t starstruck_runtime_page_tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * STARSTRUCK_VMM_PAGE_SIZE]
     __attribute__((aligned(4096), section(".bss")));
 
