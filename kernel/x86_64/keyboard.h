@@ -22,9 +22,12 @@ struct starstruck_keyboard {
     volatile uint16_t head;
     volatile uint16_t tail;
     volatile uint32_t dropped_scancodes;
-    uint8_t shift_down;
-    uint8_t ctrl_down;
-    uint8_t alt_down;
+    uint8_t left_shift_down;
+    uint8_t right_shift_down;
+    uint8_t left_ctrl_down;
+    uint8_t right_ctrl_down;
+    uint8_t left_alt_down;
+    uint8_t right_alt_down;
     uint8_t caps_lock;
     uint8_t extended_prefix;
     uint8_t pause_bytes_remaining;
