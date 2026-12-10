@@ -20,6 +20,12 @@ jobs:
           git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git -C "$GITHUB_WORKSPACE" fetch --depth=1 origin "refs/heads/${SOURCE_REF}"
           git -C "$GITHUB_WORKSPACE" checkout --detach FETCH_HEAD
+      - name: Remove unavailable preinstalled Microsoft package feed
+        run: |
+          sudo find /etc/apt/sources.list.d -type f -exec grep -l "packages.microsoft.com" {} + | xargs -r sudo rm -f
+          if [ -f /etc/apt/sources.list ]; then
+            sudo sed -i '\\|packages.microsoft.com|d' /etc/apt/sources.list
+          fi
       - name: Install UEFI toolchain and emulator
         run: |
           sudo apt-get update
