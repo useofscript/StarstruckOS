@@ -459,4 +459,4 @@ Reservation ranges are checked for nonzero sizes, address overflow, and the lowe
 
 The UEFI loader's raw firmware map, loader image, kernel stack allocation (including its guard page), and page-table pool remain classified as reserved or other non-usable memory by the current UEFI memory-map normalizer. They are therefore excluded from the allocator. This milestone does not reclaim those ranges after `ExitBootServices`; reclamation requires a later explicit ownership-transfer design and additional handoff metadata.
 
-The OVMF boot smoke test now requires the physical-allocator initialization marker. Host tests verify that kernel, map, and optional initrd ranges are excluded before the allocator reports free pages.
+The OVMF boot smoke test now requires the physical-allocator initialization marker. Host tests verify that kernel, map, and optional initrd ranges are excluded before the allocator reports free pages, and that unsupported recovery metadata is rejected without dereferencing an unmapped physical pointer.
