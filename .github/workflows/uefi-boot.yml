@@ -51,6 +51,8 @@ jobs:
         run: make test-x64-keyboard
       - name: Test bounded PS/2 controller polling
         run: make test-x64-ps2
+      - name: Test x86-64 PS/2 mouse packet decoder
+        run: make test-x64-mouse
       - name: Test x86-64 terminal line discipline
         run: make test-x64-terminal
       - name: Test x86-64 foreground event loop
