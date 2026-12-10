@@ -126,6 +126,34 @@ static void insert_free(
     while (index < allocator->free_range_count &&
            allocator->free_ranges[index].virtual_base < base)
         ++index;
+    if (allocator->free_range_count == STARSTRUCK_VRANGE_MAX_RANGES) {
+        uint64_t left_end = 0U;
+        uint64_t new_end;
+        int joins_left = 0;
+        int joins_right = 0;
+        if (index > 0U) {
+            (void)range_end(allocator->free_ranges[index - 1U].virtual_base,
+                            allocator->free_ranges[index - 1U].page_count,
+                            &left_end);
+            joins_left = left_end == base;
+        }
+        (void)range_end(base, pages, &new_end);
+        if (index < allocator->free_range_count)
+            joins_right = new_end == allocator->free_ranges[index].virtual_base;
+        if (joins_left && joins_right) {
+            allocator->free_ranges[index - 1U].page_count += pages +
+                allocator->free_ranges[index].page_count;
+            for (i = index; i + 1U < allocator->free_range_count; ++i)
+                allocator->free_ranges[i] = allocator->free_ranges[i + 1U];
+            --allocator->free_range_count;
+        } else if (joins_left) {
+            allocator->free_ranges[index - 1U].page_count += pages;
+        } else if (joins_right) {
+            allocator->free_ranges[index].virtual_base = base;
+            allocator->free_ranges[index].page_count += pages;
+        }
+        return;
+    }
     for (i = allocator->free_range_count; i > index; --i)
         allocator->free_ranges[i] = allocator->free_ranges[i - 1U];
     allocator->free_ranges[index].virtual_base = base;
