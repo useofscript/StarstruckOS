@@ -123,7 +123,7 @@ int main(void)
             uint32_t before = desktop_buffer[180U * 640U + 220U];
             starstruck_renderer2d_app_window(
                 &renderer, 60, 55, 520U, 290U, 1U,
-                "/", entries, 2U, "READY", "", "");
+                "/", entries, 2U, "READY", "", 0, "");
             assert(desktop_buffer[180U * 640U + 220U] != before);
         }
         assert(desktop_buffer[145U * 640U + 100U] != 0U);
