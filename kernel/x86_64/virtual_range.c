@@ -199,9 +199,6 @@ int starstruck_vrange_alloc(
         uint64_t base;
         if (range->page_count < page_count)
             continue;
-        if (range->page_count > page_count &&
-            allocator->free_range_count >= STARSTRUCK_VRANGE_MAX_RANGES)
-            return 0;
         base = range->virtual_base;
         if (range->page_count == page_count) {
             size_t j;
