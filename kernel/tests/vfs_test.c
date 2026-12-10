@@ -38,6 +38,11 @@ int main(void)
     assert(starstruck_vfs_list_directory(
         &fs, "/home/documents", entries, 8U, &count));
     assert(count == 1U && entries[0].type == STARSTRUCK_VFS_FILE);
+    assert(starstruck_vfs_list_directory(
+        &fs, "//home///", entries, 8U, &count));
+    assert(count == 1U);
+    assert(!starstruck_vfs_read_file(
+        &fs, "/welcome.txt/", buffer, sizeof(buffer), &length));
 
     assert(!starstruck_vfs_create_file(&fs, "/missing", "bad"));
     assert(!starstruck_vfs_create_file(&fs, "/", "welcome.txt"));
