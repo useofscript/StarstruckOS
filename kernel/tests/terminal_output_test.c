@@ -8,6 +8,7 @@ int main(void)
     struct starstruck_terminal_output output;
     size_t i;
     char long_line[STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY + 12U];
+    char oversized[STARSTRUCK_TERMINAL_OUTPUT_MAX_WRITE + 1U];
 
     starstruck_terminal_output_init(&output);
     assert(output.count == 0U);
@@ -35,6 +36,8 @@ int main(void)
     assert(strcmp(starstruck_terminal_output_line(&output, 7U), "9") == 0);
     assert(!starstruck_terminal_output_write(0, "x", 1U));
     assert(!starstruck_terminal_output_write(&output, 0, 1U));
+    assert(!starstruck_terminal_output_write(
+        &output, oversized, sizeof(oversized)));
     assert(starstruck_terminal_output_write(&output, 0, 0U));
     return 0;
 }
