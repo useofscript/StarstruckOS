@@ -22,7 +22,7 @@ static uint32_t channel_to_mask(uint8_t value, uint32_t mask)
 
 static uint8_t channel_from_mask(uint32_t pixel, uint32_t mask)
 {
-    uint32_t bit, target = 0U, source = 0U, value = 0U, maximum;
+    uint32_t bit, target = 0U, value = 0U, maximum;
     for (bit = 0U; bit < 32U; ++bit) {
         if ((mask & (1U << bit)) != 0U) {
             if ((pixel & (1U << bit)) != 0U) value |= (1U << target);
@@ -31,7 +31,6 @@ static uint8_t channel_from_mask(uint32_t pixel, uint32_t mask)
     }
     if (target == 0U) return 0U;
     maximum = target == 32U ? UINT32_MAX : ((1U << target) - 1U);
-    (void)source;
     return (uint8_t)(((uint64_t)value * 255U + maximum / 2U) / maximum);
 }
 
@@ -310,6 +309,10 @@ void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
     if (renderer == NULL || renderer->info == NULL) return;
     width = renderer->info->width; height = renderer->info->height;
     starstruck_renderer2d_gradient(renderer, 0x63B8ECU, 0xD6F3F8U);
+    if (width < 80U || height < 80U) {
+        starstruck_renderer2d_text(renderer, 2, 2, "STARSTRUCKOS", 0xFFFFFFU, 1U);
+        return;
+    }
     circle(renderer, (int32_t)(width * 3U / 4U), (int32_t)(height / 4U),
         height / 12U + 8U, 0xFFF7D6U, 180U);
     circle(renderer, (int32_t)(width / 5U), (int32_t)(height * 3U / 4U),
@@ -319,8 +322,14 @@ void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
     circle(renderer, (int32_t)(width / 2U), (int32_t)(height * 6U / 5U),
         height / 2U, 0x2E936FU, 255U);
 
+    if (width < 320U || height < 160U) {
+        starstruck_renderer2d_text(renderer,
+            (int32_t)(width / 2U) - 42, (int32_t)(height / 2U) - 4,
+            "STARSTRUCKOS", 0xFFFFFFU, 1U);
+        return;
+    }
     shelf_width = icon_size * 5U + gap * 6U + 32U;
-    if (shelf_width > width - 24U) shelf_width = width > 24U ? width - 24U : width;
+    if (shelf_width > width - 24U) shelf_width = width - 24U;
     shelf_x = (width - shelf_width) / 2U;
     shelf_y = height > 112U ? height - 100U : height / 2U;
     starstruck_renderer2d_round_rect(renderer, (int32_t)shelf_x,
