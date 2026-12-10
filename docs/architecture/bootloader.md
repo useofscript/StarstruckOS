@@ -666,3 +666,12 @@ A fixed geometry helper now computes the preview's glass shelf, five dock icon b
 The helper returns semantic targets for the five dock slots, close/minimize/maximize controls, titlebar, and window body. It performs no rendering, allocation, application launch, or window-state mutation. Host tests cover 1280x800 and compact 640x400/320x200 layouts, all three window controls, titlebar/body classification, dock slots, and invalid dimensions.
 
 **Current limits:** these are hit-test results only. They are not yet consumed by a live pointer click handler, and window dragging, minimize/maximize/close behavior, dock application launch, and focus management are not implemented.
+
+
+## 53. Route masked PS/2 mouse IRQ data into the pointer queue
+
+The x86-64 kernel now owns the mouse packet decoder and pointer-event queue, initializes both before probing input hardware, and has an IRQ12 (vector 0x2C) dispatch path. The handler checks that the controller output buffer contains auxiliary-device data and that timeout/parity error bits are clear, feeds one byte to the bounded three-byte decoder, and enqueues only complete pointer events. The existing PIC dispatcher acknowledges the slave PIC before the master PIC.
+
+The boot-time probe now attempts bounded auxiliary-port initialization after keyboard setup and reports whether a standard mouse was detected. The kernel links the mouse decoder, controller initializer, and pointer queue into the UEFI test image.
+
+**Critical safety boundary:** IRQ12 remains masked, mouse scanning remains disabled with F5, and global interrupts are disabled after the bounded PIT smoke test. The new IRQ path is installed but cannot run during normal boot yet. The event loop is still not invoked by a persistent session, and no live cursor or dock interaction is claimed. IRQ12 activation is deferred until the persistent foreground session is integrated and tested end-to-end.
