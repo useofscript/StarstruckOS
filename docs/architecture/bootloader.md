@@ -532,3 +532,14 @@ The early heap now receives a bounded 64 KiB arena from a dedicated 16 MiB lower
 Initialization records every reserved range, allocated frame, and installed mapping. If a later allocation, mapping, or heap initialization step fails, cleanup walks the completed work in reverse, unmaps before returning frames, and releases the virtual extent only after all backing frames are safely returned. If cleanup cannot prove a release succeeded, the range and ownership metadata remain reserved for a retry rather than being reused unsafely.
 
 The UEFI runtime smoke test exercises heap allocation, calloc zeroing, free/coalescing validation, then destroys the heap arena and verifies PMM and virtual-range accounting. The 16 MiB window is a bounded early-kernel allocation region, not a process address-space layout. This remains single-CPU code: no SMP locking, demand paging, guard pages, or user heaps are provided. The current test does not claim that all physical/virtual address-space collisions are impossible; each leaf mapping is checked by the VMM and any collision aborts initialization.
+
+
+## 39. Establish legacy interrupt delivery and a periodic kernel timer
+
+The x86-64 kernel now installs dedicated interrupt gates for the 16 legacy 8259 PIC IRQ vectors (0x20–0x2F), with assembly entry stubs that preserve all general-purpose registers and return through `iretq`. The existing exception vectors remain separate. The PIC is remapped away from CPU exception vectors, and both PICs begin fully masked.
+
+For the first live test, the kernel unmasks only IRQ0. The PIT channel-0 divisor is calculated with checked frequency bounds and rounded integer arithmetic; the test configures a 100 Hz square-wave timer. The IRQ dispatcher increments a volatile tick counter and sends the required master PIC EOI. Cascaded slave IRQs, if later enabled, are acknowledged slave-first and then master.
+
+The OVMF runtime test briefly enables maskable interrupts, waits for at least three timer ticks within a bounded spin loop, disables interrupts again, and masks both PICs. It fails the boot test if the expected ticks do not arrive or if any unexpected IRQ is observed. Host tests cover valid PIT frequencies, divisor bounds, rounding, and invalid arguments.
+
+**Current limits:** this is a legacy PIC/PIT bring-up path for early single-CPU testing, not the final interrupt architecture. Only IRQ0 is unmasked; keyboard and other device IRQs remain masked. There is no APIC/IOAPIC or MSI support, SMP routing, scheduler, preemption, interrupt-safe locking, or general device-driver dispatch yet. Global interrupts are enabled only during the bounded timer smoke test and are disabled immediately afterward.

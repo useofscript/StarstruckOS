@@ -9,6 +9,7 @@
 #include "vmm.h"
 #include "virtual_range.h"
 #include "heap_memory.h"
+#include "interrupts.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
@@ -52,6 +53,9 @@ static struct starstruck_heap_memory starstruck_kernel_heap_memory;
 static uint8_t starstruck_runtime_page_tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * STARSTRUCK_VMM_PAGE_SIZE]
     __attribute__((aligned(4096), section(".bss")));
 
+static volatile uint64_t starstruck_timer_ticks;
+static volatile uint64_t starstruck_unexpected_irq_count;
+
 static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
     __attribute__((aligned(16), section(".data"))) = {
         {0U, 0x08U, 0U, 0x8EU, 0U, 0U, 0U}
@@ -59,6 +63,98 @@ static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIE
 
 extern void starstruck_isr_default(void);
 extern void (*starstruck_isr_stub_table[32])(void);
+extern void (*starstruck_irq_stub_table[16])(void);
+
+static __attribute__((noreturn)) void kernel_panic(const char *message);
+static void debug_write(const char *text);
+
+static inline void port_out8(uint16_t port, uint8_t value)
+{
+    __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static void io_wait(void)
+{
+    port_out8(0x80U, 0U);
+}
+
+static void pic_remap_and_mask(void)
+{
+    __asm__ __volatile__("cli");
+    port_out8(0x20U, 0x11U);
+    io_wait();
+    port_out8(0xA0U, 0x11U);
+    io_wait();
+    port_out8(0x21U, 0x20U);
+    io_wait();
+    port_out8(0xA1U, 0x28U);
+    io_wait();
+    port_out8(0x21U, 0x04U);
+    io_wait();
+    port_out8(0xA1U, 0x02U);
+    io_wait();
+    port_out8(0x21U, 0x01U);
+    io_wait();
+    port_out8(0xA1U, 0x01U);
+    io_wait();
+    /* Keep every legacy IRQ masked until its handler is installed. */
+    port_out8(0x21U, 0xFFU);
+    port_out8(0xA1U, 0xFFU);
+}
+
+static void pic_set_masks(uint8_t master_mask, uint8_t slave_mask)
+{
+    port_out8(0x21U, master_mask);
+    port_out8(0xA1U, slave_mask);
+}
+
+static void pit_start(uint32_t frequency_hz)
+{
+    uint16_t divisor;
+    if (!starstruck_pit_compute_divisor(frequency_hz, &divisor))
+        kernel_panic("invalid PIT frequency");
+    /* Channel 0, low byte then high byte, square-wave mode, binary divisor. */
+    port_out8(0x43U, 0x36U);
+    port_out8(0x40U, (uint8_t)(divisor & 0xFFU));
+    port_out8(0x40U, (uint8_t)(divisor >> 8));
+}
+
+void starstruck_irq_dispatch(uint64_t vector)
+{
+    if (vector == 0x20U)
+        ++starstruck_timer_ticks;
+    else
+        ++starstruck_unexpected_irq_count;
+
+    /* Acknowledge the slave first for cascaded IRQs, then the master. */
+    if (vector >= 0x28U && vector <= 0x2FU)
+        port_out8(0xA0U, 0x20U);
+    if (vector >= 0x20U && vector <= 0x2FU)
+        port_out8(0x20U, 0x20U);
+}
+
+static void test_legacy_timer_interrupt(void)
+{
+    uint64_t spin;
+
+    pic_remap_and_mask();
+    pit_start(100U);
+    starstruck_timer_ticks = 0U;
+    starstruck_unexpected_irq_count = 0U;
+
+    /* Unmask only IRQ0; all other legacy IRQ lines remain disabled. */
+    pic_set_masks(0xFEU, 0xFFU);
+    __asm__ __volatile__("sti" : : : "memory");
+    for (spin = 0U; spin < 50000000ULL && starstruck_timer_ticks < 3U; ++spin)
+        __asm__ __volatile__("pause");
+    __asm__ __volatile__("cli" : : : "memory");
+    pic_set_masks(0xFFU, 0xFFU);
+
+    if (starstruck_timer_ticks < 3U || starstruck_unexpected_irq_count != 0U)
+        kernel_panic("PIT interrupt delivery test failed");
+
+    debug_write("STARSTRUCKOS: legacy PIC remapped; IRQ0 timer delivered and acknowledged\r\n");
+}
 
 static void debug_write(const char *text)
 {
@@ -174,6 +270,8 @@ static void install_idt(void)
 
     for (i = 0U; i < 32U; ++i)
         idt_set_gate(i, (uintptr_t)starstruck_isr_stub_table[i], 0U);
+    for (i = 0U; i < 16U; ++i)
+        idt_set_gate(0x20U + i, (uintptr_t)starstruck_irq_stub_table[i], 0U);
 
     /* Vector 8 is the real double-fault gate; 0x81 safely probes the same IST. */
     idt_set_gate(8U, (uintptr_t)starstruck_isr_stub_table[8], 1U);
@@ -444,6 +542,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();
     test_kernel_heap_runtime();
+    test_legacy_timer_interrupt();
     debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
