@@ -7,6 +7,7 @@
 
 #define STARSTRUCK_COMPOSITOR_MAX_SURFACES 16U
 #define STARSTRUCK_COMPOSITOR_MAX_DIMENSION 16384U
+#define STARSTRUCK_COMPOSITOR_MAX_PRESENT_PIXELS 16777216ULL
 
 /* Source pixels are caller-owned 0xAARRGGBB values; stride and count are pixels. */
 struct starstruck_surface {
