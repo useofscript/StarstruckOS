@@ -504,7 +504,7 @@ The kernel now has a standalone fixed-capacity virtual-address extent allocator 
 
 The allocator:
 - Accepts a caller-selected nonzero virtual window and trims partial leading/trailing pages inward.
-- Uses bounded metadata and first-fit contiguous allocation; allocation can return multiple adjacent pages as one extent.
+- Uses bounded metadata (128 free extents and 256 allocated extents) and first-fit contiguous allocation; allocation can return multiple adjacent pages as one extent.
 - Rejects zero-sized requests, invalid alignment, arithmetic overflow, noncanonical windows, exhaustion, partial frees, and double frees.
 - Keeps free and allocated extents sorted, validates that they are contained in the managed window and never overlap, and checks page-accounting invariants.
 - Coalesces adjacent free extents on release, including the full-metadata-capacity case without writing beyond its fixed arrays.
