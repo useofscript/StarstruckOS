@@ -426,7 +426,8 @@ void starstruck_renderer2d_pointer_cursor(
     };
     uint32_t row, column;
 
-    if (renderer == 0 || renderer->pixels == 0 || renderer->info == 0)
+    if (renderer == 0 || renderer->pixels == 0 || renderer->info == 0 ||
+        x > INT32_MAX - 13 || y > INT32_MAX - 19)
         return;
 
     /* Draw a subtle offset shadow first, then a dark edge and bright glass-white fill. */
@@ -443,17 +444,24 @@ void starstruck_renderer2d_pointer_cursor(
         for (column = 0U; column < 12U; ++column) {
             uint16_t bit = (uint16_t)(1U << column);
             int edge;
+            int left_missing;
+            int right_missing;
+            int above_missing;
+            int below_missing;
 
             if ((shape[row] & bit) == 0U)
                 continue;
 
-            edge = column == 0U || column == 11U ||
-                (shape[row] & (uint16_t)(1U << (column - (column != 0U)))) == 0U ||
-                (column < 11U &&
-                 (shape[row] & (uint16_t)(1U << (column + 1U))) == 0U) ||
-                row == 0U || row == 17U ||
-                (row > 0U && (shape[row - 1U] & bit) == 0U) ||
-                (row < 17U && (shape[row + 1U] & bit) == 0U);
+            left_missing = column == 0U ||
+                (shape[row] & (uint16_t)(1U << (column - 1U))) == 0U;
+            right_missing = column == 11U ||
+                (shape[row] & (uint16_t)(1U << (column + 1U))) == 0U;
+            above_missing = row == 0U ||
+                (shape[row - 1U] & bit) == 0U;
+            below_missing = row == 17U ||
+                (shape[row + 1U] & bit) == 0U;
+            edge = left_missing || right_missing ||
+                above_missing || below_missing;
 
             starstruck_renderer2d_pixel(
                 renderer, x + (int32_t)column, y + (int32_t)row,
