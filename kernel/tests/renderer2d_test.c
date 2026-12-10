@@ -70,6 +70,20 @@ int main(void)
         assert(splash_buffer[79U * 320U + 52U] == 0x00FFFFFFU);
     }
 
+    {
+        uint32_t window_buffer[640U * 400U + 1024U] = {0U};
+        fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        fb.width = 640U;
+        fb.height = 400U;
+        fb.pixels_per_scanline = 640U;
+        fb.byte_size = 640ULL * 400ULL * 4ULL;
+        assert(starstruck_renderer2d_init(
+            &renderer, window_buffer, sizeof(window_buffer), &fb));
+        starstruck_renderer2d_aero_window(
+            &renderer, 60, 55, 520U, 290U, "STARSTRUCKOS");
+        assert(window_buffer[70U * 640U + 76U] == 0x00FFFFFFU);
+    }
+
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
     assert(!starstruck_renderer2d_init(&renderer, buffer, 16U, &fb));
     assert(!starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), 0));
