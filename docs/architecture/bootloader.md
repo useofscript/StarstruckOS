@@ -715,3 +715,7 @@ All storage is statically bounded; there is no heap allocation, disk driver, on-
 The persistent desktop session now initializes the volatile VFS before opening the desktop. File Explorer displays the root directory entries, and the Terminal shell adds `ls`, `mkdir`, `touch`, `cat`, and `write` alongside `help`, `about`, `clear`, and `echo`. File creation and writes update the Explorer listing when it is opened; directory paths are absolute, and file content remains bounded by the VFS limits.
 
 This is an in-memory filesystem only. File and directory changes are lost on reboot, Explorer currently shows a bounded root listing without interactive directory navigation, and the terminal displays a single status/output line rather than scrollback. There is no disk persistence, mount system, permissions, deletion, rename, or concurrent access yet.
+
+## 59. Interactive File Explorer navigation
+
+The File Explorer now renders the current absolute path and a bounded list of VFS entries. Left-clicking a directory opens it, the Up One Level row navigates to its parent, and left-clicking a file reads its contents into the desktop status/output line. The click handler validates the constructed file path before reading and refreshes the listing after navigation. The view displays at most seven entries per page; scrolling and pagination are not implemented yet. The filesystem remains volatile RAM storage.
