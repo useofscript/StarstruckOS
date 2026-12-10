@@ -41,7 +41,6 @@ int starstruck_pmm_bootstrap(
     const struct starstruck_memory_map_entry *entries)
 {
     struct starstruck_pmm_reservation reservations[STARSTRUCK_PMM_MAX_RESERVATIONS];
-    const struct starstruck_recovery_info *recovery = NULL;
     uint64_t map_bytes;
     size_t reservation_count = 0U;
 
@@ -75,6 +74,9 @@ int starstruck_pmm_bootstrap(
         return 0;
     }
 
+    if ((info->flags & STARSTRUCK_BOOT_FLAG_INITRD) != 0U &&
+        (info->initrd_physical_base == 0U || info->initrd_size == 0U))
+        return 0;
     if (!add_optional_reservation(reservations, &reservation_count,
             info->initrd_physical_base, info->initrd_size) ||
         !add_optional_reservation(reservations, &reservation_count,
@@ -83,27 +85,15 @@ int starstruck_pmm_bootstrap(
             info->bootloader_name_physical_address, info->bootloader_name_size))
         return 0;
 
-    if ((info->recovery_info_physical_address == 0U) !=
-        (info->recovery_info_size == 0U))
+    /*
+     * Recovery metadata is not yet included in the UEFI identity-mapped
+     * handoff ranges. Reject it until the bootloader maps and validates the
+     * recovery record and all nested crash/image ranges as part of the ABI.
+     */
+    if ((info->recovery_info_physical_address != 0U) ||
+        (info->recovery_info_size != 0U) ||
+        ((info->flags & STARSTRUCK_BOOT_FLAG_RECOVERY) != 0U))
         return 0;
-    if (info->recovery_info_physical_address != 0U) {
-        if (info->recovery_info_size < sizeof(*recovery) ||
-            !add_reservation(reservations, &reservation_count,
-                info->recovery_info_physical_address, info->recovery_info_size))
-            return 0;
-        recovery = (const struct starstruck_recovery_info *)(uintptr_t)
-            info->recovery_info_physical_address;
-        if (recovery->version != STARSTRUCK_RECOVERY_INFO_VERSION ||
-            recovery->structure_size < sizeof(*recovery) ||
-            recovery->structure_size > info->recovery_info_size ||
-            !add_optional_reservation(reservations, &reservation_count,
-                recovery->crash_record_physical_address,
-                recovery->crash_record_size) ||
-            !add_optional_reservation(reservations, &reservation_count,
-                recovery->last_known_good_image_physical_base,
-                recovery->last_known_good_image_size))
-            return 0;
-    }
 
     /*
      * The UEFI stack, page-table pool, raw firmware map, and loader image are
