@@ -35,7 +35,7 @@ int main(void)
     assert(event.changed_buttons == STARSTRUCK_MOUSE_BUTTON_LEFT);
 
     /* Sign bits are represented by the signed movement bytes. */
-    assert(packet(&mouse, 0x38U, 0xFBU, 0xFEU, &event));
+    assert(packet(&mouse, 0x39U, 0xFBU, 0xFEU, &event));
     assert(event.delta_x == -5 && event.delta_y == 2);
     assert(event.buttons == STARSTRUCK_MOUSE_BUTTON_LEFT);
     assert(event.changed_buttons == 0U);
@@ -53,7 +53,7 @@ int main(void)
     assert(mouse.buttons == STARSTRUCK_MOUSE_BUTTON_RIGHT);
 
     /* A no-op packet produces no event. */
-    assert(!packet(&mouse, 0x08U, 0U, 0U, &event));
+    assert(!packet(&mouse, 0x0AU, 0U, 0U, &event));
 
     assert(!starstruck_mouse_feed(&mouse, 0x08U, 0));
     starstruck_mouse_init(0);
