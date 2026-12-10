@@ -686,3 +686,12 @@ PS/2 activation is explicit and ordered: controller IRQ bits are configured whil
 If the PS/2 controller or a device is unavailable, that device stays disabled and the session still starts. If final controller IRQ configuration fails, both input sources remain PIC-masked. No unrelated legacy IRQ lines are enabled.
 
 **Current desktop limitations:** this is the first persistent input session, not a complete desktop environment. Dock hits and window-control hits are detected and logged, but do not yet launch applications or change window state. The cursor moves over the static Aero preview; there is no damage-tracked compositor presentation, window dragging, focus management, visible terminal rendering, File Explorer, Browser, or App Store implementation. USB HID, APIC/IOAPIC, SMP synchronization, and multi-device input are not implemented.
+
+
+## 55. Add an Aero desktop window manager state machine
+
+A host-tested window manager now maps the four primary dock slots to File Explorer, Browser, Terminal, and Store application identities. It tracks the active application, visibility, minimize/maximize state, restore geometry, and titlebar drag offsets. Window close and minimize hide the window; maximize toggles between a bounded work area and the saved rectangle; titlebar dragging clamps the window within the display.
+
+Window geometry updates are synchronized with the desktop hit-test layout, so subsequent pointer events target the moved or maximized window controls correctly. Host tests cover dock activation, maximize/restore, dragging, release, minimize/reopen, close, and invalid arguments.
+
+**Current limits:** this PR implements window state and hit testing, not application rendering or application functionality. The manager is not yet connected to the live kernel pointer callback. Dock slots do not yet launch actual File Explorer, Browser, Terminal, or Store processes, and window changes are not yet redrawn on the framebuffer.
