@@ -92,7 +92,8 @@ int starstruck_pmm_bootstrap(
      */
     if ((info->recovery_info_physical_address != 0U) ||
         (info->recovery_info_size != 0U) ||
-        ((info->flags & (STARSTRUCK_BOOT_FLAG_RECOVERY |\n            STARSTRUCK_BOOT_FLAG_CRASH_RECORD)) != 0U))
+        ((info->flags & (STARSTRUCK_BOOT_FLAG_RECOVERY |
+            STARSTRUCK_BOOT_FLAG_CRASH_RECORD)) != 0U))
         return 0;
 
     /*
