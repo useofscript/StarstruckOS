@@ -709,3 +709,9 @@ The first app surfaces are intentionally labeled as early placeholders: File Exp
 The first VFS layer uses a fixed table of 64 nodes, 32-byte names, and 256-byte file contents. It supports directories, files, absolute-path lookup, repeated separators, `.` and `..` traversal, create-directory, create-file, bounded reads/writes, and directory enumeration. Initialization creates `/home`, `/system`, `/apps`, `/welcome.txt`, and `/system/readme.txt`.
 
 All storage is statically bounded; there is no heap allocation, disk driver, on-disk format, journaling, permissions model, symlinks, deletion, rename, or concurrent access. The filesystem is volatile and its contents disappear on reboot. Host tests cover nested paths, directory enumeration, file I/O, duplicate names, invalid paths, capacity limits, and buffer sizing.
+
+## 58. Connect the VFS to File Explorer and Terminal
+
+The persistent desktop session now initializes the volatile VFS before opening the desktop. File Explorer displays the root directory entries, and the Terminal shell adds `ls`, `mkdir`, `touch`, `cat`, and `write` alongside `help`, `about`, `clear`, and `echo`. File creation and writes update the Explorer listing when it is opened; directory paths are absolute, and file content remains bounded by the VFS limits.
+
+This is an in-memory filesystem only. File and directory changes are lost on reboot, Explorer currently shows a bounded root listing without interactive directory navigation, and the terminal displays a single status/output line rather than scrollback. There is no disk persistence, mount system, permissions, deletion, rename, or concurrent access yet.
