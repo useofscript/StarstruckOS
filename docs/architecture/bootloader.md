@@ -598,8 +598,17 @@ The kernel validates the framebuffer metadata before accepting boot-info. Host t
 
 The x86-64 kernel now includes a bounded CPU-only 2D renderer for the validated GOP framebuffer. It supports RGBX, BGRX, and arbitrary non-overlapping bitmask channels; checks the mapped byte extent; respects pixels-per-scanline; clips off-screen drawing; and provides pixel, fill, alpha blend, rounded rectangle, vertical gradient, and a compact 5x7 uppercase/digit text renderer.
 
-The first boot splash uses a blue sky gradient, soft sun, layered green landscape, and a centered translucent glass shelf with five glossy application placeholders and a subtle reflected accent. It is intentionally a visual bring-up screen, not the final interactive desktop. The layout establishes the Aero/Frutiger Aero direction while the window manager, Start menu, taskbar behavior, file explorer, browser, terminal application, and app store remain future work.
+The first boot splash uses a blue sky gradient, soft sun, layered green landscape, and a centered translucent glass shelf with five glossy application placeholders with vertically mirrored, fading icon reflections. It is intentionally a visual bring-up screen, not the final interactive desktop. The layout establishes the Aero/Frutiger Aero direction while the window manager, Start menu, taskbar behavior, file explorer, browser, terminal application, and app store remain future work.
 
 The renderer is invoked only when the bootloader has supplied a validated framebuffer and the handoff page tables include its identity mapping. If GOP is unavailable, the kernel skips rendering and retains serial diagnostics. Host tests exercise pixel channel ordering, bitmask conversion, clipping, fill, alpha blending, rounded rectangles, text, and rejection of undersized mappings.
 
 **Current limits:** drawing is synchronous CPU work; there is no GPU acceleration, double buffering, vsync, damage tracking, font shaping, input-driven UI, compositor, or window system. The framebuffer mapping uses the current conservative page attributes; cache policy and a real display driver remain separate work.
+
+
+## 46. Add Aero window chrome and a bounded software compositor
+
+The 2D renderer now draws a Windows 7 Aero-inspired glass window for the desktop preview. It includes a translucent blue title bar, bright glass edge, soft shadow, rounded frame, and colored window-control indicators. The boot preview places this sample window above the Frutiger Aero landscape and centered glass application shelf on displays large enough to show the full composition.
+
+A separate host-tested software compositor manages up to 16 caller-owned ARGB surfaces. It supports bounded surface validation, clipping, per-pixel alpha and surface opacity, stable insertion order, raising a surface, removing a surface, and full state validation. It does not allocate surface memory; owners must keep backing buffers alive while registered. The compositor uses the existing framebuffer renderer for final pixel blending. Each present call preflights visible surface area and rejects a frame above a 16,777,216-pixel work budget before drawing anything, preventing an unexpectedly large surface stack from monopolizing the CPU.
+
+**Current limits:** the compositor is not yet wired into the kernel boot path or a user-space process model. It has no damage tracking, background blur, double buffering, vsync, input routing, window dragging, minimize/maximize behavior, or application lifecycle. The rendered Aero window is a visual prototype, not an interactive desktop window.

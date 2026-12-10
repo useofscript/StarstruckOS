@@ -300,6 +300,46 @@ static void circle(
     }
 }
 
+void starstruck_renderer2d_aero_window(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    const char *title)
+{
+    int32_t controls_y;
+    if (renderer == NULL || renderer->info == NULL ||
+        width < 180U || height < 120U)
+        return;
+
+    starstruck_renderer2d_round_rect(renderer, x + 5, y + 8,
+        width, height, 15U, 0x163B55U, 85U);
+    starstruck_renderer2d_round_rect(renderer, x, y,
+        width, height, 14U, 0xD8F4FFU, 205U);
+    starstruck_renderer2d_round_rect(renderer, x + 3, y + 31,
+        width - 6U, height - 34U, 10U, 0xF8FDFFU, 215U);
+    starstruck_renderer2d_round_rect(renderer, x + 3, y + 3,
+        width - 6U, 38U, 11U, 0x68B5E6U, 178U);
+    starstruck_renderer2d_fill(renderer, x + 4, y + 25,
+        width - 8U, 14U, 0x68B5E6U);
+    starstruck_renderer2d_fill(renderer, x + 8, y + 5,
+        width - 16U, 2U, 0xFFFFFFU);
+    starstruck_renderer2d_text(renderer, x + 16, y + 14,
+        title != NULL ? title : "STARSTRUCKOS", 0xFFFFFFU, 1U);
+
+    controls_y = y + 20;
+    circle(renderer, x + (int32_t)width - 22, controls_y, 7U, 0xD94B50U, 255U);
+    circle(renderer, x + (int32_t)width - 44, controls_y, 7U, 0xE7B94EU, 255U);
+    circle(renderer, x + (int32_t)width - 66, controls_y, 7U, 0x65C58AU, 255U);
+
+    starstruck_renderer2d_text(renderer, x + 24, y + 70,
+        "WELCOME TO STARSTRUCKOS", 0x28658BU, 2U);
+    starstruck_renderer2d_text(renderer, x + 24, y + 104,
+        "AERO GLASS DESKTOP PREVIEW", 0x477B96U, 1U);
+    starstruck_renderer2d_round_rect(renderer, x + 24, y + 150,
+        width - 48U, 42U, 8U, 0xC4E8F6U, 105U);
+    starstruck_renderer2d_text(renderer, x + 38, y + 166,
+        "FILE EXPLORER  BROWSER  TERMINAL  STORE", 0x376E8BU, 1U);
+}
+
 void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
 {
     uint32_t width, height, shelf_width, shelf_x, shelf_y;
@@ -348,15 +388,30 @@ void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
         starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 4,
             (int32_t)iy + 4, icon_size - 8U, icon_size - 8U, 6U,
             colors[i], 255U);
-        /* Soft reflected icon below the shelf. */
-        starstruck_renderer2d_blend(renderer, (int32_t)ix + 7,
-            (int32_t)(shelf_y + 66U), icon_size - 14U, 3U, colors[i], 45U);
+        /* Mirrored icon silhouette, fading as it falls below the glass shelf. */
+        {
+            uint32_t reflection_row;
+            for (reflection_row = 0U; reflection_row < 12U; ++reflection_row) {
+                uint32_t edge = reflection_row < 2U ? (2U - reflection_row) * 4U :
+                    (reflection_row >= 10U ? (reflection_row - 9U) * 4U : 0U);
+                uint32_t reflection_width = icon_size - 8U - edge * 2U;
+                uint8_t reflection_alpha = (uint8_t)(48U - reflection_row * 3U);
+                starstruck_renderer2d_blend(renderer,
+                    (int32_t)(ix + 4U + edge),
+                    (int32_t)(shelf_y + 66U + reflection_row),
+                    reflection_width, 1U, colors[i], reflection_alpha);
+            }
+        }
     }
 
-    starstruck_renderer2d_text(renderer,
-        (int32_t)(width / 2U) - 108, (int32_t)(height / 2U) - 24,
-        "STARSTRUCKOS", 0xFFFFFFU, 3U);
-    starstruck_renderer2d_text(renderer,
-        (int32_t)(width / 2U) - 72, (int32_t)(height / 2U) + 8,
-        "AERO GRAPHICS INITIALIZED", 0xE9FAFFU, 1U);
+    if (width >= 640U && height >= 400U) {
+        starstruck_renderer2d_aero_window(renderer,
+            (int32_t)(width / 2U) - 260,
+            (int32_t)(height / 2U) - 145,
+            520U, 290U, "STARSTRUCKOS");
+    } else {
+        starstruck_renderer2d_text(renderer,
+            (int32_t)(width / 2U) - 36, (int32_t)(height / 2U) - 4,
+            "STARSTRUCKOS", 0xFFFFFFU, 1U);
+    }
 }
