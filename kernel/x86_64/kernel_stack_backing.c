@@ -8,7 +8,7 @@ static void clear_backing(struct starstruck_kernel_stack_backing *backing)
         bytes[i] = 0U;
 }
 
-static int page_state_valid(uint8_t state)
+void starstruck_kernel_stack_backing_init(\n    struct starstruck_kernel_stack_backing *backing)\n{\n    if (backing != 0)\n        clear_backing(backing);\n}\n\nstatic int page_state_valid(uint8_t state)
 {
     return (state & ~(STARSTRUCK_KERNEL_STACK_PAGE_ALLOCATED |
                       STARSTRUCK_KERNEL_STACK_PAGE_MAPPED)) == 0U &&
@@ -163,7 +163,7 @@ int starstruck_kernel_stack_backing_reserve(
         }
     }
 
-    return starstruck_kernel_stack_backing_validate(backing, ranges);
+    if (!starstruck_kernel_stack_backing_validate(backing, ranges))\n        goto rollback;\n    return 1;
 
 rollback:
     (void)starstruck_kernel_stack_backing_release(backing, ranges, pmm, vmm);
