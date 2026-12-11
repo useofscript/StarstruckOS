@@ -31,6 +31,25 @@ int starstruck_desktop_manager_init(
     return 1;
 }
 
+int starstruck_desktop_manager_launch_app(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout,
+    enum starstruck_desktop_app app)
+{
+    if (manager == 0 || layout == 0 ||
+        app < STARSTRUCK_DESKTOP_APP_FILE_EXPLORER ||
+        app > STARSTRUCK_DESKTOP_APP_STORE)
+        return 0;
+    if (!set_window(manager, layout, manager->restore_window))
+        return 0;
+    manager->active_app = app;
+    manager->window_visible = 1U;
+    manager->minimized = 0U;
+    manager->maximized = 0U;
+    manager->dragging = 0U;
+    return 1;
+}
+
 static enum starstruck_desktop_app app_for_hit(enum starstruck_desktop_hit hit)
 {
     switch (hit) {
@@ -111,13 +130,8 @@ int starstruck_desktop_manager_handle_pointer(
 
     hit = starstruck_desktop_hit_test(layout, pointer->x, pointer->y);
     app = app_for_hit(hit);
-    if (app != STARSTRUCK_DESKTOP_APP_NONE) {
-        manager->active_app = app;
-        manager->window_visible = 1U;
-        manager->minimized = 0U;
-        manager->maximized = 0U;
-        return set_window(manager, layout, manager->restore_window);
-    }
+    if (app != STARSTRUCK_DESKTOP_APP_NONE)
+        return starstruck_desktop_manager_launch_app(manager, layout, app);
 
     switch (hit) {
     case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:

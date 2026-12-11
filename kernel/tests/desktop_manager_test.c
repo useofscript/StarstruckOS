@@ -42,6 +42,18 @@ int main(void)
     assert(manager.window_visible == 1U);
     assert(layout.has_window == 1U);
 
+    /* The App Store can launch installed applications through the manager. */
+    assert(starstruck_desktop_manager_launch_app(
+        &manager, &layout, STARSTRUCK_DESKTOP_APP_STORE));
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_STORE);
+    assert(starstruck_desktop_manager_launch_app(
+        &manager, &layout, STARSTRUCK_DESKTOP_APP_FILE_EXPLORER));
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_FILE_EXPLORER);
+    assert(!starstruck_desktop_manager_launch_app(
+        &manager, &layout, STARSTRUCK_DESKTOP_APP_NONE));
+    assert(!starstruck_desktop_manager_launch_app(0, &layout,
+        STARSTRUCK_DESKTOP_APP_BROWSER));
+
     /* Maximize and restore update the window geometry. */
     press_at(&manager, &layout, 834, 275);
     assert(manager.maximized == 1U);

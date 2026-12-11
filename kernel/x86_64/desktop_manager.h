@@ -29,6 +29,11 @@ int starstruck_desktop_manager_init(
     struct starstruck_desktop_manager *manager,
     const struct starstruck_desktop_layout *layout);
 
+int starstruck_desktop_manager_launch_app(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout,
+    enum starstruck_desktop_app app);
+
 int starstruck_desktop_manager_handle_pointer(
     struct starstruck_desktop_manager *manager,
     struct starstruck_desktop_layout *layout,
