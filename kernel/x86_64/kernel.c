@@ -1331,6 +1331,38 @@ static void desktop_redraw(void)
     cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
 }
 
+static int desktop_store_click(
+    const struct starstruck_pointer_state *pointer)
+{
+    const struct starstruck_desktop_rect *window =
+        &starstruck_desktop_manager_state.window;
+    int64_t relative_y;
+    enum starstruck_desktop_app app;
+
+    if (pointer->x < window->x + 26 ||
+        pointer->x >= window->x + 252)
+        return 0;
+    relative_y = (int64_t)pointer->y - ((int64_t)window->y + 118);
+    if (relative_y < 0 || relative_y >= 90)
+        return 0;
+    switch ((unsigned int)(relative_y / 30)) {
+    case 0U:
+        app = STARSTRUCK_DESKTOP_APP_FILE_EXPLORER;
+        break;
+    case 1U:
+        app = STARSTRUCK_DESKTOP_APP_BROWSER;
+        break;
+    case 2U:
+        app = STARSTRUCK_DESKTOP_APP_TERMINAL;
+        break;
+    default:
+        return 0;
+    }
+    return starstruck_desktop_manager_launch_app(
+        &starstruck_desktop_manager_state,
+        &starstruck_desktop_layout_state, app);
+}
+
 static void desktop_pointer_event(
     void *context,
     const struct starstruck_mouse_event *event,
@@ -1346,6 +1378,12 @@ static void desktop_pointer_event(
             &starstruck_desktop_manager_state,
             &starstruck_desktop_layout_state,
             event, state);
+        if (changed == 0 &&
+            starstruck_desktop_manager_state.active_app ==
+                STARSTRUCK_DESKTOP_APP_STORE &&
+            (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+            (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U)
+            changed = desktop_store_click(state);
         if (changed != 0) {
             starstruck_desktop_redraw_pending = 1U;
             if (previous_app != starstruck_desktop_manager_state.active_app) {

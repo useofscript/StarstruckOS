@@ -703,6 +703,7 @@ void starstruck_renderer2d_app_window(
         }
     } else if (app_id == 4U) {
         uint32_t card_width = (body_width - 32U) / 2U;
+        int32_t catalog_x = body_x + 34 + (int32_t)card_width;
         starstruck_renderer2d_round_rect(
             renderer, body_x + 8, body_y + 8, card_width,
             body_height - 16U, 6U, 0xFFFFFFU, 220U);
@@ -712,10 +713,43 @@ void starstruck_renderer2d_app_window(
             6U, 0xFFFFFFU, 220U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 20,
-            "FEATURED APPS", 0x23445AU, 1U);
+            "INSTALLED APPS", 0x23445AU, 1U);
         starstruck_renderer2d_text(
-            renderer, body_x + 34 + (int32_t)card_width,
-            body_y + 20, "APP CATALOG NEXT", 0x23445AU, 1U);
+            renderer, catalog_x, body_y + 20,
+            "PACKAGE CATALOG", 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 62,
+            "FILE EXPLORER", 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 180, body_y + 62,
+            "OPEN", 0x24734BU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 92,
+            "BROWSER", 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 180, body_y + 92,
+            "OPEN", 0x24734BU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 122,
+            "TERMINAL", 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 180, body_y + 122,
+            "OPEN", 0x24734BU, 1U);
+        starstruck_renderer2d_text(
+            renderer, catalog_x, body_y + 62,
+            "MORE APPS", 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, catalog_x, body_y + 92,
+            "PACKAGE INSTALLS", 0x45677AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, catalog_x, body_y + 110,
+            "COMING SOON", 0xA06A2BU, 1U);
+        starstruck_renderer2d_text(
+            renderer, catalog_x, body_y + 152,
+            "NEEDS STORAGE + USERLAND", 0x45677AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 164,
+            "SELECT OPEN TO LAUNCH", 0x45677AU, 1U);
     }
 }
 
