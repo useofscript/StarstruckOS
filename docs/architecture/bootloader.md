@@ -725,3 +725,7 @@ The File Explorer now renders the current absolute path and a bounded list of VF
 The Explorer toolbar includes New Folder and New File actions. They create empty entries in the currently open VFS directory using bounded, automatically incremented names, then refresh the visible directory listing. Creation attempts are capped at 64 per click and fail visibly when the VFS is full or no unique name can be allocated. The UI remains a prototype: there is no rename, delete, drag-and-drop, selection, file editor, or persistent disk storage.
 
 Terminal navigation also supports `cd /absolute/path` and `pwd`. `cd` validates that the target exists and is a directory before updating the Explorer's current path; omitting its argument returns to `/`. `ls` now enumerates against the full fixed VFS capacity, although its single-line terminal display remains intentionally short and may truncate long listings.
+
+## 61. Bounded terminal scrollback
+
+The Terminal now maintains an eight-line circular output history with 63 printable bytes per line and a 512-byte maximum write per call. Long output is split into 63-byte display lines; when the eight-line history fills, the oldest lines are overwritten. The Aero terminal window renders the retained lines beneath the current input. `clear` resets the history, and file reads preserve their full bounded contents in the scrollback rather than truncating to the one-line status field. This is a small kernel-owned console buffer, not a PTY or multi-session terminal system.

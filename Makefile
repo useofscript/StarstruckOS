@@ -23,7 +23,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
-        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-interrupts test-x64-keyboard test-x64-ps2 test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-vfs audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-interrupts test-x64-keyboard test-x64-ps2 test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-vfs test-x64-terminal-output audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -62,7 +62,7 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-vfs $(BUILD)/starstruckos.img
+test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-vfs test-x64-terminal-output $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
@@ -222,6 +222,10 @@ test-x64-terminal: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/keyboard.c kernel/x86_64/terminal.c kernel/tests/terminal_test.c -o $(BUILD)/x64_terminal_test
 	$(BUILD)/x64_terminal_test
 
+test-x64-terminal-output: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/terminal_output.c kernel/tests/terminal_output_test.c -o $(BUILD)/x64_terminal_output_test
+	$(BUILD)/x64_terminal_output_test
+
 test-x64-event-loop: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/keyboard.c kernel/x86_64/terminal.c kernel/x86_64/mouse.c kernel/x86_64/pointer.c kernel/x86_64/event_loop.c kernel/tests/event_loop_test.c -o $(BUILD)/x64_event_loop_test
 	$(BUILD)/x64_event_loop_test
@@ -279,22 +283,23 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h | $(BUILD)
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-compositor: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/renderer2d.c kernel/x86_64/compositor.c \
-		boot/uefi/framebuffer.c kernel/tests/compositor_test.c \
+		kernel/x86_64/renderer2d.c kernel/x86_64/terminal_output.c \
+		kernel/x86_64/compositor.c boot/uefi/framebuffer.c \
+		kernel/tests/compositor_test.c \
 		-o $(BUILD)/x64_compositor_test
 	$(BUILD)/x64_compositor_test
 
-$(BUILD)/kernel64-renderer2d.o: kernel/x86_64/renderer2d.c kernel/x86_64/renderer2d.h kernel/x86_64/vfs.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
+$(BUILD)/kernel64-renderer2d.o: kernel/x86_64/renderer2d.c kernel/x86_64/renderer2d.h kernel/x86_64/terminal_output.h kernel/x86_64/vfs.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-renderer2d: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/renderer2d.c boot/uefi/framebuffer.c kernel/tests/renderer2d_test.c \
+		kernel/x86_64/renderer2d.c kernel/x86_64/terminal_output.c boot/uefi/framebuffer.c kernel/tests/renderer2d_test.c \
 		-o $(BUILD)/x64_renderer2d_test
 	$(BUILD)/x64_renderer2d_test
 
@@ -337,7 +342,10 @@ $(BUILD)/kernel64-mouse.o: kernel/x86_64/mouse.c kernel/x86_64/mouse.h | $(BUILD
 $(BUILD)/kernel64-pointer.o: kernel/x86_64/pointer.c kernel/x86_64/pointer.h kernel/x86_64/mouse.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/kernel64-terminal.o: kernel/x86_64/terminal.c kernel/x86_64/terminal.h kernel/x86_64/keyboard.h | $(BUILD)
+$(BUILD)/kernel64-terminal.o: kernel/x86_64/terminal.c kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/keyboard.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
+
+$(BUILD)/kernel64-terminal-output.o: kernel/x86_64/terminal_output.c kernel/x86_64/terminal_output.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
 $(BUILD)/kernel64-event-loop.o: kernel/x86_64/event_loop.c kernel/x86_64/event_loop.h kernel/x86_64/terminal.h kernel/x86_64/pointer.h | $(BUILD)
@@ -358,8 +366,8 @@ $(BUILD)/kernel64-vfs.o: kernel/x86_64/vfs.c kernel/x86_64/vfs.h | $(BUILD)
 $(BUILD)/kernel64-heap-memory.o: kernel/x86_64/heap_memory.c kernel/x86_64/heap_memory.h kernel/x86_64/heap.h kernel/x86_64/pmm.h kernel/x86_64/vmm.h kernel/x86_64/virtual_range.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o kernel/x86_64/linker.ld
-	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
