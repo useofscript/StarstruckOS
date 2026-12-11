@@ -8,7 +8,7 @@
 #include "x64_stack.h"
 #include "pe_sections.h"
 
-#define STARSTRUCK_X64_HANDOFF_MAX_RANGES (STARSTRUCK_ELF64_MAX_SEGMENTS + STARSTRUCK_PE_MAX_SECTIONS + 5U)
+#define STARSTRUCK_X64_HANDOFF_MAX_RANGES (STARSTRUCK_ELF64_MAX_SEGMENTS + STARSTRUCK_PE_MAX_SECTIONS + 6U)
 
 struct starstruck_x64_handoff_region {
     uint64_t physical_base;
@@ -20,6 +20,7 @@ struct starstruck_x64_handoff_inputs {
     const struct starstruck_elf64_loaded_image *loaded_kernel;
     struct starstruck_x64_handoff_region boot_info;
     struct starstruck_x64_handoff_region memory_map;
+    struct starstruck_x64_handoff_region frame_metadata;
     struct starstruck_x64_handoff_region page_table_pool;
     struct starstruck_x64_handoff_region framebuffer;
     int has_framebuffer;
