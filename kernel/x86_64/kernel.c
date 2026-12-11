@@ -22,6 +22,7 @@
 #include "desktop_manager.h"
 #include "shell.h"
 #include "vfs.h"
+#include "explorer_paging.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
 
@@ -746,18 +747,10 @@ static void cursor_draw_at(int32_t x, int32_t y)
 
 static void set_terminal_status(const char *value, size_t length);
 
-#define STARSTRUCK_EXPLORER_PAGE_SIZE 7U
-
-static size_t explorer_page_count(void)
-{
-    return (starstruck_explorer_entry_count +
-        STARSTRUCK_EXPLORER_PAGE_SIZE - 1U) /
-        STARSTRUCK_EXPLORER_PAGE_SIZE;
-}
-
 static void explorer_show_last_page(void)
 {
-    size_t pages = explorer_page_count();
+    size_t pages = starstruck_explorer_page_count(
+        starstruck_explorer_entry_count);
     starstruck_explorer_page = pages == 0U ? 0U : pages - 1U;
 }
 
@@ -796,8 +789,8 @@ static void refresh_explorer_listing(void)
         starstruck_explorer_page = 0U;
     } else {
         starstruck_explorer_status[0] = '\0';
-        if (starstruck_explorer_page >= explorer_page_count())
-            explorer_show_last_page();
+        starstruck_explorer_page = starstruck_explorer_page_clamp(
+            starstruck_explorer_page, starstruck_explorer_entry_count);
     }
 }
 
@@ -882,26 +875,26 @@ static int desktop_explorer_click(
 
     if (row == 8U) {
         if (pointer->x >= window->x + 338 &&
-            pointer->x < window->x + 380 &&
-            starstruck_explorer_page > 0U) {
-            --starstruck_explorer_page;
-            return 1;
-        }
+            pointer->x < window->x + 380)
+            return starstruck_explorer_page_move(
+                &starstruck_explorer_page,
+                starstruck_explorer_entry_count, -1);
         if (pointer->x >= window->x + 435 &&
-            pointer->x < window->x + 490 &&
-            starstruck_explorer_page + 1U < explorer_page_count()) {
-            ++starstruck_explorer_page;
-            return 1;
-        }
+            pointer->x < window->x + 490)
+            return starstruck_explorer_page_move(
+                &starstruck_explorer_page,
+                starstruck_explorer_entry_count, 1);
         return 0;
     }
     if (row > STARSTRUCK_EXPLORER_PAGE_SIZE)
         return 0;
     {
-        size_t entry_index = starstruck_explorer_page *
-            STARSTRUCK_EXPLORER_PAGE_SIZE + (size_t)row - 1U;
+        size_t entry_index;
         const struct starstruck_vfs_entry *entry;
-        if (entry_index >= starstruck_explorer_entry_count)
+        if (!starstruck_explorer_page_entry_index(
+                starstruck_explorer_entry_count,
+                starstruck_explorer_page, (size_t)row - 1U,
+                &entry_index))
             return 0;
         entry = &starstruck_explorer_entries[entry_index];
         if (entry->type == STARSTRUCK_VFS_DIRECTORY) {

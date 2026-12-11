@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "renderer2d.h"
+#include "explorer_paging.h"
 #include "framebuffer.h"
 
 static uint32_t channel_to_mask(uint8_t value, uint32_t mask)
@@ -497,10 +498,12 @@ void starstruck_renderer2d_app_window(
             renderer, body_x + 370, body_y + 34,
             "NEW FILE", 0x45677AU, 1U);
         {
-            size_t pages = (explorer_entry_count + 6U) / 7U;
+            size_t pages = starstruck_explorer_page_count(explorer_entry_count);
+            size_t page = starstruck_explorer_page_clamp(
+                explorer_page, explorer_entry_count);
             char page_label[6] = "00/00";
             if (pages != 0U) {
-                size_t current = explorer_page + 1U;
+                size_t current = page + 1U;
                 page_label[0] = (char)('0' + (current / 10U));
                 page_label[1] = (char)('0' + (current % 10U));
                 page_label[3] = (char)('0' + (pages / 10U));
@@ -508,7 +511,7 @@ void starstruck_renderer2d_app_window(
             }
             if (explorer_entries != 0) {
                 size_t i;
-                size_t start = explorer_page * 7U;
+                size_t start = page * STARSTRUCK_EXPLORER_PAGE_SIZE;
                 size_t shown = start < explorer_entry_count ?
                     explorer_entry_count - start : 0U;
                 if (shown > 7U)
@@ -520,15 +523,15 @@ void starstruck_renderer2d_app_window(
                     const char *prefix =
                         entry->type == STARSTRUCK_VFS_DIRECTORY ?
                         "DIR " : "FILE ";
-                size_t j = 0U;
-                size_t p = 0U;
-                size_t n = 0U;
-                while (prefix[p] != '\0')
-                    label[j++] = prefix[p++];
+                    size_t j = 0U;
+                    size_t p = 0U;
+                    size_t n = 0U;
+                    while (prefix[p] != '\0')
+                        label[j++] = prefix[p++];
                     while (entry->name[n] != '\0' &&
                            j + 1U < sizeof(label))
                         label[j++] = entry->name[n++];
-                label[j] = '\0';
+                    label[j] = '\0';
                     starstruck_renderer2d_text(
                         renderer, body_x + 140, body_y + 54 + (int32_t)i * 18,
                         label, 0x23445AU, 1U);
@@ -542,8 +545,8 @@ void starstruck_renderer2d_app_window(
             starstruck_renderer2d_text(
                 renderer, body_x + 330,
                 body_y + (int32_t)body_height - 18,
-                explorer_page > 0U ? "PREV" : "    ",
-                explorer_page > 0U ? 0x23445AU : 0xA0B5C0U, 1U);
+                page > 0U ? "PREV" : "    ",
+                page > 0U ? 0x23445AU : 0xA0B5C0U, 1U);
             starstruck_renderer2d_text(
                 renderer, body_x + 385,
                 body_y + (int32_t)body_height - 18,
@@ -551,8 +554,8 @@ void starstruck_renderer2d_app_window(
             starstruck_renderer2d_text(
                 renderer, body_x + 440,
                 body_y + (int32_t)body_height - 18,
-                explorer_page + 1U < pages ? "NEXT" : "    ",
-                explorer_page + 1U < pages ? 0x23445AU : 0xA0B5C0U, 1U);
+                page + 1U < pages ? "NEXT" : "    ",
+                page + 1U < pages ? 0x23445AU : 0xA0B5C0U, 1U);
         }
         if (explorer_status != 0 && explorer_entries == 0)
             starstruck_renderer2d_text(
