@@ -8,6 +8,7 @@
 - **Maximum sustainable performance:** extract the best measurable performance from supported hardware without compromising correctness, stability, or safety.
 - **User control:** Fyxa can analyze and recommend system or hardware tuning, but firmware changes, XMP/EXPO, clocks, voltage, and power-limit changes require explicit approval and rollback planning.
 - **AI stays out of the kernel:** Fyxa runs in isolated user space or the independent Sentinel recovery environment. It is never a ring-0 dependency.
+- **Process isolation:** user memory, kernel mappings, and privileged operations follow explicit address-space ownership and mapping-lifetime rules. See the [address-space architecture](docs/architecture/address-spaces.md).
 
 See the [privacy architecture](docs/architecture/privacy.md), [performance engineering policy](docs/architecture/performance.md), and [hardware management and Fyxa optimization policy](docs/architecture/hardware-management.md).\n\nAdministrative access is designed around a default-deny privileged broker and a familiar `sudo` client; package distribution will use a native pacman-style `spm` workflow rather than importing DNF/RPM. See the [privilege management architecture](docs/architecture/privilege-management.md) and [package management architecture](docs/architecture/package-management.md). These are target designs, not yet implemented features.
 
