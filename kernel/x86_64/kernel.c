@@ -30,7 +30,8 @@
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
 #define STARSTRUCK_IDT_ENTRIES 256U
 #define STARSTRUCK_IST_STACK_SIZE (16U * 1024U)
-#define STARSTRUCK_TSS_SELECTOR 0x18U
+#define STARSTRUCK_TSS_SELECTOR 0x28U
+#define STARSTRUCK_PRIVILEGE_STACK_SIZE (16U * 1024U)
 
 struct starstruck_idt_entry {
     uint16_t offset_low;
@@ -52,10 +53,12 @@ struct starstruck_gdtr {
     uint64_t base;
 } __attribute__((packed));
 
-static uint64_t starstruck_gdt[5]
+static uint64_t starstruck_gdt[7]
     __attribute__((aligned(16), section(".data")));
 static struct starstruck_x64_tss starstruck_tss
     __attribute__((aligned(16), section(".data")));
+static uint8_t starstruck_privilege_stack[STARSTRUCK_PRIVILEGE_STACK_SIZE]
+    __attribute__((aligned(4096), section(".bss")));
 static uint8_t starstruck_double_fault_stack[STARSTRUCK_IST_STACK_SIZE]
     __attribute__((aligned(4096), section(".bss")));
 
@@ -367,17 +370,27 @@ static int install_tss(void)
     uint64_t stack_base = (uint64_t)(uintptr_t)&starstruck_double_fault_stack[0];
 
     if (!starstruck_tss_configure_ist1(
-            &starstruck_tss, stack_base, sizeof(starstruck_double_fault_stack)))
+            &starstruck_tss, stack_base, sizeof(starstruck_double_fault_stack)) ||
+        !starstruck_tss_configure_rsp0(
+            &starstruck_tss,
+            (uint64_t)(uintptr_t)&starstruck_privilege_stack[0],
+            sizeof(starstruck_privilege_stack)))
         return 0;
 
-    /* Flat long-mode code/data descriptors retain the transition selectors. */
+    /*
+     * Selectors: kernel CS=0x08, kernel DS=0x10, user CS=0x1B,
+     * user DS/SS=0x23, and the 64-bit TSS descriptor at selector 0x28.
+     * User descriptors are present DPL3 segments; no ring-3 entry is enabled here.
+     */
     starstruck_gdt[0] = 0U;
     starstruck_gdt[1] = 0x00AF9A000000FFFFULL;
     starstruck_gdt[2] = 0x00CF92000000FFFFULL;
+    starstruck_gdt[3] = 0x00AFFA000000FFFFULL;
+    starstruck_gdt[4] = 0x00CFF2000000FFFFULL;
     if (!starstruck_tss_encode_descriptor(
             (uint64_t)(uintptr_t)&starstruck_tss,
             (uint32_t)(sizeof(starstruck_tss) - 1U),
-            &starstruck_gdt[3], &starstruck_gdt[4]))
+            &starstruck_gdt[5], &starstruck_gdt[6]))
         return 0;
 
     gdtr.limit = (uint16_t)(sizeof(starstruck_gdt) - 1U);
@@ -394,7 +407,7 @@ static int install_tss(void)
         "movw %%ax, %%ds\n"
         "movw %%ax, %%es\n"
         "movw %%ax, %%ss\n"
-        "movw $0x18, %%ax\n"
+        "movw $0x28, %%ax\n"
         "ltr %%ax\n"
         :
         : "r"(&gdtr)
