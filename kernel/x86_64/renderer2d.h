@@ -2,7 +2,10 @@
 #define STARSTRUCK_X86_64_RENDERER2D_H
 
 #include <stddef.h>
+#include <stddef.h>
 #include <stdint.h>
+#include "vfs.h"
+#include "terminal_output.h"
 #include "boot_info.h"
 
 struct starstruck_renderer2d {
@@ -37,6 +40,22 @@ void starstruck_renderer2d_text(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, const char *text, uint32_t rgb, uint32_t scale);
 void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer);
+void starstruck_renderer2d_desktop_background(
+    struct starstruck_renderer2d *renderer);
+void starstruck_renderer2d_app_window(
+    struct starstruck_renderer2d *renderer,
+    int32_t x,
+    int32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint32_t app_id,
+    const char *explorer_path,
+    const struct starstruck_vfs_entry *explorer_entries,
+    size_t explorer_entry_count,
+    const char *explorer_status,
+    const char *terminal_input,
+    const struct starstruck_terminal_output *terminal_output,
+    const char *terminal_status);
 void starstruck_renderer2d_aero_window(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height,

@@ -1,0 +1,38 @@
+#ifndef STARSTRUCK_X86_64_DESKTOP_MANAGER_H
+#define STARSTRUCK_X86_64_DESKTOP_MANAGER_H
+
+#include <stdint.h>
+#include "desktop_layout.h"
+#include "pointer.h"
+
+enum starstruck_desktop_app {
+    STARSTRUCK_DESKTOP_APP_NONE = 0,
+    STARSTRUCK_DESKTOP_APP_FILE_EXPLORER,
+    STARSTRUCK_DESKTOP_APP_BROWSER,
+    STARSTRUCK_DESKTOP_APP_TERMINAL,
+    STARSTRUCK_DESKTOP_APP_STORE
+};
+
+struct starstruck_desktop_manager {
+    enum starstruck_desktop_app active_app;
+    struct starstruck_desktop_rect window;
+    struct starstruck_desktop_rect restore_window;
+    int32_t drag_offset_x;
+    int32_t drag_offset_y;
+    uint8_t window_visible;
+    uint8_t minimized;
+    uint8_t maximized;
+    uint8_t dragging;
+};
+
+int starstruck_desktop_manager_init(
+    struct starstruck_desktop_manager *manager,
+    const struct starstruck_desktop_layout *layout);
+
+int starstruck_desktop_manager_handle_pointer(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout,
+    const struct starstruck_mouse_event *event,
+    const struct starstruck_pointer_state *pointer);
+
+#endif

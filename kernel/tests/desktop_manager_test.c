@@ -1,0 +1,93 @@
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#include "desktop_manager.h"
+
+static struct starstruck_mouse_event click(void)
+{
+    struct starstruck_mouse_event event = {0, 0,
+        STARSTRUCK_MOUSE_BUTTON_LEFT, STARSTRUCK_MOUSE_BUTTON_LEFT};
+    return event;
+}
+
+static void press_at(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout,
+    int32_t x,
+    int32_t y)
+{
+    struct starstruck_pointer_state pointer = {x, y, layout->width,
+        layout->height, STARSTRUCK_MOUSE_BUTTON_LEFT, 0U};
+    struct starstruck_mouse_event event = click();
+    assert(starstruck_desktop_manager_handle_pointer(
+        manager, layout, &event, &pointer));
+}
+
+int main(void)
+{
+    struct starstruck_desktop_layout layout;
+    struct starstruck_desktop_manager manager;
+    struct starstruck_pointer_state pointer;
+    struct starstruck_mouse_event event;
+
+    assert(starstruck_desktop_layout_init(&layout, 1280U, 800U));
+    assert(starstruck_desktop_manager_init(&manager, &layout));
+    assert(manager.window_visible == 1U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
+
+    /* Dock slot 2 opens the terminal target. */
+    press_at(&manager, &layout, 640, 730);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
+    assert(manager.window_visible == 1U);
+    assert(layout.has_window == 1U);
+
+    /* Maximize and restore update the window geometry. */
+    press_at(&manager, &layout, 834, 275);
+    assert(manager.maximized == 1U);
+    assert(manager.window.x == 16 && manager.window.y == 16);
+    assert(manager.window.width == 1248U && manager.window.height == 668U);
+    press_at(&manager, &layout, 1198, 36);
+    assert(manager.maximized == 0U);
+    assert(manager.window.x == 380 && manager.window.y == 255);
+
+    /* Drag the titlebar, then release. */
+    press_at(&manager, &layout, 480, 270);
+    assert(manager.dragging == 1U);
+    pointer = (struct starstruck_pointer_state){
+        530, 300, 1280U, 800U, STARSTRUCK_MOUSE_BUTTON_LEFT, 0U
+    };
+    event = (struct starstruck_mouse_event){50, 30,
+        STARSTRUCK_MOUSE_BUTTON_LEFT, 0U};
+    assert(starstruck_desktop_manager_handle_pointer(
+        &manager, &layout, &event, &pointer));
+    assert(manager.window.x == 430 && manager.window.y == 285);
+    pointer.buttons = 0U;
+    event = (struct starstruck_mouse_event){0, 0, 0U,
+        STARSTRUCK_MOUSE_BUTTON_LEFT};
+    assert(starstruck_desktop_manager_handle_pointer(
+        &manager, &layout, &event, &pointer));
+    assert(manager.dragging == 0U);
+
+    /* Minimize hides the window; dock activation restores it. */
+    press_at(&manager, &layout, manager.window.x + manager.window.width - 44,
+             manager.window.y + 20);
+    assert(manager.window_visible == 0U && manager.minimized == 1U);
+    press_at(&manager, &layout, 584, 730);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_BROWSER);
+    assert(manager.window_visible == 1U && manager.minimized == 0U);
+
+    /* Close removes the active app; invalid pointers are rejected. */
+    press_at(&manager, &layout, manager.window.x + manager.window.width - 22,
+             manager.window.y + 20);
+    assert(manager.window_visible == 0U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
+    assert(!starstruck_desktop_manager_handle_pointer(0, &layout, &event, &pointer));
+    assert(!starstruck_desktop_manager_handle_pointer(&manager, 0, &event, &pointer));
+    assert(!starstruck_desktop_manager_handle_pointer(&manager, &layout, 0, &pointer));
+    assert(!starstruck_desktop_manager_handle_pointer(&manager, &layout, &event, 0));
+    assert(!starstruck_desktop_manager_init(0, &layout));
+
+    puts("x86-64 Aero desktop window manager tests passed");
+    return 0;
+}

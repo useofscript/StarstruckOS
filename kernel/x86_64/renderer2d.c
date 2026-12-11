@@ -340,7 +340,8 @@ void starstruck_renderer2d_aero_window(
         "FILE EXPLORER  BROWSER  TERMINAL  STORE", 0x376E8BU, 1U);
 }
 
-void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
+static void draw_aero_background(
+    struct starstruck_renderer2d *renderer, int preview_window)
 {
     uint32_t width, height, shelf_width, shelf_x, shelf_y;
     uint32_t icon_size = 40U, gap = 16U, total;
@@ -404,15 +405,182 @@ void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
         }
     }
 
-    if (width >= 640U && height >= 400U) {
-        starstruck_renderer2d_aero_window(renderer,
-            (int32_t)(width / 2U) - 260,
-            (int32_t)(height / 2U) - 145,
-            520U, 290U, "STARSTRUCKOS");
-    } else {
-        starstruck_renderer2d_text(renderer,
-            (int32_t)(width / 2U) - 36, (int32_t)(height / 2U) - 4,
-            "STARSTRUCKOS", 0xFFFFFFU, 1U);
+    if (preview_window != 0) {
+        if (width >= 640U && height >= 400U) {
+            starstruck_renderer2d_aero_window(renderer,
+                (int32_t)(width / 2U) - 260,
+                (int32_t)(height / 2U) - 145,
+                520U, 290U, "STARSTRUCKOS");
+        } else {
+            starstruck_renderer2d_text(renderer,
+                (int32_t)(width / 2U) - 36, (int32_t)(height / 2U) - 4,
+                "STARSTRUCKOS", 0xFFFFFFU, 1U);
+        }
+    }
+}
+
+void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
+{
+    draw_aero_background(renderer, 1);
+}
+
+void starstruck_renderer2d_desktop_background(
+    struct starstruck_renderer2d *renderer)
+{
+    draw_aero_background(renderer, 0);
+}
+
+void starstruck_renderer2d_app_window(
+    struct starstruck_renderer2d *renderer,
+    int32_t x,
+    int32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint32_t app_id,
+    const char *explorer_path,
+    const struct starstruck_vfs_entry *explorer_entries,
+    size_t explorer_entry_count,
+    const char *explorer_status,
+    const char *terminal_input,
+    const struct starstruck_terminal_output *terminal_output,
+    const char *terminal_status)
+{
+    const char *title = "STARSTRUCKOS";
+    int32_t body_x = x + 18;
+    int32_t body_y = y + 70;
+    uint32_t body_width = width > 36U ? width - 36U : 0U;
+    uint32_t body_height = height > 88U ? height - 88U : 0U;
+
+    if (renderer == 0 || width < 180U || height < 120U)
+        return;
+
+    switch (app_id) {
+    case 1U: title = "FILE EXPLORER"; break;
+    case 2U: title = "BROWSER"; break;
+    case 3U: title = "TERMINAL"; break;
+    case 4U: title = "APP STORE"; break;
+    default: break;
+    }
+
+    starstruck_renderer2d_aero_window(
+        renderer, x, y, width, height, title);
+    if (app_id == 0U)
+        return;
+
+    starstruck_renderer2d_round_rect(
+        renderer, body_x, body_y, body_width, body_height,
+        8U, 0xEAF5FAU, 238U);
+
+    if (app_id == 1U) {
+        starstruck_renderer2d_round_rect(
+            renderer, body_x + 8, body_y + 8, 116U,
+            body_height > 16U ? body_height - 16U : 1U,
+            6U, 0xC8E2F0U, 220U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 16, body_y + 18,
+            "QUICK ACCESS", 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 140, body_y + 10,
+            "PATH:", 0x23445AU, 1U);
+        if (explorer_path != 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 176, body_y + 10,
+                explorer_path, 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 140, body_y + 34,
+            "UP ONE LEVEL", 0x45677AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 260, body_y + 34,
+            "NEW FOLDER", 0x45677AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 370, body_y + 34,
+            "NEW FILE", 0x45677AU, 1U);
+        if (explorer_entries != 0) {
+            size_t i;
+            size_t shown = explorer_entry_count < 7U ?
+                explorer_entry_count : 7U;
+            for (i = 0U; i < shown; ++i) {
+                char label[STARSTRUCK_VFS_NAME_CAPACITY + 6U];
+                const char *prefix =
+                    explorer_entries[i].type == STARSTRUCK_VFS_DIRECTORY ?
+                    "DIR " : "FILE ";
+                size_t j = 0U;
+                size_t p = 0U;
+                size_t n = 0U;
+                while (prefix[p] != '\0')
+                    label[j++] = prefix[p++];
+                while (explorer_entries[i].name[n] != '\0' &&
+                       j + 1U < sizeof(label))
+                    label[j++] = explorer_entries[i].name[n++];
+                label[j] = '\0';
+                starstruck_renderer2d_text(
+                    renderer, body_x + 140, body_y + 54 + (int32_t)i * 18,
+                    label, 0x23445AU, 1U);
+            }
+        }
+        if (explorer_status != 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 140,
+                body_y + (int32_t)body_height - 18,
+                explorer_status, 0x45677AU, 1U);
+    } else if (app_id == 2U) {
+        starstruck_renderer2d_round_rect(
+            renderer, body_x + 8, body_y + 8, body_width - 16U,
+            28U, 6U, 0xFFFFFFU, 235U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 18,
+            "ABOUT:STARSTRUCKOS", 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 66,
+            "BROWSER ENGINE IS NEXT", 0x23445AU, 1U);
+    } else if (app_id == 3U) {
+        starstruck_renderer2d_round_rect(
+            renderer, body_x + 8, body_y + 8, body_width - 16U,
+            body_height - 16U, 6U, 0x101C28U, 248U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 18,
+            "STARSTRUCKOS TERMINAL", 0xD8F3FFU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 42,
+            "INPUT:", 0x7DE0A5U, 1U);
+        if (terminal_input != 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 60, body_y + 42,
+                terminal_input, 0xFFFFFFU, 1U);
+        if (terminal_output != 0) {
+            size_t i;
+            size_t count = terminal_output->count <
+                STARSTRUCK_TERMINAL_OUTPUT_LINES ?
+                terminal_output->count : STARSTRUCK_TERMINAL_OUTPUT_LINES;
+            for (i = 0U; i < count; ++i) {
+                const char *line =
+                    starstruck_terminal_output_line(terminal_output, i);
+                if (line != 0)
+                    starstruck_renderer2d_text(
+                        renderer, body_x + 18,
+                        body_y + 64 + (int32_t)i * 18,
+                        line, 0xA8D6E8U, 1U);
+            }
+        } else if (terminal_status != 0) {
+            starstruck_renderer2d_text(
+                renderer, body_x + 18, body_y + 64,
+                terminal_status, 0xA8D6E8U, 1U);
+        }
+    } else if (app_id == 4U) {
+        uint32_t card_width = (body_width - 32U) / 2U;
+        starstruck_renderer2d_round_rect(
+            renderer, body_x + 8, body_y + 8, card_width,
+            body_height - 16U, 6U, 0xFFFFFFU, 220U);
+        starstruck_renderer2d_round_rect(
+            renderer, body_x + 24 + (int32_t)card_width,
+            body_y + 8, card_width, body_height - 16U,
+            6U, 0xFFFFFFU, 220U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 20,
+            "FEATURED APPS", 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 34 + (int32_t)card_width,
+            body_y + 20, "APP CATALOG NEXT", 0x23445AU, 1U);
     }
 }
 

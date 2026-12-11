@@ -686,3 +686,46 @@ PS/2 activation is explicit and ordered: controller IRQ bits are configured whil
 If the PS/2 controller or a device is unavailable, that device stays disabled and the session still starts. If final controller IRQ configuration fails, both input sources remain PIC-masked. No unrelated legacy IRQ lines are enabled.
 
 **Current desktop limitations:** this is the first persistent input session, not a complete desktop environment. Dock hits and window-control hits are detected and logged, but do not yet launch applications or change window state. The cursor moves over the static Aero preview; there is no damage-tracked compositor presentation, window dragging, focus management, visible terminal rendering, File Explorer, Browser, or App Store implementation. USB HID, APIC/IOAPIC, SMP synchronization, and multi-device input are not implemented.
+
+
+## 55. Add an Aero desktop window manager state machine
+
+A host-tested window manager now maps the four primary dock slots to File Explorer, Browser, Terminal, and Store application identities. It tracks the active application, visibility, minimize/maximize state, restore geometry, and titlebar drag offsets. Window close and minimize hide the window; maximize toggles between a bounded work area and the saved rectangle; titlebar dragging clamps the window within the display.
+
+Window geometry updates are synchronized with the desktop hit-test layout, so subsequent pointer events target the moved or maximized window controls correctly. Host tests cover dock activation, maximize/restore, dragging, release, minimize/reopen, close, and invalid arguments.
+
+**Current limits:** this PR implements window state and hit testing, not application rendering or application functionality. The manager is not yet connected to the live kernel pointer callback. Dock slots do not yet launch actual File Explorer, Browser, Terminal, or Store processes, and window changes are not yet redrawn on the framebuffer.
+
+## 56. Render live Aero app windows and connect dock actions
+
+The live desktop now redraws the Frutiger Aero background and glass shelf separately from the boot-preview window. The pointer event path is connected to the window manager: dock slots select File Explorer, Browser, Terminal, or Store; close and minimize hide the active window; maximize/restore updates its bounds; and titlebar dragging moves it within the display. The renderer redraws the affected desktop state and restores the cursor over the new frame.
+
+The first app surfaces are intentionally labeled as early placeholders: File Explorer reports that filesystem operations are not implemented, Browser reports that its engine is not implemented, and Store reports that the app catalog is still pending. The Terminal window accepts keyboard input and implements help, about, clear, and echo, with the current input and command result drawn in the window.
+
+**Current limits:** the filesystem, browser engine, package manager/catalog, process isolation, window focus, multiple simultaneous windows, compositor damage tracking, and full terminal scrollback are not implemented. These are visible application shells, not complete replacements for the requested system applications.
+
+## 57. Add a bounded volatile in-memory filesystem
+
+The first VFS layer uses a fixed table of 64 nodes, 32-byte names, and 256-byte file contents. It supports directories, files, absolute-path lookup, repeated separators, `.` and `..` traversal, create-directory, create-file, bounded reads/writes, and directory enumeration. Initialization creates `/home`, `/system`, `/apps`, `/welcome.txt`, and `/system/readme.txt`.
+
+All storage is statically bounded; there is no heap allocation, disk driver, on-disk format, journaling, permissions model, symlinks, deletion, rename, or concurrent access. The filesystem is volatile and its contents disappear on reboot. Host tests cover nested paths, directory enumeration, file I/O, duplicate names, invalid paths, capacity limits, and buffer sizing.
+
+## 58. Connect the VFS to File Explorer and Terminal
+
+The persistent desktop session now initializes the volatile VFS before opening the desktop. File Explorer displays the root directory entries, and the Terminal shell adds `ls`, `mkdir`, `touch`, `cat`, and `write` alongside `help`, `about`, `clear`, and `echo`. File creation and writes update the Explorer listing when it is opened; directory paths are absolute, and file content remains bounded by the VFS limits.
+
+This is an in-memory filesystem only. File and directory changes are lost on reboot, Explorer currently shows a bounded root listing without interactive directory navigation, and the terminal displays a single status/output line rather than scrollback. There is no disk persistence, mount system, permissions, deletion, rename, or concurrent access yet.
+
+## 59. Interactive File Explorer navigation
+
+The File Explorer now renders the current absolute path and a bounded list of VFS entries. Left-clicking a directory opens it, the Up One Level row navigates to its parent, and left-clicking a file reads its contents into the desktop status/output line. The click handler validates the constructed file path before reading and refreshes the listing after navigation. The view displays at most seven entries per page; scrolling and pagination are not implemented yet. The filesystem remains volatile RAM storage.
+
+## 60. Create files and folders from File Explorer
+
+The Explorer toolbar includes New Folder and New File actions. They create empty entries in the currently open VFS directory using bounded, automatically incremented names, then refresh the visible directory listing. Creation attempts are capped at 64 per click and fail visibly when the VFS is full or no unique name can be allocated. The UI remains a prototype: there is no rename, delete, drag-and-drop, selection, file editor, or persistent disk storage.
+
+Terminal navigation also supports `cd /absolute/path` and `pwd`. `cd` validates that the target exists and is a directory before updating the Explorer's current path; omitting its argument returns to `/`. `ls` now enumerates against the full fixed VFS capacity, although its single-line terminal display remains intentionally short and may truncate long listings.
+
+## 61. Bounded terminal scrollback
+
+The Terminal now maintains an eight-line circular output history with 63 printable bytes per line and a 512-byte maximum write per call. Long output is split into 63-byte display lines; when the eight-line history fills, the oldest lines are overwritten. The Aero terminal window renders the retained lines beneath the current input. `clear` resets the history, and file reads preserve their full bounded contents in the scrollback rather than truncating to the one-line status field. This is a small kernel-owned console buffer, not a PTY or multi-session terminal system.

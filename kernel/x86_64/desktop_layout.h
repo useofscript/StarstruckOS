@@ -43,6 +43,15 @@ int starstruck_desktop_layout_init(
     uint32_t width,
     uint32_t height);
 
+int starstruck_desktop_layout_set_window(
+    struct starstruck_desktop_layout *layout,
+    int32_t x,
+    int32_t y,
+    uint32_t width,
+    uint32_t height);
+void starstruck_desktop_layout_hide_window(
+    struct starstruck_desktop_layout *layout);
+
 enum starstruck_desktop_hit starstruck_desktop_hit_test(
     const struct starstruck_desktop_layout *layout,
     int32_t x,
