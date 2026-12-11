@@ -75,10 +75,8 @@ starstruck_isr_common:
     pushq %r13
     pushq %r14
     pushq %r15
-    /* 15 saved GPRs precede vector, error code, and the CPU frame. */
-    movq 120(%rsp), %rdi
-    movq 128(%rsp), %rsi
-    movq 136(%rsp), %rdx
+    /* Pass the complete normalized frame; CS identifies its origin. */
+    movq %rsp, %rdi
     movq %rsp, %rbx
     andq $-16, %rsp
     call starstruck_exception_report
