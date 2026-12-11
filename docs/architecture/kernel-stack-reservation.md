@@ -1,26 +1,21 @@
-# Kernel Stack Reservation
+# Kernel Stack Reservation and Backing
 
-## Current implementation
+## Virtual layout
 
-The kernel now has a bounded virtual-address reservation object for kernel-task stacks. Each reservation contains:
+Each kernel stack reserves a bounded virtual extent containing one lower guard page, 4–64 usable pages (16–256 KiB), and one upper guard page. The range allocator owns the complete extent, preventing unrelated allocations from occupying either guard.
 
-- One lower guard page.
-- A contiguous usable stack extent, initially bounded to 4–64 pages (16–256 KiB).
-- One upper guard page.
+## Physical backing
 
-The range allocator reserves the entire extent so another allocation cannot occupy either guard. The stack descriptor exposes only the usable base and size to the context builder. Release validates the complete descriptor and exact range-allocation record before returning the extent.
+The backed-stack layer allocates one PMM frame per usable page and maps it at the corresponding usable virtual address through the supervisor-only page mapper. The mappings are present, writable, and non-executable. Both guard pages remain absent from the page tables. Every usable page is zeroed before a successful reservation is returned.
 
-## Important limitation
+The supplied VMM root must be active before backing is created because the zeroing pass writes through the newly mapped virtual addresses. The PMM currently has no internal lock; callers must serialize PMM allocation and release against other PMM users.
 
-This layer reserves virtual addresses only. It does not allocate physical frames, install page-table mappings, or actively enforce the guard pages. The two guard pages are not to be mapped when physical backing is added. Until that mapping layer exists, this must not be treated as a usable protected task stack.
+## Failure handling and lifetime
 
-## Required next integration
+The descriptor records allocation and mapping state independently for every page. A partial allocation or mapping failure triggers reverse-order cleanup. If cleanup itself fails, the descriptor retains ownership information so release can be retried instead of freeing the virtual range while backing remains.
 
-1. Allocate one PMM frame for each usable stack page.
-2. Map only the usable pages as supervisor RW/NX; leave both guard pages absent.
-3. Zero backing through a verified mapping before publishing the stack.
-4. Roll back mappings, frames, and the virtual reservation transactionally on failure.
-5. Store stack ownership with the task and release it only after execution has switched away from that stack.
-6. Add guard-fault tests and runtime validation before connecting stacks to the scheduler.
+A stack may be released only after execution has switched away from it. Release removes each mapping before returning its physical frame, then releases the virtual reservation only after all pages are reclaimed.
 
-Stacks are kernel-only. User stacks require a separate address-space and permission design.
+## Current limitations
+
+This is a backing primitive, not scheduler integration. Task creation does not yet own these stacks, context switching is still cooperative, and no timer preemption is enabled. User-mode stacks require separate address-space and permission handling.
