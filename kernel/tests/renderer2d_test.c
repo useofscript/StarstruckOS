@@ -135,7 +135,7 @@ int main(void)
             const char page[] = "Use Ctrl+L to enter an address.";
             starstruck_renderer2d_app_window(
                 &renderer, 60, 55, 520U, 290U, 2U,
-                "/", 0, 0U, 0U, 0U, 0, 0, 0U, 0U, 0, "", "", 0, "",
+                "/", 0, 0U, 0U, 0U, 0, 0, 0U, 0U, "", "", 0, "",
                 "about:help", "BROWSER HELP", page, sizeof(page) - 1U, 0U);
             assert(desktop_buffer[210U * 640U + 220U] != before);
         }
