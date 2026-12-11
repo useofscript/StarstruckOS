@@ -4,7 +4,7 @@
 
 The kernel currently has one global runtime VMM rooted at the CR3 value captured during kernel initialization. Its page-table pool is identity mapped, and the VMM can create supervisor and user leaf mappings. The PMM tracks per-frame mapping references and transient pins; VMM map/unmap operations update mapping references. The VMM can validate user ranges, pin all frames in a range with rollback on partial failure, and perform bounded caller-buffer copy-in/copy-out without allocating memory.
 
-There is not yet a process abstraction, a per-process address-space object, a scheduler, a syscall entry path, user-copy fault recovery, or concurrent address-space teardown. The current VMM has one mapping lock that serializes map/unmap, range validation, pinning, and copies while disabling local interrupts. Copy helpers hold it across the entire operation. This is not an address-space-object lock and is not a complete SMP synchronization protocol. The copy helpers still dereference the user virtual range directly; a page fault during the copy can halt the kernel. Do not expose them to untrusted ring-3 code yet.
+There is not yet a process abstraction, a per-process address-space object, a scheduler, a syscall entry path, or concurrent address-space teardown. The current VMM has one mapping lock that serializes map/unmap, range validation, pinning, and copies while disabling local interrupts. Copy helpers hold it across the entire operation. This is not an address-space-object lock and is not a complete SMP synchronization protocol. The copy assembly now has a narrowly scoped page-fault fixup: it recovers only when the faulting instruction is the user-copy `rep movsb` and CR2 lies inside the active user buffer. Other kernel faults and all user-origin faults retain the existing halt behavior.
 
 ## Address-space object
 
@@ -53,7 +53,7 @@ The physical allocator stores two 32-bit counters per frame: mapping references 
 
 ## Copy-in and copy-out contract
 
-The VMM now provides `starstruck_vmm_copy_from_user` and `starstruck_vmm_copy_to_user`. They require a caller-supplied array large enough to hold one physical frame address per page. They pin the complete range before copying and unpin afterward. Each copy is limited to 64 KiB and 256 pages, uses a caller-provided page array, and holds the VMM mapping lock for the entire operation. They currently dereference the user virtual address directly and do not recover from page faults. Do not expose these helpers to ring-3 callers until fault containment and per-address-space synchronization are implemented.
+The VMM provides `starstruck_vmm_copy_from_user` and `starstruck_vmm_copy_to_user`. They require a caller-supplied array large enough to hold one physical frame address per page. They pin the complete range before copying and unpin afterward. Each copy is limited to 64 KiB and 256 pages, and holds the VMM mapping lock for the entire operation. The assembly copy routine has a page-fault fixup for faults whose RIP is inside its `rep movsb` instruction and whose CR2 is inside the active user range. A failed copy can have partially copied data; callers must discard a partially filled kernel destination or treat the user destination as partially modified. This is not yet a process-fault policy or an SMP-safe address-space implementation.
 
 The production syscall copy interface must additionally:
 
@@ -82,7 +82,7 @@ Interrupt handlers must not allocate memory or block while holding an address-sp
 3. Add per-frame mapping references and pin counts to the physical-memory allocator, with overflow and rollback tests. (Implemented.)
 4. Connect VMM map/unmap operations to mapping references and add bounded user-range pin/copy helpers. (Implemented; external serialization is still required.)
 5. Add a per-address-space lock and PMM metadata synchronization; the current global VMM lock is only a single-CPU foundation. Add tests for map, unmap, pin, unpin, and teardown interleavings.
-6. Add fault-contained user-copy fixups and test invalid pointers, page-boundary crossings, concurrent unmap, and partial failures.
+6. Extend user-copy fault handling with real fault-injection tests, then define how failed user copies are reported to syscall callers. The current fixup handles only the assembly copy instruction and exact active range.
 7. Add local TLB invalidation tests and, before SMP, TLB shootdown coordination.
 8. Only then connect syscall buffer validation and controlled ring-3 process launch.
 
