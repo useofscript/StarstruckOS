@@ -103,6 +103,7 @@ static uint8_t starstruck_explorer_rename_active;
 static char starstruck_explorer_rename_buffer[STARSTRUCK_VFS_NAME_CAPACITY];
 static size_t starstruck_explorer_rename_length;
 static uint8_t starstruck_explorer_delete_pending;
+static uint8_t starstruck_explorer_status_hold;
 static char starstruck_browser_address[STARSTRUCK_VFS_PATH_CAPACITY];
 static size_t starstruck_browser_address_length;
 static char starstruck_browser_title[64];
@@ -806,9 +807,11 @@ static void refresh_explorer_listing(void)
         starstruck_explorer_entry_count = 0U;
         starstruck_explorer_page = 0U;
     } else {
-        if (starstruck_explorer_rename_active == 0U &&
+        if (starstruck_explorer_status_hold == 0U &&
+            starstruck_explorer_rename_active == 0U &&
             starstruck_explorer_delete_pending == 0U)
             starstruck_explorer_status[0] = '\0';
+        starstruck_explorer_status_hold = 0U;
         starstruck_explorer_page = starstruck_explorer_page_clamp(
             starstruck_explorer_page, starstruck_explorer_entry_count);
     }
@@ -1511,6 +1514,7 @@ static void explorer_set_status(const char *value, size_t length)
     for (i = 0U; i < length; ++i)
         starstruck_explorer_status[i] = value[i];
     starstruck_explorer_status[length] = '\0';
+    starstruck_explorer_status_hold = 1U;
 }
 
 static int desktop_explorer_selected_path(
