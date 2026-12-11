@@ -193,6 +193,21 @@ static void test_user_mapping_permissions(void)
     assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, user_page, user_address));
     assert(starstruck_vmm_unmap_page(&vmm, &pmm, supervisor_page,
         supervisor_address));
+
+    /* A failed user-map collision must not upgrade a separate supervisor branch. */
+    {
+        const uint64_t isolated_address = 0x0000200000000000ULL;
+        uint64_t *isolated_root_entry;
+        assert(starstruck_vmm_map_page(&vmm, &pmm, supervisor_page,
+            isolated_address));
+        isolated_root_entry = &root[(isolated_address >> 39) & 0x1ffU];
+        assert((*isolated_root_entry & user_flag) == 0U);
+        assert(!starstruck_vmm_map_user_page(&vmm, &pmm, user_page,
+            isolated_address));
+        assert((*isolated_root_entry & user_flag) == 0U);
+        assert(starstruck_vmm_unmap_page(&vmm, &pmm, supervisor_page,
+            isolated_address));
+    }
     assert(*leaf_for(root, user_address) == 0U);
     assert(*leaf_for(root, supervisor_address) == 0U);
     assert(starstruck_pmm_free_page(&pmm, user_page));
