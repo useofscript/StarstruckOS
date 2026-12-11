@@ -5,6 +5,8 @@
 #include "memory_map.h"
 #include "pmm.h"
 #include "pmm_boot.h"
+#include "boot_metadata.h"
+#include "boot_page_tables.h"
 #include "tss.h"
 #include "vmm.h"
 #include "virtual_range.h"
@@ -575,6 +577,23 @@ static int validate_boot_information(
             usable_pages += entry->page_count;
         }
         previous_end = end;
+    }
+
+    if (!starstruck_boot_metadata_validate(
+            info, entries, info->memory_map_entry_count,
+            (uint64_t)(uintptr_t)info))
+        return 0;
+    {
+        uint64_t cr3;
+        const uint64_t *root_table;
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
+        root_table = (const uint64_t *)(uintptr_t)
+            (cr3 & 0x000ffffffffff000ULL);
+        if (!starstruck_x64_identity_range_rw_nx(
+                root_table,
+                info->frame_metadata_physical_base,
+                info->frame_metadata_size))
+            return 0;
     }
 
     *usable_pages_out = usable_pages;
