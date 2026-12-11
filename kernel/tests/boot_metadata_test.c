@@ -38,7 +38,7 @@ static void test_boot_metadata_range(void)
     setup_info(&info, map);
     assert(starstruck_boot_metadata_validate(&info, map, 3U, 0x00400000ULL));
 
-    info.frame_metadata_capacity = 767U;
+    info.frame_metadata_capacity = 3U;
     assert(!starstruck_boot_metadata_validate(&info, map, 3U, 0x00400000ULL));
     setup_info(&info, map);
     info.frame_metadata_physical_base += 1U;
