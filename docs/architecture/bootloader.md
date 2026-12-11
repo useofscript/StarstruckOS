@@ -648,3 +648,12 @@ The foreground event loop can now optionally attach a pointer-event queue and a 
 The existing keyboard-only initialization remains compatible: pointer routing is optional and detached by default. Host tests verify pointer attachment validation, bounded draining across multiple passes, cursor movement, and button-state updates.
 
 **Current limits:** no IRQ12 handler feeds this queue yet, the PS/2 mouse remains disabled, and the event loop is still not called from a persistent boot session. There is no cursor drawing or desktop hit-testing in this change. The event loop remains a host-tested component until the kernel's final boot path is changed from smoke-test-and-halt to a controlled foreground session.
+
+
+## 51. Add an Aero-style software pointer cursor
+
+The 2D framebuffer renderer now exposes a bounded pointer-cursor drawing primitive. It renders a compact arrow with a subtle offset shadow, dark outline, and bright glass-white interior. The fixed 12-by-18 bitmap is clipped by the existing pixel writer, and coordinate arithmetic is guarded against signed overflow near the upper integer boundary.
+
+Host tests verify the outline and interior pixel encoding, negative-coordinate clipping, and rejection of extreme positive coordinates.
+
+**Current limits:** the cursor is a drawing primitive only. It is not yet rendered by the live boot path, moved from pointer state, or redrawn with background restoration/damage tracking. It is not an interactive cursor until the pointer event loop and compositor are connected to a persistent graphical session.
