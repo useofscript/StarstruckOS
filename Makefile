@@ -271,7 +271,7 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h | $(BUILD)
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-compositor: | $(BUILD)
@@ -329,11 +329,20 @@ $(BUILD)/kernel64-mouse.o: kernel/x86_64/mouse.c kernel/x86_64/mouse.h | $(BUILD
 $(BUILD)/kernel64-pointer.o: kernel/x86_64/pointer.c kernel/x86_64/pointer.h kernel/x86_64/mouse.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
+$(BUILD)/kernel64-terminal.o: kernel/x86_64/terminal.c kernel/x86_64/terminal.h kernel/x86_64/keyboard.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
+
+$(BUILD)/kernel64-event-loop.o: kernel/x86_64/event_loop.c kernel/x86_64/event_loop.h kernel/x86_64/terminal.h kernel/x86_64/pointer.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
+
+$(BUILD)/kernel64-desktop-layout.o: kernel/x86_64/desktop_layout.c kernel/x86_64/desktop_layout.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
+
 $(BUILD)/kernel64-heap-memory.o: kernel/x86_64/heap_memory.c kernel/x86_64/heap_memory.h kernel/x86_64/heap.h kernel/x86_64/pmm.h kernel/x86_64/vmm.h kernel/x86_64/virtual_range.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o kernel/x86_64/linker.ld
-	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -392,6 +401,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: EXCEPTION vector=3 error=0 rip=0x" $(BUILD)/uefi-debug.log || { echo "Missing vector-3 exception diagnostic"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: TSS loaded; double-fault IST1 stack active" $(BUILD)/uefi-debug.log || { echo "Missing TSS/IST1 activation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: IST1 synthetic probe passed" $(BUILD)/uefi-debug.log || { echo "Missing IST1 stack-switch test marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: persistent foreground input session started" $(BUILD)/uefi-debug.log || { echo "Missing persistent input-session marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \

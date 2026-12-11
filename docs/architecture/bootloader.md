@@ -675,3 +675,14 @@ The x86-64 kernel now owns the mouse packet decoder and pointer-event queue, ini
 The boot-time probe now attempts bounded auxiliary-port initialization after keyboard setup and reports whether a standard mouse was detected. The kernel links the mouse decoder, controller initializer, and pointer queue into the UEFI test image.
 
 **Critical safety boundary:** IRQ12 remains masked, mouse scanning remains disabled with F5, and global interrupts are disabled after the bounded PIT smoke test. The new IRQ path is installed but cannot run during normal boot yet. The event loop is still not invoked by a persistent session, and no live cursor or dock interaction is claimed. IRQ12 activation is deferred until the persistent foreground session is integrated and tested end-to-end.
+
+
+## 54. Start a persistent keyboard and pointer session
+
+The synthetic IST1 probe now preserves all general-purpose registers and returns with IRETQ after validating the emergency stack, instead of halting the kernel. The UEFI kernel then initializes a foreground event loop, terminal line discipline, pointer state, desktop hit-test layout, and a framebuffer cursor with saved-background restoration.
+
+PS/2 activation is explicit and ordered: controller IRQ bits are configured while PIC lines are masked; keyboard and mouse scanning are enabled only for devices that passed initialization; controller IRQ bits are reconciled with successful scanning; then only PIT IRQ0, available keyboard IRQ1, and available mouse IRQ12 are unmasked. IRQ12 also requires the master PIC cascade line. The foreground loop processes bounded keyboard and pointer batches and uses HLT when no events are pending. Mouse button transitions are routed through desktop hit testing, and terminal lines are surfaced through the debug console.
+
+If the PS/2 controller or a device is unavailable, that device stays disabled and the session still starts. If final controller IRQ configuration fails, both input sources remain PIC-masked. No unrelated legacy IRQ lines are enabled.
+
+**Current desktop limitations:** this is the first persistent input session, not a complete desktop environment. Dock hits and window-control hits are detected and logged, but do not yet launch applications or change window state. The cursor moves over the static Aero preview; there is no damage-tracked compositor presentation, window dragging, focus management, visible terminal rendering, File Explorer, Browser, or App Store implementation. USB HID, APIC/IOAPIC, SMP synchronization, and multi-device input are not implemented.

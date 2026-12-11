@@ -17,5 +17,8 @@ struct starstruck_ps2_mouse_controller {
 int starstruck_ps2_initialize_mouse(
     const struct starstruck_ps2_io *io,
     struct starstruck_ps2_mouse_controller *mouse);
+int starstruck_ps2_mouse_enable_scanning(
+    const struct starstruck_ps2_io *io,
+    const struct starstruck_ps2_mouse_controller *mouse);
 
 #endif

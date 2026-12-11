@@ -10,6 +10,8 @@ void starstruck_event_loop_init(
     loop->terminal = terminal;
     loop->pointer_queue = 0;
     loop->pointer_state = 0;
+    loop->pointer_handler = 0;
+    loop->pointer_context = 0;
     loop->dispatched_lines = 0U;
 }
 
@@ -22,6 +24,18 @@ int starstruck_event_loop_attach_pointer(
         return 0;
     loop->pointer_queue = queue;
     loop->pointer_state = state;
+    return 1;
+}
+
+int starstruck_event_loop_set_pointer_handler(
+    struct starstruck_event_loop *loop,
+    starstruck_pointer_event_handler handler,
+    void *context)
+{
+    if (loop == 0)
+        return 0;
+    loop->pointer_handler = handler;
+    loop->pointer_context = context;
     return 1;
 }
 
@@ -50,8 +64,12 @@ size_t starstruck_event_loop_step(
         if (!starstruck_pointer_queue_pop(
                 loop->pointer_queue, &pointer_event))
             break;
-        (void)starstruck_pointer_state_apply(
-            loop->pointer_state, &pointer_event);
+        if (starstruck_pointer_state_apply(
+                loop->pointer_state, &pointer_event) &&
+            loop->pointer_handler != 0) {
+            loop->pointer_handler(
+                loop->pointer_context, &pointer_event, loop->pointer_state);
+        }
         ++processed;
     }
 

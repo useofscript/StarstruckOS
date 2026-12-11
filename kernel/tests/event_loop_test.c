@@ -10,6 +10,26 @@ struct capture {
     unsigned int calls;
 };
 
+struct pointer_capture {
+    unsigned int calls;
+    int32_t x;
+    int32_t y;
+    uint8_t buttons;
+};
+
+static void capture_pointer(
+    void *context,
+    const struct starstruck_mouse_event *event,
+    const struct starstruck_pointer_state *state)
+{
+    struct pointer_capture *capture = context;
+    assert(capture != 0 && event != 0 && state != 0);
+    ++capture->calls;
+    capture->x = state->x;
+    capture->y = state->y;
+    capture->buttons = state->buttons;
+}
+
 static void capture_line(void *context, const char *line, size_t length)
 {
     struct capture *capture = (struct capture *)context;
@@ -63,11 +83,14 @@ int main(void)
         struct starstruck_pointer_queue pointer_queue;
         struct starstruck_pointer_state pointer_state;
         struct starstruck_mouse_event pointer_event = {5, -3, 1U, 1U};
+        struct pointer_capture pointer_capture = {0U, 0, 0, 0U};
 
         starstruck_pointer_queue_init(&pointer_queue);
         assert(starstruck_pointer_state_init(&pointer_state, 640U, 480U));
         assert(starstruck_event_loop_attach_pointer(
             &loop, &pointer_queue, &pointer_state));
+        assert(starstruck_event_loop_set_pointer_handler(
+            &loop, capture_pointer, &pointer_capture));
         assert(starstruck_pointer_queue_push(&pointer_queue, &pointer_event));
         pointer_event.delta_x = -20;
         pointer_event.delta_y = 10;
@@ -79,15 +102,21 @@ int main(void)
         assert(pointer_state.x == 325 && pointer_state.y == 237);
         assert(pointer_state.buttons == 1U);
         assert(pointer_state.events_applied == 1U);
+        assert(pointer_capture.calls == 1U);
+        assert(pointer_capture.x == 325 && pointer_capture.y == 237);
 
         processed = starstruck_event_loop_step(&loop, 8U, 0, 0);
         assert(processed == 1U);
         assert(pointer_state.x == 305 && pointer_state.y == 247);
         assert(pointer_state.buttons == 0U);
         assert(pointer_state.events_applied == 2U);
+        assert(pointer_capture.calls == 2U);
+        assert(pointer_capture.x == 305 && pointer_capture.y == 247);
 
         assert(!starstruck_event_loop_attach_pointer(&loop, &pointer_queue, 0));
         assert(starstruck_event_loop_attach_pointer(&loop, 0, 0));
+        assert(starstruck_event_loop_set_pointer_handler(&loop, 0, 0));
+        assert(!starstruck_event_loop_set_pointer_handler(0, 0, 0));
     }
 
     assert(starstruck_event_loop_step(0, 4U, capture_line, &capture) == 0U);

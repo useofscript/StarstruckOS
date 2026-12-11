@@ -131,3 +131,12 @@ fail:
     disable_auxiliary_port(io);
     return 0;
 }
+
+int starstruck_ps2_mouse_enable_scanning(
+    const struct starstruck_ps2_io *io,
+    const struct starstruck_ps2_mouse_controller *mouse)
+{
+    if (!valid_io(io) || mouse == 0 || mouse->initialized == 0U)
+        return 0;
+    return mouse_command(io, 0xF4U);
+}
