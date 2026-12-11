@@ -66,7 +66,8 @@ static void test_backed_stack_mapping_and_release(void)
 
     assert(physical != 0 && root != 0 && tables != 0);
     starstruck_kernel_stack_backing_init(&backing);
-    initialize_memory(physical, root, tables, &map, &reservation, 2U);
+    initialize_memory(physical, root, tables, &map, &reservation,
+        STARSTRUCK_VMM_MAX_TABLE_PAGES);
     assert(starstruck_pmm_init_with_metadata(&pmm, &map, 1U,
         &reservation, 1U, metadata, TEST_ARENA_PAGES));
     initial_free = pmm.free_pages;
@@ -133,7 +134,7 @@ static void test_mapping_failure_rolls_back_frames_and_reservation(void)
 
     assert(physical != 0 && root != 0 && tables != 0);
     starstruck_kernel_stack_backing_init(&backing);
-    initialize_memory(physical, root, tables, &map, &reservation);
+    initialize_memory(physical, root, tables, &map, &reservation, 2U);
     assert(starstruck_pmm_init_with_metadata(&pmm, &map, 1U,
         &reservation, 1U, metadata, TEST_ARENA_PAGES));
     initial_free = pmm.free_pages;
