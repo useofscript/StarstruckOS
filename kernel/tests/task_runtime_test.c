@@ -86,6 +86,9 @@ static void test_task_stack_ownership_and_reaping(void)
     assert(selected == first);
     assert(!starstruck_task_runtime_reap(&runtime, first));
     assert(starstruck_task_runtime_terminate_current(&runtime));
+    assert(!starstruck_task_runtime_reap(&runtime, first));
+    assert(!starstruck_task_runtime_mark_switched_off(&runtime, second));
+    assert(starstruck_task_runtime_mark_switched_off(&runtime, first));
     assert(starstruck_task_runtime_reap(&runtime, first));
     assert(starstruck_task_runtime_context(&runtime, first) == NULL);
     assert(pmm.free_pages == initial_free - 4U);

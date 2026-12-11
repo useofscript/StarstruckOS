@@ -20,9 +20,9 @@ If creation fails, it attempts reverse-order cleanup. If cleanup cannot complete
 
 ## Reaping and lifetime
 
-A task must first leave RUNNING state. The runtime reaper refuses to reclaim a RUNNING task, unmaps and frees the stack backing, clears the saved context, and only then returns the lifecycle slot to FREE. A failed unmap or PMM release preserves the ownership record for a retry.
+A task must first leave RUNNING state and have its execution ownership explicitly acknowledged as switched off. Selecting a task marks its stack active. After the scheduler has switched to a different stack and the switch call has returned there, it must call `starstruck_task_runtime_mark_switched_off()` for the previous task. The runtime reaper refuses to reclaim a task while this flag remains active, unmaps and frees the stack backing, clears the saved context, and only then returns the lifecycle slot to FREE. A failed unmap or PMM release preserves the ownership record for a retry.
 
-The caller must ensure a terminated task is no longer executing on its stack before reaping. The lifecycle state check prevents reaping the registry's current RUNNING task, but this resource layer does not itself perform a context switch or prove that the CPU has left a stack.
+The explicit switched-off acknowledgement is a caller contract, not a hardware proof. Only the scheduler may set it, and only after the context-switch routine has returned on another stack. The runtime does not itself perform a context switch or independently prove that the CPU has left a stack.
 
 ## Current limitations
 
@@ -32,6 +32,6 @@ The caller must ensure a terminated task is no longer executing on its stack bef
 - There is no user-mode task execution, preemption, scheduler lock, or fault containment.
 - The supplied VMM root must be active because stack backing zeroes memory through its virtual mappings.
 - The PMM currently has no internal lock; callers must serialize allocation and release.
-- Reap must be invoked from a different stack after a real task exit path is connected.
+- Reap requires a switched-off acknowledgement and must be invoked from a different stack after a real task exit path is connected.
 
 The next scheduler integration must switch away from a terminating task before invoking the reaper. It must also define the bootstrap context, interrupt-state policy, and deferred-reap queue before enabling timer-driven scheduling.

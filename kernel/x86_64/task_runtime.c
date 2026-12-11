@@ -79,7 +79,8 @@ int starstruck_task_runtime_validate(
             if (slot->stack.reservation_active != 0U ||
                 slot->context.flags != 0U ||
                 slot->context.stack_base != 0U ||
-                slot->context.stack_size != 0U)
+                slot->context.stack_size != 0U ||
+                slot->execution_active != 0U)
                 return 0;
             continue;
         }
@@ -90,12 +91,16 @@ int starstruck_task_runtime_validate(
                     &slot->stack, runtime->ranges) ||
                 slot->context.flags != 0U ||
                 slot->context.stack_base != 0U ||
-                slot->context.stack_size != 0U)
+                slot->context.stack_size != 0U ||
+                slot->execution_active != 0U)
                 return 0;
             continue;
         }
 
-        if (slot->stack.reservation_active == 0U ||
+        if (slot->execution_active > 1U ||
+            (task->state == STARSTRUCK_TASK_RUNNING &&
+             slot->execution_active == 0U) ||
+            slot->stack.reservation_active == 0U ||
             !starstruck_kernel_stack_backing_validate(
                 &slot->stack, runtime->ranges))
             return 0;
@@ -178,9 +183,15 @@ int starstruck_task_runtime_select_next(
     struct starstruck_task_runtime *runtime,
     uint64_t *task_id_out)
 {
-    if (!starstruck_task_runtime_validate(runtime))
+    size_t index;
+    if (!starstruck_task_runtime_validate(runtime) || task_id_out == NULL ||
+        !starstruck_task_schedule_next(&runtime->manager, task_id_out))
         return 0;
-    return starstruck_task_schedule_next(&runtime->manager, task_id_out);
+    index = task_slot_index(runtime, *task_id_out);
+    if (index >= runtime->manager.capacity)
+        return 0;
+    runtime->slots[index].execution_active = 1U;
+    return starstruck_task_runtime_validate(runtime);
 }
 
 int starstruck_task_runtime_yield_current(
@@ -220,6 +231,26 @@ int starstruck_task_runtime_terminate(
         starstruck_task_terminate(&runtime->manager, task_id);
 }
 
+int starstruck_task_runtime_mark_switched_off(
+    struct starstruck_task_runtime *runtime,
+    uint64_t task_id)
+{
+    size_t index;
+    const struct starstruck_task *task;
+
+    if (!starstruck_task_runtime_validate(runtime))
+        return 0;
+    task = starstruck_task_find(&runtime->manager, task_id);
+    if (task == NULL || task->state == STARSTRUCK_TASK_RUNNING)
+        return 0;
+    index = task_slot_index(runtime, task_id);
+    if (index >= runtime->manager.capacity ||
+        runtime->slots[index].execution_active != 1U)
+        return 0;
+    runtime->slots[index].execution_active = 0U;
+    return starstruck_task_runtime_validate(runtime);
+}
+
 int starstruck_task_runtime_reap(
     struct starstruck_task_runtime *runtime,
     uint64_t task_id)
@@ -239,6 +270,8 @@ int starstruck_task_runtime_reap(
     if (index >= runtime->manager.capacity)
         return 0;
     slot = &runtime->slots[index];
+    if (slot->execution_active != 0U)
+        return 0;
 
     if (!starstruck_kernel_stack_backing_release(
             &slot->stack, runtime->ranges, runtime->pmm, runtime->vmm))
