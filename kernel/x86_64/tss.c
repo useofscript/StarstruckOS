@@ -10,6 +10,29 @@ _Static_assert(offsetof(struct starstruck_x64_tss, ist1) == 36U,
 _Static_assert(offsetof(struct starstruck_x64_tss, iomap_base) == 102U,
     "I/O bitmap offset must match the x86-64 TSS layout");
 
+int starstruck_tss_configure_rsp0(
+    struct starstruck_x64_tss *tss,
+    uint64_t stack_base,
+    uint64_t stack_size)
+{
+    uint64_t stack_top;
+
+    if (tss == NULL || stack_base == 0U ||
+        (stack_base & 0xFFFU) != 0U ||
+        stack_size < STARSTRUCK_TSS_RSP0_STACK_MIN_SIZE ||
+        (stack_size & 0xFULL) != 0U ||
+        stack_size > UINT64_MAX - stack_base)
+        return 0;
+
+    stack_top = stack_base + stack_size;
+    if (stack_top >= STARSTRUCK_X64_CANONICAL_LIMIT ||
+        (stack_top & 0xFULL) != 0U)
+        return 0;
+
+    tss->rsp0 = stack_top;
+    return 1;
+}
+
 int starstruck_tss_configure_ist1(
     struct starstruck_x64_tss *tss,
     uint64_t stack_base,
