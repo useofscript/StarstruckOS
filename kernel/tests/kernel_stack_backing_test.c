@@ -27,7 +27,8 @@ static void initialize_memory(
     uint64_t *root,
     uint8_t *tables,
     struct starstruck_memory_map_entry *map,
-    struct starstruck_pmm_reservation *reservation)
+    struct starstruck_pmm_reservation *reservation,
+    uint64_t table_pages)
 {
     map->physical_base = (uint64_t)(uintptr_t)physical;
     map->page_count = TEST_ARENA_PAGES;
@@ -41,7 +42,7 @@ static void initialize_memory(
         physical[i] = 0xA5U;
     for (size_t i = 0U; i < TEST_PAGE_SIZE; ++i)
         ((uint8_t *)root)[i] = 0U;
-    for (size_t i = 0U; i < STARSTRUCK_VMM_MAX_TABLE_PAGES * TEST_PAGE_SIZE; ++i)
+    for (size_t i = 0U; i < table_pages * TEST_PAGE_SIZE; ++i)
         tables[i] = 0xCCU;
 }
 
@@ -65,7 +66,7 @@ static void test_backed_stack_mapping_and_release(void)
 
     assert(physical != 0 && root != 0 && tables != 0);
     starstruck_kernel_stack_backing_init(&backing);
-    initialize_memory(physical, root, tables, &map, &reservation);
+    initialize_memory(physical, root, tables, &map, &reservation, 2U);
     assert(starstruck_pmm_init_with_metadata(&pmm, &map, 1U,
         &reservation, 1U, metadata, TEST_ARENA_PAGES));
     initial_free = pmm.free_pages;
