@@ -2,7 +2,7 @@
 
 ## Status
 
-The kernel has a fixed-capacity task lifecycle registry with round-robin selection of READY entries. It is a state-management primitive only. It does not switch CPU contexts, save register frames, allocate kernel or user stacks, own address spaces, run ring-3 code, or provide SMP synchronization.
+The kernel has a fixed-capacity task lifecycle registry and a resource-owning task runtime. The runtime associates each task slot with an initialized cooperative x86-64 context and a physically backed guarded kernel stack. It still does not execute a context switch, own an address space, run ring-3 code, or provide SMP synchronization. See [task runtime resource ownership](task-runtime.md).
 
 ## Task states
 
@@ -33,21 +33,21 @@ The implementation is bounded to 32 entries, uses caller-owned static storage, a
 
 ## Cooperative context-switch primitive
 
-A separately tested x86-64 cooperative context-switch primitive and initial kernel-task context builder now exist. Their ABI, stack requirements, and limitations are documented in [cooperative-context-switch.md](cooperative-context-switch.md). The primitive is not yet connected to this lifecycle registry.
+A separately tested x86-64 cooperative context-switch primitive and initial kernel-task context builder now exist. The task runtime uses the context builder and owns each stack backing. Their ABI, stack requirements, and limitations are documented in [cooperative-context-switch.md](cooperative-context-switch.md) and [task-runtime.md](task-runtime.md). The assembly switch is not yet invoked by the lifecycle runtime.
 
 ## Kernel stack reservations
 
-The virtual-address reservation layer for guarded kernel stacks is documented in [kernel-stack-reservation.md](kernel-stack-reservation.md). It reserves lower and upper guard extents but does not yet allocate frames or enforce unmapped guards.
+The guarded kernel-stack layer reserves lower and upper guard extents, allocates PMM frames for usable pages, and maps them supervisor-only, writable, and non-executable. See [kernel-stack-reservation.md](kernel-stack-reservation.md).
 
 ## Deferred prerequisites
 
 Before this becomes an executing scheduler, the kernel still needs:
 
-1. Per-task saved kernel context and validated stack ownership.
-2. Per-process address-space objects and isolated user mappings.
-3. A context-switch assembly routine with ABI-preserving register handling.
-4. Interrupt/preemption policy and scheduler locking.
-5. User-fault termination and resource teardown.
-6. Timer-driven scheduling only after interrupt and context-switch invariants are tested.
+1. Invoke the tested context-switch primitive from a scheduler and define the bootstrap context.
+2. Add scheduler critical sections and a defined interrupt-state policy.
+3. Add per-process address-space objects and isolated user mappings.
+4. Add user-fault termination and safe user-resource teardown.
+5. Add deferred task reaping from a different stack after a task exits.
+6. Enable timer-driven scheduling only after interrupt and context-switch invariants are tested.
 
 The lifecycle registry must not be treated as proof that user processes or multitasking are operational.
