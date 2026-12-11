@@ -463,6 +463,7 @@ static void test_user_buffer_pin_and_copy(void)
         replacement, sizeof(replacement), pinned_pages, 2U));
     for (i = 0U; i < sizeof(replacement); ++i)
         assert(physical[4090U + i] == replacement[i]);
+    assert(vmm.mapping_lock == 0U);
 
     assert(!starstruck_vmm_copy_from_user(&vmm, &pmm, NULL,
         first_page, 1U, pinned_pages, 2U));
