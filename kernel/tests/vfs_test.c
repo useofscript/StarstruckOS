@@ -91,6 +91,9 @@ int main(void)
     assert(!starstruck_vfs_rename(&fs, "/renamed.txt", "f62"));
     assert(!starstruck_vfs_rename(&fs, "/", "root-name"));
     assert(!starstruck_vfs_rename(&fs, "/renamed.txt", "../bad"));
+    assert(starstruck_vfs_delete(&fs, "/renamed.txt"));
+    assert(starstruck_vfs_delete(&fs, "/f62"));
+    assert(starstruck_vfs_delete(&fs, "/f61"));
     assert(starstruck_vfs_create_directory(&fs, "/", "tree"));
     assert(starstruck_vfs_create_directory(&fs, "/tree", "child"));
     assert(starstruck_vfs_create_file(&fs, "/tree/child", "leaf.txt"));
