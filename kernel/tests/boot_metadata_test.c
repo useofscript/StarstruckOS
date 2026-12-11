@@ -74,7 +74,7 @@ static void test_identity_rw_nx_page_tables(void)
     uint64_t *pdpt = aligned_alloc(4096U, 4096U);
     uint64_t *pd = aligned_alloc(4096U, 4096U);
     uint64_t *pt = aligned_alloc(4096U, 4096U);
-    uint8_t *metadata = aligned_alloc(4096U, 8192U);
+    uint8_t *metadata = aligned_alloc(2U * 1024U * 1024U, 2U * 1024U * 1024U);
     uint64_t address, i4, i3, i2, i1;
 
     assert(root != NULL && pdpt != NULL && pd != NULL && pt != NULL &&
