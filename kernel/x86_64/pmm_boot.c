@@ -35,10 +35,11 @@ static int add_optional_reservation(
     return add_reservation(reservations, count, base, size);
 }
 
-int starstruck_pmm_bootstrap(
+int starstruck_pmm_bootstrap_with_metadata(
     struct starstruck_pmm *pmm,
     const struct starstruck_boot_info *info,
-    const struct starstruck_memory_map_entry *entries)
+    const struct starstruck_memory_map_entry *entries,
+    struct starstruck_pmm_frame_metadata *metadata_buffer)
 {
     struct starstruck_pmm_reservation reservations[STARSTRUCK_PMM_MAX_RESERVATIONS];
     uint64_t map_bytes;
@@ -46,7 +47,7 @@ int starstruck_pmm_bootstrap(
     size_t i;
     size_t reservation_count = 0U;
 
-    if (pmm == NULL || info == NULL || entries == NULL ||
+    if (pmm == NULL || info == NULL || entries == NULL || metadata_buffer == NULL ||
         info->version != STARSTRUCK_BOOT_INFO_VERSION ||
         info->structure_size < sizeof(*info) ||
         info->memory_map_entry_size != sizeof(*entries) ||
@@ -125,7 +126,18 @@ int starstruck_pmm_bootstrap(
     return starstruck_pmm_init_with_metadata(
         pmm, entries, info->memory_map_entry_count,
         reservations, reservation_count,
+        metadata_buffer, info->frame_metadata_capacity);
+}
+
+int starstruck_pmm_bootstrap(
+    struct starstruck_pmm *pmm,
+    const struct starstruck_boot_info *info,
+    const struct starstruck_memory_map_entry *entries)
+{
+    if (info == NULL)
+        return 0;
+    return starstruck_pmm_bootstrap_with_metadata(
+        pmm, info, entries,
         (struct starstruck_pmm_frame_metadata *)(uintptr_t)
-            info->frame_metadata_physical_base,
-        info->frame_metadata_capacity);
+            info->frame_metadata_physical_base);
 }
