@@ -1553,7 +1553,7 @@ static void explorer_update_rename_status(void)
     size_t i, length = sizeof(prefix) - 1U;
     for (i = 0U; i < length; ++i)
         status[i] = prefix[i];
-    for (i = 0U; i < starstruck_explorer_rename_length &&
+    for (i = 0U; i < starstruck_explorer_rename_length && i < 14U &&
          length + 1U < sizeof(status); ++i)
         status[length++] = starstruck_explorer_rename_buffer[i];
     status[length] = '\0';
@@ -1764,7 +1764,7 @@ static void desktop_keyboard_event(
                 return;
             case 0x53U: /* Delete: require Enter confirmation */
                 starstruck_explorer_delete_pending = 1U;
-                explorer_set_status("DELETE? ENTER CONFIRM / ESC CANCEL", 34U);
+                explorer_set_status("DEL? ENTER=YES ESC=NO", 21U);
                 starstruck_desktop_redraw_pending = 1U;
                 return;
             case 0x51U: /* Page Down */
