@@ -223,8 +223,8 @@ test-x64-pointer: | $(BUILD)
 	$(BUILD)/x64_pointer_test
 
 test-x64-task-manager: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \\
-		kernel/x86_64/task_manager.c kernel/tests/task_manager_test.c \\
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
+		kernel/x86_64/task_manager.c kernel/tests/task_manager_test.c \
 		-o $(BUILD)/x64_task_manager_test
 	$(BUILD)/x64_task_manager_test
 
