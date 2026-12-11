@@ -12,6 +12,10 @@
 typedef void (*starstruck_command_handler)(
     void *context, const char *line, size_t length);
 
+typedef void (*starstruck_keyboard_event_handler)(
+    void *context,
+    const struct starstruck_keyboard_event *event);
+
 typedef void (*starstruck_pointer_event_handler)(
     void *context,
     const struct starstruck_mouse_event *event,
@@ -24,6 +28,8 @@ struct starstruck_event_loop {
     struct starstruck_pointer_state *pointer_state;
     starstruck_pointer_event_handler pointer_handler;
     void *pointer_context;
+    starstruck_keyboard_event_handler keyboard_handler;
+    void *keyboard_context;
     uint8_t terminal_focused;
     uint64_t dispatched_lines;
 };
@@ -39,6 +45,10 @@ int starstruck_event_loop_attach_pointer(
     struct starstruck_pointer_queue *queue,
     struct starstruck_pointer_state *state);
 /* Route typed characters to the terminal only while its window is active. */
+int starstruck_event_loop_set_keyboard_handler(
+    struct starstruck_event_loop *loop,
+    starstruck_keyboard_event_handler handler,
+    void *context);
 int starstruck_event_loop_set_terminal_focus(
     struct starstruck_event_loop *loop,
     int focused);

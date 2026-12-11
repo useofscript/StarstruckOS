@@ -10,12 +10,29 @@ struct capture {
     unsigned int calls;
 };
 
+struct keyboard_capture {
+    unsigned int calls;
+    uint8_t last_ascii;
+    uint8_t last_scancode;
+};
+
 struct pointer_capture {
     unsigned int calls;
     int32_t x;
     int32_t y;
     uint8_t buttons;
 };
+
+static void capture_keyboard(
+    void *context,
+    const struct starstruck_keyboard_event *event)
+{
+    struct keyboard_capture *capture = context;
+    assert(capture != 0 && event != 0);
+    ++capture->calls;
+    capture->last_ascii = event->ascii;
+    capture->last_scancode = event->scancode;
+}
 
 static void capture_pointer(
     void *context,
@@ -48,6 +65,7 @@ int main(void)
     struct starstruck_tty terminal;
     struct starstruck_event_loop loop;
     struct capture capture = {{0}, 0U, 0U};
+    struct keyboard_capture keyboard_capture = {0U, 0U, 0U};
     size_t processed;
     unsigned int i;
 
@@ -79,6 +97,8 @@ int main(void)
     assert(processed == 8U);
 
     /* Unfocused windows drain keyboard input without feeding the terminal. */
+    assert(starstruck_event_loop_set_keyboard_handler(
+        &loop, capture_keyboard, &keyboard_capture));
     assert(starstruck_event_loop_set_terminal_focus(&loop, 0));
     assert(starstruck_keyboard_enqueue(&keyboard, 0x23U)); /* h */
     assert(starstruck_keyboard_enqueue(&keyboard, 0x17U)); /* i */
@@ -86,6 +106,10 @@ int main(void)
     processed = starstruck_event_loop_step(&loop, 8U, capture_line, &capture);
     assert(processed == 3U && capture.calls == 1U);
     assert(terminal.length == 0U && terminal.line_ready == 0U);
+    assert(keyboard_capture.calls == 3U);
+    assert(keyboard_capture.last_ascii == '\n');
+    assert(keyboard_capture.last_scancode == 0x1CU);
+    assert(starstruck_event_loop_set_keyboard_handler(&loop, 0, 0));
 
     /* Restoring Terminal focus starts with a clean line and accepts new input. */
     assert(starstruck_event_loop_set_terminal_focus(&loop, 1));
@@ -94,6 +118,7 @@ int main(void)
     assert(starstruck_keyboard_enqueue(&keyboard, 0x1CU)); /* Enter */
     processed = starstruck_event_loop_step(&loop, 8U, capture_line, &capture);
     assert(processed == 3U && capture.calls == 2U);
+    assert(keyboard_capture.calls == 3U);
     assert(capture.length == 2U && capture.line[0] == 'o' && capture.line[1] == 'k');
     assert(loop.dispatched_lines == 2U);
 

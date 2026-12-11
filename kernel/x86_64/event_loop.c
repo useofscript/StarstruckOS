@@ -12,6 +12,8 @@ void starstruck_event_loop_init(
     loop->pointer_state = 0;
     loop->pointer_handler = 0;
     loop->pointer_context = 0;
+    loop->keyboard_handler = 0;
+    loop->keyboard_context = 0;
     loop->terminal_focused = 1U;
     loop->dispatched_lines = 0U;
 }
@@ -25,6 +27,18 @@ int starstruck_event_loop_attach_pointer(
         return 0;
     loop->pointer_queue = queue;
     loop->pointer_state = state;
+    return 1;
+}
+
+int starstruck_event_loop_set_keyboard_handler(
+    struct starstruck_event_loop *loop,
+    starstruck_keyboard_event_handler handler,
+    void *context)
+{
+    if (loop == 0)
+        return 0;
+    loop->keyboard_handler = handler;
+    loop->keyboard_context = context;
     return 1;
 }
 
@@ -75,10 +89,13 @@ size_t starstruck_event_loop_step(
         processed = starstruck_tty_poll_keyboard(
             loop->terminal, loop->keyboard, event_budget);
     } else {
-        struct starstruck_keyboard_event discarded;
+        struct starstruck_keyboard_event event;
         while (processed < event_budget &&
-               starstruck_keyboard_next_event(loop->keyboard, &discarded))
+               starstruck_keyboard_next_event(loop->keyboard, &event)) {
+            if (loop->keyboard_handler != 0)
+                loop->keyboard_handler(loop->keyboard_context, &event);
             ++processed;
+        }
     }
 
     while (processed < event_budget &&
