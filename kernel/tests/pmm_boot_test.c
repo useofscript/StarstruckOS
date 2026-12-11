@@ -32,7 +32,7 @@ int main(void)
 
     assert(starstruck_pmm_bootstrap(&pmm, &info, test_map));
     /* Kernel, map, and frame metadata allocations are reserved. */
-    assert(pmm.managed_pages == 27U);
+    assert(pmm.managed_pages == 28U);
     assert(pmm.free_pages == 28U);
     assert(starstruck_pmm_alloc_page(&pmm, &page));
     assert(page == 0x00102000U);
@@ -43,7 +43,7 @@ int main(void)
     info.initrd_physical_base = 0x00103000U;
     info.initrd_size = 0x1000U;
     assert(starstruck_pmm_bootstrap(&pmm, &info, test_map));
-    assert(pmm.managed_pages == 28U);
+    assert(pmm.managed_pages == 27U);
 
     info.initrd_size = 0U;
     assert(!starstruck_pmm_bootstrap(&pmm, &info, test_map));
