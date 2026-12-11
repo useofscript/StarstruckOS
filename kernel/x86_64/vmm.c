@@ -1,4 +1,5 @@
 #include "vmm.h"
+#include "user_copy_fault.h"
 
 #define PTE_PRESENT 0x001ULL
 #define PTE_WRITE   0x002ULL
@@ -418,10 +419,7 @@ int starstruck_vmm_copy_from_user(
 {
     uint64_t flags;
     size_t pinned_count = 0U;
-    size_t i;
-    int result;
-    volatile const uint8_t *source =
-        (volatile const uint8_t *)(uintptr_t)user_source;
+    int copy_result, faulted, unpin_result;
     uint8_t *destination = (uint8_t *)kernel_destination;
 
     if (length == 0U) return 1;
@@ -436,13 +434,18 @@ int starstruck_vmm_copy_from_user(
         mapping_lock_release(vmm, flags);
         return 0;
     }
+    if (!starstruck_x64_user_copy_begin(user_source, length)) {
+        (void)starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
+        mapping_lock_release(vmm, flags);
+        return 0;
+    }
 
-    for (i = 0U; i < length; ++i)
-        destination[i] = source[i];
-
-    result = starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
+    copy_result = starstruck_x64_copy_bytes(
+        destination, (const void *)(uintptr_t)user_source, length);
+    faulted = starstruck_x64_user_copy_end();
+    unpin_result = starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
     mapping_lock_release(vmm, flags);
-    return result;
+    return copy_result && !faulted && unpin_result;
 }
 
 
@@ -458,15 +461,11 @@ int starstruck_vmm_copy_to_user(
 {
     uint64_t flags;
     size_t pinned_count = 0U;
-    size_t i;
-    int result;
-    volatile uint8_t *destination =
-        (volatile uint8_t *)(uintptr_t)user_destination;
-    const uint8_t *source = (const uint8_t *)kernel_source;
+    int copy_result, faulted, unpin_result;
 
     if (length == 0U) return 1;
     if (length > STARSTRUCK_VMM_MAX_USER_COPY_BYTES ||
-        source == NULL || pinned_pages == NULL || !vmm_ready(vmm))
+        kernel_source == NULL || pinned_pages == NULL || !vmm_ready(vmm))
         return 0;
 
     flags = mapping_lock_acquire(vmm);
@@ -476,13 +475,18 @@ int starstruck_vmm_copy_to_user(
         mapping_lock_release(vmm, flags);
         return 0;
     }
+    if (!starstruck_x64_user_copy_begin(user_destination, length)) {
+        (void)starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
+        mapping_lock_release(vmm, flags);
+        return 0;
+    }
 
-    for (i = 0U; i < length; ++i)
-        destination[i] = source[i];
-
-    result = starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
+    copy_result = starstruck_x64_copy_bytes(
+        (void *)(uintptr_t)user_destination, kernel_source, length);
+    faulted = starstruck_x64_user_copy_end();
+    unpin_result = starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
     mapping_lock_release(vmm, flags);
-    return result;
+    return copy_result && !faulted && unpin_result;
 }
 
 static void invalidate_page(uint64_t address)
