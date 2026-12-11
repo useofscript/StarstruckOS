@@ -169,6 +169,87 @@ static int walk_to_leaf(
     return 1;
 }
 
+
+static int user_page_accessible(
+    const struct starstruck_vmm *vmm,
+    uint64_t virtual_address,
+    uint32_t access)
+{
+    uint64_t entry;
+    uint64_t *table;
+    uint64_t indexes[4];
+    unsigned int level;
+
+    indexes[0] = (virtual_address >> 39) & 0x1ffU;
+    indexes[1] = (virtual_address >> 30) & 0x1ffU;
+    indexes[2] = (virtual_address >> 21) & 0x1ffU;
+    indexes[3] = (virtual_address >> 12) & 0x1ffU;
+    table = vmm->root_table;
+
+    for (level = 0U; level < 4U; ++level) {
+        entry = table[indexes[level]];
+        if ((entry & (PTE_PRESENT | PTE_USER)) !=
+            (PTE_PRESENT | PTE_USER))
+            return 0;
+        if ((access & STARSTRUCK_VMM_USER_ACCESS_WRITE) != 0U &&
+            (entry & PTE_WRITE) == 0U)
+            return 0;
+        if ((access & STARSTRUCK_VMM_USER_ACCESS_EXECUTE) != 0U &&
+            (entry & PTE_NX) != 0U)
+            return 0;
+        if (level != 3U) {
+            uint64_t child_address;
+            if ((entry & PTE_HUGE) != 0U)
+                return 0;
+            child_address = entry & PTE_ADDRESS;
+            if (!valid_page(child_address))
+                return 0;
+            table = (uint64_t *)(uintptr_t)child_address;
+        }
+    }
+
+    return 1;
+}
+
+int starstruck_vmm_user_range_accessible(
+    const struct starstruck_vmm *vmm,
+    uint64_t virtual_address,
+    size_t length,
+    uint32_t access)
+{
+    uint64_t end_address;
+    uint64_t page_address;
+    uint64_t last_page;
+
+    if (!vmm_ready(vmm) || length == 0U ||
+        virtual_address < 0x1000ULL ||
+        virtual_address >= STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT ||
+        (access & ~(STARSTRUCK_VMM_USER_ACCESS_READ |
+                    STARSTRUCK_VMM_USER_ACCESS_WRITE |
+                    STARSTRUCK_VMM_USER_ACCESS_EXECUTE)) != 0U ||
+        (access & (STARSTRUCK_VMM_USER_ACCESS_READ |
+                   STARSTRUCK_VMM_USER_ACCESS_WRITE |
+                   STARSTRUCK_VMM_USER_ACCESS_EXECUTE)) == 0U)
+        return 0;
+
+    if ((uint64_t)length >
+        STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT - virtual_address)
+        return 0;
+    end_address = virtual_address + (uint64_t)length;
+    last_page = (end_address - 1U) & ~(STARSTRUCK_VMM_PAGE_SIZE - 1U);
+    page_address = virtual_address & ~(STARSTRUCK_VMM_PAGE_SIZE - 1U);
+
+    for (;;) {
+        if (!user_page_accessible(vmm, page_address, access))
+            return 0;
+        if (page_address == last_page)
+            return 1;
+        if (page_address > UINT64_MAX - STARSTRUCK_VMM_PAGE_SIZE)
+            return 0;
+        page_address += STARSTRUCK_VMM_PAGE_SIZE;
+    }
+}
+
 static void invalidate_page(uint64_t address)
 {
 #ifdef STARSTRUCK_VMM_FREESTANDING
