@@ -4,7 +4,8 @@
 /*
  * StarstruckOS bootloader-to-kernel handoff ABI.
  *
- * Version 2 adds a pointer to a separately versioned recovery handoff record.
+ * Version 2 added a pointer to a separately versioned recovery handoff record.
+ * Version 3 adds the reserved physical-frame metadata region and capacity.
  * All address fields are physical addresses. Memory-map entries are normalized
  * StarstruckOS entries, not raw firmware descriptors.
  *
