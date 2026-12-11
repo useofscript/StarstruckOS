@@ -58,6 +58,38 @@ int main(void)
     processed = starstruck_event_loop_step(&loop, 1000U, capture_line, &capture);
     assert(processed == 8U);
 
+    /* Pointer events are applied by the foreground consumer under the same budget. */
+    {
+        struct starstruck_pointer_queue pointer_queue;
+        struct starstruck_pointer_state pointer_state;
+        struct starstruck_mouse_event pointer_event = {5, -3, 1U, 1U};
+
+        starstruck_pointer_queue_init(&pointer_queue);
+        assert(starstruck_pointer_state_init(&pointer_state, 640U, 480U));
+        assert(starstruck_event_loop_attach_pointer(
+            &loop, &pointer_queue, &pointer_state));
+        assert(starstruck_pointer_queue_push(&pointer_queue, &pointer_event));
+        pointer_event.delta_x = -20;
+        pointer_event.delta_y = 10;
+        pointer_event.buttons = 0U;
+        assert(starstruck_pointer_queue_push(&pointer_queue, &pointer_event));
+
+        processed = starstruck_event_loop_step(&loop, 1U, 0, 0);
+        assert(processed == 1U);
+        assert(pointer_state.x == 325 && pointer_state.y == 237);
+        assert(pointer_state.buttons == 1U);
+        assert(pointer_state.events_applied == 1U);
+
+        processed = starstruck_event_loop_step(&loop, 8U, 0, 0);
+        assert(processed == 1U);
+        assert(pointer_state.x == 305 && pointer_state.y == 247);
+        assert(pointer_state.buttons == 0U);
+        assert(pointer_state.events_applied == 2U);
+
+        assert(!starstruck_event_loop_attach_pointer(&loop, &pointer_queue, 0));
+        assert(starstruck_event_loop_attach_pointer(&loop, 0, 0));
+    }
+
     assert(starstruck_event_loop_step(0, 4U, capture_line, &capture) == 0U);
     starstruck_event_loop_init(0, &keyboard, &terminal);
     puts("x86-64 foreground event loop tests passed");

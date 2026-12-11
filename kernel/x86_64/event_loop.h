@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "keyboard.h"
 #include "terminal.h"
+#include "pointer.h"
 
 #define STARSTRUCK_EVENT_LOOP_MAX_EVENTS 32U
 
@@ -14,6 +15,8 @@ typedef void (*starstruck_command_handler)(
 struct starstruck_event_loop {
     struct starstruck_keyboard *keyboard;
     struct starstruck_tty *terminal;
+    struct starstruck_pointer_queue *pointer_queue;
+    struct starstruck_pointer_state *pointer_state;
     uint64_t dispatched_lines;
 };
 
@@ -22,9 +25,15 @@ void starstruck_event_loop_init(
     struct starstruck_keyboard *keyboard,
     struct starstruck_tty *terminal);
 
+/* Attach an optional pointer queue and foreground-owned cursor state. */
+int starstruck_event_loop_attach_pointer(
+    struct starstruck_event_loop *loop,
+    struct starstruck_pointer_queue *queue,
+    struct starstruck_pointer_state *state);
+
 /*
- * Perform one non-blocking foreground pass. At most 32 keyboard events are
- * consumed and at most one completed line is dispatched per call.
+ * Perform one non-blocking foreground pass. Keyboard and pointer events share
+ * a total budget capped at 32; at most one completed line is dispatched.
  */
 size_t starstruck_event_loop_step(
     struct starstruck_event_loop *loop,

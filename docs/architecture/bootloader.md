@@ -639,3 +639,12 @@ The input layer now has a fixed-capacity single-producer/single-consumer queue f
 A separate pointer-state helper initializes the cursor at the display center, applies relative movement using widened arithmetic, clamps coordinates to the framebuffer bounds, and tracks current button state. Host tests cover FIFO behavior, queue saturation, index wrap-around, null arguments, coordinate clamping, and button updates.
 
 **Current limits:** neither the queue nor pointer state is connected to IRQ12, the foreground event loop, compositor, or framebuffer cursor renderer. The mouse remains inactive at boot. The queue assumes exactly one producer and one consumer on the current single-CPU design; it is not an SMP queue and has no lock-free multi-producer guarantees.
+
+
+## 50. Route pointer events through the foreground event loop
+
+The foreground event loop can now optionally attach a pointer-event queue and a foreground-owned pointer state. Each non-blocking pass processes keyboard events first, then drains pointer events using the remaining portion of the same 32-event maximum budget. Pointer coordinates and button state are updated only in foreground context, not in the interrupt producer.
+
+The existing keyboard-only initialization remains compatible: pointer routing is optional and detached by default. Host tests verify pointer attachment validation, bounded draining across multiple passes, cursor movement, and button-state updates.
+
+**Current limits:** no IRQ12 handler feeds this queue yet, the PS/2 mouse remains disabled, and the event loop is still not called from a persistent boot session. There is no cursor drawing or desktop hit-testing in this change. The event loop remains a host-tested component until the kernel's final boot path is changed from smoke-test-and-halt to a controlled foreground session.

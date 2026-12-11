@@ -211,7 +211,7 @@ test-x64-terminal: | $(BUILD)
 	$(BUILD)/x64_terminal_test
 
 test-x64-event-loop: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/keyboard.c kernel/x86_64/terminal.c kernel/x86_64/event_loop.c kernel/tests/event_loop_test.c -o $(BUILD)/x64_event_loop_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/keyboard.c kernel/x86_64/terminal.c kernel/x86_64/mouse.c kernel/x86_64/pointer.c kernel/x86_64/event_loop.c kernel/tests/event_loop_test.c -o $(BUILD)/x64_event_loop_test
 	$(BUILD)/x64_event_loop_test
 
 test-x64-shell: | $(BUILD)
