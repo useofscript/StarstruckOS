@@ -58,6 +58,7 @@ int starstruck_vmm_init(
          table_pool_physical_address < root_end))
         return 0;
 
+    vmm->mapping_lock = 0U;
     vmm->root_table = root_table_identity_pointer;
     vmm->root_physical_address = root_physical_address;
     vmm->table_pool = (uint8_t *)table_pool_identity_pointer;
@@ -67,6 +68,33 @@ int starstruck_vmm_init(
     return 1;
 }
 
+
+
+static uint64_t mapping_lock_acquire(struct starstruck_vmm *vmm)
+{
+    uint64_t interrupt_flags = 0U;
+
+#if !defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0
+    __asm__ __volatile__("pushfq; popq %0; cli"
+        : "=r"(interrupt_flags) : : "memory", "cc");
+#endif
+    while (__atomic_exchange_n(&vmm->mapping_lock, 1U, __ATOMIC_ACQUIRE) != 0U)
+        __asm__ __volatile__("pause");
+    return interrupt_flags;
+}
+
+static void mapping_lock_release(
+    struct starstruck_vmm *vmm,
+    uint64_t interrupt_flags)
+{
+    __atomic_store_n(&vmm->mapping_lock, 0U, __ATOMIC_RELEASE);
+#if !defined(__STDC_HOSTED__) || __STDC_HOSTED__ == 0
+    __asm__ __volatile__("pushq %0; popfq"
+        : : "r"(interrupt_flags) : "memory", "cc");
+#else
+    (void)interrupt_flags;
+#endif
+}
 
 static int vmm_ready(const struct starstruck_vmm *vmm)
 {
@@ -211,7 +239,7 @@ static int user_page_accessible(
     return 1;
 }
 
-int starstruck_vmm_user_range_accessible(
+static int user_range_accessible_locked(
     const struct starstruck_vmm *vmm,
     uint64_t virtual_address,
     size_t length,
@@ -250,7 +278,22 @@ int starstruck_vmm_user_range_accessible(
     }
 }
 
-int starstruck_vmm_pin_user_range(
+int starstruck_vmm_user_range_accessible(
+    struct starstruck_vmm *vmm,
+    uint64_t virtual_address,
+    size_t length,
+    uint32_t access)
+{
+    uint64_t flags;
+    int result;
+    if (!vmm_ready(vmm)) return 0;
+    flags = mapping_lock_acquire(vmm);
+    result = user_range_accessible_locked(vmm, virtual_address, length, access);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
+static int pin_user_range_locked(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
     uint64_t virtual_address,
@@ -276,7 +319,7 @@ int starstruck_vmm_pin_user_range(
                     STARSTRUCK_VMM_USER_ACCESS_WRITE)) != 0U ||
         (access & (STARSTRUCK_VMM_USER_ACCESS_READ |
                    STARSTRUCK_VMM_USER_ACCESS_WRITE)) == 0U ||
-        !starstruck_vmm_user_range_accessible(
+        !user_range_accessible_locked(
             vmm, virtual_address, length, access))
         return 0;
 
@@ -318,6 +361,29 @@ rollback:
     return 0;
 }
 
+int starstruck_vmm_pin_user_range(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t virtual_address,
+    size_t length,
+    uint32_t access,
+    uint64_t *physical_pages_out,
+    size_t physical_page_capacity,
+    size_t *pinned_count_out)
+{
+    uint64_t flags;
+    int result;
+    if (pinned_count_out == NULL) return 0;
+    *pinned_count_out = 0U;
+    if (length == 0U) return 1;
+    if (!vmm_ready(vmm)) return 0;
+    flags = mapping_lock_acquire(vmm);
+    result = pin_user_range_locked(vmm, pmm, virtual_address, length, access,
+        physical_pages_out, physical_page_capacity, pinned_count_out);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
 int starstruck_vmm_unpin_user_range(
     struct starstruck_pmm *pmm,
     const uint64_t *physical_pages,
@@ -338,7 +404,7 @@ int starstruck_vmm_unpin_user_range(
     return success;
 }
 
-int starstruck_vmm_copy_from_user(
+static int copy_from_user_old(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
     void *kernel_destination,
@@ -367,7 +433,45 @@ int starstruck_vmm_copy_from_user(
     return starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
 }
 
-int starstruck_vmm_copy_to_user(
+int starstruck_vmm_copy_from_user(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    void *kernel_destination,
+    uint64_t user_source,
+    size_t length,
+    uint64_t *pinned_pages,
+    size_t pinned_page_capacity)
+{
+    uint64_t flags;
+    size_t pinned_count = 0U;
+    size_t i;
+    int result;
+    volatile const uint8_t *source =
+        (volatile const uint8_t *)(uintptr_t)user_source;
+    uint8_t *destination = (uint8_t *)kernel_destination;
+
+    if (length == 0U) return 1;
+    if (length > STARSTRUCK_VMM_MAX_USER_COPY_BYTES ||
+        destination == NULL || pinned_pages == NULL || !vmm_ready(vmm))
+        return 0;
+
+    flags = mapping_lock_acquire(vmm);
+    if (!pin_user_range_locked(vmm, pmm, user_source, length,
+            STARSTRUCK_VMM_USER_ACCESS_READ, pinned_pages,
+            pinned_page_capacity, &pinned_count)) {
+        mapping_lock_release(vmm, flags);
+        return 0;
+    }
+
+    for (i = 0U; i < length; ++i)
+        destination[i] = source[i];
+
+    result = starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
+static int copy_to_user_old(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
     uint64_t user_destination,
@@ -396,6 +500,44 @@ int starstruck_vmm_copy_to_user(
     return starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
 }
 
+int starstruck_vmm_copy_to_user(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t user_destination,
+    const void *kernel_source,
+    size_t length,
+    uint64_t *pinned_pages,
+    size_t pinned_page_capacity)
+{
+    uint64_t flags;
+    size_t pinned_count = 0U;
+    size_t i;
+    int result;
+    volatile uint8_t *destination =
+        (volatile uint8_t *)(uintptr_t)user_destination;
+    const uint8_t *source = (const uint8_t *)kernel_source;
+
+    if (length == 0U) return 1;
+    if (length > STARSTRUCK_VMM_MAX_USER_COPY_BYTES ||
+        source == NULL || pinned_pages == NULL || !vmm_ready(vmm))
+        return 0;
+
+    flags = mapping_lock_acquire(vmm);
+    if (!pin_user_range_locked(vmm, pmm, user_destination, length,
+            STARSTRUCK_VMM_USER_ACCESS_WRITE, pinned_pages,
+            pinned_page_capacity, &pinned_count)) {
+        mapping_lock_release(vmm, flags);
+        return 0;
+    }
+
+    for (i = 0U; i < length; ++i)
+        destination[i] = source[i];
+
+    result = starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
 static void invalidate_page(uint64_t address)
 {
 #ifdef STARSTRUCK_VMM_FREESTANDING
@@ -405,7 +547,7 @@ static void invalidate_page(uint64_t address)
 #endif
 }
 
-int starstruck_vmm_map_page(
+static int map_page_locked(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
     uint64_t physical_address,
@@ -426,7 +568,22 @@ int starstruck_vmm_map_page(
     return 1;
 }
 
-int starstruck_vmm_unmap_page(
+int starstruck_vmm_map_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t flags;
+    int result;
+    if (!vmm_ready(vmm)) return 0;
+    flags = mapping_lock_acquire(vmm);
+    result = map_page_locked(vmm, pmm, physical_address, virtual_address);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
+static int unmap_page_locked(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
     uint64_t physical_address,
@@ -450,7 +607,22 @@ int starstruck_vmm_unmap_page(
     return 1;
 }
 
-int starstruck_vmm_map_user_page(
+int starstruck_vmm_unmap_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t flags;
+    int result;
+    if (!vmm_ready(vmm)) return 0;
+    flags = mapping_lock_acquire(vmm);
+    result = unmap_page_locked(vmm, pmm, physical_address, virtual_address);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
+static int map_user_page_locked(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
     uint64_t physical_address,
@@ -479,7 +651,22 @@ int starstruck_vmm_map_user_page(
     return 1;
 }
 
-int starstruck_vmm_unmap_user_page(
+int starstruck_vmm_map_user_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t flags;
+    int result;
+    if (!vmm_ready(vmm)) return 0;
+    flags = mapping_lock_acquire(vmm);
+    result = map_user_page_locked(vmm, pmm, physical_address, virtual_address);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
+static int unmap_user_page_locked(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
     uint64_t physical_address,
@@ -501,6 +688,21 @@ int starstruck_vmm_unmap_user_page(
     *leaf = 0U;
     invalidate_page(virtual_address);
     return 1;
+}
+
+int starstruck_vmm_unmap_user_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t flags;
+    int result;
+    if (!vmm_ready(vmm)) return 0;
+    flags = mapping_lock_acquire(vmm);
+    result = unmap_user_page_locked(vmm, pmm, physical_address, virtual_address);
+    mapping_lock_release(vmm, flags);
+    return result;
 }
 
 int starstruck_vmm_map_allocated_page(
