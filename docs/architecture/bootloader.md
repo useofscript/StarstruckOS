@@ -621,3 +621,12 @@ The x86-64 input foundation now includes a host-tested decoder for the standard 
 Packets with hardware-reported X/Y overflow are discarded and counted rather than converted into misleading pointer movement. The caller must feed bytes in device order; an incomplete packet remains buffered until its remaining bytes arrive. Empty packets do not create events, and the decoder uses fixed storage with no allocation or unbounded work. The host test covers framing, signed movement, Y inversion, button transitions, overflow handling, and no-op packets.
 
 **Current limits:** this is a packet-decoding component only. The kernel does not yet enable the PS/2 auxiliary port, configure a mouse, unmask IRQ12, poll mouse data, queue mouse events, or draw a cursor. Those steps are deferred until the foreground event loop is wired into a persistent kernel session and interrupt activation can be kept safe. USB HID and wheel/five-button mouse extensions are also not implemented.
+
+
+## 48. Add bounded PS/2 auxiliary mouse initialization
+
+The PS/2 controller now has a separately testable auxiliary-port initialization routine. It disables the second port before setup, enables its clock, reads and updates the controller configuration, verifies the second-port interface, and sends bounded mouse commands with ACK/RESEND handling. It requests device defaults and reads the device ID.
+
+Only device ID 0 (the standard three-byte mouse packet format) is accepted by this stage. Wheel and five-button device IDs are rejected because their extended packet formats are not yet implemented. Every status wait is bounded by the existing PS/2 poll limit. On failure, the routine attempts to disable the auxiliary port again.
+
+**Interrupt and runtime boundary:** the routine clears the controller's IRQ12-enable bit and leaves mouse scanning disabled with the F5 command. It does not unmask PIC IRQ12, enable global interrupts, poll mouse data, or attach the packet decoder to the event loop. Hardware access is not performed by the host tests; a callback-driven mock validates command ordering, device identification, port-test failure, unsupported device IDs, and safe failure state.
