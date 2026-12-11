@@ -703,3 +703,9 @@ The live desktop now redraws the Frutiger Aero background and glass shelf separa
 The first app surfaces are intentionally labeled as early placeholders: File Explorer reports that filesystem operations are not implemented, Browser reports that its engine is not implemented, and Store reports that the app catalog is still pending. The Terminal window accepts keyboard input and implements help, about, clear, and echo, with the current input and command result drawn in the window.
 
 **Current limits:** the filesystem, browser engine, package manager/catalog, process isolation, window focus, multiple simultaneous windows, compositor damage tracking, and full terminal scrollback are not implemented. These are visible application shells, not complete replacements for the requested system applications.
+
+## 57. Add a bounded volatile in-memory filesystem
+
+The first VFS layer uses a fixed table of 64 nodes, 32-byte names, and 256-byte file contents. It supports directories, files, absolute-path lookup, repeated separators, `.` and `..` traversal, create-directory, create-file, bounded reads/writes, and directory enumeration. Initialization creates `/home`, `/system`, `/apps`, `/welcome.txt`, and `/system/readme.txt`.
+
+All storage is statically bounded; there is no heap allocation, disk driver, on-disk format, journaling, permissions model, symlinks, deletion, rename, or concurrent access. The filesystem is volatile and its contents disappear on reboot. Host tests cover nested paths, directory enumeration, file I/O, duplicate names, invalid paths, capacity limits, and buffer sizing.
