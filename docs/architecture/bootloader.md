@@ -612,3 +612,12 @@ The 2D renderer now draws a Windows 7 Aero-inspired glass window for the desktop
 A separate host-tested software compositor manages up to 16 caller-owned ARGB surfaces. It supports bounded surface validation, clipping, per-pixel alpha and surface opacity, stable insertion order, raising a surface, removing a surface, and full state validation. It does not allocate surface memory; owners must keep backing buffers alive while registered. The compositor uses the existing framebuffer renderer for final pixel blending. Each present call preflights visible surface area and rejects a frame above a 16,777,216-pixel work budget before drawing anything, preventing an unexpectedly large surface stack from monopolizing the CPU.
 
 **Current limits:** the compositor is not yet wired into the kernel boot path or a user-space process model. It has no damage tracking, background blur, double buffering, vsync, input routing, window dragging, minimize/maximize behavior, or application lifecycle. The rendered Aero window is a visual prototype, not an interactive desktop window.
+
+
+## 47. Add a bounded PS/2 mouse packet decoder
+
+The x86-64 input foundation now includes a host-tested decoder for the standard three-byte PS/2 mouse packet format. It waits for the first-byte synchronization bit, decodes signed relative X/Y movement, converts the PS/2 upward-positive Y axis into screen-oriented downward-positive coordinates, and reports left, right, and middle button state plus changed-button bits.
+
+Packets with hardware-reported X/Y overflow are discarded and counted rather than converted into misleading pointer movement. The caller must feed bytes in device order; an incomplete packet remains buffered until its remaining bytes arrive. Empty packets do not create events, and the decoder uses fixed storage with no allocation or unbounded work. The host test covers framing, signed movement, Y inversion, button transitions, overflow handling, and no-op packets.
+
+**Current limits:** this is a packet-decoding component only. The kernel does not yet enable the PS/2 auxiliary port, configure a mouse, unmask IRQ12, poll mouse data, queue mouse events, or draw a cursor. Those steps are deferred until the foreground event loop is wired into a persistent kernel session and interrupt activation can be kept safe. USB HID and wheel/five-button mouse extensions are also not implemented.
