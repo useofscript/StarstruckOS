@@ -29,6 +29,7 @@ static struct starstruck_x64_handoff_inputs valid_inputs(void)
     in.loaded_kernel = &loaded;
     in.boot_info = (struct starstruck_x64_handoff_region){0x300000ULL, PAGE};
     in.memory_map = (struct starstruck_x64_handoff_region){0x301000ULL, 2U * PAGE};
+    in.frame_metadata = (struct starstruck_x64_handoff_region){0x303000ULL, 4U * PAGE};
     in.page_table_pool = (struct starstruck_x64_handoff_region){0x400000ULL, 16U * PAGE};
     test_loader_ranges[0] = (struct starstruck_x64_map_range){0x500000ULL, PAGE, STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_EXEC};
     test_loader_ranges[1] = (struct starstruck_x64_map_range){0x510000ULL, PAGE, STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE};
@@ -54,17 +55,20 @@ static void test_mapping_plan_and_guard_hole(void)
     assert(starstruck_x64_handoff_map_build(&in, ranges,
         STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
         STARSTRUCK_X64_HANDOFF_MAP_OK);
-    assert(count == 7U);
+    assert(count == 9U);
     assert(ranges[0].physical_base == 0x200000ULL);
     assert(ranges[0].byte_size == 2U * PAGE);
     assert(ranges[0].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_EXEC));
     assert(ranges[1].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE));
-    assert(ranges[4].physical_base == 0x500000ULL);
-    assert(ranges[4].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_EXEC));
-    assert(ranges[5].physical_base == 0x510000ULL);
+    assert(ranges[4].physical_base == 0x303000ULL);
+    assert(ranges[5].byte_size == 4U * PAGE);
     assert(ranges[5].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE));
-    assert(ranges[6].physical_base == 0x601000ULL);
-    assert(ranges[6].byte_size == 16U * PAGE);
+    assert(ranges[5].physical_base == 0x500000ULL);
+    assert(ranges[5].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_EXEC));
+    assert(ranges[6].physical_base == 0x510000ULL);
+    assert(ranges[6].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE));
+    assert(ranges[7].physical_base == 0x601000ULL);
+    assert(ranges[7].byte_size == 16U * PAGE);
     {
         struct starstruck_x64_paging_result paging_result;
         assert(starstruck_x64_paging_build(test_table_pool,
@@ -87,7 +91,7 @@ static void test_optional_framebuffer_mapping(void)
     assert(starstruck_x64_handoff_map_build(&in, ranges,
         STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) == STARSTRUCK_X64_HANDOFF_MAP_OK);
     assert(count == 8U);
-    assert(ranges[4].physical_base == 0x700000ULL);
+    assert(ranges[5].physical_base == 0x700000ULL);
     assert(ranges[4].byte_size == 4U * PAGE);
     assert(ranges[4].flags == (STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE));
 
@@ -128,7 +132,7 @@ static void test_reject_bad_kernel_and_regions(void)
         STARSTRUCK_X64_HANDOFF_MAP_REGION);
 
     in = valid_inputs();
-    in.page_table_pool.physical_base = in.boot_info.physical_base;
+    in.frame_metadata.physical_base = in.boot_info.physical_base;
     assert(starstruck_x64_handoff_map_build(&in, ranges,
         STARSTRUCK_X64_HANDOFF_MAX_RANGES, &count) ==
         STARSTRUCK_X64_HANDOFF_MAP_OVERLAP);
