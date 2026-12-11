@@ -366,7 +366,7 @@ $(BUILD)/kernel64-boot-page-tables.o: kernel/x86_64/boot_page_tables.c kernel/x8
 $(BUILD)/kernel64-vrange.o: kernel/x86_64/virtual_range.c kernel/x86_64/virtual_range.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/kernel64-vmm.o: kernel/x86_64/vmm.c kernel/x86_64/vmm.h kernel/x86_64/pmm.h | $(BUILD)
+$(BUILD)/kernel64-vmm.o: kernel/x86_64/vmm.c kernel/x86_64/vmm.h kernel/x86_64/pmm.h kernel/x86_64/user_copy_fault.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_VMM_FREESTANDING -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
 $(BUILD)/kernel64-heap.o: kernel/x86_64/heap.c kernel/x86_64/heap.h | $(BUILD)
