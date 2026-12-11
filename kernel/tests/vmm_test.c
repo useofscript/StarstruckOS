@@ -349,6 +349,7 @@ static void test_vmm_mapping_reference_lifecycle(void)
     assert(starstruck_pmm_frame_metadata_index(&pmm, page, &index));
     metadata[index].mapping_references = UINT32_MAX;
     assert(!starstruck_vmm_map_page(&vmm, &pmm, page, first_virtual));
+    assert(vmm.mapping_lock == 0U);
     assert(*leaf_for(root, first_virtual) == 0U);
     {
         const uint64_t isolated_user_address = 0x0000200000000000ULL;
@@ -362,6 +363,7 @@ static void test_vmm_mapping_reference_lifecycle(void)
     assert(starstruck_pmm_free_page(&pmm, page));
 
     assert(starstruck_pmm_validate(&pmm));
+    assert(vmm.mapping_lock == 0U);
     free(tables);
     free(root);
     free(physical);
@@ -461,6 +463,7 @@ static void test_user_buffer_pin_and_copy(void)
         replacement, sizeof(replacement), pinned_pages, 2U));
     for (i = 0U; i < sizeof(replacement); ++i)
         assert(physical[4090U + i] == replacement[i]);
+    assert(vmm.mapping_lock == 0U);
 
     assert(!starstruck_vmm_copy_from_user(&vmm, &pmm, NULL,
         first_page, 1U, pinned_pages, 2U));

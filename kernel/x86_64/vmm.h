@@ -7,6 +7,8 @@
 #include "pmm.h"
 
 #define STARSTRUCK_VMM_PAGE_SIZE 4096ULL
+#define STARSTRUCK_VMM_MAX_USER_PIN_PAGES 256U
+#define STARSTRUCK_VMM_MAX_USER_COPY_BYTES (64U * 1024U)
 #define STARSTRUCK_VMM_MAX_TABLE_PAGES 64U
 #define STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
 #define STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS 0x0000400000000000ULL
@@ -16,6 +18,7 @@
 #define STARSTRUCK_VMM_USER_ACCESS_EXECUTE 0x04U
 
 struct starstruck_vmm {
+    volatile uint32_t mapping_lock;
     uint64_t *root_table;
     uint64_t root_physical_address;
     uint8_t *table_pool;
@@ -66,14 +69,15 @@ int starstruck_vmm_unmap_user_page(
  * pages, prevent concurrent unmapping, or make a later dereference race-free.
  */
 int starstruck_vmm_user_range_accessible(
-    const struct starstruck_vmm *vmm,
+    struct starstruck_vmm *vmm,
     uint64_t virtual_address,
     size_t length,
     uint32_t access);
 
 /*
- * Pins every physical frame backing a user range. The caller must hold the
- * address-space mapping lock until the returned frames are unpinned.
+ * Pins every physical frame backing a user range. The VMM lock protects
+ * validation and pin acquisition; the returned physical frames remain pinned
+ * after the lock is released, but their virtual mappings may later be removed.
  */
 int starstruck_vmm_pin_user_range(
     struct starstruck_vmm *vmm,
@@ -90,7 +94,7 @@ int starstruck_vmm_unpin_user_range(
     const uint64_t *physical_pages,
     size_t physical_page_count);
 
-/* Copies use caller-provided pin storage and do not allocate memory. */
+/* Copies hold the VMM mapping lock across validation, pinning, and copying. */
 int starstruck_vmm_copy_from_user(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
