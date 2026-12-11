@@ -99,6 +99,11 @@ static char starstruck_explorer_editor_buffer[STARSTRUCK_VFS_CONTENT_CAPACITY];
 static size_t starstruck_explorer_editor_length;
 static uint8_t starstruck_explorer_editor_open;
 static uint8_t starstruck_explorer_editor_dirty;
+static uint8_t starstruck_explorer_rename_active;
+static char starstruck_explorer_rename_buffer[STARSTRUCK_VFS_NAME_CAPACITY];
+static size_t starstruck_explorer_rename_length;
+static uint8_t starstruck_explorer_delete_pending;
+static uint8_t starstruck_explorer_status_hold;
 static char starstruck_browser_address[STARSTRUCK_VFS_PATH_CAPACITY];
 static size_t starstruck_browser_address_length;
 static char starstruck_browser_title[64];
@@ -802,7 +807,11 @@ static void refresh_explorer_listing(void)
         starstruck_explorer_entry_count = 0U;
         starstruck_explorer_page = 0U;
     } else {
-        starstruck_explorer_status[0] = '\0';
+        if (starstruck_explorer_status_hold == 0U &&
+            starstruck_explorer_rename_active == 0U &&
+            starstruck_explorer_delete_pending == 0U)
+            starstruck_explorer_status[0] = '\0';
+        starstruck_explorer_status_hold = 0U;
         starstruck_explorer_page = starstruck_explorer_page_clamp(
             starstruck_explorer_page, starstruck_explorer_entry_count);
     }
@@ -816,7 +825,9 @@ static int desktop_explorer_click(
     struct starstruck_desktop_rect *window =
         &starstruck_desktop_manager_state.window;
 
-    if (starstruck_explorer_editor_open != 0U)
+    if (starstruck_explorer_editor_open != 0U ||
+        starstruck_explorer_rename_active != 0U ||
+        starstruck_explorer_delete_pending != 0U)
         return 0;
     if (pointer->x < window->x + 150 ||
         pointer->x >= window->x + (int32_t)window->width - 18)
@@ -1483,6 +1494,11 @@ static void desktop_pointer_event(
         if (changed != 0) {
             starstruck_desktop_redraw_pending = 1U;
             if (previous_app != starstruck_desktop_manager_state.active_app) {
+                starstruck_explorer_rename_active = 0U;
+                starstruck_explorer_rename_buffer[0] = '\0';
+                starstruck_explorer_rename_length = 0U;
+                starstruck_explorer_delete_pending = 0U;
+                starstruck_explorer_status_hold = 0U;
                 if (starstruck_desktop_manager_state.active_app ==
                     STARSTRUCK_DESKTOP_APP_BROWSER) {
                     if (starstruck_browser_initialized == 0U) {
@@ -1527,6 +1543,123 @@ static void desktop_pointer_event(
         }
     }
     cursor_draw_at(state->x, state->y);
+}
+
+static void explorer_set_status(const char *value, size_t length)
+{
+    size_t i;
+    if (length >= sizeof(starstruck_explorer_status))
+        length = sizeof(starstruck_explorer_status) - 1U;
+    for (i = 0U; i < length; ++i)
+        starstruck_explorer_status[i] = value[i];
+    starstruck_explorer_status[length] = '\0';
+    starstruck_explorer_status_hold = 1U;
+}
+
+static int desktop_explorer_selected_path(
+    char path[STARSTRUCK_VFS_PATH_CAPACITY])
+{
+    size_t index = starstruck_explorer_page * STARSTRUCK_EXPLORER_PAGE_SIZE +
+        starstruck_explorer_selected_row;
+    size_t path_length = 0U;
+    size_t name_length = 0U;
+    size_t i;
+    if (index >= starstruck_explorer_entry_count)
+        return 0;
+    while (path_length < sizeof(starstruck_explorer_current_path) &&
+           starstruck_explorer_current_path[path_length] != '\0')
+        ++path_length;
+    while (starstruck_explorer_entries[index].name[name_length] != '\0')
+        ++name_length;
+    if (path_length == 0U || path_length >= sizeof(starstruck_explorer_current_path) ||
+        path_length + (path_length > 1U ? 1U : 0U) + name_length >=
+            STARSTRUCK_VFS_PATH_CAPACITY)
+        return 0;
+    for (i = 0U; i < path_length; ++i)
+        path[i] = starstruck_explorer_current_path[i];
+    if (path_length > 1U)
+        path[path_length++] = '/';
+    for (i = 0U; i < name_length; ++i)
+        path[path_length + i] = starstruck_explorer_entries[index].name[i];
+    path[path_length + name_length] = '\0';
+    return 1;
+}
+
+static void explorer_update_rename_status(void)
+{
+    static const char prefix[] = "RENAME: ";
+    char status[sizeof(starstruck_explorer_status)];
+    size_t i, length = sizeof(prefix) - 1U;
+    for (i = 0U; i < length; ++i)
+        status[i] = prefix[i];
+    for (i = 0U; i < starstruck_explorer_rename_length && i < 14U &&
+         length + 1U < sizeof(status); ++i)
+        status[length++] = starstruck_explorer_rename_buffer[i];
+    status[length] = '\0';
+    explorer_set_status(status, length);
+}
+
+static void explorer_begin_rename(void)
+{
+    size_t index = starstruck_explorer_page * STARSTRUCK_EXPLORER_PAGE_SIZE +
+        starstruck_explorer_selected_row;
+    size_t i;
+    if (index >= starstruck_explorer_entry_count) {
+        explorer_set_status("NO ITEM SELECTED", 16U);
+        return;
+    }
+    for (i = 0U; i + 1U < sizeof(starstruck_explorer_rename_buffer) &&
+         starstruck_explorer_entries[index].name[i] != '\0'; ++i)
+        starstruck_explorer_rename_buffer[i] =
+            starstruck_explorer_entries[index].name[i];
+    starstruck_explorer_rename_buffer[i] = '\0';
+    starstruck_explorer_rename_length = i;
+    starstruck_explorer_rename_active = 1U;
+    starstruck_explorer_delete_pending = 0U;
+    explorer_update_rename_status();
+}
+
+static void explorer_finish_rename(void)
+{
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    int success = 0;
+    if (starstruck_explorer_rename_length != 0U &&
+        desktop_explorer_selected_path(path))
+        success = starstruck_vfs_rename(
+            &starstruck_vfs_state, path, starstruck_explorer_rename_buffer);
+    starstruck_explorer_rename_active = 0U;
+    starstruck_explorer_rename_buffer[0] = '\0';
+    starstruck_explorer_rename_length = 0U;
+    refresh_explorer_listing();
+    explorer_set_status(success ? "ENTRY RENAMED" : "RENAME FAILED", 13U);
+}
+
+static void explorer_confirm_delete(void)
+{
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    int success = desktop_explorer_selected_path(path) &&
+        starstruck_vfs_delete(&starstruck_vfs_state, path);
+    starstruck_explorer_delete_pending = 0U;
+    if (success) {
+        refresh_explorer_listing();
+        starstruck_explorer_page = starstruck_explorer_page_clamp(
+            starstruck_explorer_page, starstruck_explorer_entry_count);
+        {
+            size_t start = starstruck_explorer_page *
+                STARSTRUCK_EXPLORER_PAGE_SIZE;
+            size_t visible = start < starstruck_explorer_entry_count ?
+                starstruck_explorer_entry_count - start : 0U;
+            if (visible > STARSTRUCK_EXPLORER_PAGE_SIZE)
+                visible = STARSTRUCK_EXPLORER_PAGE_SIZE;
+            if (visible == 0U)
+                starstruck_explorer_selected_row = 0U;
+            else if (starstruck_explorer_selected_row >= visible)
+                starstruck_explorer_selected_row = visible - 1U;
+        }
+        explorer_set_status("ENTRY DELETED", 13U);
+    } else {
+        explorer_set_status("DELETE FAILED", 13U);
+    }
 }
 
 static void desktop_keyboard_event(
@@ -1593,6 +1726,46 @@ static void desktop_keyboard_event(
         if (visible > STARSTRUCK_EXPLORER_PAGE_SIZE)
             visible = STARSTRUCK_EXPLORER_PAGE_SIZE;
 
+        if (starstruck_explorer_rename_active != 0U) {
+            if (event->scancode == 0x01U) {
+                starstruck_explorer_rename_active = 0U;
+                starstruck_explorer_rename_buffer[0] = '\0';
+                starstruck_explorer_rename_length = 0U;
+                explorer_set_status("RENAME CANCELLED", 16U);
+            } else if (event->ascii == '\n') {
+                explorer_finish_rename();
+            } else if (event->ascii == '\b') {
+                if (starstruck_explorer_rename_length != 0U) {
+                    --starstruck_explorer_rename_length;
+                    starstruck_explorer_rename_buffer[
+                        starstruck_explorer_rename_length] = '\0';
+                    explorer_update_rename_status();
+                }
+            } else if (event->extended == 0U &&
+                       event->ascii >= 0x21U && event->ascii <= 0x7EU &&
+                       starstruck_explorer_rename_length + 1U <
+                           sizeof(starstruck_explorer_rename_buffer)) {
+                starstruck_explorer_rename_buffer[
+                    starstruck_explorer_rename_length++] = (char)event->ascii;
+                starstruck_explorer_rename_buffer[
+                    starstruck_explorer_rename_length] = '\0';
+                explorer_update_rename_status();
+            }
+            starstruck_desktop_redraw_pending = 1U;
+            return;
+        }
+
+        if (starstruck_explorer_delete_pending != 0U) {
+            if (event->scancode == 0x01U) {
+                starstruck_explorer_delete_pending = 0U;
+                explorer_set_status("DELETE CANCELLED", 16U);
+            } else if (event->ascii == '\n') {
+                explorer_confirm_delete();
+            }
+            starstruck_desktop_redraw_pending = 1U;
+            return;
+        }
+
         if (event->extended != 0U) {
             switch (event->scancode) {
             case 0x48U: /* Up */
@@ -1628,6 +1801,11 @@ static void desktop_keyboard_event(
                     starstruck_explorer_selected_row = 0U;
                 starstruck_desktop_redraw_pending = 1U;
                 return;
+            case 0x53U: /* Delete: require Enter confirmation */
+                starstruck_explorer_delete_pending = 1U;
+                explorer_set_status("DEL? ENTER=YES ESC=NO", 21U);
+                starstruck_desktop_redraw_pending = 1U;
+                return;
             case 0x51U: /* Page Down */
                 if (starstruck_explorer_page_move(
                         &starstruck_explorer_page,
@@ -1657,6 +1835,11 @@ static void desktop_keyboard_event(
             }
         }
 
+        if (event->scancode == 0x3CU && event->extended == 0U) {
+            explorer_begin_rename();
+            starstruck_desktop_redraw_pending = 1U;
+            return;
+        }
         if (event->ascii == '\b') {
             struct starstruck_pointer_state up_click = starstruck_pointer;
             up_click.x = starstruck_desktop_manager_state.window.x + 200;
