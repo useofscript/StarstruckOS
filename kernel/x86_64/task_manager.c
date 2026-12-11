@@ -32,6 +32,7 @@ int starstruck_task_manager_init(
         return 0;
     zero_bytes(manager, sizeof(*manager));
     manager->capacity = capacity;
+    manager->round_robin_cursor = capacity - 1U;
     manager->next_task_id = 1U;
     return 1;
 }
