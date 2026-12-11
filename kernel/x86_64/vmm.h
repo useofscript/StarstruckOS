@@ -66,7 +66,7 @@ int starstruck_vmm_unmap_user_page(
  * pages, prevent concurrent unmapping, or make a later dereference race-free.
  */
 int starstruck_vmm_user_range_accessible(
-    const struct starstruck_vmm *vmm,
+    struct starstruck_vmm *vmm,
     uint64_t virtual_address,
     size_t length,
     uint32_t access);
