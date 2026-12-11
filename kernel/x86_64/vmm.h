@@ -11,6 +11,10 @@
 #define STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
 #define STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS 0x0000400000000000ULL
 
+#define STARSTRUCK_VMM_USER_ACCESS_READ    0x01U
+#define STARSTRUCK_VMM_USER_ACCESS_WRITE   0x02U
+#define STARSTRUCK_VMM_USER_ACCESS_EXECUTE 0x04U
+
 struct starstruck_vmm {
     uint64_t *root_table;
     uint64_t root_physical_address;
@@ -55,6 +59,17 @@ int starstruck_vmm_unmap_user_page(
     const struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address);
+
+/*
+ * Checks every page in a user range against the active VMM page-table tree.
+ * This verifies present/user/write/NX permission bits only. It does not pin
+ * pages, prevent concurrent unmapping, or make a later dereference race-free.
+ */
+int starstruck_vmm_user_range_accessible(
+    const struct starstruck_vmm *vmm,
+    uint64_t virtual_address,
+    size_t length,
+    uint32_t access);
 
 /* Compatibility helpers for identity mappings. */
 int starstruck_vmm_map_allocated_page(
