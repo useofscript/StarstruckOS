@@ -1,0 +1,79 @@
+# Cooperative Scheduler and Context-Switch Contract
+
+## Status
+
+The repository contains a bounded task lifecycle registry, resource-owning task runtime, guarded PMM-backed kernel stacks, and a cooperative x86-64 context-switch primitive. These pieces are not yet connected into a scheduler. The current UEFI path is an application smoke test and does not enter the kernel; the legacy BIOS kernel remains a separate 32-bit demonstration. This document defines the integration contract only.
+
+## Required execution model
+
+The first scheduler is single-CPU, cooperative, kernel-mode only, and non-preemptive. Tasks share one address space and one privilege level. A task runs until it explicitly yields, blocks, or exits. No timer interrupt may switch task contexts in this milestone.
+
+The scheduler must own all task-runtime mutations. Until a real scheduler lock and interrupt-state protocol exist, callers must execute with interrupts disabled or in a boot-time environment where interrupts are not enabled, and must serialize all operations on the sole CPU.
+
+## Bootstrap context
+
+The initial execution context is not an ordinary allocated task. It is the bootstrap context whose stack was established by the kernel entry path. Before the first switch, the scheduler must:
+
+1. Validate the active stack bounds against linker/boot metadata rather than guessing a broad address range.
+2. Initialize a dedicated bootstrap context descriptor for the currently executing stack.
+3. Keep the bootstrap descriptor outside the task-slot array and never pass it to task reaping.
+4. Establish a defined idle path before allowing the final runnable task to yield or block.
+
+A synthetic stack range is not acceptable. The context-switch routine checks that the live RSP lies inside the supplied range, so the bounds must be real and validated.
+
+## Switching protocol
+
+A scheduler switch is a two-phase operation:
+
+1. **Choose:** identify a READY task that is not still marked execution-active. Do not select the outgoing task again merely because its lifecycle state became READY during yield.
+2. **Switch:** save the outgoing context and transfer to the selected context. The destination may be an initial task trampoline or a previously saved continuation.
+3. **Acknowledge:** only after execution has resumed on the destination stack may the scheduler mark the outgoing task switched-off.
+4. **Reclaim:** only a ZOMBIE task with execution ownership cleared may be reaped. Stack unmapping and PMM release occur from a different stack.
+
+The current `starstruck_task_runtime_select_next()` delegates to the lifecycle manager, which does not know about execution-active stack ownership. It must not be treated as a safe scheduler candidate selector until that mismatch is resolved. The current explicit switched-off acknowledgement is a caller contract, not hardware proof.
+
+## Yield, block, and exit
+
+- **Yield:** save the current task context, transition it to READY, and choose another eligible context. If no other task is eligible, enter the idle context rather than selecting the still-active outgoing stack.
+- **Block:** transition to BLOCKED and switch to another eligible task or idle context. A wake operation may make it READY, but it must not make its stack eligible until the previous switch has completed.
+- **Exit:** transition to ZOMBIE and never resume the task. Switch to another task or idle context, acknowledge the outgoing stack from the destination context, then enqueue or perform deferred reaping.
+- **Bootstrap return:** the bootstrap context may resume after a task yields. It is not a task slot and is never reaped by task-runtime APIs.
+
+## Context state and ABI
+
+The existing assembly switch preserves the SysV x86-64 callee-saved general-purpose registers and continuation RSP/RIP. Before production use, the scheduler must also establish:
+
+- A documented stack alignment contract at every switch boundary.
+- A kernel-only interrupt policy that prevents interrupt handlers from observing half-updated scheduler state.
+- A defined policy for DF and other relevant RFLAGS bits.
+- FPU/SSE/AVX state handling before any task is permitted to use those facilities; alternatively, compile and enforce a strictly integer-only task ABI until that support exists.
+- A guard against switching while holding allocator or VMM locks.
+- A defined idle context and behavior when no READY task exists.
+
+The current context-switch assembly does not save SIMD/FPU state, change CR3, change privilege level, or provide preemption. The kernel build currently disables SSE/MMX for the freestanding x86-64 objects; retain that restriction until state management is implemented.
+
+## Required tests before scheduler integration
+
+1. Bootstrap-to-initial-task and initial-task-to-bootstrap round trip.
+2. Two saved tasks yielding back and forth without stack corruption.
+3. A single READY task yielding without selecting its own still-active stack.
+4. Block/wake while another task runs; verify it is not selected before switched-off acknowledgement.
+5. Task exit followed by a switch to another stack and only then stack reclamation.
+6. Failed switch validation leaves task states, context descriptors, and PMM accounting unchanged.
+7. No-runnable-task path enters idle and wakes correctly.
+8. Verify guard pages remain unmapped after repeated create/yield/exit/reap cycles.
+
+## Explicitly out of scope
+
+- Timer-driven preemption, SMP, user-mode tasks, process address spaces, syscall entry, signals, priorities, real-time scheduling, and FPU context switching.
+- Connecting this experimental scheduler to the current UEFI application smoke test.
+- Claiming the graphical desktop is bootable.
+
+## Implementation sequence
+
+1. Add an execution-aware READY candidate selector that excludes stacks still active on the CPU.
+2. Add a validated bootstrap context using actual kernel stack bounds.
+3. Implement a scheduler-owned switch routine with rollback-safe state transitions.
+4. Add an idle context and deferred zombie-reap queue.
+5. Add deterministic host tests for scheduler state transitions and emulator tests for real assembly switches.
+6. Only after those pass, connect the scheduler to a real x86-64 kernel entry path.
