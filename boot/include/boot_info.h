@@ -15,7 +15,7 @@
 
 #include <stdint.h>
 
-#define STARSTRUCK_BOOT_INFO_VERSION 2u
+#define STARSTRUCK_BOOT_INFO_VERSION 3u
 #define STARSTRUCK_RECOVERY_INFO_VERSION 1u
 
 #define STARSTRUCK_BOOT_FLAG_UEFI          (1u << 0)
@@ -140,6 +140,9 @@ struct starstruck_boot_info {
     uint64_t recovery_info_physical_address;
     uint32_t recovery_info_size;
     uint32_t reserved1;
+    uint64_t frame_metadata_physical_base;
+    uint64_t frame_metadata_size;
+    uint64_t frame_metadata_capacity;
 };
 
 #endif /* STARSTRUCK_BOOT_INFO_H */
