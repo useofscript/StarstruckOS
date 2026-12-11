@@ -12,6 +12,7 @@
 #include "x64_transition.h"
 #include "framebuffer.h"
 #include "gop.h"
+#include "frame_metadata.h"
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
 
@@ -127,6 +128,10 @@ struct starstruck_boot_artifacts {
     EFI_PHYSICAL_ADDRESS boot_info_address;
     EFI_PHYSICAL_ADDRESS stack_allocation_address;
     EFI_PHYSICAL_ADDRESS page_table_pool_address;
+    EFI_PHYSICAL_ADDRESS frame_metadata_address;
+    UINT64 frame_metadata_size;
+    UINT64 frame_metadata_capacity;
+    UINTN frame_metadata_pages;
     UINT64 page_table_root;
     UINT64 stack_top;
     UINT64 kernel_base;
@@ -158,11 +163,16 @@ static VOID release_boot_artifacts(EFI_BOOT_SERVICES *bs, struct starstruck_boot
     if (a->boot_info_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->boot_info_address, a->boot_info_pages);
     if (a->stack_allocation_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->stack_allocation_address, a->stack_allocation_pages);
     if (a->page_table_pool_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->page_table_pool_address, a->page_table_pool_pages);
+    if (a->frame_metadata_address != 0U) (void)uefi_call_wrapper(bs->FreePages, 2, a->frame_metadata_address, a->frame_metadata_pages);
     a->raw_map_address = 0U;
     a->memory_map_address = 0U;
     a->boot_info_address = 0U;
     a->stack_allocation_address = 0U;
     a->page_table_pool_address = 0U;
+    a->frame_metadata_address = 0U;
+    a->frame_metadata_size = 0U;
+    a->frame_metadata_capacity = 0U;
+    a->frame_metadata_pages = 0U;
     a->page_table_root = 0U;
     a->page_table_pool_pages = 0U;
     a->page_table_pages_used = 0U;
@@ -247,12 +257,17 @@ static EFI_STATUS prepare_persistent_boot_info(
     if (EFI_ERROR(status)) goto fail;
     debug_write("STARSTRUCK UEFI: page-table pool reserved\r\n");
 
-    /* All backing storage exists before GetMemoryMap. No allocation/free follows it. */
+    /*
+     * First snapshot sizes the metadata allocation. That allocation is then
+     * reserved as EfiLoaderData, and a second snapshot becomes the persistent
+     * map used by the kernel. The final snapshot is taken only after all
+     * page-backed boot artifacts have been allocated.
+     */
     status = uefi_call_wrapper(bs->GetMemoryMap, 5, &map_size,
         (EFI_MEMORY_DESCRIPTOR *)(UINTN)a->raw_map_address,
         &map_key, &descriptor_size, &descriptor_version);
     if (EFI_ERROR(status)) {
-        debug_write("STARSTRUCK UEFI: persistent memory-map buffer insufficient\r\n");
+        debug_write("STARSTRUCK UEFI: initial memory-map buffer insufficient\r\n");
         goto fail;
     }
 
@@ -261,8 +276,65 @@ static EFI_STATUS prepare_persistent_boot_info(
             (size_t)map_size, (size_t)descriptor_size, descriptor_version,
             map, STARSTRUCK_MEMORY_MAP_MAX_ENTRIES, &count) != STARSTRUCK_MEMORY_MAP_OK) {
         status = EFI_COMPROMISED_DATA;
-        debug_write("STARSTRUCK UEFI: persistent memory map failed normalization\r\n");
+        debug_write("STARSTRUCK UEFI: initial memory map failed normalization\r\n");
         goto fail;
+    }
+
+    {
+        uint64_t metadata_capacity = 0U;
+        uint64_t metadata_bytes = 0U;
+        uint64_t metadata_pages = 0U;
+        UINT8 *metadata;
+        UINT64 byte;
+
+        if (starstruck_frame_metadata_size(map, count, &metadata_capacity,
+                &metadata_bytes, &metadata_pages) != STARSTRUCK_FRAME_METADATA_OK ||
+            metadata_pages == 0U || metadata_pages > (uint64_t)(~(UINTN)0) ||
+            metadata_pages > UINT64_MAX / STARSTRUCK_UEFI_PAGE_SIZE) {
+            status = EFI_COMPROMISED_DATA;
+            goto fail;
+        }
+        a->frame_metadata_pages = (UINTN)metadata_pages;
+        status = allocate_loader_pages(bs, a->frame_metadata_pages,
+            &a->frame_metadata_address);
+        if (EFI_ERROR(status)) goto fail;
+        a->frame_metadata_size = metadata_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+        a->frame_metadata_capacity = metadata_capacity;
+        metadata = (UINT8 *)(UINTN)a->frame_metadata_address;
+        for (byte = 0U; byte < a->frame_metadata_size; ++byte)
+            metadata[byte] = 0U;
+        (void)metadata_bytes;
+    }
+
+    map_size = a->raw_map_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+    map_key = 0U;
+    descriptor_size = 0U;
+    descriptor_version = 0U;
+    count = 0U;
+    status = uefi_call_wrapper(bs->GetMemoryMap, 5, &map_size,
+        (EFI_MEMORY_DESCRIPTOR *)(UINTN)a->raw_map_address,
+        &map_key, &descriptor_size, &descriptor_version);
+    if (EFI_ERROR(status)) {
+        debug_write("STARSTRUCK UEFI: final memory-map buffer insufficient\r\n");
+        goto fail;
+    }
+    if (starstruck_memory_map_normalize((const void *)(UINTN)a->raw_map_address,
+            (size_t)map_size, (size_t)descriptor_size, descriptor_version,
+            map, STARSTRUCK_MEMORY_MAP_MAX_ENTRIES, &count) != STARSTRUCK_MEMORY_MAP_OK) {
+        status = EFI_COMPROMISED_DATA;
+        debug_write("STARSTRUCK UEFI: final memory map failed normalization\r\n");
+        goto fail;
+    }
+    {
+        uint64_t required_capacity = 0U, required_bytes = 0U, required_pages = 0U;
+        if (starstruck_frame_metadata_size(map, count, &required_capacity,
+                &required_bytes, &required_pages) != STARSTRUCK_FRAME_METADATA_OK ||
+            required_capacity > a->frame_metadata_capacity ||
+            required_bytes > a->frame_metadata_size ||
+            required_pages > a->frame_metadata_pages) {
+            status = EFI_COMPROMISED_DATA;
+            goto fail;
+        }
     }
 
     for (i = 0U; i < loaded->segment_count; ++i) {
@@ -283,7 +355,9 @@ static EFI_STATUS prepare_persistent_boot_info(
 
     info = (struct starstruck_boot_info *)(UINTN)a->boot_info_address;
     if (starstruck_boot_info_build_uefi(info, kernel_base, kernel_end - kernel_base,
-            loaded->entry_point, a->memory_map_address, (uint32_t)count) !=
+            loaded->entry_point, a->memory_map_address, (uint32_t)count,
+            a->frame_metadata_address, a->frame_metadata_size,
+            a->frame_metadata_capacity) !=
             STARSTRUCK_BOOT_INFO_BUILD_OK) {
         status = EFI_COMPROMISED_DATA; goto fail;
     }
@@ -309,6 +383,8 @@ static EFI_STATUS prepare_persistent_boot_info(
     handoff_inputs.boot_info.byte_size = a->boot_info_pages * STARSTRUCK_UEFI_PAGE_SIZE;
     handoff_inputs.memory_map.physical_base = a->memory_map_address;
     handoff_inputs.memory_map.byte_size = a->memory_map_pages * STARSTRUCK_UEFI_PAGE_SIZE;
+    handoff_inputs.frame_metadata.physical_base = a->frame_metadata_address;
+    handoff_inputs.frame_metadata.byte_size = a->frame_metadata_size;
     handoff_inputs.page_table_pool.physical_base = a->page_table_pool_address;
     handoff_inputs.page_table_pool.byte_size = a->page_table_pool_pages * STARSTRUCK_UEFI_PAGE_SIZE;
     handoff_inputs.has_framebuffer = has_framebuffer ? 1 : 0;
@@ -401,13 +477,27 @@ static EFI_STATUS exit_boot_services_with_retry(
             return EFI_COMPROMISED_DATA;
         }
 
+        {
+            uint64_t required_capacity = 0U, required_bytes = 0U, required_pages = 0U;
+            if (starstruck_frame_metadata_size(map, count, &required_capacity,
+                    &required_bytes, &required_pages) != STARSTRUCK_FRAME_METADATA_OK ||
+                required_capacity > a->frame_metadata_capacity ||
+                required_bytes > a->frame_metadata_size ||
+                required_pages > a->frame_metadata_pages) {
+                if (attempt != 0U) halt_after_exit_boot_services_failure();
+                return EFI_COMPROMISED_DATA;
+            }
+        }
         if (starstruck_boot_info_build_uefi(
                 info,
                 a->kernel_base,
                 a->kernel_size,
                 a->kernel_entry,
                 a->memory_map_address,
-                (uint32_t)count) != STARSTRUCK_BOOT_INFO_BUILD_OK) {
+                (uint32_t)count,
+                a->frame_metadata_address,
+                a->frame_metadata_size,
+                a->frame_metadata_capacity) != STARSTRUCK_BOOT_INFO_BUILD_OK) {
             if (attempt != 0U) halt_after_exit_boot_services_failure();
             return EFI_COMPROMISED_DATA;
         }
