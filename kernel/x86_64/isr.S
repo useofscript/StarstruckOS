@@ -108,6 +108,77 @@ starstruck_isr_common:
     jmp .Lexception_halt
 .size starstruck_isr_common, .-starstruck_isr_common
 
+
+.macro STARSTRUCK_IRQ vector
+.global starstruck_irq_\vector
+.type starstruck_irq_\vector, @function
+starstruck_irq_\vector:
+    pushq $0
+    pushq $((32 + \vector))
+    jmp starstruck_irq_common
+.size starstruck_irq_\vector, .-starstruck_irq_\vector
+.endm
+
+STARSTRUCK_IRQ 0
+STARSTRUCK_IRQ 1
+STARSTRUCK_IRQ 2
+STARSTRUCK_IRQ 3
+STARSTRUCK_IRQ 4
+STARSTRUCK_IRQ 5
+STARSTRUCK_IRQ 6
+STARSTRUCK_IRQ 7
+STARSTRUCK_IRQ 8
+STARSTRUCK_IRQ 9
+STARSTRUCK_IRQ 10
+STARSTRUCK_IRQ 11
+STARSTRUCK_IRQ 12
+STARSTRUCK_IRQ 13
+STARSTRUCK_IRQ 14
+STARSTRUCK_IRQ 15
+
+.global starstruck_irq_common
+.type starstruck_irq_common, @function
+starstruck_irq_common:
+    cld
+    pushq %rax
+    pushq %rcx
+    pushq %rdx
+    pushq %rbx
+    pushq %rbp
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq 120(%rsp), %rdi
+    movq %rsp, %rbx
+    andq $-16, %rsp
+    call starstruck_irq_dispatch
+    movq %rbx, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rdi
+    popq %rsi
+    popq %rbp
+    popq %rbx
+    popq %rdx
+    popq %rcx
+    popq %rax
+    addq $16, %rsp
+    iretq
+.size starstruck_irq_common, .-starstruck_irq_common
+
 .global starstruck_isr_default
 .type starstruck_isr_default, @function
 starstruck_isr_default:
@@ -165,6 +236,28 @@ starstruck_isr_stub_table:
     .quad starstruck_isr_31
 .size starstruck_isr_stub_table, .-starstruck_isr_stub_table
 
+.balign 8
+.global starstruck_irq_stub_table
+.type starstruck_irq_stub_table, @object
+starstruck_irq_stub_table:
+    .quad starstruck_irq_0
+    .quad starstruck_irq_1
+    .quad starstruck_irq_2
+    .quad starstruck_irq_3
+    .quad starstruck_irq_4
+    .quad starstruck_irq_5
+    .quad starstruck_irq_6
+    .quad starstruck_irq_7
+    .quad starstruck_irq_8
+    .quad starstruck_irq_9
+    .quad starstruck_irq_10
+    .quad starstruck_irq_11
+    .quad starstruck_irq_12
+    .quad starstruck_irq_13
+    .quad starstruck_irq_14
+    .quad starstruck_irq_15
+.size starstruck_irq_stub_table, .-starstruck_irq_stub_table
+
 .Lunexpected_message:
     .asciz "STARSTRUCKOS: unexpected interrupt\r\n"
 
@@ -176,13 +269,42 @@ starstruck_isr_stub_table:
 .type starstruck_ist_test_stub, @function
 starstruck_ist_test_stub:
     cld
-    movq %rsp, %rdi
+    pushq %rax
+    pushq %rbx
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %rbp
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    leaq 120(%rsp), %rdi
+    movq %rsp, %r12
     andq $-16, %rsp
     call starstruck_ist_test_report
-.List_test_halt:
-    cli
-    hlt
-    jmp .List_test_halt
+    movq %r12, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    iretq
 .size starstruck_ist_test_stub, .-starstruck_ist_test_stub
 
 .section .note.GNU-stack,"",@progbits

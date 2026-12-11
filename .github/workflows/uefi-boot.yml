@@ -2,9 +2,9 @@ name: UEFI application boot test
 
 on:
   push:
-    branches: [main, "bootloader/**", "kernel/**"]
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**"]
   pull_request:
-    branches: [main, "bootloader/**", "kernel/**"]
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**"]
 
 permissions:
   contents: read
@@ -33,6 +33,8 @@ jobs:
         run: make test-uefi-memory-map
       - name: Test UEFI boot-information builder
         run: make test-uefi-boot-info
+      - name: Test validated UEFI framebuffer metadata
+        run: make test-uefi-framebuffer
       - name: Test x86-64 kernel stack layout
         run: make test-uefi-stack
       - name: Test x86-64 page-table builder
@@ -43,8 +45,42 @@ jobs:
         run: make test-uefi-transition
       - name: Test loaded PE32+ section permissions
         run: make test-uefi-pe-sections
+      - name: Test x86-64 PIT divisor calculations
+        run: make test-x64-interrupts
+      - name: Test x86-64 keyboard queue and scan decoder
+        run: make test-x64-keyboard
+      - name: Test bounded PS/2 controller polling
+        run: make test-x64-ps2
+      - name: Test x86-64 PS/2 mouse packet decoder
+        run: make test-x64-mouse
+      - name: Test bounded PS/2 auxiliary mouse initialization
+        run: make test-x64-ps2-mouse
+      - name: Test bounded pointer event queue and cursor state
+        run: make test-x64-pointer
+      - name: Test Aero desktop layout and hit testing
+        run: make test-x64-desktop-layout
+      - name: Test Aero desktop window manager
+        run: make test-x64-desktop-manager
+      - name: Test x86-64 terminal line discipline
+        run: make test-x64-terminal
+      - name: Test x86-64 foreground event loop
+        run: make test-x64-event-loop
+      - name: Test bounded x86-64 2D framebuffer renderer
+        run: make test-x64-renderer2d
+      - name: Test bounded x86-64 software compositor
+        run: make test-x64-compositor
+      - name: Test x86-64 shell command dispatcher
+        run: make test-x64-shell
       - name: Test x86-64 TSS descriptor and IST stack helpers
         run: make test-x64-tss
+      - name: Test x86-64 physical page allocator
+        run: make test-x64-pmm
+      - name: Test x86-64 virtual address range allocator
+        run: make test-x64-vrange
+      - name: Test x86-64 kernel heap allocator
+        run: make test-x64-heap
+      - name: Test x86-64 PMM/VMM heap backing calculations
+        run: make test-x64-heap-memory
       - name: Build UEFI application
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF

@@ -1,0 +1,77 @@
+#ifndef STARSTRUCK_X86_64_RENDERER2D_H
+#define STARSTRUCK_X86_64_RENDERER2D_H
+
+#include <stddef.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "vfs.h"
+#include "terminal_output.h"
+#include "boot_info.h"
+
+struct starstruck_renderer2d {
+    volatile uint32_t *pixels;
+    const struct starstruck_framebuffer_info *info;
+    uint64_t mapped_bytes;
+};
+
+int starstruck_renderer2d_init(
+    struct starstruck_renderer2d *renderer,
+    volatile void *pixels,
+    uint64_t mapped_bytes,
+    const struct starstruck_framebuffer_info *info);
+
+void starstruck_renderer2d_pixel(
+    struct starstruck_renderer2d *renderer, int32_t x, int32_t y, uint32_t rgb);
+void starstruck_renderer2d_fill(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t rgb);
+void starstruck_renderer2d_blend(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    uint32_t rgb, uint8_t alpha);
+void starstruck_renderer2d_round_rect(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    uint32_t radius, uint32_t rgb, uint8_t alpha);
+void starstruck_renderer2d_gradient(
+    struct starstruck_renderer2d *renderer,
+    uint32_t top_rgb, uint32_t bottom_rgb);
+void starstruck_renderer2d_text(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, const char *text, uint32_t rgb, uint32_t scale);
+void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer);
+void starstruck_renderer2d_desktop_background(
+    struct starstruck_renderer2d *renderer);
+void starstruck_renderer2d_app_window(
+    struct starstruck_renderer2d *renderer,
+    int32_t x,
+    int32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint32_t app_id,
+    const char *explorer_path,
+    const struct starstruck_vfs_entry *explorer_entries,
+    size_t explorer_entry_count,
+    size_t explorer_page,
+    uint8_t explorer_editor_open,
+    const char *explorer_editor_path,
+    const char *explorer_editor_content,
+    size_t explorer_editor_length,
+    uint8_t explorer_editor_dirty,
+    const char *explorer_status,
+    const char *terminal_input,
+    const struct starstruck_terminal_output *terminal_output,
+    const char *terminal_status,
+    const char *browser_address,
+    const char *browser_title,
+    const char *browser_content,
+    size_t browser_content_length,
+    uint8_t browser_address_focus);
+void starstruck_renderer2d_aero_window(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    const char *title);
+void starstruck_renderer2d_pointer_cursor(
+    struct starstruck_renderer2d *renderer, int32_t x, int32_t y);
+
+#endif

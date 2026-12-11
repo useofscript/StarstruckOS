@@ -3,7 +3,28 @@
 
 #include "boot_info.h"
 #include "memory_map.h"
+#include "pmm.h"
+#include "pmm_boot.h"
 #include "tss.h"
+#include "vmm.h"
+#include "virtual_range.h"
+#include "heap_memory.h"
+#include "interrupts.h"
+#include "keyboard.h"
+#include "ps2.h"
+#include "ps2_mouse.h"
+#include "mouse.h"
+#include "pointer.h"
+#include "terminal.h"
+#include "terminal_output.h"
+#include "event_loop.h"
+#include "desktop_layout.h"
+#include "desktop_manager.h"
+#include "shell.h"
+#include "vfs.h"
+#include "explorer_paging.h"
+#include "framebuffer.h"
+#include "renderer2d.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
@@ -40,6 +61,58 @@ static uint8_t starstruck_double_fault_stack[STARSTRUCK_IST_STACK_SIZE]
 
 extern void starstruck_ist_test_stub(void);
 
+static struct starstruck_pmm starstruck_physical_memory;
+static struct starstruck_vmm starstruck_virtual_memory;
+static struct starstruck_vrange_allocator starstruck_heap_virtual_ranges;
+static struct starstruck_heap_memory starstruck_kernel_heap_memory;
+static uint8_t starstruck_runtime_page_tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * STARSTRUCK_VMM_PAGE_SIZE]
+    __attribute__((aligned(4096), section(".bss")));
+
+static volatile uint64_t starstruck_timer_ticks;
+static volatile uint64_t starstruck_unexpected_irq_count;
+static struct starstruck_keyboard starstruck_keyboard_state;
+static struct starstruck_ps2_controller starstruck_ps2_state;
+static struct starstruck_ps2_mouse_controller starstruck_ps2_mouse_state;
+static struct starstruck_ps2_mouse starstruck_mouse_decoder;
+static struct starstruck_pointer_queue starstruck_pointer_events;
+static struct starstruck_pointer_state starstruck_pointer;
+static struct starstruck_tty starstruck_terminal;
+static struct starstruck_event_loop starstruck_event_loop_state;
+static struct starstruck_desktop_layout starstruck_desktop_layout_state;
+static struct starstruck_desktop_manager starstruck_desktop_manager_state;
+static struct starstruck_renderer2d starstruck_desktop_renderer;
+static uint8_t starstruck_renderer_ready;
+static uint8_t starstruck_desktop_layout_ready;
+static uint8_t starstruck_desktop_manager_ready;
+static uint8_t starstruck_desktop_redraw_pending;
+static char starstruck_terminal_status[64] = "TYPE HELP";
+static struct starstruck_terminal_output starstruck_terminal_output_state;
+static char starstruck_explorer_current_path[STARSTRUCK_VFS_PATH_CAPACITY] = "/";
+static struct starstruck_vfs_entry starstruck_explorer_entries[STARSTRUCK_VFS_MAX_NODES];
+static size_t starstruck_explorer_entry_count;
+static size_t starstruck_explorer_page;
+static uint8_t starstruck_explorer_new_item_id;
+static char starstruck_explorer_status[64];
+static char starstruck_explorer_editor_path[STARSTRUCK_VFS_PATH_CAPACITY];
+static char starstruck_explorer_editor_buffer[STARSTRUCK_VFS_CONTENT_CAPACITY];
+static size_t starstruck_explorer_editor_length;
+static uint8_t starstruck_explorer_editor_open;
+static uint8_t starstruck_explorer_editor_dirty;
+static char starstruck_browser_address[STARSTRUCK_VFS_PATH_CAPACITY];
+static size_t starstruck_browser_address_length;
+static char starstruck_browser_title[64];
+static char starstruck_browser_content[STARSTRUCK_VFS_CONTENT_CAPACITY];
+static size_t starstruck_browser_content_length;
+static uint8_t starstruck_browser_address_focus;
+static uint8_t starstruck_browser_initialized;
+static struct starstruck_vfs starstruck_vfs_state;
+static uint8_t starstruck_keyboard_ready;
+static uint8_t starstruck_mouse_ready;
+static uint8_t starstruck_cursor_drawn;
+static int32_t starstruck_cursor_x;
+static int32_t starstruck_cursor_y;
+static uint32_t starstruck_cursor_background[13U * 19U];
+
 static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
     __attribute__((aligned(16), section(".data"))) = {
         {0U, 0x08U, 0U, 0x8EU, 0U, 0U, 0U}
@@ -47,6 +120,180 @@ static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIE
 
 extern void starstruck_isr_default(void);
 extern void (*starstruck_isr_stub_table[32])(void);
+extern void (*starstruck_irq_stub_table[16])(void);
+
+static __attribute__((noreturn)) void kernel_panic(const char *message);
+static void debug_write(const char *text);
+static void set_terminal_status(const char *value, size_t length);
+
+static inline uint8_t port_in8(uint16_t port)
+{
+    uint8_t value;
+    __asm__ __volatile__("inb %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
+static inline void port_out8(uint16_t port, uint8_t value)
+{
+    __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static int ps2_read_status(void *context, uint8_t *value)
+{
+    (void)context;
+    if (value == 0) return 0;
+    *value = port_in8(0x64U);
+    return 1;
+}
+
+static int ps2_read_data(void *context, uint8_t *value)
+{
+    (void)context;
+    if (value == 0) return 0;
+    *value = port_in8(0x60U);
+    return 1;
+}
+
+static int ps2_write_command(void *context, uint8_t value)
+{
+    (void)context;
+    port_out8(0x64U, value);
+    return 1;
+}
+
+static int ps2_write_data(void *context, uint8_t value)
+{
+    (void)context;
+    port_out8(0x60U, value);
+    return 1;
+}
+
+static void io_wait(void)
+{
+    port_out8(0x80U, 0U);
+}
+
+static void pic_remap_and_mask(void)
+{
+    __asm__ __volatile__("cli");
+    port_out8(0x20U, 0x11U);
+    io_wait();
+    port_out8(0xA0U, 0x11U);
+    io_wait();
+    port_out8(0x21U, 0x20U);
+    io_wait();
+    port_out8(0xA1U, 0x28U);
+    io_wait();
+    port_out8(0x21U, 0x04U);
+    io_wait();
+    port_out8(0xA1U, 0x02U);
+    io_wait();
+    port_out8(0x21U, 0x01U);
+    io_wait();
+    port_out8(0xA1U, 0x01U);
+    io_wait();
+    /* Keep every legacy IRQ masked until its handler is installed. */
+    port_out8(0x21U, 0xFFU);
+    port_out8(0xA1U, 0xFFU);
+}
+
+static void pic_set_masks(uint8_t master_mask, uint8_t slave_mask)
+{
+    port_out8(0x21U, master_mask);
+    port_out8(0xA1U, slave_mask);
+}
+
+static void pit_start(uint32_t frequency_hz)
+{
+    uint16_t divisor;
+    if (!starstruck_pit_compute_divisor(frequency_hz, &divisor))
+        kernel_panic("invalid PIT frequency");
+    /* Channel 0, low byte then high byte, square-wave mode, binary divisor. */
+    port_out8(0x43U, 0x36U);
+    port_out8(0x40U, (uint8_t)(divisor & 0xFFU));
+    port_out8(0x40U, (uint8_t)(divisor >> 8));
+}
+
+void starstruck_irq_dispatch(uint64_t vector)
+{
+    if (vector == 0x20U) {
+        ++starstruck_timer_ticks;
+    } else if (vector == 0x21U) {
+        uint8_t status = port_in8(0x64U);
+        if ((status & 0x01U) != 0U) {
+            uint8_t scancode = port_in8(0x60U);
+            if ((status & 0xC0U) == 0U)
+                (void)starstruck_keyboard_enqueue(&starstruck_keyboard_state, scancode);
+        }
+    } else if (vector == 0x2CU) {
+        uint8_t status = port_in8(0x64U);
+        if ((status & 0x21U) == 0x21U && (status & 0xC0U) == 0U) {
+            uint8_t value = port_in8(0x60U);
+            struct starstruck_mouse_event event;
+            if (starstruck_mouse_feed(
+                    &starstruck_mouse_decoder, value, &event))
+                (void)starstruck_pointer_queue_push(
+                    &starstruck_pointer_events, &event);
+        }
+    } else {
+        ++starstruck_unexpected_irq_count;
+    }
+
+    /* Acknowledge the slave first for cascaded IRQs, then the master. */
+    if (vector >= 0x28U && vector <= 0x2FU)
+        port_out8(0xA0U, 0x20U);
+    if (vector >= 0x20U && vector <= 0x2FU)
+        port_out8(0x20U, 0x20U);
+}
+
+static void test_ps2_keyboard_controller(void)
+{
+    const struct starstruck_ps2_io io = {
+        0, ps2_read_status, ps2_read_data, ps2_write_command, ps2_write_data
+    };
+
+    starstruck_keyboard_init(&starstruck_keyboard_state);
+    starstruck_mouse_init(&starstruck_mouse_decoder);
+    starstruck_pointer_queue_init(&starstruck_pointer_events);
+    starstruck_keyboard_ready = (uint8_t)starstruck_ps2_initialize_keyboard(
+        &io, &starstruck_ps2_state);
+    if (starstruck_keyboard_ready != 0U) {
+        debug_write("STARSTRUCKOS: PS/2 controller and keyboard configured; scanning deferred\r\n");
+    } else {
+        debug_write("STARSTRUCKOS: PS/2 controller unavailable; keyboard remains disabled\r\n");
+    }
+    starstruck_mouse_ready = (uint8_t)starstruck_ps2_initialize_mouse(
+        &io, &starstruck_ps2_mouse_state);
+    if (starstruck_mouse_ready != 0U) {
+        debug_write("STARSTRUCKOS: PS/2 standard mouse configured; scanning and IRQ12 deferred\r\n");
+    } else {
+        debug_write("STARSTRUCKOS: PS/2 auxiliary mouse unavailable; IRQ12 remains masked\r\n");
+    }
+    debug_write("STARSTRUCKOS: PS/2 keyboard and mouse probes completed\r\n");
+}
+
+static void test_legacy_timer_interrupt(void)
+{
+    uint64_t spin;
+
+    pic_remap_and_mask();
+    pit_start(100U);
+    starstruck_timer_ticks = 0U;
+    starstruck_unexpected_irq_count = 0U;
+
+    /* Unmask only IRQ0; all other legacy IRQ lines remain disabled. */
+    pic_set_masks(0xFEU, 0xFFU);
+    __asm__ __volatile__("sti" : : : "memory");
+    for (spin = 0U; spin < 50000000ULL && starstruck_timer_ticks < 3U; ++spin)
+        __asm__ __volatile__("pause");
+    __asm__ __volatile__("cli" : : : "memory");
+    pic_set_masks(0xFFU, 0xFFU);
+
+    if (starstruck_timer_ticks < 3U || starstruck_unexpected_irq_count != 0U)
+        kernel_panic("PIT interrupt delivery test failed");
+
+    debug_write("STARSTRUCKOS: legacy PIC remapped; IRQ0 timer delivered and acknowledged\r\n");
+}
 
 static void debug_write(const char *text)
 {
@@ -162,6 +409,8 @@ static void install_idt(void)
 
     for (i = 0U; i < 32U; ++i)
         idt_set_gate(i, (uintptr_t)starstruck_isr_stub_table[i], 0U);
+    for (i = 0U; i < 16U; ++i)
+        idt_set_gate(0x20U + i, (uintptr_t)starstruck_irq_stub_table[i], 0U);
 
     /* Vector 8 is the real double-fault gate; 0x81 safely probes the same IST. */
     idt_set_gate(8U, (uintptr_t)starstruck_isr_stub_table[8], 1U);
@@ -193,7 +442,6 @@ int starstruck_exception_report(
     kernel_halt();
 }
 
-__attribute__((noreturn))
 void starstruck_ist_test_report(uint64_t entry_stack_pointer)
 {
     uint64_t stack_base = (uint64_t)(uintptr_t)&starstruck_double_fault_stack[0];
@@ -204,7 +452,7 @@ void starstruck_ist_test_report(uint64_t entry_stack_pointer)
 
     debug_write("STARSTRUCKOS: TSS loaded; double-fault IST1 stack active\r\n");
     debug_write("STARSTRUCKOS: IST1 synthetic probe passed\r\n");
-    kernel_halt();
+    return;
 }
 
 static int validate_boot_information(
@@ -254,6 +502,21 @@ static int validate_boot_information(
     if (map_end > STARSTRUCK_X64_LOWER_CANONICAL_LIMIT)
         return 0;
 
+    if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U) {
+        struct starstruck_framebuffer_mapping framebuffer_mapping;
+        if (!starstruck_framebuffer_validate(&info->framebuffer) ||
+            !starstruck_framebuffer_mapping_range(
+                &info->framebuffer, &framebuffer_mapping))
+            return 0;
+    } else {
+        const struct starstruck_framebuffer_info empty_framebuffer = {0};
+        const uint8_t *fb = (const uint8_t *)&info->framebuffer;
+        const uint8_t *empty = (const uint8_t *)&empty_framebuffer;
+        size_t fb_index;
+        for (fb_index = 0U; fb_index < sizeof(info->framebuffer); ++fb_index)
+            if (fb[fb_index] != empty[fb_index]) return 0;
+    }
+
     entries = (const struct starstruck_memory_map_entry *)(uintptr_t)
         info->memory_map_physical_address;
     for (i = 0U; i < info->memory_map_entry_count; ++i) {
@@ -285,6 +548,1187 @@ static int validate_boot_information(
     return 1;
 }
 
+
+static void test_physical_allocator_runtime(void)
+{
+    uint64_t initial_free = starstruck_physical_memory.free_pages;
+    uint64_t first_page;
+    uint64_t second_page;
+
+    if (!starstruck_pmm_validate(&starstruck_physical_memory) ||
+        !starstruck_pmm_alloc_page(&starstruck_physical_memory, &first_page) ||
+        !starstruck_pmm_alloc_page(&starstruck_physical_memory, &second_page) ||
+        first_page == second_page ||
+        !starstruck_pmm_validate(&starstruck_physical_memory))
+        kernel_panic("physical allocator runtime allocation test failed");
+
+    if (!starstruck_pmm_free_page(&starstruck_physical_memory, second_page) ||
+        !starstruck_pmm_free_page(&starstruck_physical_memory, first_page) ||
+        !starstruck_pmm_validate(&starstruck_physical_memory) ||
+        starstruck_physical_memory.free_pages != initial_free ||
+        starstruck_physical_memory.allocated_pages != 0U)
+        kernel_panic("physical allocator runtime free test failed");
+
+    debug_write("STARSTRUCKOS: physical allocator invariants and allocate/free test passed\r\n");
+}
+
+
+static void test_virtual_memory_runtime(void)
+{
+    uint64_t cr3;
+    uint64_t root_physical;
+    uint64_t page;
+    size_t i;
+
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(cr3));
+    root_physical = cr3 & 0x000ffffffffff000ULL;
+    if (!starstruck_vmm_init(
+            &starstruck_virtual_memory,
+            root_physical,
+            (uint64_t *)(uintptr_t)root_physical,
+            (uint64_t)(uintptr_t)&starstruck_runtime_page_tables[0],
+            &starstruck_runtime_page_tables[0],
+            STARSTRUCK_VMM_MAX_TABLE_PAGES))
+        kernel_panic("unable to initialize runtime identity mapper");
+
+    if (!starstruck_vmm_alloc_zeroed_page_at(
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS,
+            &page))
+        kernel_panic("unable to allocate and map a zeroed virtual page");
+
+    for (i = 0U; i < STARSTRUCK_VMM_PAGE_SIZE; ++i) {
+        if (((volatile uint8_t *)(uintptr_t)STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS)[i] != 0U)
+            kernel_panic("allocated virtual page was not zero initialized");
+    }
+    ((volatile uint8_t *)(uintptr_t)STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS)[0] = 0xA5U;
+
+    if (!starstruck_vmm_free_page_at(
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            page,
+            STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS) ||
+        starstruck_pmm_page_is_allocated(&starstruck_physical_memory, page) ||
+        !starstruck_pmm_validate(&starstruck_physical_memory))
+        kernel_panic("unable to unmap and release runtime page");
+
+    debug_write("STARSTRUCKOS: non-identity virtual page mapped, zeroed, unmapped and freed\r\n");
+}
+
+static void render_boot_splash(const struct starstruck_boot_info *info)
+{
+    struct starstruck_framebuffer_mapping mapping;
+    struct starstruck_renderer2d *renderer = &starstruck_desktop_renderer;
+
+    starstruck_renderer_ready = 0U;
+    if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) == 0U) {
+        debug_write("STARSTRUCKOS: no GOP framebuffer; display renderer skipped\r\n");
+        return;
+    }
+    if (!starstruck_framebuffer_mapping_range(&info->framebuffer, &mapping) ||
+        !starstruck_renderer2d_init(
+            renderer,
+            (volatile void *)(uintptr_t)info->framebuffer.physical_base,
+            mapping.byte_size,
+            &info->framebuffer))
+        kernel_panic("unable to initialize mapped GOP framebuffer renderer");
+
+    starstruck_renderer2d_boot_splash(renderer);
+    starstruck_renderer_ready = 1U;
+    debug_write("STARSTRUCKOS: first Aero-style framebuffer screen rendered\r\n");
+}
+
+static void test_kernel_heap_runtime(void)
+{
+    const uint64_t heap_window_base = 0x0000600000000000ULL;
+    const uint64_t heap_window_size = 16ULL * 1024ULL * 1024ULL;
+    const size_t heap_arena_size = 64U * 1024U;
+    uint8_t *first;
+    uint8_t *zeroed;
+    size_t i;
+
+    if (!starstruck_vrange_init(
+            &starstruck_heap_virtual_ranges,
+            heap_window_base,
+            heap_window_size))
+        kernel_panic("unable to initialize kernel heap virtual window");
+
+    if (!starstruck_heap_memory_init(
+            &starstruck_kernel_heap_memory,
+            &starstruck_heap_virtual_ranges,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            heap_arena_size))
+        kernel_panic("unable to reserve and back kernel heap arena");
+
+    if (!starstruck_heap_memory_validate(
+            &starstruck_kernel_heap_memory,
+            &starstruck_heap_virtual_ranges,
+            &starstruck_physical_memory))
+        kernel_panic("kernel heap backing validation failed");
+
+    first = (uint8_t *)starstruck_kmalloc(
+        &starstruck_kernel_heap_memory.heap, 257U);
+    zeroed = (uint8_t *)starstruck_kcalloc(
+        &starstruck_kernel_heap_memory.heap, 32U, 8U);
+    if (first == NULL || zeroed == NULL)
+        kernel_panic("kernel heap allocation failed");
+
+    for (i = 0U; i < 257U; ++i)
+        first[i] = (uint8_t)(i ^ 0x5AU);
+    for (i = 0U; i < 256U; ++i) {
+        if (zeroed[i] != 0U)
+            kernel_panic("kernel heap calloc did not zero memory");
+    }
+
+    if (!starstruck_kfree(&starstruck_kernel_heap_memory.heap, zeroed) ||
+        !starstruck_kfree(&starstruck_kernel_heap_memory.heap, first) ||
+        !starstruck_heap_validate(&starstruck_kernel_heap_memory.heap) ||
+        !starstruck_heap_memory_destroy(
+            &starstruck_kernel_heap_memory,
+            &starstruck_heap_virtual_ranges,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory) ||
+        !starstruck_vrange_validate(&starstruck_heap_virtual_ranges) ||
+        !starstruck_pmm_validate(&starstruck_physical_memory))
+        kernel_panic("kernel heap free/release validation failed");
+
+    debug_write("STARSTRUCKOS: PMM/VMM-backed kernel heap allocate, zero, free and release passed\r\n");
+}
+
+
+static void cursor_restore_background(void)
+{
+    uint32_t row, column;
+    struct starstruck_renderer2d *renderer = &starstruck_desktop_renderer;
+
+    if (starstruck_cursor_drawn == 0U || renderer->pixels == 0 ||
+        renderer->info == 0)
+        return;
+
+    for (row = 0U; row < 19U; ++row) {
+        for (column = 0U; column < 13U; ++column) {
+            int64_t x = (int64_t)starstruck_cursor_x + column;
+            int64_t y = (int64_t)starstruck_cursor_y + row;
+            uint64_t offset;
+            if (x < 0 || y < 0 ||
+                x >= renderer->info->width || y >= renderer->info->height)
+                continue;
+            offset = (uint64_t)y * renderer->info->pixels_per_scanline +
+                (uint64_t)x;
+            if (offset < renderer->mapped_bytes / sizeof(uint32_t))
+                renderer->pixels[offset] =
+                    starstruck_cursor_background[row * 13U + column];
+        }
+    }
+    starstruck_cursor_drawn = 0U;
+}
+
+static void cursor_draw_at(int32_t x, int32_t y)
+{
+    uint32_t row, column;
+    struct starstruck_renderer2d *renderer = &starstruck_desktop_renderer;
+
+    if (starstruck_renderer_ready == 0U ||
+        renderer->pixels == 0 || renderer->info == 0)
+        return;
+
+    cursor_restore_background();
+    for (row = 0U; row < 19U; ++row) {
+        for (column = 0U; column < 13U; ++column) {
+            int64_t px = (int64_t)x + column;
+            int64_t py = (int64_t)y + row;
+            uint64_t offset;
+            uint32_t index = row * 13U + column;
+            starstruck_cursor_background[index] = 0U;
+            if (px < 0 || py < 0 ||
+                px >= renderer->info->width || py >= renderer->info->height)
+                continue;
+            offset = (uint64_t)py * renderer->info->pixels_per_scanline +
+                (uint64_t)px;
+            if (offset < renderer->mapped_bytes / sizeof(uint32_t))
+                starstruck_cursor_background[index] = renderer->pixels[offset];
+        }
+    }
+
+    starstruck_renderer2d_pointer_cursor(renderer, x, y);
+    starstruck_cursor_x = x;
+    starstruck_cursor_y = y;
+    starstruck_cursor_drawn = 1U;
+}
+
+static void set_terminal_status(const char *value, size_t length);
+
+static void explorer_show_last_page(void)
+{
+    size_t pages = starstruck_explorer_page_count(
+        starstruck_explorer_entry_count);
+    starstruck_explorer_page = pages == 0U ? 0U : pages - 1U;
+}
+
+static void refresh_explorer_listing(void)
+{
+    starstruck_explorer_entry_count = 0U;
+    if (!starstruck_vfs_list_directory(
+            &starstruck_vfs_state,
+            starstruck_explorer_current_path,
+            starstruck_explorer_entries,
+            STARSTRUCK_VFS_MAX_NODES,
+            &starstruck_explorer_entry_count)) {
+        starstruck_explorer_status[0] = 'D';
+        starstruck_explorer_status[1] = 'I';
+        starstruck_explorer_status[2] = 'R';
+        starstruck_explorer_status[3] = 'E';
+        starstruck_explorer_status[4] = 'C';
+        starstruck_explorer_status[5] = 'T';
+        starstruck_explorer_status[6] = 'O';
+        starstruck_explorer_status[7] = 'R';
+        starstruck_explorer_status[8] = 'Y';
+        starstruck_explorer_status[9] = ' ';
+        starstruck_explorer_status[10] = 'R';
+        starstruck_explorer_status[11] = 'E';
+        starstruck_explorer_status[12] = 'A';
+        starstruck_explorer_status[13] = 'D';
+        starstruck_explorer_status[14] = ' ';
+        starstruck_explorer_status[15] = 'F';
+        starstruck_explorer_status[16] = 'A';
+        starstruck_explorer_status[17] = 'I';
+        starstruck_explorer_status[18] = 'L';
+        starstruck_explorer_status[19] = 'E';
+        starstruck_explorer_status[20] = 'D';
+        starstruck_explorer_status[21] = '\0';
+        starstruck_explorer_entry_count = 0U;
+        starstruck_explorer_page = 0U;
+    } else {
+        starstruck_explorer_status[0] = '\0';
+        starstruck_explorer_page = starstruck_explorer_page_clamp(
+            starstruck_explorer_page, starstruck_explorer_entry_count);
+    }
+}
+
+static int desktop_explorer_click(
+    const struct starstruck_pointer_state *pointer)
+{
+    int64_t relative_y;
+    uint32_t row;
+    struct starstruck_desktop_rect *window =
+        &starstruck_desktop_manager_state.window;
+
+    if (starstruck_explorer_editor_open != 0U)
+        return 0;
+    if (pointer->x < window->x + 150 ||
+        pointer->x >= window->x + (int32_t)window->width - 18)
+        return 0;
+    relative_y = (int64_t)pointer->y - ((int64_t)window->y + 104);
+    if (relative_y < 0)
+        return 0;
+    row = (uint32_t)(relative_y / 18);
+    if (row == 0U) {
+        if (pointer->x >= window->x + 278 &&
+            pointer->x < window->x + 378) {
+            unsigned int attempt;
+            for (attempt = 0U; attempt < 64U; ++attempt) {
+                unsigned int value = starstruck_explorer_new_item_id++;
+                char name[9] = {'F','o','l','d','e','r',
+                    (char)('0' + (value / 10U) % 10U),
+                    (char)('0' + value % 10U), '\0'};
+                if (starstruck_vfs_create_directory(
+                        &starstruck_vfs_state,
+                        starstruck_explorer_current_path, name)) {
+                    set_terminal_status("FOLDER CREATED", 14U);
+                    refresh_explorer_listing();
+                    explorer_show_last_page();
+                    return 1;
+                }
+            }
+            set_terminal_status("CANNOT CREATE FOLDER", 20U);
+            return 1;
+        }
+        if (pointer->x >= window->x + 378) {
+            unsigned int attempt;
+            for (attempt = 0U; attempt < 64U; ++attempt) {
+                unsigned int value = starstruck_explorer_new_item_id++;
+                char name[11] = {'F','i','l','e',
+                    (char)('0' + (value / 10U) % 10U),
+                    (char)('0' + value % 10U), '.','t','x','t','\0'};
+                if (starstruck_vfs_create_file(
+                        &starstruck_vfs_state,
+                        starstruck_explorer_current_path, name)) {
+                    set_terminal_status("FILE CREATED", 12U);
+                    refresh_explorer_listing();
+                    explorer_show_last_page();
+                    return 1;
+                }
+            }
+            set_terminal_status("CANNOT CREATE FILE", 18U);
+            return 1;
+        }
+
+        {
+            size_t length = 0U;
+            size_t slash;
+            while (length < sizeof(starstruck_explorer_current_path) &&
+                   starstruck_explorer_current_path[length] != '\0')
+                ++length;
+            if (length <= 1U)
+                return 0;
+            slash = length;
+            while (slash > 0U &&
+                   starstruck_explorer_current_path[slash - 1U] != '/')
+                --slash;
+            if (slash <= 1U)
+                starstruck_explorer_current_path[1] = '\0';
+            else
+                starstruck_explorer_current_path[slash - 1U] = '\0';
+            set_terminal_status("UP ONE LEVEL", 12U);
+            starstruck_explorer_page = 0U;
+            refresh_explorer_listing();
+            return 1;
+        }
+    }
+
+    if (row == 8U) {
+        if (pointer->x >= window->x + 338 &&
+            pointer->x < window->x + 380)
+            return starstruck_explorer_page_move(
+                &starstruck_explorer_page,
+                starstruck_explorer_entry_count, -1);
+        if (pointer->x >= window->x + 435 &&
+            pointer->x < window->x + 490)
+            return starstruck_explorer_page_move(
+                &starstruck_explorer_page,
+                starstruck_explorer_entry_count, 1);
+        return 0;
+    }
+    if (row > STARSTRUCK_EXPLORER_PAGE_SIZE)
+        return 0;
+    {
+        size_t entry_index;
+        const struct starstruck_vfs_entry *entry;
+        if (!starstruck_explorer_page_entry_index(
+                starstruck_explorer_entry_count,
+                starstruck_explorer_page, (size_t)row - 1U,
+                &entry_index))
+            return 0;
+        entry = &starstruck_explorer_entries[entry_index];
+        if (entry->type == STARSTRUCK_VFS_DIRECTORY) {
+            size_t path_length = 0U;
+            size_t name_length = 0U;
+            size_t i;
+            while (path_length < sizeof(starstruck_explorer_current_path) &&
+                   starstruck_explorer_current_path[path_length] != '\0')
+                ++path_length;
+            while (entry->name[name_length] != '\0')
+                ++name_length;
+            if (path_length + name_length + 1U >=
+                sizeof(starstruck_explorer_current_path))
+                return 0;
+            if (path_length > 1U)
+                starstruck_explorer_current_path[path_length++] = '/';
+            for (i = 0U; i < name_length; ++i)
+                starstruck_explorer_current_path[path_length + i] =
+                    entry->name[i];
+            starstruck_explorer_current_path[path_length + name_length] = '\0';
+            set_terminal_status("OPENED DIRECTORY", 16U);
+            starstruck_explorer_page = 0U;
+            refresh_explorer_listing();
+            return 1;
+        } else {
+            char path[STARSTRUCK_VFS_PATH_CAPACITY];
+            size_t path_length = 0U;
+            size_t content_length = 0U;
+            size_t i;
+            while (path_length < sizeof(path) &&
+                   starstruck_explorer_current_path[path_length] != '\0') {
+                path[path_length] =
+                    starstruck_explorer_current_path[path_length];
+                ++path_length;
+            }
+            {
+                size_t name_length = 0U;
+                while (entry->name[name_length] != '\0')
+                    ++name_length;
+                if (path_length + (path_length > 1U ? 1U : 0U) +
+                    name_length >= sizeof(path))
+                    return 0;
+                if (path_length > 1U)
+                    path[path_length++] = '/';
+                for (i = 0U; i < name_length; ++i)
+                    path[path_length++] = entry->name[i];
+                path[path_length] = '\0';
+            }
+            if (!starstruck_vfs_read_file(
+                    &starstruck_vfs_state, path,
+                    starstruck_explorer_editor_buffer,
+                    sizeof(starstruck_explorer_editor_buffer),
+                    &content_length)) {
+                set_terminal_status("READ FAILED", 11U);
+                return 0;
+            }
+            for (i = 0U; i < path_length; ++i)
+                starstruck_explorer_editor_path[i] = path[i];
+            starstruck_explorer_editor_path[path_length] = '\0';
+            starstruck_explorer_editor_length = content_length;
+            starstruck_explorer_editor_open = 1U;
+            starstruck_explorer_editor_dirty = 0U;
+            set_terminal_status("FILE OPENED", 11U);
+            starstruck_desktop_redraw_pending = 1U;
+            return 1;
+        }
+    }
+}
+
+static int split_vfs_path(
+    const char *path,
+    size_t length,
+    char parent[STARSTRUCK_VFS_PATH_CAPACITY],
+    char name[STARSTRUCK_VFS_NAME_CAPACITY])
+{
+    size_t slash = length;
+    size_t name_length;
+    size_t i;
+    size_t parent_length;
+
+    if (path == 0 || length == 0U ||
+        length >= STARSTRUCK_VFS_PATH_CAPACITY || path[0] != '/')
+        return 0;
+    while (slash > 0U && path[slash - 1U] != '/')
+        --slash;
+    if (slash == 0U || slash == length)
+        return 0;
+
+    name_length = length - slash;
+    if (name_length == 0U || name_length >= STARSTRUCK_VFS_NAME_CAPACITY)
+        return 0;
+    parent_length = slash == 1U ? 1U : slash - 1U;
+    for (i = 0U; i < parent_length; ++i)
+        parent[i] = path[i];
+    parent[parent_length] = '\0';
+    for (i = 0U; i < name_length; ++i)
+        name[i] = path[slash + i];
+    name[name_length] = '\0';
+    return 1;
+}
+
+static int terminal_command_cd(
+    void *context, const char *arguments, size_t length)
+{
+    struct starstruck_vfs_entry entries[STARSTRUCK_VFS_MAX_NODES];
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    size_t count = 0U, i;
+    (void)context;
+
+    if (length == 0U) {
+        path[0] = '/';
+        path[1] = '\0';
+    } else {
+        if (length >= sizeof(path)) {
+            set_terminal_status("PATH TOO LONG", 13U);
+            return 0;
+        }
+        for (i = 0U; i < length; ++i)
+            path[i] = arguments[i];
+        path[length] = '\0';
+    }
+    while (length > 1U && path[length - 1U] == '/')
+        path[--length] = '\0';
+    if (!starstruck_vfs_list_directory(
+            &starstruck_vfs_state, path, entries,
+            STARSTRUCK_VFS_MAX_NODES, &count)) {
+        set_terminal_status("CD FAILED", 9U);
+        return 0;
+    }
+    for (i = 0U; i <= length; ++i)
+        starstruck_explorer_current_path[i] = path[i];
+    refresh_explorer_listing();
+    set_terminal_status("DIRECTORY CHANGED", 16U);
+    return 0;
+}
+
+static int terminal_command_pwd(
+    void *context, const char *arguments, size_t length)
+{
+    size_t path_length = 0U;
+    (void)context;
+    (void)arguments;
+    (void)length;
+    while (path_length < sizeof(starstruck_explorer_current_path) &&
+           starstruck_explorer_current_path[path_length] != '\0')
+        ++path_length;
+    set_terminal_status(starstruck_explorer_current_path, path_length);
+    return 0;
+}
+
+static int terminal_command_ls(
+    void *context, const char *arguments, size_t length)
+{
+    struct starstruck_vfs_entry entries[STARSTRUCK_VFS_MAX_NODES];
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    size_t count = 0U, i, position = 0U;
+    (void)context;
+
+    if (length == 0U) {
+        path[0] = '/';
+        path[1] = '\0';
+    } else {
+        if (length >= sizeof(path)) {
+            set_terminal_status("PATH TOO LONG", 13U);
+            return 0;
+        }
+        for (i = 0U; i < length; ++i)
+            path[i] = arguments[i];
+        path[length] = '\0';
+    }
+
+    if (!starstruck_vfs_list_directory(
+            &starstruck_vfs_state, path, entries,
+            STARSTRUCK_VFS_MAX_NODES, &count)) {
+        set_terminal_status("LS FAILED", 9U);
+        return 0;
+    }
+    starstruck_terminal_status[0] = '\0';
+    for (i = 0U; i < count; ++i) {
+        size_t j = 0U;
+        while (entries[i].name[j] != '\0' &&
+               position + 2U < sizeof(starstruck_terminal_status))
+            starstruck_terminal_status[position++] = entries[i].name[j++];
+        if (entries[i].type == STARSTRUCK_VFS_DIRECTORY &&
+            position + 2U < sizeof(starstruck_terminal_status))
+            starstruck_terminal_status[position++] = '/';
+        if (i + 1U < count &&
+            position + 2U < sizeof(starstruck_terminal_status))
+            starstruck_terminal_status[position++] = ' ';
+    }
+    starstruck_terminal_status[position] = '\0';
+    return 0;
+}
+
+static int terminal_command_mkdir(
+    void *context, const char *arguments, size_t length)
+{
+    char parent[STARSTRUCK_VFS_PATH_CAPACITY];
+    char name[STARSTRUCK_VFS_NAME_CAPACITY];
+    (void)context;
+    if (!split_vfs_path(arguments, length, parent, name) ||
+        !starstruck_vfs_create_directory(
+            &starstruck_vfs_state, parent, name)) {
+        set_terminal_status("MKDIR FAILED", 12U);
+        return 0;
+    }
+    set_terminal_status("DIRECTORY CREATED", 17U);
+    refresh_explorer_listing();
+    return 0;
+}
+
+static int terminal_command_touch(
+    void *context, const char *arguments, size_t length)
+{
+    char parent[STARSTRUCK_VFS_PATH_CAPACITY];
+    char name[STARSTRUCK_VFS_NAME_CAPACITY];
+    (void)context;
+    if (!split_vfs_path(arguments, length, parent, name) ||
+        !starstruck_vfs_create_file(&starstruck_vfs_state, parent, name)) {
+        set_terminal_status("TOUCH FAILED", 12U);
+        return 0;
+    }
+    set_terminal_status("FILE CREATED", 12U);
+    refresh_explorer_listing();
+    return 0;
+}
+
+static int terminal_command_cat(
+    void *context, const char *arguments, size_t length)
+{
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    char content[STARSTRUCK_VFS_CONTENT_CAPACITY];
+    size_t content_length = 0U, i;
+    (void)context;
+    if (length == 0U || length >= sizeof(path)) {
+        set_terminal_status("CAT PATH INVALID", 16U);
+        return 0;
+    }
+    for (i = 0U; i < length; ++i)
+        path[i] = arguments[i];
+    path[length] = '\0';
+    if (!starstruck_vfs_read_file(
+            &starstruck_vfs_state, path, content,
+            sizeof(content), &content_length)) {
+        set_terminal_status("CAT FAILED", 10U);
+        return 0;
+    }
+    set_terminal_status(content, content_length);
+    return 0;
+}
+
+static int terminal_command_write(
+    void *context, const char *arguments, size_t length)
+{
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    char parent[STARSTRUCK_VFS_PATH_CAPACITY];
+    char name[STARSTRUCK_VFS_NAME_CAPACITY];
+    size_t path_length = 0U;
+    size_t content_offset;
+    (void)context;
+
+    while (path_length < length && arguments[path_length] != ' ' &&
+           arguments[path_length] != '\t')
+        ++path_length;
+    if (!split_vfs_path(arguments, path_length, parent, name)) {
+        set_terminal_status("WRITE PATH INVALID", 18U);
+        return 0;
+    }
+    content_offset = path_length;
+    while (content_offset < length &&
+           (arguments[content_offset] == ' ' ||
+            arguments[content_offset] == '\t'))
+        ++content_offset;
+    if (length - content_offset > STARSTRUCK_VFS_CONTENT_CAPACITY) {
+        set_terminal_status("CONTENT TOO LONG", 16U);
+        return 0;
+    }
+
+    path[0] = '\0';
+    {
+        size_t i;
+        for (i = 0U; i < path_length; ++i)
+            path[i] = arguments[i];
+        path[path_length] = '\0';
+    }
+    (void)starstruck_vfs_create_file(
+        &starstruck_vfs_state, parent, name);
+    if (!starstruck_vfs_write_file(
+            &starstruck_vfs_state, path,
+            arguments + content_offset, length - content_offset)) {
+        set_terminal_status("WRITE FAILED", 12U);
+        return 0;
+    }
+    set_terminal_status("FILE WRITTEN", 12U);
+    refresh_explorer_listing();
+    return 0;
+}
+
+static void browser_set_text_page(const char *title, const char *content)
+{
+    size_t i;
+    for (i = 0U; i + 1U < sizeof(starstruck_browser_title) &&
+         title[i] != '\0'; ++i)
+        starstruck_browser_title[i] = title[i];
+    starstruck_browser_title[i] = '\0';
+    for (i = 0U; i + 1U < sizeof(starstruck_browser_content) &&
+         content[i] != '\0'; ++i)
+        starstruck_browser_content[i] = content[i];
+    starstruck_browser_content[i] = '\0';
+    starstruck_browser_content_length = i;
+}
+
+static int browser_address_equals(const char *value)
+{
+    size_t i = 0U;
+    while (value[i] != '\0' && starstruck_browser_address[i] == value[i])
+        ++i;
+    return value[i] == '\0' && starstruck_browser_address[i] == '\0';
+}
+
+static int browser_address_starts_with(const char *prefix)
+{
+    size_t i = 0U;
+    while (prefix[i] != '\0') {
+        if (starstruck_browser_address[i] != prefix[i])
+            return 0;
+        ++i;
+    }
+    return 1;
+}
+
+static void browser_navigate(void)
+{
+    if (starstruck_browser_address_length == 0U ||
+        browser_address_equals("about:starstruckos")) {
+        browser_set_text_page(
+            "STARSTRUCKOS",
+            "Welcome to StarstruckOS. This local page confirms the browser shell is active.");
+    } else if (browser_address_equals("about:help")) {
+        browser_set_text_page(
+            "BROWSER HELP",
+            "Use Ctrl+L to enter an address. Local routes: about:starstruckos, about:help, and file:///path. HTTP networking is not available yet.");
+    } else if (browser_address_starts_with("file:///")) {
+        char path[STARSTRUCK_VFS_PATH_CAPACITY];
+        size_t source = 8U;
+        size_t length = 1U;
+        path[0] = '/';
+        while (starstruck_browser_address[source] != '\0' &&
+               length + 1U < sizeof(path))
+            path[length++] = starstruck_browser_address[source++];
+        path[length] = '\0';
+        if (starstruck_browser_address[source] != '\0' ||
+            !starstruck_vfs_read_file(
+                &starstruck_vfs_state, path, starstruck_browser_content,
+                sizeof(starstruck_browser_content),
+                &starstruck_browser_content_length)) {
+            browser_set_text_page("LOCAL FILE NOT FOUND", "The requested VFS file could not be opened.");
+        } else {
+            size_t i;
+            const char *title = "LOCAL FILE";
+            for (i = 0U; i + 1U < sizeof(starstruck_browser_title) &&
+                 title[i] != '\0'; ++i)
+                starstruck_browser_title[i] = title[i];
+            starstruck_browser_title[i] = '\0';
+            if (starstruck_browser_content_length <
+                sizeof(starstruck_browser_content))
+                starstruck_browser_content[starstruck_browser_content_length] = '\0';
+        }
+    } else if (browser_address_starts_with("http://") ||
+               browser_address_starts_with("https://")) {
+        browser_set_text_page(
+            "NETWORK NOT READY",
+            "The browser shell is active, but the network stack and HTTP client are not implemented yet.");
+    } else {
+        browser_set_text_page(
+            "PAGE NOT FOUND",
+            "Try about:starstruckos, about:help, or file:///path.");
+    }
+}
+
+static void desktop_redraw(void)
+{
+    if (starstruck_renderer_ready == 0U ||
+        starstruck_desktop_manager_ready == 0U)
+        return;
+
+    starstruck_cursor_drawn = 0U;
+    if (starstruck_desktop_manager_state.active_app ==
+        STARSTRUCK_DESKTOP_APP_FILE_EXPLORER)
+        refresh_explorer_listing();
+    starstruck_renderer2d_desktop_background(&starstruck_desktop_renderer);
+    if (starstruck_desktop_manager_state.window_visible != 0U) {
+        starstruck_renderer2d_app_window(
+            &starstruck_desktop_renderer,
+            starstruck_desktop_manager_state.window.x,
+            starstruck_desktop_manager_state.window.y,
+            starstruck_desktop_manager_state.window.width,
+            starstruck_desktop_manager_state.window.height,
+            (uint32_t)starstruck_desktop_manager_state.active_app,
+            starstruck_explorer_current_path,
+            starstruck_explorer_entries,
+            starstruck_explorer_entry_count,
+            starstruck_explorer_page,
+            starstruck_explorer_editor_open,
+            starstruck_explorer_editor_path,
+            starstruck_explorer_editor_buffer,
+            starstruck_explorer_editor_length,
+            starstruck_explorer_editor_dirty,
+            starstruck_explorer_status,
+            starstruck_terminal.line,
+            &starstruck_terminal_output_state,
+            starstruck_terminal_status,
+            starstruck_browser_address,
+            starstruck_browser_title,
+            starstruck_browser_content,
+            starstruck_browser_content_length,
+            starstruck_browser_address_focus);
+    }
+    cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
+}
+
+static void desktop_pointer_event(
+    void *context,
+    const struct starstruck_mouse_event *event,
+    const struct starstruck_pointer_state *state)
+{
+    enum starstruck_desktop_app previous_app;
+    int changed = 0;
+    (void)context;
+
+    if (starstruck_desktop_manager_ready != 0U) {
+        previous_app = starstruck_desktop_manager_state.active_app;
+        changed = starstruck_desktop_manager_handle_pointer(
+            &starstruck_desktop_manager_state,
+            &starstruck_desktop_layout_state,
+            event, state);
+        if (changed != 0) {
+            starstruck_desktop_redraw_pending = 1U;
+            if (previous_app != starstruck_desktop_manager_state.active_app) {
+                if (starstruck_desktop_manager_state.active_app ==
+                    STARSTRUCK_DESKTOP_APP_BROWSER) {
+                    if (starstruck_browser_initialized == 0U) {
+                        starstruck_browser_address[0] = '\0';
+                        starstruck_browser_address_length = 0U;
+                        starstruck_browser_address_focus = 1U;
+                        browser_set_text_page(
+                            "START PAGE",
+                            "Enter about:starstruckos, about:help, or a file:///path address.");
+                        starstruck_browser_initialized = 1U;
+                    } else {
+                        starstruck_browser_address_focus = 0U;
+                    }
+                }
+                if (starstruck_desktop_manager_state.active_app ==
+                    STARSTRUCK_DESKTOP_APP_TERMINAL) {
+                    starstruck_tty_init(&starstruck_terminal);
+                    set_terminal_status("TYPE HELP", 9U);
+                }
+                if (!starstruck_event_loop_set_terminal_focus(
+                        &starstruck_event_loop_state,
+                        starstruck_desktop_manager_state.active_app ==
+                            STARSTRUCK_DESKTOP_APP_TERMINAL))
+                    kernel_panic("unable to update terminal keyboard focus");
+                debug_write("STARSTRUCKOS: active desktop app changed\\r\\n");
+            }
+            return;
+        }
+    }
+
+    if (starstruck_desktop_manager_ready != 0U &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER &&
+        (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+        (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U) {
+        if (desktop_explorer_click(state)) {
+            starstruck_desktop_redraw_pending = 1U;
+            desktop_redraw();
+            starstruck_desktop_redraw_pending = 0U;
+            return;
+        }
+    }
+    cursor_draw_at(state->x, state->y);
+}
+
+static void desktop_keyboard_event(
+    void *context,
+    const struct starstruck_keyboard_event *event)
+{
+    (void)context;
+    if (event == 0 || event->pressed == 0U)
+        return;
+
+    if (starstruck_desktop_manager_state.active_app ==
+        STARSTRUCK_DESKTOP_APP_BROWSER) {
+        if (event->extended != 0U)
+            return;
+        if ((event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) != 0U &&
+            (event->ascii == 'l' || event->ascii == 'L')) {
+            starstruck_browser_address_focus = 1U;
+            starstruck_browser_address_length = 0U;
+            starstruck_browser_address[0] = '\0';
+            starstruck_desktop_redraw_pending = 1U;
+            return;
+        }
+        if (starstruck_browser_address_focus == 0U)
+            return;
+        if (event->scancode == 0x01U) {
+            starstruck_browser_address_focus = 0U;
+            starstruck_desktop_redraw_pending = 1U;
+            return;
+        }
+        if (event->ascii == '\n') {
+            browser_navigate();
+            starstruck_browser_address_focus = 0U;
+            starstruck_desktop_redraw_pending = 1U;
+            return;
+        }
+        if (event->ascii == '\b') {
+            if (starstruck_browser_address_length != 0U) {
+                --starstruck_browser_address_length;
+                starstruck_browser_address[
+                    starstruck_browser_address_length] = '\0';
+                starstruck_desktop_redraw_pending = 1U;
+            }
+            return;
+        }
+        if (event->ascii >= 0x20U && event->ascii <= 0x7EU &&
+            starstruck_browser_address_length + 1U <
+                sizeof(starstruck_browser_address)) {
+            starstruck_browser_address[
+                starstruck_browser_address_length++] = (char)event->ascii;
+            starstruck_browser_address[
+                starstruck_browser_address_length] = '\0';
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        return;
+    }
+
+    if (event->extended != 0U ||
+        starstruck_explorer_editor_open == 0U ||
+        starstruck_desktop_manager_state.active_app !=
+            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER)
+        return;
+
+    if ((event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) != 0U &&
+        (event->ascii == 's' || event->ascii == 'S')) {
+        if (starstruck_vfs_write_file(
+                &starstruck_vfs_state,
+                starstruck_explorer_editor_path,
+                starstruck_explorer_editor_buffer,
+                starstruck_explorer_editor_length)) {
+            starstruck_explorer_editor_dirty = 0U;
+            set_terminal_status("FILE SAVED", 10U);
+        } else {
+            set_terminal_status("SAVE FAILED", 11U);
+        }
+        starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+
+    if (event->scancode == 0x01U) {
+        if (starstruck_explorer_editor_dirty != 0U) {
+            set_terminal_status("SAVE FIRST: CTRL+S", 18U);
+        } else {
+            starstruck_explorer_editor_open = 0U;
+            starstruck_explorer_editor_path[0] = '\0';
+            refresh_explorer_listing();
+            set_terminal_status("EDITOR CLOSED", 13U);
+        }
+        starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+
+    if (event->ascii == '\b') {
+        if (starstruck_explorer_editor_length != 0U) {
+            --starstruck_explorer_editor_length;
+            starstruck_explorer_editor_buffer[
+                starstruck_explorer_editor_length] = '\0';
+            starstruck_explorer_editor_dirty = 1U;
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        return;
+    }
+
+    if (event->ascii == '\n') {
+        if (starstruck_explorer_editor_length <
+            sizeof(starstruck_explorer_editor_buffer)) {
+            starstruck_explorer_editor_buffer[
+                starstruck_explorer_editor_length++] = '\n';
+            if (starstruck_explorer_editor_length <
+                sizeof(starstruck_explorer_editor_buffer))
+                starstruck_explorer_editor_buffer[
+                    starstruck_explorer_editor_length] = '\0';
+            starstruck_explorer_editor_dirty = 1U;
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        return;
+    }
+
+    if (event->ascii >= 0x20U && event->ascii <= 0x7EU &&
+        starstruck_explorer_editor_length <
+            sizeof(starstruck_explorer_editor_buffer)) {
+        starstruck_explorer_editor_buffer[
+            starstruck_explorer_editor_length++] = (char)event->ascii;
+        if (starstruck_explorer_editor_length <
+            sizeof(starstruck_explorer_editor_buffer))
+            starstruck_explorer_editor_buffer[
+                starstruck_explorer_editor_length] = '\0';
+        starstruck_explorer_editor_dirty = 1U;
+        starstruck_desktop_redraw_pending = 1U;
+    }
+}
+
+static void set_terminal_status(
+    const char *value, size_t length)
+{
+    size_t i;
+    (void)starstruck_terminal_output_write(
+        &starstruck_terminal_output_state, value, length);
+    if (length >= sizeof(starstruck_terminal_status))
+        length = sizeof(starstruck_terminal_status) - 1U;
+    for (i = 0U; i < length; ++i)
+        starstruck_terminal_status[i] = value[i];
+    starstruck_terminal_status[length] = '\0';
+}
+
+static int terminal_command_help(
+    void *context, const char *arguments, size_t length)
+{
+    (void)context;
+    (void)arguments;
+    (void)length;
+    set_terminal_status("HELP ABOUT CLEAR ECHO PWD CD LS MKDIR TOUCH CAT WRITE", 53U);
+    return 0;
+}
+
+static int terminal_command_about(
+    void *context, const char *arguments, size_t length)
+{
+    (void)context;
+    (void)arguments;
+    (void)length;
+    set_terminal_status("STARSTRUCKOS EARLY DESKTOP", 26U);
+    return 0;
+}
+
+static int terminal_command_clear(
+    void *context, const char *arguments, size_t length)
+{
+    (void)context;
+    (void)arguments;
+    (void)length;
+    starstruck_terminal_output_clear(&starstruck_terminal_output_state);
+    starstruck_terminal_status[0] = '\0';
+    return 0;
+}
+
+static int terminal_command_echo(
+    void *context, const char *arguments, size_t length)
+{
+    (void)context;
+    set_terminal_status(arguments, length);
+    return 0;
+}
+
+static void desktop_command_line(void *context, const char *line, size_t length)
+{
+    static const struct starstruck_shell_command commands[] = {
+        {"help", terminal_command_help, 0},
+        {"about", terminal_command_about, 0},
+        {"clear", terminal_command_clear, 0},
+        {"echo", terminal_command_echo, 0},
+        {"pwd", terminal_command_pwd, 0},
+        {"cd", terminal_command_cd, 0},
+        {"ls", terminal_command_ls, 0},
+        {"mkdir", terminal_command_mkdir, 0},
+        {"touch", terminal_command_touch, 0},
+        {"cat", terminal_command_cat, 0},
+        {"write", terminal_command_write, 0}
+    };
+    enum starstruck_shell_result result;
+    (void)context;
+
+    result = starstruck_shell_execute(
+        line, length, commands,
+        sizeof(commands) / sizeof(commands[0]));
+    if (result == STARSTRUCK_SHELL_UNKNOWN_COMMAND)
+        set_terminal_status("UNKNOWN COMMAND", 15U);
+    else if (result == STARSTRUCK_SHELL_INVALID ||
+             result == STARSTRUCK_SHELL_HANDLER_FAILED)
+        set_terminal_status("COMMAND ERROR", 13U);
+
+    debug_write("STARSTRUCKOS: terminal input: ");
+    debug_write(line);
+    debug_write("\\r\\n");
+    starstruck_desktop_redraw_pending = 1U;
+}
+
+static __attribute__((noreturn)) void start_desktop_session(void)
+{
+    const struct starstruck_ps2_io io = {
+        0, ps2_read_status, ps2_read_data, ps2_write_command, ps2_write_data
+    };
+    uint8_t keyboard_active = 0U;
+    uint8_t mouse_active = 0U;
+    uint8_t master_mask = 0xFEU;
+    uint8_t slave_mask = 0xFFU;
+    size_t processed;
+
+    starstruck_terminal_output_init(&starstruck_terminal_output_state);
+    if (!starstruck_vfs_init(&starstruck_vfs_state))
+        kernel_panic("unable to initialize in-memory VFS");
+    refresh_explorer_listing();
+
+    if (starstruck_renderer_ready != 0U) {
+        if (!starstruck_pointer_state_init(
+                &starstruck_pointer,
+                starstruck_desktop_renderer.info->width,
+                starstruck_desktop_renderer.info->height))
+            kernel_panic("unable to initialize desktop pointer state");
+        starstruck_desktop_layout_ready = (uint8_t)
+            starstruck_desktop_layout_init(
+                &starstruck_desktop_layout_state,
+                starstruck_desktop_renderer.info->width,
+                starstruck_desktop_renderer.info->height);
+        if (starstruck_desktop_layout_ready != 0U)
+            starstruck_desktop_manager_ready = (uint8_t)
+                starstruck_desktop_manager_init(
+                    &starstruck_desktop_manager_state,
+                    &starstruck_desktop_layout_state);
+        starstruck_desktop_redraw_pending = 1U;
+    } else {
+        if (!starstruck_pointer_state_init(&starstruck_pointer, 640U, 400U))
+            kernel_panic("unable to initialize headless pointer state");
+        starstruck_desktop_layout_ready = 0U;
+        starstruck_desktop_manager_ready = 0U;
+    }
+
+    starstruck_tty_init(&starstruck_terminal);
+    starstruck_event_loop_init(
+        &starstruck_event_loop_state,
+        &starstruck_keyboard_state,
+        &starstruck_terminal);
+    if (!starstruck_event_loop_attach_pointer(
+            &starstruck_event_loop_state,
+            &starstruck_pointer_events,
+            &starstruck_pointer) ||
+        !starstruck_event_loop_set_pointer_handler(
+            &starstruck_event_loop_state, desktop_pointer_event, 0) ||
+        !starstruck_event_loop_set_keyboard_handler(
+            &starstruck_event_loop_state, desktop_keyboard_event, 0) ||
+        !starstruck_event_loop_set_terminal_focus(
+            &starstruck_event_loop_state,
+            starstruck_desktop_manager_state.active_app ==
+                STARSTRUCK_DESKTOP_APP_TERMINAL))
+        kernel_panic("unable to attach desktop input handlers");
+    if (starstruck_desktop_redraw_pending != 0U) {
+        desktop_redraw();
+        starstruck_desktop_redraw_pending = 0U;
+    }
+
+    /* Configure controller IRQ bits while PIC lines are still masked. */
+    if (starstruck_ps2_set_device_irqs(
+            &io, &starstruck_ps2_state,
+            starstruck_keyboard_ready != 0U,
+            starstruck_mouse_ready != 0U)) {
+        if (starstruck_keyboard_ready != 0U)
+            keyboard_active = (uint8_t)
+                starstruck_ps2_keyboard_command(&io, 0xF4U);
+        if (starstruck_mouse_ready != 0U)
+            mouse_active = (uint8_t)starstruck_ps2_mouse_enable_scanning(
+                &io, &starstruck_ps2_mouse_state);
+
+        /* Disable controller IRQ generation for devices whose scanning failed. */
+        if (!starstruck_ps2_set_device_irqs(
+                &io, &starstruck_ps2_state, keyboard_active, mouse_active)) {
+            keyboard_active = 0U;
+            mouse_active = 0U;
+            debug_write("STARSTRUCKOS: unable to finalize PS/2 IRQ configuration; input disabled\r\n");
+        }
+    } else {
+        keyboard_active = 0U;
+        mouse_active = 0U;
+        debug_write("STARSTRUCKOS: PS/2 controller IRQ setup unavailable; input disabled\r\n");
+    }
+
+    if (keyboard_active != 0U) {
+        master_mask = (uint8_t)(master_mask & (uint8_t)~0x02U);
+        debug_write("STARSTRUCKOS: PS/2 keyboard scanning enabled\r\n");
+    }
+    if (mouse_active != 0U) {
+        master_mask = (uint8_t)(master_mask & (uint8_t)~0x04U);
+        slave_mask = (uint8_t)(slave_mask & (uint8_t)~0x10U);
+        debug_write("STARSTRUCKOS: PS/2 mouse scanning and IRQ12 enabled\r\n");
+    }
+
+    pic_set_masks(master_mask, slave_mask);
+    debug_write("STARSTRUCKOS: persistent foreground input session started\r\n");
+    __asm__ __volatile__("sti" : : : "memory");
+
+    for (;;) {
+        processed = starstruck_event_loop_step(
+            &starstruck_event_loop_state,
+            STARSTRUCK_EVENT_LOOP_MAX_EVENTS,
+            desktop_command_line,
+            0);
+        if (starstruck_desktop_redraw_pending != 0U ||
+            (processed != 0U &&
+             starstruck_desktop_manager_state.active_app ==
+                STARSTRUCK_DESKTOP_APP_TERMINAL)) {
+            desktop_redraw();
+            starstruck_desktop_redraw_pending = 0U;
+        }
+        if (processed == 0U)
+            __asm__ __volatile__("hlt" : : : "memory");
+    }
+}
+
 __attribute__((noreturn))
 void starstruck_kernel_main(struct starstruck_boot_info *info)
 {
@@ -296,7 +1740,28 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     if (!validate_boot_information(info, &usable_pages))
         kernel_panic("invalid boot-information or memory-map structure");
 
+    if (!starstruck_pmm_bootstrap(
+            &starstruck_physical_memory,
+            info,
+            (const struct starstruck_memory_map_entry *)(uintptr_t)
+                info->memory_map_physical_address))
+        kernel_panic("physical page allocator rejected boot reservations");
+
+    if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U)
+        debug_write("STARSTRUCKOS: GOP framebuffer handoff validated\r\n");
+
+    test_physical_allocator_runtime();
+    test_virtual_memory_runtime();
+    render_boot_splash(info);
+    test_kernel_heap_runtime();
+    test_legacy_timer_interrupt();
+    test_ps2_keyboard_controller();
     debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
+    debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
+    debug_write_u64(starstruck_physical_memory.managed_pages);
+    debug_write("; free pages: ");
+    debug_write_u64(starstruck_physical_memory.free_pages);
+    debug_write("\r\n");
     debug_write("STARSTRUCKOS: usable memory MiB: ");
     debug_write_u64(usable_pages / 256U);
     debug_write("\r\n");
@@ -305,5 +1770,5 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     /* Exercise vector 3, then verify hardware switches to IST1 on vector 0x81. */
     __asm__ __volatile__("int3");
     __asm__ __volatile__("int $0x81");
-    kernel_halt();
+    start_desktop_session();
 }

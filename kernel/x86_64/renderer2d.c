@@ -1,0 +1,774 @@
+#include <stddef.h>
+#include "renderer2d.h"
+#include "explorer_paging.h"
+#include "framebuffer.h"
+
+static uint32_t channel_to_mask(uint8_t value, uint32_t mask)
+{
+    uint32_t bit, count = 0U, source = 0U, packed = 0U;
+    uint32_t maximum, scaled;
+    for (bit = 0U; bit < 32U; ++bit)
+        if ((mask & (1U << bit)) != 0U) ++count;
+    if (count == 0U) return 0U;
+    maximum = count == 32U ? UINT32_MAX : ((1U << count) - 1U);
+    scaled = (uint32_t)(((uint64_t)value * maximum + 127U) / 255U);
+    for (bit = 0U; bit < 32U; ++bit) {
+        if ((mask & (1U << bit)) != 0U) {
+            if ((scaled & (1U << source)) != 0U) packed |= (1U << bit);
+            ++source;
+        }
+    }
+    return packed;
+}
+
+static uint8_t channel_from_mask(uint32_t pixel, uint32_t mask)
+{
+    uint32_t bit, target = 0U, value = 0U, maximum;
+    for (bit = 0U; bit < 32U; ++bit) {
+        if ((mask & (1U << bit)) != 0U) {
+            if ((pixel & (1U << bit)) != 0U) value |= (1U << target);
+            ++target;
+        }
+    }
+    if (target == 0U) return 0U;
+    maximum = target == 32U ? UINT32_MAX : ((1U << target) - 1U);
+    return (uint8_t)(((uint64_t)value * 255U + maximum / 2U) / maximum);
+}
+
+static uint32_t encode_rgb(
+    const struct starstruck_framebuffer_info *info, uint32_t rgb)
+{
+    uint8_t red = (uint8_t)(rgb >> 16);
+    uint8_t green = (uint8_t)(rgb >> 8);
+    uint8_t blue = (uint8_t)rgb;
+    if (info->pixel_format == STARSTRUCK_PIXEL_FORMAT_RGBX8)
+        return (uint32_t)red | ((uint32_t)green << 8) | ((uint32_t)blue << 16);
+    if (info->pixel_format == STARSTRUCK_PIXEL_FORMAT_BGRX8)
+        return (uint32_t)blue | ((uint32_t)green << 8) | ((uint32_t)red << 16);
+    return channel_to_mask(red, info->red_mask) |
+        channel_to_mask(green, info->green_mask) |
+        channel_to_mask(blue, info->blue_mask) |
+        info->reserved_mask;
+}
+
+static uint32_t decode_rgb(
+    const struct starstruck_framebuffer_info *info, uint32_t pixel)
+{
+    uint8_t red, green, blue;
+    if (info->pixel_format == STARSTRUCK_PIXEL_FORMAT_RGBX8) {
+        red = (uint8_t)pixel; green = (uint8_t)(pixel >> 8);
+        blue = (uint8_t)(pixel >> 16);
+    } else if (info->pixel_format == STARSTRUCK_PIXEL_FORMAT_BGRX8) {
+        blue = (uint8_t)pixel; green = (uint8_t)(pixel >> 8);
+        red = (uint8_t)(pixel >> 16);
+    } else {
+        red = channel_from_mask(pixel, info->red_mask);
+        green = channel_from_mask(pixel, info->green_mask);
+        blue = channel_from_mask(pixel, info->blue_mask);
+    }
+    return ((uint32_t)red << 16) | ((uint32_t)green << 8) | blue;
+}
+
+static uint8_t blend_channel(uint8_t foreground, uint8_t background, uint8_t alpha)
+{
+    return (uint8_t)(((uint32_t)foreground * alpha +
+        (uint32_t)background * (255U - alpha) + 127U) / 255U);
+}
+
+int starstruck_renderer2d_init(
+    struct starstruck_renderer2d *renderer,
+    volatile void *pixels,
+    uint64_t mapped_bytes,
+    const struct starstruck_framebuffer_info *info)
+{
+    struct starstruck_framebuffer_mapping mapping;
+    if (renderer == NULL || pixels == NULL ||
+        !starstruck_framebuffer_validate(info) ||
+        !starstruck_framebuffer_mapping_range(info, &mapping) ||
+        mapped_bytes < mapping.byte_size)
+        return 0;
+    renderer->pixels = (volatile uint32_t *)pixels;
+    renderer->info = info;
+    renderer->mapped_bytes = mapped_bytes;
+    return 1;
+}
+
+void starstruck_renderer2d_pixel(
+    struct starstruck_renderer2d *renderer, int32_t x, int32_t y, uint32_t rgb)
+{
+    uint64_t offset;
+    if (renderer == NULL || renderer->pixels == NULL || x < 0 || y < 0 ||
+        (uint32_t)x >= renderer->info->width ||
+        (uint32_t)y >= renderer->info->height)
+        return;
+    offset = (uint64_t)(uint32_t)y * renderer->info->pixels_per_scanline +
+        (uint32_t)x;
+    if (offset > (renderer->mapped_bytes / sizeof(uint32_t)) - 1U)
+        return;
+    renderer->pixels[offset] = encode_rgb(renderer->info, rgb);
+}
+
+static int clip_rectangle(
+    const struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    int32_t *left, int32_t *top, int32_t *right, int32_t *bottom)
+{
+    int64_t x0 = x, y0 = y;
+    int64_t x1 = x0 + (int64_t)width;
+    int64_t y1 = y0 + (int64_t)height;
+    if (renderer == NULL || renderer->info == NULL ||
+        width == 0U || height == 0U)
+        return 0;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > renderer->info->width) x1 = renderer->info->width;
+    if (y1 > renderer->info->height) y1 = renderer->info->height;
+    if (x0 >= x1 || y0 >= y1) return 0;
+    *left = (int32_t)x0;
+    *top = (int32_t)y0;
+    *right = (int32_t)x1;
+    *bottom = (int32_t)y1;
+    return 1;
+}
+
+void starstruck_renderer2d_fill(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t rgb)
+{
+    int32_t left, top, right, bottom, row, column;
+    if (renderer == NULL || renderer->pixels == NULL ||
+        !clip_rectangle(renderer, x, y, width, height,
+            &left, &top, &right, &bottom))
+        return;
+    for (row = top; row < bottom; ++row)
+        for (column = left; column < right; ++column)
+            starstruck_renderer2d_pixel(renderer, column, row, rgb);
+}
+
+void starstruck_renderer2d_blend(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    uint32_t rgb, uint8_t alpha)
+{
+    int32_t left, top, right, bottom, row, column;
+    if (renderer == NULL || renderer->pixels == NULL ||
+        !clip_rectangle(renderer, x, y, width, height,
+            &left, &top, &right, &bottom))
+        return;
+    if (alpha == 255U) {
+        starstruck_renderer2d_fill(renderer, x, y, width, height, rgb);
+        return;
+    }
+    if (alpha == 0U) return;
+    for (row = top; row < bottom; ++row) {
+        for (column = left; column < right; ++column) {
+            uint64_t offset = (uint64_t)(uint32_t)row *
+                renderer->info->pixels_per_scanline + (uint32_t)column;
+            uint32_t old_rgb = decode_rgb(renderer->info, renderer->pixels[offset]);
+            uint8_t red = blend_channel((uint8_t)(rgb >> 16),
+                (uint8_t)(old_rgb >> 16), alpha);
+            uint8_t green = blend_channel((uint8_t)(rgb >> 8),
+                (uint8_t)(old_rgb >> 8), alpha);
+            uint8_t blue = blend_channel((uint8_t)rgb, (uint8_t)old_rgb, alpha);
+            renderer->pixels[offset] = encode_rgb(renderer->info,
+                ((uint32_t)red << 16) | ((uint32_t)green << 8) | blue);
+        }
+    }
+}
+
+void starstruck_renderer2d_round_rect(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    uint32_t radius, uint32_t rgb, uint8_t alpha)
+{
+    int32_t left, top, right, bottom, row, column;
+    if (renderer == NULL || renderer->pixels == NULL ||
+        !clip_rectangle(renderer, x, y, width, height,
+            &left, &top, &right, &bottom))
+        return;
+    if (radius > width / 2U) radius = width / 2U;
+    if (radius > height / 2U) radius = height / 2U;
+    for (row = top; row < bottom; ++row) {
+        int64_t local_y = (int64_t)row - y;
+        for (column = left; column < right; ++column) {
+            int64_t local_x = (int64_t)column - x;
+            int64_t dx = 0, dy = 0;
+            if ((uint64_t)local_x < radius)
+                dx = (int64_t)radius - local_x - 1;
+            else if ((uint64_t)local_x >= (uint64_t)width - radius)
+                dx = local_x - ((int64_t)width - radius);
+            if ((uint64_t)local_y < radius)
+                dy = (int64_t)radius - local_y - 1;
+            else if ((uint64_t)local_y >= (uint64_t)height - radius)
+                dy = local_y - ((int64_t)height - radius);
+            if ((uint64_t)(dx * dx + dy * dy) <= (uint64_t)radius * radius)
+                starstruck_renderer2d_blend(renderer, column, row, 1U, 1U, rgb, alpha);
+        }
+    }
+}
+
+void starstruck_renderer2d_gradient(
+    struct starstruck_renderer2d *renderer, uint32_t top_rgb, uint32_t bottom_rgb)
+{
+    uint32_t y, height;
+    if (renderer == NULL || renderer->info == NULL) return;
+    height = renderer->info->height;
+    for (y = 0U; y < height; ++y) {
+        uint32_t denominator = height > 1U ? height - 1U : 1U;
+        uint32_t red = (((top_rgb >> 16) & 255U) * (height - 1U - y) +
+            ((bottom_rgb >> 16) & 255U) * y) / denominator;
+        uint32_t green = (((top_rgb >> 8) & 255U) * (height - 1U - y) +
+            ((bottom_rgb >> 8) & 255U) * y) / denominator;
+        uint32_t blue = ((top_rgb & 255U) * (height - 1U - y) +
+            (bottom_rgb & 255U) * y) / denominator;
+        starstruck_renderer2d_fill(renderer, 0, (int32_t)y,
+            renderer->info->width, 1U, (red << 16) | (green << 8) | blue);
+    }
+}
+
+static void glyph_columns(char character, uint8_t columns[5])
+{
+    static const uint8_t blank[5] = {0,0,0,0,0};
+    const uint8_t *glyph = blank;
+    static const uint8_t letters[26][5] = {
+        {0x7E,0x11,0x11,0x11,0x7E},{0x7F,0x49,0x49,0x49,0x36},
+        {0x3E,0x41,0x41,0x41,0x22},{0x7F,0x41,0x41,0x22,0x1C},
+        {0x7F,0x49,0x49,0x49,0x41},{0x7F,0x09,0x09,0x09,0x01},
+        {0x3E,0x41,0x49,0x49,0x7A},{0x7F,0x08,0x08,0x08,0x7F},
+        {0x00,0x41,0x7F,0x41,0x00},{0x20,0x40,0x41,0x3F,0x01},
+        {0x7F,0x08,0x14,0x22,0x41},{0x7F,0x40,0x40,0x40,0x40},
+        {0x7F,0x02,0x0C,0x02,0x7F},{0x7F,0x04,0x08,0x10,0x7F},
+        {0x3E,0x41,0x41,0x41,0x3E},{0x7F,0x09,0x09,0x09,0x06},
+        {0x3E,0x41,0x51,0x21,0x5E},{0x7F,0x09,0x19,0x29,0x46},
+        {0x46,0x49,0x49,0x49,0x31},{0x01,0x01,0x7F,0x01,0x01},
+        {0x3F,0x40,0x40,0x40,0x3F},{0x1F,0x20,0x40,0x20,0x1F},
+        {0x3F,0x40,0x38,0x40,0x3F},{0x63,0x14,0x08,0x14,0x63},
+        {0x07,0x08,0x70,0x08,0x07},{0x61,0x51,0x49,0x45,0x43}
+    };
+    static const uint8_t digits[10][5] = {
+        {0x3E,0x51,0x49,0x45,0x3E},{0x00,0x42,0x7F,0x40,0x00},
+        {0x42,0x61,0x51,0x49,0x46},{0x21,0x41,0x45,0x4B,0x31},
+        {0x18,0x14,0x12,0x7F,0x10},{0x27,0x45,0x45,0x45,0x39},
+        {0x3C,0x4A,0x49,0x49,0x30},{0x01,0x71,0x09,0x05,0x03},
+        {0x36,0x49,0x49,0x49,0x36},{0x06,0x49,0x49,0x29,0x1E}
+    };
+    if (character >= 'a' && character <= 'z') character = (char)(character - 'a' + 'A');
+    if (character >= 'A' && character <= 'Z') glyph = letters[(unsigned)(character - 'A')];
+    else if (character >= '0' && character <= '9') glyph = digits[(unsigned)(character - '0')];
+    else if (character == '-') { static const uint8_t g[5]={0x08,0x08,0x08,0x08,0x08}; glyph=g; }
+    else if (character == '.') { static const uint8_t g[5]={0x00,0x60,0x60,0x00,0x00}; glyph=g; }
+    else if (character == ':') { static const uint8_t g[5]={0x00,0x36,0x36,0x00,0x00}; glyph=g; }
+    else if (character == '/') { static const uint8_t g[5]={0x20,0x10,0x08,0x04,0x02}; glyph=g; }
+    else if (character == ' ') glyph=blank;
+    columns[0]=glyph[0];columns[1]=glyph[1];columns[2]=glyph[2];
+    columns[3]=glyph[3];columns[4]=glyph[4];
+}
+
+void starstruck_renderer2d_text(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, const char *text, uint32_t rgb, uint32_t scale)
+{
+    int32_t origin = x;
+    if (renderer == NULL || text == NULL || scale == 0U || scale > 8U) return;
+    while (*text != '\0') {
+        uint8_t columns[5];
+        uint32_t column, row;
+        if (*text == '\n') { x = origin; y += (int32_t)(9U * scale); ++text; continue; }
+        glyph_columns(*text++, columns);
+        for (column = 0U; column < 5U; ++column)
+            for (row = 0U; row < 7U; ++row)
+                if ((columns[column] & (1U << row)) != 0U)
+                    starstruck_renderer2d_fill(renderer,
+                        x + (int32_t)(column * scale), y + (int32_t)(row * scale),
+                        scale, scale, rgb);
+        x += (int32_t)(6U * scale);
+    }
+}
+
+static void circle(
+    struct starstruck_renderer2d *renderer,
+    int32_t cx, int32_t cy, uint32_t radius, uint32_t rgb, uint8_t alpha)
+{
+    int32_t dy;
+    for (dy = -(int32_t)radius; dy <= (int32_t)radius; ++dy) {
+        int32_t dx;
+        for (dx = -(int32_t)radius; dx <= (int32_t)radius; ++dx) {
+            if ((int64_t)dx * dx + (int64_t)dy * dy <=
+                (int64_t)radius * radius)
+                starstruck_renderer2d_blend(renderer, cx + dx, cy + dy,
+                    1U, 1U, rgb, alpha);
+        }
+    }
+}
+
+void starstruck_renderer2d_aero_window(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    const char *title)
+{
+    int32_t controls_y;
+    if (renderer == NULL || renderer->info == NULL ||
+        width < 180U || height < 120U)
+        return;
+
+    starstruck_renderer2d_round_rect(renderer, x + 5, y + 8,
+        width, height, 15U, 0x163B55U, 85U);
+    starstruck_renderer2d_round_rect(renderer, x, y,
+        width, height, 14U, 0xD8F4FFU, 205U);
+    starstruck_renderer2d_round_rect(renderer, x + 3, y + 31,
+        width - 6U, height - 34U, 10U, 0xF8FDFFU, 215U);
+    starstruck_renderer2d_round_rect(renderer, x + 3, y + 3,
+        width - 6U, 38U, 11U, 0x68B5E6U, 178U);
+    starstruck_renderer2d_fill(renderer, x + 4, y + 25,
+        width - 8U, 14U, 0x68B5E6U);
+    starstruck_renderer2d_fill(renderer, x + 8, y + 5,
+        width - 16U, 2U, 0xFFFFFFU);
+    starstruck_renderer2d_text(renderer, x + 16, y + 14,
+        title != NULL ? title : "STARSTRUCKOS", 0xFFFFFFU, 1U);
+
+    controls_y = y + 20;
+    circle(renderer, x + (int32_t)width - 22, controls_y, 7U, 0xD94B50U, 255U);
+    circle(renderer, x + (int32_t)width - 44, controls_y, 7U, 0xE7B94EU, 255U);
+    circle(renderer, x + (int32_t)width - 66, controls_y, 7U, 0x65C58AU, 255U);
+
+    starstruck_renderer2d_text(renderer, x + 24, y + 70,
+        "WELCOME TO STARSTRUCKOS", 0x28658BU, 2U);
+    starstruck_renderer2d_text(renderer, x + 24, y + 104,
+        "AERO GLASS DESKTOP PREVIEW", 0x477B96U, 1U);
+    starstruck_renderer2d_round_rect(renderer, x + 24, y + 150,
+        width - 48U, 42U, 8U, 0xC4E8F6U, 105U);
+    starstruck_renderer2d_text(renderer, x + 38, y + 166,
+        "FILE EXPLORER  BROWSER  TERMINAL  STORE", 0x376E8BU, 1U);
+}
+
+static void draw_aero_background(
+    struct starstruck_renderer2d *renderer, int preview_window)
+{
+    uint32_t width, height, shelf_width, shelf_x, shelf_y;
+    uint32_t icon_size = 40U, gap = 16U, total;
+    uint32_t colors[5] = {0xE5B84BU,0x4A9EE8U,0x27465FU,0x65B97DU,0x899BAFU};
+    uint32_t i;
+    if (renderer == NULL || renderer->info == NULL) return;
+    width = renderer->info->width; height = renderer->info->height;
+    starstruck_renderer2d_gradient(renderer, 0x63B8ECU, 0xD6F3F8U);
+    if (width < 80U || height < 80U) {
+        starstruck_renderer2d_text(renderer, 2, 2, "STARSTRUCKOS", 0xFFFFFFU, 1U);
+        return;
+    }
+    circle(renderer, (int32_t)(width * 3U / 4U), (int32_t)(height / 4U),
+        height / 12U + 8U, 0xFFF7D6U, 180U);
+    circle(renderer, (int32_t)(width / 5U), (int32_t)(height * 3U / 4U),
+        height / 3U, 0x73C78DU, 255U);
+    circle(renderer, (int32_t)(width * 4U / 5U), (int32_t)(height * 4U / 5U),
+        height / 2U, 0x4CA978U, 255U);
+    circle(renderer, (int32_t)(width / 2U), (int32_t)(height * 6U / 5U),
+        height / 2U, 0x2E936FU, 255U);
+
+    if (width < 320U || height < 160U) {
+        starstruck_renderer2d_text(renderer,
+            (int32_t)(width / 2U) - 42, (int32_t)(height / 2U) - 4,
+            "STARSTRUCKOS", 0xFFFFFFU, 1U);
+        return;
+    }
+    shelf_width = icon_size * 5U + gap * 6U + 32U;
+    if (shelf_width > width - 24U) shelf_width = width - 24U;
+    shelf_x = (width - shelf_width) / 2U;
+    shelf_y = height > 112U ? height - 100U : height / 2U;
+    starstruck_renderer2d_round_rect(renderer, (int32_t)shelf_x,
+        (int32_t)(shelf_y + 5U), shelf_width, 72U, 18U, 0xFFFFFFU, 42U);
+    starstruck_renderer2d_round_rect(renderer, (int32_t)shelf_x,
+        (int32_t)shelf_y, shelf_width, 64U, 18U, 0xD9F5FFU, 105U);
+    starstruck_renderer2d_round_rect(renderer, (int32_t)shelf_x + 2,
+        (int32_t)shelf_y + 2, shelf_width - 4U, 2U, 1U, 0xFFFFFFU, 190U);
+    total = icon_size * 5U + gap * 4U;
+    shelf_x = (width - total) / 2U;
+    for (i = 0U; i < 5U; ++i) {
+        uint32_t ix = shelf_x + i * (icon_size + gap);
+        uint32_t iy = shelf_y + 10U;
+        starstruck_renderer2d_round_rect(renderer, (int32_t)ix,
+            (int32_t)iy, icon_size, icon_size, 9U, 0xFFFFFFU, 210U);
+        starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 4,
+            (int32_t)iy + 4, icon_size - 8U, icon_size - 8U, 6U,
+            colors[i], 255U);
+        /* Mirrored icon silhouette, fading as it falls below the glass shelf. */
+        {
+            uint32_t reflection_row;
+            for (reflection_row = 0U; reflection_row < 12U; ++reflection_row) {
+                uint32_t edge = reflection_row < 2U ? (2U - reflection_row) * 4U :
+                    (reflection_row >= 10U ? (reflection_row - 9U) * 4U : 0U);
+                uint32_t reflection_width = icon_size - 8U - edge * 2U;
+                uint8_t reflection_alpha = (uint8_t)(48U - reflection_row * 3U);
+                starstruck_renderer2d_blend(renderer,
+                    (int32_t)(ix + 4U + edge),
+                    (int32_t)(shelf_y + 66U + reflection_row),
+                    reflection_width, 1U, colors[i], reflection_alpha);
+            }
+        }
+    }
+
+    if (preview_window != 0) {
+        if (width >= 640U && height >= 400U) {
+            starstruck_renderer2d_aero_window(renderer,
+                (int32_t)(width / 2U) - 260,
+                (int32_t)(height / 2U) - 145,
+                520U, 290U, "STARSTRUCKOS");
+        } else {
+            starstruck_renderer2d_text(renderer,
+                (int32_t)(width / 2U) - 36, (int32_t)(height / 2U) - 4,
+                "STARSTRUCKOS", 0xFFFFFFU, 1U);
+        }
+    }
+}
+
+void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
+{
+    draw_aero_background(renderer, 1);
+}
+
+void starstruck_renderer2d_desktop_background(
+    struct starstruck_renderer2d *renderer)
+{
+    draw_aero_background(renderer, 0);
+}
+
+void starstruck_renderer2d_app_window(
+    struct starstruck_renderer2d *renderer,
+    int32_t x,
+    int32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint32_t app_id,
+    const char *explorer_path,
+    const struct starstruck_vfs_entry *explorer_entries,
+    size_t explorer_entry_count,
+    size_t explorer_page,
+    uint8_t explorer_editor_open,
+    const char *explorer_editor_path,
+    const char *explorer_editor_content,
+    size_t explorer_editor_length,
+    uint8_t explorer_editor_dirty,
+    const char *explorer_status,
+    const char *terminal_input,
+    const struct starstruck_terminal_output *terminal_output,
+    const char *terminal_status,
+    const char *browser_address,
+    const char *browser_title,
+    const char *browser_content,
+    size_t browser_content_length,
+    uint8_t browser_address_focus)
+{
+    const char *title = "STARSTRUCKOS";
+    int32_t body_x = x + 18;
+    int32_t body_y = y + 70;
+    uint32_t body_width = width > 36U ? width - 36U : 0U;
+    uint32_t body_height = height > 88U ? height - 88U : 0U;
+
+    if (renderer == 0 || width < 180U || height < 120U)
+        return;
+
+    switch (app_id) {
+    case 1U: title = "FILE EXPLORER"; break;
+    case 2U: title = "BROWSER"; break;
+    case 3U: title = "TERMINAL"; break;
+    case 4U: title = "APP STORE"; break;
+    default: break;
+    }
+
+    starstruck_renderer2d_aero_window(
+        renderer, x, y, width, height, title);
+    if (app_id == 0U)
+        return;
+
+    starstruck_renderer2d_round_rect(
+        renderer, body_x, body_y, body_width, body_height,
+        8U, 0xEAF5FAU, 238U);
+
+    if (app_id == 1U) {
+        starstruck_renderer2d_round_rect(
+            renderer, body_x + 8, body_y + 8, 116U,
+            body_height > 16U ? body_height - 16U : 1U,
+            6U, 0xC8E2F0U, 220U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 16, body_y + 18,
+            "QUICK ACCESS", 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 140, body_y + 10,
+            explorer_editor_open != 0U ? "FILE:" : "PATH:",
+            0x23445AU, 1U);
+        if (explorer_editor_open != 0U && explorer_editor_path != 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 176, body_y + 10,
+                explorer_editor_path, 0x23445AU, 1U);
+        else if (explorer_path != 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 176, body_y + 10,
+                explorer_path, 0x23445AU, 1U);
+        if (explorer_editor_open == 0U) {
+            starstruck_renderer2d_text(
+                renderer, body_x + 140, body_y + 34,
+                "UP ONE LEVEL", 0x45677AU, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 260, body_y + 34,
+                "NEW FOLDER", 0x45677AU, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 370, body_y + 34,
+                "NEW FILE", 0x45677AU, 1U);
+        } else {
+            starstruck_renderer2d_text(
+                renderer, body_x + 140, body_y + 34,
+                "TEXT EDITOR", 0x45677AU, 1U);
+        }
+        if (explorer_editor_open != 0U) {
+            size_t offset = 0U;
+            size_t line_number = 0U;
+            if (explorer_editor_content != 0 && explorer_editor_length == 0U)
+                starstruck_renderer2d_text(
+                    renderer, body_x + 140, body_y + 62,
+                    "EMPTY FILE", 0x45677AU, 1U);
+            while (explorer_editor_content != 0 &&
+                   offset < explorer_editor_length && line_number < 6U) {
+                char line[43];
+                size_t length = 0U;
+                while (offset < explorer_editor_length &&
+                       explorer_editor_content[offset] != '\n' &&
+                       length < sizeof(line) - 1U)
+                    line[length++] = explorer_editor_content[offset++];
+                if (offset < explorer_editor_length &&
+                    explorer_editor_content[offset] == '\n')
+                    ++offset;
+                line[length] = '\0';
+                starstruck_renderer2d_text(
+                    renderer, body_x + 140,
+                    body_y + 62 + (int32_t)line_number * 18,
+                    line, 0x23445AU, 1U);
+                ++line_number;
+            }
+            if (offset < explorer_editor_length)
+                starstruck_renderer2d_text(
+                    renderer, body_x + 140, body_y + 170,
+                    "MORE TEXT NOT SHOWN", 0x45677AU, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 140,
+                body_y + (int32_t)body_height - 18,
+                explorer_editor_dirty != 0U ?
+                    "UNSAVED - CTRL+S SAVE" : "CTRL+S SAVE - ESC CLOSE",
+                explorer_editor_dirty != 0U ? 0xA04B36U : 0x45677AU, 1U);
+        } else {
+        {
+            size_t pages = starstruck_explorer_page_count(explorer_entry_count);
+            size_t page = starstruck_explorer_page_clamp(
+                explorer_page, explorer_entry_count);
+            char page_label[6] = "00/00";
+            if (pages != 0U) {
+                size_t current = page + 1U;
+                page_label[0] = (char)('0' + (current / 10U));
+                page_label[1] = (char)('0' + (current % 10U));
+                page_label[3] = (char)('0' + (pages / 10U));
+                page_label[4] = (char)('0' + (pages % 10U));
+            }
+            if (explorer_entries != 0) {
+                size_t i;
+                size_t start = page * STARSTRUCK_EXPLORER_PAGE_SIZE;
+                size_t shown = start < explorer_entry_count ?
+                    explorer_entry_count - start : 0U;
+                if (shown > 7U)
+                    shown = 7U;
+                for (i = 0U; i < shown; ++i) {
+                    char label[STARSTRUCK_VFS_NAME_CAPACITY + 6U];
+                    const struct starstruck_vfs_entry *entry =
+                        &explorer_entries[start + i];
+                    const char *prefix =
+                        entry->type == STARSTRUCK_VFS_DIRECTORY ?
+                        "DIR " : "FILE ";
+                    size_t j = 0U;
+                    size_t p = 0U;
+                    size_t n = 0U;
+                    while (prefix[p] != '\0')
+                        label[j++] = prefix[p++];
+                    while (entry->name[n] != '\0' &&
+                           j + 1U < sizeof(label))
+                        label[j++] = entry->name[n++];
+                    label[j] = '\0';
+                    starstruck_renderer2d_text(
+                        renderer, body_x + 140, body_y + 54 + (int32_t)i * 18,
+                        label, 0x23445AU, 1U);
+                }
+            }
+            if (explorer_status != 0)
+                starstruck_renderer2d_text(
+                    renderer, body_x + 140,
+                    body_y + (int32_t)body_height - 18,
+                    explorer_status, 0x45677AU, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 330,
+                body_y + (int32_t)body_height - 18,
+                page > 0U ? "PREV" : "    ",
+                page > 0U ? 0x23445AU : 0xA0B5C0U, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 385,
+                body_y + (int32_t)body_height - 18,
+                page_label, 0x45677AU, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 440,
+                body_y + (int32_t)body_height - 18,
+                page + 1U < pages ? "NEXT" : "    ",
+                page + 1U < pages ? 0x23445AU : 0xA0B5C0U, 1U);
+        }
+        if (explorer_status != 0 && explorer_entries == 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 140,
+                body_y + (int32_t)body_height - 18,
+                explorer_status, 0x45677AU, 1U);
+        }
+    } else if (app_id == 2U) {
+        size_t offset = 0U;
+        size_t line_number = 0U;
+        starstruck_renderer2d_round_rect(
+            renderer, body_x + 8, body_y + 8, body_width - 16U,
+            28U, 6U, 0xFFFFFFU, 235U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 18,
+            browser_address_focus != 0U ? "URL >" : "URL:",
+            0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 66, body_y + 18,
+            browser_address != 0 && browser_address[0] != '\0' ?
+                browser_address : "CTRL+L TO ENTER ADDRESS",
+            0x23445AU, 1U);
+        if (browser_title != 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 18, body_y + 52,
+                browser_title, 0x23445AU, 1U);
+        while (browser_content != 0 && offset < browser_content_length &&
+               line_number < 6U) {
+            char line[53];
+            size_t length = 0U;
+            while (offset < browser_content_length &&
+                   browser_content[offset] != '\n' &&
+                   length < sizeof(line) - 1U)
+                line[length++] = browser_content[offset++];
+            if (offset < browser_content_length &&
+                browser_content[offset] == '\n')
+                ++offset;
+            line[length] = '\0';
+            starstruck_renderer2d_text(
+                renderer, body_x + 18,
+                body_y + 78 + (int32_t)line_number * 18,
+                line, 0x45677AU, 1U);
+            ++line_number;
+        }
+        if (offset < browser_content_length)
+            starstruck_renderer2d_text(
+                renderer, body_x + 18, body_y + 170,
+                "MORE TEXT NOT SHOWN", 0x45677AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18,
+            body_y + (int32_t)body_height - 18,
+            browser_address_focus != 0U ?
+                "TYPE ADDRESS - ENTER TO OPEN - ESC CANCEL" :
+                "CTRL+L EDIT ADDRESS",
+            0x45677AU, 1U);
+    } else if (app_id == 3U) {
+        starstruck_renderer2d_round_rect(
+            renderer, body_x + 8, body_y + 8, body_width - 16U,
+            body_height - 16U, 6U, 0x101C28U, 248U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 18,
+            "STARSTRUCKOS TERMINAL", 0xD8F3FFU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 42,
+            "INPUT:", 0x7DE0A5U, 1U);
+        if (terminal_input != 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 60, body_y + 42,
+                terminal_input, 0xFFFFFFU, 1U);
+        if (terminal_output != 0) {
+            size_t i;
+            size_t count = terminal_output->count <
+                STARSTRUCK_TERMINAL_OUTPUT_LINES ?
+                terminal_output->count : STARSTRUCK_TERMINAL_OUTPUT_LINES;
+            for (i = 0U; i < count; ++i) {
+                const char *line =
+                    starstruck_terminal_output_line(terminal_output, i);
+                if (line != 0)
+                    starstruck_renderer2d_text(
+                        renderer, body_x + 18,
+                        body_y + 64 + (int32_t)i * 18,
+                        line, 0xA8D6E8U, 1U);
+            }
+        } else if (terminal_status != 0) {
+            starstruck_renderer2d_text(
+                renderer, body_x + 18, body_y + 64,
+                terminal_status, 0xA8D6E8U, 1U);
+        }
+    } else if (app_id == 4U) {
+        uint32_t card_width = (body_width - 32U) / 2U;
+        starstruck_renderer2d_round_rect(
+            renderer, body_x + 8, body_y + 8, card_width,
+            body_height - 16U, 6U, 0xFFFFFFU, 220U);
+        starstruck_renderer2d_round_rect(
+            renderer, body_x + 24 + (int32_t)card_width,
+            body_y + 8, card_width, body_height - 16U,
+            6U, 0xFFFFFFU, 220U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18, body_y + 20,
+            "FEATURED APPS", 0x23445AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 34 + (int32_t)card_width,
+            body_y + 20, "APP CATALOG NEXT", 0x23445AU, 1U);
+    }
+}
+
+void starstruck_renderer2d_pointer_cursor(
+    struct starstruck_renderer2d *renderer, int32_t x, int32_t y)
+{
+    static const uint16_t shape[18] = {
+        0x001U, 0x003U, 0x007U, 0x00FU, 0x01FU, 0x03FU,
+        0x07FU, 0x0FFU, 0x1FFU, 0x1FFU, 0x3FFU, 0x7FEU,
+        0xFFCU, 0xFF8U, 0xFF0U, 0xFE0U, 0xDC0U, 0x380U
+    };
+    uint32_t row, column;
+
+    if (renderer == 0 || renderer->pixels == 0 || renderer->info == 0 ||
+        x > INT32_MAX - 13 || y > INT32_MAX - 19)
+        return;
+
+    /* Draw a subtle offset shadow first, then a dark edge and bright glass-white fill. */
+    for (row = 0U; row < 18U; ++row) {
+        for (column = 0U; column < 12U; ++column) {
+            if ((shape[row] & (1U << column)) != 0U)
+                starstruck_renderer2d_blend(
+                    renderer, x + (int32_t)column + 1,
+                    y + (int32_t)row + 1, 1U, 1U, 0x26394AU, 150U);
+        }
+    }
+
+    for (row = 0U; row < 18U; ++row) {
+        for (column = 0U; column < 12U; ++column) {
+            uint16_t bit = (uint16_t)(1U << column);
+            int edge;
+            int left_missing;
+            int right_missing;
+            int above_missing;
+            int below_missing;
+
+            if ((shape[row] & bit) == 0U)
+                continue;
+
+            left_missing = column == 0U ||
+                (shape[row] & (uint16_t)(1U << (column - 1U))) == 0U;
+            right_missing = column == 11U ||
+                (shape[row] & (uint16_t)(1U << (column + 1U))) == 0U;
+            above_missing = row == 0U ||
+                (shape[row - 1U] & bit) == 0U;
+            below_missing = row == 17U ||
+                (shape[row + 1U] & bit) == 0U;
+            edge = left_missing || right_missing ||
+                above_missing || below_missing;
+
+            starstruck_renderer2d_pixel(
+                renderer, x + (int32_t)column, y + (int32_t)row,
+                edge ? 0x172B3AU : 0xF8FCFFU);
+        }
+    }
+}

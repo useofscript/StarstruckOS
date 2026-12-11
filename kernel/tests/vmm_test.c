@@ -1,0 +1,147 @@
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+#include "pmm.h"
+#include "vmm.h"
+
+static uint64_t *leaf_for(uint64_t *root, uint64_t address)
+{
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)
+        (root[(address >> 39) & 0x1ffU] & 0x000ffffffffff000ULL);
+    uint64_t *pd = (uint64_t *)(uintptr_t)
+        (pdpt[(address >> 30) & 0x1ffU] & 0x000ffffffffff000ULL);
+    uint64_t *pt = (uint64_t *)(uintptr_t)
+        (pd[(address >> 21) & 0x1ffU] & 0x000ffffffffff000ULL);
+    return &pt[(address >> 12) & 0x1ffU];
+}
+
+static void test_alloc_zero_unmap_and_free(void)
+{
+    uint8_t *physical = aligned_alloc(4096U, 8U * 4096U);
+    uint64_t *root = aligned_alloc(4096U, 4096U);
+    uint8_t *tables = aligned_alloc(4096U, STARSTRUCK_VMM_MAX_TABLE_PAGES * 4096U);
+    struct starstruck_memory_map_entry map;
+    struct starstruck_pmm pmm;
+    struct starstruck_vmm vmm;
+    uint64_t page;
+    uint64_t initial_free;
+    size_t i;
+
+    assert(physical != NULL && root != NULL && tables != NULL);
+    for (i = 0U; i < 8U * 4096U; ++i) physical[i] = 0xA5U;
+    for (i = 0U; i < 4096U; ++i) ((uint8_t *)root)[i] = 0U;
+    for (i = 0U; i < STARSTRUCK_VMM_MAX_TABLE_PAGES * 4096U; ++i)
+        tables[i] = 0xCCU;
+
+    map.physical_base = (uint64_t)(uintptr_t)physical;
+    map.page_count = 8U;
+    map.type = STARSTRUCK_MEMORY_USABLE;
+    map.attributes = 0U;
+    assert(starstruck_pmm_init(&pmm, &map, 1U, NULL, 0U));
+    initial_free = pmm.free_pages;
+    assert(starstruck_vmm_init(&vmm, (uint64_t)(uintptr_t)root, root,
+        (uint64_t)(uintptr_t)tables, tables, STARSTRUCK_VMM_MAX_TABLE_PAGES));
+
+    assert(starstruck_vmm_alloc_zeroed_page(&vmm, &pmm, &page));
+    assert(page == (uint64_t)(uintptr_t)physical);
+    assert(starstruck_pmm_page_is_allocated(&pmm, page));
+    for (i = 0U; i < 4096U; ++i)
+        assert(((volatile uint8_t *)(uintptr_t)page)[i] == 0U);
+    assert(*leaf_for(root, page) ==
+        (page | 0x001ULL | 0x002ULL | (1ULL << 63)));
+
+    ((volatile uint8_t *)(uintptr_t)page)[17] = 0x5AU;
+    /* Hardware may set accessed/dirty bits after the mapping is used. */
+    *leaf_for(root, page) |= 0x020ULL | 0x040ULL;
+    assert(starstruck_vmm_free_page(&vmm, &pmm, page));
+    assert(*leaf_for(root, page) == 0U);
+    assert(!starstruck_pmm_page_is_allocated(&pmm, page));
+    assert(pmm.free_pages == initial_free);
+    assert(starstruck_pmm_validate(&pmm));
+
+    free(tables);
+    free(root);
+    free(physical);
+}
+
+static void test_reject_unowned_and_invalid_pages(void)
+{
+    uint8_t *physical = aligned_alloc(4096U, 2U * 4096U);
+    uint64_t *root = aligned_alloc(4096U, 4096U);
+    uint8_t *tables = aligned_alloc(4096U, 4U * 4096U);
+    struct starstruck_memory_map_entry map;
+    struct starstruck_pmm pmm;
+    struct starstruck_vmm vmm;
+
+    assert(physical != NULL && root != NULL && tables != NULL);
+    for (size_t i = 0U; i < 4096U; ++i) ((uint8_t *)root)[i] = 0U;
+    map.physical_base = (uint64_t)(uintptr_t)physical;
+    map.page_count = 2U;
+    map.type = STARSTRUCK_MEMORY_USABLE;
+    map.attributes = 0U;
+    assert(starstruck_pmm_init(&pmm, &map, 1U, NULL, 0U));
+    assert(starstruck_vmm_init(&vmm, (uint64_t)(uintptr_t)root, root,
+        (uint64_t)(uintptr_t)tables, tables, 4U));
+    assert(!starstruck_vmm_map_allocated_page(&vmm, &pmm,
+        (uint64_t)(uintptr_t)physical));
+    {
+        uint64_t page;
+        struct starstruck_vmm uninitialized = {0};
+        assert(starstruck_pmm_alloc_page(&pmm, &page));
+        assert(!starstruck_vmm_map_allocated_page(&uninitialized, &pmm, page));
+        assert(starstruck_pmm_free_page(&pmm, page));
+    }
+    assert(!starstruck_vmm_map_allocated_page(&vmm, &pmm, 0U));
+    assert(!starstruck_vmm_init(&vmm, 0U, root,
+        (uint64_t)(uintptr_t)tables, tables, 4U));
+    free(tables);
+    free(root);
+    free(physical);
+}
+
+static void test_non_identity_mapping(void)
+{
+    uint8_t *physical = aligned_alloc(4096U, 4U * 4096U);
+    uint64_t *root = aligned_alloc(4096U, 4096U);
+    uint8_t *tables = aligned_alloc(4096U, 8U * 4096U);
+    struct starstruck_memory_map_entry map;
+    struct starstruck_pmm pmm;
+    struct starstruck_vmm vmm;
+    uint64_t page;
+    uint64_t initial_free;
+    const uint64_t virtual_address = 0x0000400000000000ULL;
+
+    assert(physical != NULL && root != NULL && tables != NULL);
+    for (size_t i = 0U; i < 4096U; ++i) ((uint8_t *)root)[i] = 0U;
+    map.physical_base = (uint64_t)(uintptr_t)physical;
+    map.page_count = 4U;
+    map.type = STARSTRUCK_MEMORY_USABLE;
+    map.attributes = 0U;
+    assert(starstruck_pmm_init(&pmm, &map, 1U, NULL, 0U));
+    initial_free = pmm.free_pages;
+    assert(starstruck_vmm_init(&vmm, (uint64_t)(uintptr_t)root, root,
+        (uint64_t)(uintptr_t)tables, tables, 8U));
+    assert(starstruck_pmm_alloc_page(&pmm, &page));
+    assert(starstruck_vmm_map_page(&vmm, &pmm, page, virtual_address));
+    assert(*leaf_for(root, virtual_address) ==
+        (page | 0x001ULL | 0x002ULL | (1ULL << 63)));
+    *leaf_for(root, virtual_address) |= 0x020ULL | 0x040ULL;
+    assert(starstruck_vmm_unmap_page(&vmm, &pmm, page, virtual_address));
+    assert(*leaf_for(root, virtual_address) == 0U);
+    assert(starstruck_pmm_free_page(&pmm, page));
+    assert(pmm.free_pages == initial_free);
+    assert(starstruck_pmm_validate(&pmm));
+
+    free(tables);
+    free(root);
+    free(physical);
+}
+
+int main(void)
+{
+    test_alloc_zero_unmap_and_free();
+    test_reject_unowned_and_invalid_pages();
+    test_non_identity_mapping();
+    return 0;
+}

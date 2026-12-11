@@ -438,3 +438,294 @@ The x86-64 kernel now installs its own Global Descriptor Table and 104-byte Task
 The OVMF kernel test uses a separate software interrupt at vector `0x81`, also configured to use IST1. Its assembly entry captures the hardware-provided stack pointer, and the C reporter verifies that the pointer lies within the dedicated emergency stack before printing the success marker. This is a synthetic IST stack-switch test; it does **not** simulate a real CPU double fault or prove recovery from a corrupted stack.
 
 Host tests cover the 104-byte TSS layout, IST stack alignment and bounds, descriptor access/type bits, base encoding, and invalid inputs. The BIOS/UEFI build and OVMF test verify the privileged GDT/TSS/IDT setup. There is still no general exception recovery, interrupt-controller setup, scheduler, or interrupt enabling.
+
+
+## 31. Add a bounded early physical page allocator
+
+The kernel now has a fixed-capacity physical page allocator that consumes the normalized boot memory map. It admits only `STARSTRUCK_MEMORY_USABLE` ranges; reserved, runtime, ACPI, bad, framebuffer, and other non-usable ranges are never added to the free pool.
+
+Before admitting pages, the initializer subtracts caller-supplied reservations. Reservation byte ranges are rounded outward to page boundaries so a partially covered page is excluded in full. The range builder validates alignment, overflow, descriptor ordering, overlap, memory types, and metadata capacity. Adjacent free extents are coalesced.
+
+The allocator uses bounded static metadata rather than heap allocation. Allocation returns one physical page address. Freeing requires page alignment, membership in the initialized managed ranges, and proof that the page is not already free; adjacent extents are coalesced. Invalid frees and double frees are rejected.
+
+This is an early physical allocator only. It does not create a direct physical map, map pages into the kernel virtual address space, allocate page-table structures, or make a returned physical address safe to dereference. Kernel integration and explicit reservation of every live boot artifact are the next step.
+
+
+## 32. Initialize the physical allocator from the boot handoff
+
+After validating boot-info v2 and the normalized memory map, the x86-64 kernel now initializes the bounded physical page manager. Before initialization, it reserves the kernel image, boot-info structure, normalized memory-map storage, and every optional artifact range currently described by the handoff: framebuffer, initrd, command line, bootloader name, recovery record, crash record, and last-known-good image.
+
+Reservation ranges are checked for nonzero sizes, address overflow, and the lower-canonical physical-address ceiling. The allocator rounds reservations outward to 4 KiB boundaries and admits only normalized `STARSTRUCK_MEMORY_USABLE` entries. The kernel does not allocate or dereference a page from the allocator in this milestone; initialization and accounting are the only live-kernel operations.
+
+The UEFI loader's raw firmware map, loader image, kernel stack allocation (including its guard page), and page-table pool remain classified as reserved or other non-usable memory by the current UEFI memory-map normalizer. They are therefore excluded from the allocator. This milestone does not reclaim those ranges after `ExitBootServices`; reclamation requires a later explicit ownership-transfer design and additional handoff metadata.
+
+The OVMF boot smoke test now requires the physical-allocator initialization marker. Host tests verify that kernel, map, and optional initrd ranges are excluded before the allocator reports free pages, and that unsupported recovery metadata is rejected without dereferencing an unmapped physical pointer.
+
+
+## 33. Validate physical allocator ownership invariants
+
+The x86-64 physical allocator now exposes a bounded integrity validator. It checks that every range is page-aligned, non-empty, ordered, non-overlapping, and free of arithmetic overflow; that range totals match the recorded page counters; that free and allocated extents are contained within the managed extents; and that free and allocated extents never overlap. It also verifies the accounting identity: managed pages equal free pages plus allocated pages.
+
+The host test suite deliberately corrupts an allocated extent and the free-page counter, confirms that validation rejects both states, restores the values, and verifies the allocator becomes valid again.
+
+The OVMF kernel smoke test now performs a real allocator exercise after boot-handoff initialization: it allocates two distinct physical pages, validates the ownership ledgers, frees the pages in reverse order, and confirms the original free-page count is restored. It never dereferences either physical address. This proves allocation and ownership bookkeeping in the live kernel without pretending that physical pages are already mapped into the virtual address space.
+
+
+## 34. Map and zero allocated physical pages at runtime
+
+The kernel now extends the active four-level x86-64 identity map for individual physical pages owned by the PMM. A bounded 64-page page-table reserve resides in the kernel's zero-initialized image, which is already identity mapped and reserved by the boot handoff. The runtime mapper uses this reserve only for missing intermediate page-table levels; existing page-table pages are accessed through their established identity mappings.
+
+The mapping interface enforces the following constraints:
+
+- Only page-aligned, lower-half canonical physical addresses currently present in the PMM allocated-page ledger may be mapped.
+- New leaves are supervisor-only, writable, non-executable identity mappings. Existing mappings and huge-page collisions are rejected.
+- Page-table reserve exhaustion fails closed. No page is returned as usable if the mapping cannot be installed.
+- Newly mapped pages are zeroed through a volatile byte loop before the allocation API returns.
+- Freeing through the VMM first verifies and removes the exact identity mapping, invalidates that virtual page in the local TLB, and only then returns the page to the PMM. A failed PMM release leaves the page unmapped but still owned, which is a safe leak.
+- The host test exercises map, zero, write, unmap, and free; it also rejects mapping an unallocated page and invalid physical addresses. The OVMF kernel test reads back all 4 KiB as zero, writes a test byte, unmaps the page, and verifies allocator ownership is returned.
+
+The runtime table reserve is statically bounded and is not dynamically reclaimed when empty intermediate tables remain. The implementation assumes the current single-processor early-kernel environment with maskable interrupts disabled; SMP requires page-table locking and cross-core TLB shootdowns before this interface can be used concurrently. It does not yet provide arbitrary virtual mappings, demand paging, copy-on-write, user mappings, or a general kernel heap.
+
+
+## 35. Map allocated physical pages at independent virtual addresses
+
+The early x86-64 VMM now supports mapping a PMM-owned physical page at a separately selected lower-half virtual address. The mapping remains supervisor-only, writable, and non-executable. The unmap operation verifies the exact physical frame and permissions, tolerates hardware-managed accessed/dirty bits, clears the leaf, and invalidates the selected virtual address before the physical page can be released.
+
+The identity-mapping helpers remain available as compatibility wrappers. A new allocate-zeroed-at-address helper allocates a physical page, installs the requested virtual mapping, zeroes the page through that virtual address, and returns the physical frame separately. If mapping fails, the physical allocation is returned to the PMM. The caller must choose an unused virtual address; existing mappings and huge-page collisions fail closed.
+
+The OVMF smoke test now maps a PMM page at a dedicated lower-half test address (64 TiB), reads and verifies all 4 KiB through that virtual address, writes a test byte, then unmaps and frees the physical frame. Host tests independently verify the page-table leaf contains the requested physical frame and that unmapping restores PMM ownership.
+
+This is still a single-CPU early-boot facility, not a virtual-address-space manager. It has no virtual-range reservation allocator, page-table reclamation, user mappings, demand paging, SMP locking, or cross-core TLB shootdowns. The test address is reserved by convention for this smoke test only; a future virtual memory manager must own range selection and collision tracking.
+
+
+## 36. Add a bounded virtual-address range allocator
+
+The kernel now has a standalone fixed-capacity virtual-address extent allocator for lower-half canonical addresses. It manages virtual ranges independently of physical frames and page-table mappings, so future kernel heap and driver allocations can reserve contiguous virtual space before mapping physical pages.
+
+The allocator:
+- Accepts a caller-selected nonzero virtual window and trims partial leading/trailing pages inward.
+- Uses bounded metadata (128 free extents and 256 allocated extents) and first-fit contiguous allocation; allocation can return multiple adjacent pages as one extent.
+- Rejects zero-sized requests, invalid alignment, arithmetic overflow, noncanonical windows, exhaustion, partial frees, and double frees.
+- Keeps free and allocated extents sorted, validates that they are contained in the managed window and never overlap, and checks page-accounting invariants.
+- Coalesces adjacent free extents on release, including the full-metadata-capacity case without writing beyond its fixed arrays.
+
+Host tests cover range trimming, first-fit splitting, multi-page allocations, exhaustion, fragmentation, coalescing, invalid windows, overflow, partial release, double free, and allocator invariants.
+
+**Integration boundary:** this allocator reserves virtual address space only. It does not create or remove page-table mappings, allocate physical frames, reclaim empty page tables, or select a process address space. The caller must provide a window that is not already occupied by kernel mappings. It remains single-CPU early-kernel code with no SMP synchronization. The 64 TiB VMM smoke-test address remains outside the allocator's test window and is not implicitly claimed by this allocator.
+
+
+## 37. Bounded x86-64 kernel heap
+
+The kernel now includes a bounded arena allocator with 16-byte payload alignment and in-arena boundary metadata. Its public interface provides `starstruck_kmalloc`, `starstruck_kcalloc`, `starstruck_kfree`, initialization, and full-heap invariant validation.
+
+The allocator uses contiguous blocks with size and previous-size metadata. It performs first-fit allocation, splits sufficiently large free blocks, coalesces adjacent free blocks on release, zeroes calloc allocations, rejects multiplication/addition overflow, and requires an exact live allocation pointer for free. The heap is caller-supplied; it does not acquire pages itself. Metadata is contained in the supplied arena, so no bootstrap allocator or libc is required.
+
+Host tests cover alignment, splitting and reuse, zero initialization, overflow, exhaustion, invalid/interior pointers, double free, fragmentation, coalescing, and accounting invariants. The heap implementation is also compiled into the freestanding x86-64 kernel image.
+
+**Integration boundary:** the heap is not yet initialized by the live kernel entry path. The current handoff does not yet provide a dedicated, collision-checked heap virtual window with complete physical backing. Initializing it over an arbitrary address would risk overwriting kernel, bootloader, page-table, or device mappings. A later integration change must reserve a virtual range, allocate and map PMM pages, roll back partial failures, and only then pass the mapped arena to heap initialization. The allocator remains single-CPU and has no SMP lock, guard pages, demand paging, or user-space heaps.
+
+
+## 38. PMM/VMM-backed kernel heap arena
+
+The early heap now receives a bounded 64 KiB arena from a dedicated 16 MiB lower-half virtual window beginning at 0x0000600000000000. The virtual-range allocator reserves the exact page extent; the PMM supplies each physical frame; the VMM maps each frame supervisor read/write and non-executable; and the mapped pages are zeroed before heap initialization. The allocator never dereferences a physical address as though it were a virtual pointer.
+
+Initialization records every reserved range, allocated frame, and installed mapping. If a later allocation, mapping, or heap initialization step fails, cleanup walks the completed work in reverse, unmaps before returning frames, and releases the virtual extent only after all backing frames are safely returned. If cleanup cannot prove a release succeeded, the range and ownership metadata remain reserved for a retry rather than being reused unsafely.
+
+The UEFI runtime smoke test exercises heap allocation, calloc zeroing, free/coalescing validation, then destroys the heap arena and verifies PMM and virtual-range accounting. The 16 MiB window is a bounded early-kernel allocation region, not a process address-space layout. This remains single-CPU code: no SMP locking, demand paging, guard pages, or user heaps are provided. The current test does not claim that all physical/virtual address-space collisions are impossible; each leaf mapping is checked by the VMM and any collision aborts initialization.
+
+
+## 39. Establish legacy interrupt delivery and a periodic kernel timer
+
+The x86-64 kernel now installs dedicated interrupt gates for the 16 legacy 8259 PIC IRQ vectors (0x20–0x2F), with assembly entry stubs that preserve all general-purpose registers and return through `iretq`. The existing exception vectors remain separate. The PIC is remapped away from CPU exception vectors, and both PICs begin fully masked.
+
+For the first live test, the kernel unmasks only IRQ0. The PIT channel-0 divisor is calculated with checked frequency bounds and rounded integer arithmetic; the test configures a 100 Hz square-wave timer. The IRQ dispatcher increments a volatile tick counter and sends the required master PIC EOI. Cascaded slave IRQs, if later enabled, are acknowledged slave-first and then master.
+
+The OVMF runtime test briefly enables maskable interrupts, waits for at least three timer ticks within a bounded spin loop, disables interrupts again, and masks both PICs. It fails the boot test if the expected ticks do not arrive or if any unexpected IRQ is observed. Host tests cover valid PIT frequencies, divisor bounds, rounding, and invalid arguments.
+
+**Current limits:** this is a legacy PIC/PIT bring-up path for early single-CPU testing, not the final interrupt architecture. Only IRQ0 is unmasked; keyboard and other device IRQs remain masked. There is no APIC/IOAPIC or MSI support, SMP routing, scheduler, preemption, interrupt-safe locking, or general device-driver dispatch yet. Global interrupts are enabled only during the bounded timer smoke test and are disabled immediately afterward.
+
+
+## 40. Establish a bounded PS/2 keyboard input path
+
+The early x86-64 kernel now has a bounded single-producer/single-consumer scancode queue and a deferred Set-1 decoder. The IRQ-side enqueue operation performs no allocation, formatting, blocking, or key translation. It drops new scancodes when the fixed 127-entry usable queue is full and increments a diagnostic drop counter. Mainline code can consume queued bytes and translate make/break events, left/right modifier state, Caps Lock, extended-key prefixes, and the multi-byte Pause sequence.
+
+The controller layer uses callback-based port I/O and bounded status polling. It disables both ports while probing, drains a limited amount of stale output, checks the controller self-test and first-port test responses, enables Set-2 keyboard mode, and enables the controller's Set-1 translation. Device commands handle ACK and bounded RESEND retries. A missing or nonresponsive controller is treated as an unavailable device rather than a boot-fatal error.
+
+The current kernel probes the controller during the OVMF boot test and reports whether it is available. It initializes the software queue and routes IRQ1 scancodes into it, but deliberately leaves keyboard scanning and the PIC IRQ1 line disabled. Activation is deferred until the kernel has an event loop that can consume input; this prevents enabling a device interrupt with no foreground consumer or enabling global interrupts permanently just to test the keyboard. Host tests cover queue capacity/overflow, make and break events, Shift/Caps Lock, extended prefixes, Pause-sequence consumption, and bounded controller polling.
+
+**Current limits:** this is an early PS/2/Set-1 input foundation, not a complete input subsystem. It does not provide USB HID, mouse input, key-repeat policy, layout selection, Unicode/IME input, SMP-safe queues, or an interactive kernel console. Modern systems without an i8042-compatible controller will report PS/2 unavailable and require a later USB HID path.
+
+
+## 41. Add bounded terminal line discipline
+
+The kernel now has a small terminal input line discipline above the keyboard decoder. It accepts printable ASCII make events, supports backspace, completes a line on Enter, and supports Ctrl+C to cancel the current line. The fixed input buffer holds at most 255 characters plus a terminating NUL. Input is ignored while a completed line awaits consumption, preventing a second command from overwriting the first.
+
+The keyboard polling helper consumes at most a caller-specified budget, capped at 32 events per call, so a future foreground event loop can service input without allowing an unbounded drain to monopolize execution. Completed lines are copied to caller-owned storage only when the destination capacity is sufficient; otherwise the pending line remains intact. Host tests cover editing, cancellation, non-printable and release-event filtering, buffer limits, destination sizing, and keyboard-to-terminal polling.
+
+**Current limits:** this is line editing and input buffering, not a full terminal emulator or shell. It has no display renderer, cursor management, ANSI escape handling, command history, Unicode, echo policy, process model, or scheduler integration. The PS/2 device remains disabled until a foreground loop and safe interrupt activation are added.
+
+
+## 42. Add a bounded foreground event loop
+
+The kernel now has a non-blocking foreground event-loop step above the keyboard queue and terminal line discipline. Each pass consumes no more than 32 decoded keyboard events and dispatches at most one completed input line to a caller-supplied handler. The handler receives a temporary, NUL-terminated copy and its exact length. The loop tracks successfully dispatched lines and safely ignores missing loop, keyboard, or terminal state.
+
+The event loop deliberately performs one bounded pass rather than blocking or enabling interrupts itself. This makes it suitable for deterministic tests and provides a scheduling boundary for future console, timer, and device work.
+
+**Current limits:** the event-loop module is host-tested but is not yet wired into the UEFI kernel's final boot path. It does not enable PS/2 scanning, unmask IRQ1, execute shell commands, render or echo text, sleep, schedule tasks, or provide SMP synchronization. Hardware interrupt activation remains deferred until the runtime is changed from its current smoke-test-and-halt flow to a persistent foreground session.
+
+
+## 43. Add a bounded shell command dispatcher
+
+The kernel now has a small command-table dispatcher above the terminal event loop. It parses one completed line without allocating memory, identifies the command token, trims surrounding spaces and tabs from the argument slice, and invokes only a caller-registered handler. Command names are matched exactly, so a prefix such as `echoes` cannot accidentally invoke `echo`.
+
+The dispatcher reports empty input, unknown commands, invalid command-table entries, and handler failures as distinct results. It does not provide built-in commands or assume a console output device; command handlers remain responsible for their own policy and I/O. Host tests cover whitespace handling, empty arguments, exact command matching, unknown commands, handler errors, and invalid inputs.
+
+**Current limits:** the dispatcher is a host-tested component and is not yet connected to the UEFI kernel's final boot path. There is still no framebuffer handoff, text renderer, shell prompt, command history, process execution, or persistent interactive session. The PS/2 controller remains disabled until display output and safe foreground input activation are ready.
+
+
+## 44. Discover and hand off the UEFI framebuffer
+
+The UEFI loader now locates the active Graphics Output Protocol (GOP) mode without changing the firmware-selected mode. It copies the framebuffer physical base, byte size, visible resolution, pixels-per-scanline, pixel format, and channel masks into boot-info v2. RGBX, BGRX, and explicit bitmask layouts are recognized; BLT-only and unsupported formats are rejected without preventing the diagnostic boot path from continuing.
+
+Before handoff, the loader validates the geometry, stride, minimum backing size, physical range, pixel masks, and lower-canonical address limit. It rounds the framebuffer extent to pages and includes it in the initial identity-mapping plan as writable, non-executable memory. The framebuffer is also reserved from the physical page allocator. If GOP is absent or the mode is unsupported, the framebuffer flag remains clear and the kernel continues without a display surface.
+
+The kernel validates the framebuffer metadata before accepting boot-info. Host tests cover supported formats, invalid stride and size, unaligned physical bases, unsupported formats, overlapping channel masks, page rounding, and optional handoff mapping.
+
+**Current limits:** this milestone only establishes a safe framebuffer handoff. It does not draw pixels, implement a font or terminal renderer, change display modes, configure cache attributes, provide a compositor, or enable GPU acceleration. The framebuffer mapping currently uses conservative page-table attributes; write-combining policy and a renderer are separate follow-up work.
+
+
+## 45. Add the first CPU framebuffer renderer
+
+The x86-64 kernel now includes a bounded CPU-only 2D renderer for the validated GOP framebuffer. It supports RGBX, BGRX, and arbitrary non-overlapping bitmask channels; checks the mapped byte extent; respects pixels-per-scanline; clips off-screen drawing; and provides pixel, fill, alpha blend, rounded rectangle, vertical gradient, and a compact 5x7 uppercase/digit text renderer.
+
+The first boot splash uses a blue sky gradient, soft sun, layered green landscape, and a centered translucent glass shelf with five glossy application placeholders with vertically mirrored, fading icon reflections. It is intentionally a visual bring-up screen, not the final interactive desktop. The layout establishes the Aero/Frutiger Aero direction while the window manager, Start menu, taskbar behavior, file explorer, browser, terminal application, and app store remain future work.
+
+The renderer is invoked only when the bootloader has supplied a validated framebuffer and the handoff page tables include its identity mapping. If GOP is unavailable, the kernel skips rendering and retains serial diagnostics. Host tests exercise pixel channel ordering, bitmask conversion, clipping, fill, alpha blending, rounded rectangles, text, and rejection of undersized mappings.
+
+**Current limits:** drawing is synchronous CPU work; there is no GPU acceleration, double buffering, vsync, damage tracking, font shaping, input-driven UI, compositor, or window system. The framebuffer mapping uses the current conservative page attributes; cache policy and a real display driver remain separate work.
+
+
+## 46. Add Aero window chrome and a bounded software compositor
+
+The 2D renderer now draws a Windows 7 Aero-inspired glass window for the desktop preview. It includes a translucent blue title bar, bright glass edge, soft shadow, rounded frame, and colored window-control indicators. The boot preview places this sample window above the Frutiger Aero landscape and centered glass application shelf on displays large enough to show the full composition.
+
+A separate host-tested software compositor manages up to 16 caller-owned ARGB surfaces. It supports bounded surface validation, clipping, per-pixel alpha and surface opacity, stable insertion order, raising a surface, removing a surface, and full state validation. It does not allocate surface memory; owners must keep backing buffers alive while registered. The compositor uses the existing framebuffer renderer for final pixel blending. Each present call preflights visible surface area and rejects a frame above a 16,777,216-pixel work budget before drawing anything, preventing an unexpectedly large surface stack from monopolizing the CPU.
+
+**Current limits:** the compositor is not yet wired into the kernel boot path or a user-space process model. It has no damage tracking, background blur, double buffering, vsync, input routing, window dragging, minimize/maximize behavior, or application lifecycle. The rendered Aero window is a visual prototype, not an interactive desktop window.
+
+
+## 47. Add a bounded PS/2 mouse packet decoder
+
+The x86-64 input foundation now includes a host-tested decoder for the standard three-byte PS/2 mouse packet format. It waits for the first-byte synchronization bit, decodes signed relative X/Y movement, converts the PS/2 upward-positive Y axis into screen-oriented downward-positive coordinates, and reports left, right, and middle button state plus changed-button bits.
+
+Packets with hardware-reported X/Y overflow are discarded and counted rather than converted into misleading pointer movement. The caller must feed bytes in device order; an incomplete packet remains buffered until its remaining bytes arrive. Empty packets do not create events, and the decoder uses fixed storage with no allocation or unbounded work. The host test covers framing, signed movement, Y inversion, button transitions, overflow handling, and no-op packets.
+
+**Current limits:** this is a packet-decoding component only. The kernel does not yet enable the PS/2 auxiliary port, configure a mouse, unmask IRQ12, poll mouse data, queue mouse events, or draw a cursor. Those steps are deferred until the foreground event loop is wired into a persistent kernel session and interrupt activation can be kept safe. USB HID and wheel/five-button mouse extensions are also not implemented.
+
+
+## 48. Add bounded PS/2 auxiliary mouse initialization
+
+The PS/2 controller now has a separately testable auxiliary-port initialization routine. It disables the second port before setup, enables its clock, reads and updates the controller configuration, verifies the second-port interface, and sends bounded mouse commands with ACK/RESEND handling. It requests device defaults and reads the device ID.
+
+Only device ID 0 (the standard three-byte mouse packet format) is accepted by this stage. Wheel and five-button device IDs are rejected because their extended packet formats are not yet implemented. Every status wait is bounded by the existing PS/2 poll limit. On failure, the routine attempts to disable the auxiliary port again.
+
+**Interrupt and runtime boundary:** the routine clears the controller's IRQ12-enable bit and leaves mouse scanning disabled with the F5 command. It does not unmask PIC IRQ12, enable global interrupts, poll mouse data, or attach the packet decoder to the event loop. Hardware access is not performed by the host tests; a callback-driven mock validates command ordering, device identification, port-test failure, unsupported device IDs, and safe failure state.
+
+
+## 49. Add a bounded pointer event queue and cursor state
+
+The input layer now has a fixed-capacity single-producer/single-consumer queue for decoded mouse events. The interrupt-side producer can enqueue movement and button-state changes without allocation or rendering work; the foreground consumer drains events later. The queue holds 63 events and increments a dropped-event counter when full.
+
+A separate pointer-state helper initializes the cursor at the display center, applies relative movement using widened arithmetic, clamps coordinates to the framebuffer bounds, and tracks current button state. Host tests cover FIFO behavior, queue saturation, index wrap-around, null arguments, coordinate clamping, and button updates.
+
+**Current limits:** neither the queue nor pointer state is connected to IRQ12, the foreground event loop, compositor, or framebuffer cursor renderer. The mouse remains inactive at boot. The queue assumes exactly one producer and one consumer on the current single-CPU design; it is not an SMP queue and has no lock-free multi-producer guarantees.
+
+
+## 50. Route pointer events through the foreground event loop
+
+The foreground event loop can now optionally attach a pointer-event queue and a foreground-owned pointer state. Each non-blocking pass processes keyboard events first, then drains pointer events using the remaining portion of the same 32-event maximum budget. Pointer coordinates and button state are updated only in foreground context, not in the interrupt producer.
+
+The existing keyboard-only initialization remains compatible: pointer routing is optional and detached by default. Host tests verify pointer attachment validation, bounded draining across multiple passes, cursor movement, and button-state updates.
+
+**Current limits:** no IRQ12 handler feeds this queue yet, the PS/2 mouse remains disabled, and the event loop is still not called from a persistent boot session. There is no cursor drawing or desktop hit-testing in this change. The event loop remains a host-tested component until the kernel's final boot path is changed from smoke-test-and-halt to a controlled foreground session.
+
+
+## 51. Add an Aero-style software pointer cursor
+
+The 2D framebuffer renderer now exposes a bounded pointer-cursor drawing primitive. It renders a compact arrow with a subtle offset shadow, dark outline, and bright glass-white interior. The fixed 12-by-18 bitmap is clipped by the existing pixel writer, and coordinate arithmetic is guarded against signed overflow near the upper integer boundary.
+
+Host tests verify the outline and interior pixel encoding, negative-coordinate clipping, and rejection of extreme positive coordinates.
+
+**Current limits:** the cursor is a drawing primitive only. It is not yet rendered by the live boot path, moved from pointer state, or redrawn with background restoration/damage tracking. It is not an interactive cursor until the pointer event loop and compositor are connected to a persistent graphical session.
+
+
+## 52. Add bounded Aero desktop layout and hit testing
+
+A fixed geometry helper now computes the preview's glass shelf, five dock icon bounds, centered Aero window, titlebar, and three window-control hit regions from the framebuffer dimensions. Hit testing prioritizes window controls and window surfaces before dock icons, matching the renderer's current draw order when the compact preview causes overlap.
+
+The helper returns semantic targets for the five dock slots, close/minimize/maximize controls, titlebar, and window body. It performs no rendering, allocation, application launch, or window-state mutation. Host tests cover 1280x800 and compact 640x400/320x200 layouts, all three window controls, titlebar/body classification, dock slots, and invalid dimensions.
+
+**Current limits:** these are hit-test results only. They are not yet consumed by a live pointer click handler, and window dragging, minimize/maximize/close behavior, dock application launch, and focus management are not implemented.
+
+
+## 53. Route masked PS/2 mouse IRQ data into the pointer queue
+
+The x86-64 kernel now owns the mouse packet decoder and pointer-event queue, initializes both before probing input hardware, and has an IRQ12 (vector 0x2C) dispatch path. The handler checks that the controller output buffer contains auxiliary-device data and that timeout/parity error bits are clear, feeds one byte to the bounded three-byte decoder, and enqueues only complete pointer events. The existing PIC dispatcher acknowledges the slave PIC before the master PIC.
+
+The boot-time probe now attempts bounded auxiliary-port initialization after keyboard setup and reports whether a standard mouse was detected. The kernel links the mouse decoder, controller initializer, and pointer queue into the UEFI test image.
+
+**Critical safety boundary:** IRQ12 remains masked, mouse scanning remains disabled with F5, and global interrupts are disabled after the bounded PIT smoke test. The new IRQ path is installed but cannot run during normal boot yet. The event loop is still not invoked by a persistent session, and no live cursor or dock interaction is claimed. IRQ12 activation is deferred until the persistent foreground session is integrated and tested end-to-end.
+
+
+## 54. Start a persistent keyboard and pointer session
+
+The synthetic IST1 probe now preserves all general-purpose registers and returns with IRETQ after validating the emergency stack, instead of halting the kernel. The UEFI kernel then initializes a foreground event loop, terminal line discipline, pointer state, desktop hit-test layout, and a framebuffer cursor with saved-background restoration.
+
+PS/2 activation is explicit and ordered: controller IRQ bits are configured while PIC lines are masked; keyboard and mouse scanning are enabled only for devices that passed initialization; controller IRQ bits are reconciled with successful scanning; then only PIT IRQ0, available keyboard IRQ1, and available mouse IRQ12 are unmasked. IRQ12 also requires the master PIC cascade line. The foreground loop processes bounded keyboard and pointer batches and uses HLT when no events are pending. Mouse button transitions are routed through desktop hit testing, and terminal lines are surfaced through the debug console.
+
+If the PS/2 controller or a device is unavailable, that device stays disabled and the session still starts. If final controller IRQ configuration fails, both input sources remain PIC-masked. No unrelated legacy IRQ lines are enabled.
+
+**Current desktop limitations:** this is the first persistent input session, not a complete desktop environment. Dock hits and window-control hits are detected and logged, but do not yet launch applications or change window state. The cursor moves over the static Aero preview; there is no damage-tracked compositor presentation, window dragging, focus management, visible terminal rendering, File Explorer, Browser, or App Store implementation. USB HID, APIC/IOAPIC, SMP synchronization, and multi-device input are not implemented.
+
+
+## 55. Add an Aero desktop window manager state machine
+
+A host-tested window manager now maps the four primary dock slots to File Explorer, Browser, Terminal, and Store application identities. It tracks the active application, visibility, minimize/maximize state, restore geometry, and titlebar drag offsets. Window close and minimize hide the window; maximize toggles between a bounded work area and the saved rectangle; titlebar dragging clamps the window within the display.
+
+Window geometry updates are synchronized with the desktop hit-test layout, so subsequent pointer events target the moved or maximized window controls correctly. Host tests cover dock activation, maximize/restore, dragging, release, minimize/reopen, close, and invalid arguments.
+
+**Current limits:** this PR implements window state and hit testing, not application rendering or application functionality. The manager is not yet connected to the live kernel pointer callback. Dock slots do not yet launch actual File Explorer, Browser, Terminal, or Store processes, and window changes are not yet redrawn on the framebuffer.
+
+## 56. Render live Aero app windows and connect dock actions
+
+The live desktop now redraws the Frutiger Aero background and glass shelf separately from the boot-preview window. The pointer event path is connected to the window manager: dock slots select File Explorer, Browser, Terminal, or Store; close and minimize hide the active window; maximize/restore updates its bounds; and titlebar dragging moves it within the display. The renderer redraws the affected desktop state and restores the cursor over the new frame.
+
+The first app surfaces are intentionally labeled as early placeholders: File Explorer reports that filesystem operations are not implemented, Browser reports that its engine is not implemented, and Store reports that the app catalog is still pending. The Terminal window accepts keyboard input and implements help, about, clear, and echo, with the current input and command result drawn in the window.
+
+**Current limits:** the filesystem, browser engine, package manager/catalog, process isolation, window focus, multiple simultaneous windows, compositor damage tracking, and full terminal scrollback are not implemented. These are visible application shells, not complete replacements for the requested system applications.
+
+## 57. Add a bounded volatile in-memory filesystem
+
+The first VFS layer uses a fixed table of 64 nodes, 32-byte names, and 256-byte file contents. It supports directories, files, absolute-path lookup, repeated separators, `.` and `..` traversal, create-directory, create-file, bounded reads/writes, and directory enumeration. Initialization creates `/home`, `/system`, `/apps`, `/welcome.txt`, and `/system/readme.txt`.
+
+All storage is statically bounded; there is no heap allocation, disk driver, on-disk format, journaling, permissions model, symlinks, deletion, rename, or concurrent access. The filesystem is volatile and its contents disappear on reboot. Host tests cover nested paths, directory enumeration, file I/O, duplicate names, invalid paths, capacity limits, and buffer sizing.
+
+## 58. Connect the VFS to File Explorer and Terminal
+
+The persistent desktop session now initializes the volatile VFS before opening the desktop. File Explorer displays the root directory entries, and the Terminal shell adds `ls`, `mkdir`, `touch`, `cat`, and `write` alongside `help`, `about`, `clear`, and `echo`. File creation and writes update the Explorer listing when it is opened; directory paths are absolute, and file content remains bounded by the VFS limits.
+
+This is an in-memory filesystem only. File and directory changes are lost on reboot, Explorer currently shows a bounded root listing without interactive directory navigation, and the terminal displays a single status/output line rather than scrollback. There is no disk persistence, mount system, permissions, deletion, rename, or concurrent access yet.
+
+## 59. Interactive File Explorer navigation
+
+The File Explorer now renders the current absolute path and a bounded list of VFS entries. Left-clicking a directory opens it, the Up One Level row navigates to its parent, and left-clicking a file reads its contents into the desktop status/output line. The click handler validates the constructed file path before reading and refreshes the listing after navigation. The view displays at most seven entries per page; scrolling and pagination are not implemented yet. The filesystem remains volatile RAM storage.
+
+## 60. Create files and folders from File Explorer
+
+The Explorer toolbar includes New Folder and New File actions. They create empty entries in the currently open VFS directory using bounded, automatically incremented names, then refresh the visible directory listing. Creation attempts are capped at 64 per click and fail visibly when the VFS is full or no unique name can be allocated. The UI remains a prototype: there is no rename, delete, drag-and-drop, selection, file editor, or persistent disk storage.
+
+Terminal navigation also supports `cd /absolute/path` and `pwd`. `cd` validates that the target exists and is a directory before updating the Explorer's current path; omitting its argument returns to `/`. `ls` now enumerates against the full fixed VFS capacity, although its single-line terminal display remains intentionally short and may truncate long listings.
+
+## 61. Bounded terminal scrollback
+
+The Terminal now maintains an eight-line circular output history with 63 printable bytes per line and a 512-byte maximum write per call. Long output is split into 63-byte display lines; when the eight-line history fills, the oldest lines are overwritten. The Aero terminal window renders the retained lines beneath the current input. `clear` resets the history, and file reads preserve their full bounded contents in the scrollback rather than truncating to the one-line status field. This is a small kernel-owned console buffer, not a PTY or multi-session terminal system.
