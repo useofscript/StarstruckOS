@@ -1154,23 +1154,23 @@ static int terminal_command_mv(
     size_t i;
     (void)context;
     while (path_length < length && arguments[path_length] != ' ' &&
-           arguments[path_length] != '\\t')
+           arguments[path_length] != '\t')
         ++path_length;
     i = path_length;
-    while (i < length && (arguments[i] == ' ' || arguments[i] == '\\t'))
+    while (i < length && (arguments[i] == ' ' || arguments[i] == '\t'))
         ++i;
     if (path_length == 0U || path_length >= sizeof(path) || i >= length) {
         set_terminal_status("MV PATH OR NAME INVALID", 23U);
         return 0;
     }
-    while (i < length && arguments[i] != ' ' && arguments[i] != '\\t') {
+    while (i < length && arguments[i] != ' ' && arguments[i] != '\t') {
         if (name_length + 1U >= sizeof(name)) {
             set_terminal_status("MV NAME TOO LONG", 16U);
             return 0;
         }
         name[name_length++] = arguments[i++];
     }
-    while (i < length && (arguments[i] == ' ' || arguments[i] == '\\t'))
+    while (i < length && (arguments[i] == ' ' || arguments[i] == '\t'))
         ++i;
     if (i != length || name_length == 0U) {
         set_terminal_status("MV EXPECTS ONE NEW NAME", 23U);

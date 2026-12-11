@@ -147,11 +147,8 @@ static int create_node(
     for (slot = 1U; slot < fs->count; ++slot)
         if (fs->nodes[slot].used == 0U)
             break;
-    if (slot == fs->count) {
-        if (fs->count >= STARSTRUCK_VFS_MAX_NODES)
-            return 0;
-        ++fs->count;
-    }
+    if (slot == fs->count && fs->count >= STARSTRUCK_VFS_MAX_NODES)
+        return 0;
     node = &fs->nodes[slot];
     node->name[0] = '\0';
     node->content[0] = '\0';
@@ -165,7 +162,8 @@ static int create_node(
             node->name[i] = name[i];
         node->name[name_length] = '\0';
     }
-    ++fs->count;
+    if (slot == fs->count)
+        ++fs->count;
     return 1;
 }
 
