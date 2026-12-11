@@ -131,8 +131,11 @@ int starstruck_task_runtime_create(
     if (!starstruck_task_create(&runtime->manager, &task_id))
         return 0;
     index = task_slot_index(runtime, task_id);
-    if (index >= runtime->manager.capacity)
+    if (index >= runtime->manager.capacity) {
+        (void)starstruck_task_terminate(&runtime->manager, task_id);
+        (void)starstruck_task_reap(&runtime->manager, task_id);
         return 0;
+    }
     slot = &runtime->slots[index];
 
     starstruck_kernel_stack_backing_init(&slot->stack);
@@ -162,8 +165,13 @@ int starstruck_task_runtime_create(
         return 0;
     }
 
+    if (!starstruck_task_runtime_validate(runtime)) {
+        (void)starstruck_task_terminate(&runtime->manager, task_id);
+        *task_id_out = task_id;
+        return 0;
+    }
     *task_id_out = task_id;
-    return starstruck_task_runtime_validate(runtime);
+    return 1;
 }
 
 int starstruck_task_runtime_select_next(
