@@ -131,7 +131,7 @@ $(BUILD)/uefi-x64-handoff-map.o: boot/uefi/x64_handoff_map.c boot/uefi/x64_hando
 
 $(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o
 	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
-		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o \
+		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o \
 		-L/usr/lib -lefi -lgnuefi -o $@
 
 test-uefi-config: | $(BUILD)
