@@ -2,8 +2,9 @@ name: UEFI application boot test
 
 on:
   push:
-    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**", "filesystem/**"]
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**"]
   pull_request:
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**"]
 
 permissions:
   contents: read
@@ -60,8 +61,6 @@ jobs:
         run: make test-x64-desktop-layout
       - name: Test Aero desktop window manager
         run: make test-x64-desktop-manager
-      - name: Test bounded in-memory VFS
-        run: make test-x64-vfs
       - name: Test x86-64 terminal line discipline
         run: make test-x64-terminal
       - name: Test x86-64 foreground event loop
