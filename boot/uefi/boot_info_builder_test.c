@@ -46,6 +46,23 @@ static void test_rejects_bad_arguments(void)
         STARSTRUCK_BOOT_INFO_BUILD_ARGUMENT);
 }
 
+static void test_rejects_invalid_metadata(void)
+{
+    struct starstruck_boot_info info;
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000,
+        0x200000, 0x800000, 1, 0U, 0x1000U, 512U) ==
+        STARSTRUCK_BOOT_INFO_BUILD_RANGE);
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000,
+        0x200000, 0x800000, 1, 0x900001U, 0x1000U, 512U) ==
+        STARSTRUCK_BOOT_INFO_BUILD_RANGE);
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000,
+        0x200000, 0x800000, 1, 0x900000U, 0x1000U, 513U) ==
+        STARSTRUCK_BOOT_INFO_BUILD_RANGE);
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000,
+        0x200000, 0x800000, 1, UINT64_MAX - 0xFFFU, 0x2000U, 512U) ==
+        STARSTRUCK_BOOT_INFO_BUILD_RANGE);
+}
+
 static void test_rejects_invalid_ranges(void)
 {
     struct starstruck_boot_info info;
@@ -64,6 +81,7 @@ int main(void)
     test_valid_record();
     test_rejects_bad_arguments();
     test_rejects_invalid_ranges();
+    test_rejects_invalid_metadata();
     puts("UEFI boot-info builder tests passed.");
     return 0;
 }
