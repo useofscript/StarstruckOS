@@ -282,7 +282,7 @@ int starstruck_vmm_map_page(
 
 int starstruck_vmm_unmap_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address)
 {
@@ -306,7 +306,7 @@ int starstruck_vmm_unmap_page(
 
 int starstruck_vmm_map_user_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address)
 {
@@ -332,7 +332,7 @@ int starstruck_vmm_map_user_page(
 
 int starstruck_vmm_unmap_user_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address)
 {
@@ -356,7 +356,7 @@ int starstruck_vmm_unmap_user_page(
 
 int starstruck_vmm_map_allocated_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address)
 {
     return starstruck_vmm_map_page(vmm, pmm, physical_address, physical_address);
@@ -364,7 +364,7 @@ int starstruck_vmm_map_allocated_page(
 
 int starstruck_vmm_unmap_allocated_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address)
 {
     return starstruck_vmm_unmap_page(vmm, pmm, physical_address, physical_address);
