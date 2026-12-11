@@ -131,6 +131,7 @@ static void test_mapping_failure_rolls_back_frames_and_reservation(void)
     uint64_t initial_free;
 
     assert(physical != 0 && root != 0 && tables != 0);
+    starstruck_kernel_stack_backing_init(&backing);
     initialize_memory(physical, root, tables, &map, &reservation);
     assert(starstruck_pmm_init_with_metadata(&pmm, &map, 1U,
         &reservation, 1U, metadata, TEST_ARENA_PAGES));
