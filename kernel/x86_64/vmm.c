@@ -226,8 +226,13 @@ int starstruck_vmm_map_user_page(
     uint64_t *leaf;
     if (!vmm_ready(vmm) || !valid_page(physical_address) ||
         !valid_page(virtual_address) ||
-        !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
-        !walk_to_leaf(vmm, virtual_address, 1, 1, &leaf) ||
+        !starstruck_pmm_page_is_allocated(pmm, physical_address))
+        return 0;
+    /* Reject collisions before changing any existing ancestor permissions. */
+    if (walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) &&
+        (*leaf & PTE_PRESENT) != 0U)
+        return 0;
+    if (!walk_to_leaf(vmm, virtual_address, 1, 1, &leaf) ||
         (*leaf & PTE_PRESENT) != 0U)
         return 0;
     *leaf = physical_address | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_NX;
