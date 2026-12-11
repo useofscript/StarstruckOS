@@ -442,6 +442,7 @@ void starstruck_renderer2d_app_window(
     const struct starstruck_vfs_entry *explorer_entries,
     size_t explorer_entry_count,
     size_t explorer_page,
+    size_t explorer_selected_row,
     uint8_t explorer_editor_open,
     const char *explorer_editor_path,
     const char *explorer_editor_content,
@@ -589,6 +590,12 @@ void starstruck_renderer2d_app_window(
                            j + 1U < sizeof(label))
                         label[j++] = entry->name[n++];
                     label[j] = '\0';
+                    if (i == explorer_selected_row)
+                        starstruck_renderer2d_round_rect(
+                            renderer, body_x + 134,
+                            body_y + 50 + (int32_t)i * 18,
+                            body_width > 146U ? body_width - 146U : 1U,
+                            17U, 3U, 0x75BDE8U, 100U);
                     starstruck_renderer2d_text(
                         renderer, body_x + 140, body_y + 54 + (int32_t)i * 18,
                         label, 0x23445AU, 1U);

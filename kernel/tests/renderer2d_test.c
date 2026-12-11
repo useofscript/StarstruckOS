@@ -123,11 +123,11 @@ int main(void)
             uint32_t before = desktop_buffer[180U * 640U + 220U];
             starstruck_renderer2d_app_window(
                 &renderer, 60, 55, 520U, 290U, 1U,
-                "/", entries, 2U, 0U, 0U, 0, 0, 0U, 0U, "READY", "", 0, "", 0, 0, 0, 0U, 0U);
+                "/", entries, 2U, 0U, 0U, 0U, 0, 0, 0U, 0U, "READY", "", 0, "", 0, 0, 0, 0U, 0U);
             assert(desktop_buffer[180U * 640U + 220U] != before);
             starstruck_renderer2d_app_window(
                 &renderer, 60, 55, 520U, 290U, 1U,
-                "/", entries, 2U, 0U, 1U, "/welcome.txt",
+                "/", entries, 2U, 0U, 0U, 1U, "/welcome.txt",
                 "Hello editor", 12U, 1U, "READY", "", 0, "", 0, 0, 0, 0U, 0U);
         }
         {
