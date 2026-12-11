@@ -1174,6 +1174,7 @@ static void desktop_redraw(void)
             starstruck_explorer_current_path,
             starstruck_explorer_entries,
             starstruck_explorer_entry_count,
+            starstruck_explorer_page,
             starstruck_explorer_status,
             starstruck_terminal.line,
             &starstruck_terminal_output_state,

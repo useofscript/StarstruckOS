@@ -52,6 +52,7 @@ void starstruck_renderer2d_app_window(
     const char *explorer_path,
     const struct starstruck_vfs_entry *explorer_entries,
     size_t explorer_entry_count,
+    size_t explorer_page,
     const char *explorer_status,
     const char *terminal_input,
     const struct starstruck_terminal_output *terminal_output,

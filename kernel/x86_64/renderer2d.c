@@ -440,6 +440,7 @@ void starstruck_renderer2d_app_window(
     const char *explorer_path,
     const struct starstruck_vfs_entry *explorer_entries,
     size_t explorer_entry_count,
+    size_t explorer_page,
     const char *explorer_status,
     const char *terminal_input,
     const struct starstruck_terminal_output *terminal_output,
@@ -495,30 +496,65 @@ void starstruck_renderer2d_app_window(
         starstruck_renderer2d_text(
             renderer, body_x + 370, body_y + 34,
             "NEW FILE", 0x45677AU, 1U);
-        if (explorer_entries != 0) {
-            size_t i;
-            size_t shown = explorer_entry_count < 7U ?
-                explorer_entry_count : 7U;
-            for (i = 0U; i < shown; ++i) {
-                char label[STARSTRUCK_VFS_NAME_CAPACITY + 6U];
-                const char *prefix =
-                    explorer_entries[i].type == STARSTRUCK_VFS_DIRECTORY ?
-                    "DIR " : "FILE ";
+        {
+            size_t pages = (explorer_entry_count + 6U) / 7U;
+            char page_label[6] = "00/00";
+            if (pages != 0U) {
+                size_t current = explorer_page + 1U;
+                page_label[0] = (char)('0' + (current / 10U));
+                page_label[1] = (char)('0' + (current % 10U));
+                page_label[3] = (char)('0' + (pages / 10U));
+                page_label[4] = (char)('0' + (pages % 10U));
+            }
+            if (explorer_entries != 0) {
+                size_t i;
+                size_t start = explorer_page * 7U;
+                size_t shown = start < explorer_entry_count ?
+                    explorer_entry_count - start : 0U;
+                if (shown > 7U)
+                    shown = 7U;
+                for (i = 0U; i < shown; ++i) {
+                    char label[STARSTRUCK_VFS_NAME_CAPACITY + 6U];
+                    const struct starstruck_vfs_entry *entry =
+                        &explorer_entries[start + i];
+                    const char *prefix =
+                        entry->type == STARSTRUCK_VFS_DIRECTORY ?
+                        "DIR " : "FILE ";
                 size_t j = 0U;
                 size_t p = 0U;
                 size_t n = 0U;
                 while (prefix[p] != '\0')
                     label[j++] = prefix[p++];
-                while (explorer_entries[i].name[n] != '\0' &&
-                       j + 1U < sizeof(label))
-                    label[j++] = explorer_entries[i].name[n++];
+                    while (entry->name[n] != '\0' &&
+                           j + 1U < sizeof(label))
+                        label[j++] = entry->name[n++];
                 label[j] = '\0';
-                starstruck_renderer2d_text(
-                    renderer, body_x + 140, body_y + 54 + (int32_t)i * 18,
-                    label, 0x23445AU, 1U);
+                    starstruck_renderer2d_text(
+                        renderer, body_x + 140, body_y + 54 + (int32_t)i * 18,
+                        label, 0x23445AU, 1U);
+                }
             }
+            if (explorer_status != 0)
+                starstruck_renderer2d_text(
+                    renderer, body_x + 140,
+                    body_y + (int32_t)body_height - 18,
+                    explorer_status, 0x45677AU, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 330,
+                body_y + (int32_t)body_height - 18,
+                explorer_page > 0U ? "PREV" : "    ",
+                explorer_page > 0U ? 0x23445AU : 0xA0B5C0U, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 385,
+                body_y + (int32_t)body_height - 18,
+                page_label, 0x45677AU, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 440,
+                body_y + (int32_t)body_height - 18,
+                explorer_page + 1U < pages ? "NEXT" : "    ",
+                explorer_page + 1U < pages ? 0x23445AU : 0xA0B5C0U, 1U);
         }
-        if (explorer_status != 0)
+        if (explorer_status != 0 && explorer_entries == 0)
             starstruck_renderer2d_text(
                 renderer, body_x + 140,
                 body_y + (int32_t)body_height - 18,
