@@ -1105,6 +1105,94 @@ static int terminal_command_ls(
     return 0;
 }
 
+static int terminal_path_contains(const char *parent, const char *child)
+{
+    size_t i = 0U;
+    if (parent == 0 || child == 0)
+        return 0;
+    if (parent[0] == '/' && parent[1] == '\0')
+        return child[0] == '/';
+    while (parent[i] != '\0' && parent[i] == child[i])
+        ++i;
+    return parent[i] == '\0' &&
+        (child[i] == '\0' || child[i] == '/');
+}
+
+static int terminal_command_rm(
+    void *context, const char *arguments, size_t length)
+{
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    size_t i;
+    (void)context;
+    if (length == 0U || length >= sizeof(path)) {
+        set_terminal_status("RM PATH INVALID", 15U);
+        return 0;
+    }
+    for (i = 0U; i < length; ++i)
+        path[i] = arguments[i];
+    path[length] = '\0';
+    if (terminal_path_contains(path, starstruck_explorer_current_path)) {
+        set_terminal_status("CANNOT REMOVE CURRENT DIRECTORY", 31U);
+        return 0;
+    }
+    if (!starstruck_vfs_delete(&starstruck_vfs_state, path)) {
+        set_terminal_status("RM FAILED", 9U);
+        return 0;
+    }
+    refresh_explorer_listing();
+    set_terminal_status("ENTRY REMOVED", 13U);
+    return 0;
+}
+
+static int terminal_command_mv(
+    void *context, const char *arguments, size_t length)
+{
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    char name[STARSTRUCK_VFS_NAME_CAPACITY];
+    size_t path_length = 0U;
+    size_t name_length = 0U;
+    size_t i;
+    (void)context;
+    while (path_length < length && arguments[path_length] != ' ' &&
+           arguments[path_length] != '\t')
+        ++path_length;
+    i = path_length;
+    while (i < length && (arguments[i] == ' ' || arguments[i] == '\t'))
+        ++i;
+    if (path_length == 0U || path_length >= sizeof(path) || i >= length) {
+        set_terminal_status("MV PATH OR NAME INVALID", 23U);
+        return 0;
+    }
+    while (i < length && arguments[i] != ' ' && arguments[i] != '\t') {
+        if (name_length + 1U >= sizeof(name)) {
+            set_terminal_status("MV NAME TOO LONG", 16U);
+            return 0;
+        }
+        name[name_length++] = arguments[i++];
+    }
+    while (i < length && (arguments[i] == ' ' || arguments[i] == '\t'))
+        ++i;
+    if (i != length || name_length == 0U) {
+        set_terminal_status("MV EXPECTS ONE NEW NAME", 23U);
+        return 0;
+    }
+    for (i = 0U; i < path_length; ++i)
+        path[i] = arguments[i];
+    path[path_length] = '\0';
+    name[name_length] = '\0';
+    if (terminal_path_contains(path, starstruck_explorer_current_path)) {
+        set_terminal_status("CANNOT RENAME CURRENT PATH", 26U);
+        return 0;
+    }
+    if (!starstruck_vfs_rename(&starstruck_vfs_state, path, name)) {
+        set_terminal_status("MV FAILED", 9U);
+        return 0;
+    }
+    refresh_explorer_listing();
+    set_terminal_status("ENTRY RENAMED", 13U);
+    return 0;
+}
+
 static int terminal_command_mkdir(
     void *context, const char *arguments, size_t length)
 {
@@ -1652,7 +1740,7 @@ static int terminal_command_help(
     (void)context;
     (void)arguments;
     (void)length;
-    set_terminal_status("HELP ABOUT CLEAR ECHO PWD CD LS MKDIR TOUCH CAT WRITE", 53U);
+    set_terminal_status("HELP ABOUT CLEAR ECHO PWD CD LS MKDIR TOUCH CAT WRITE RM MV", 59U);
     return 0;
 }
 
@@ -1698,7 +1786,9 @@ static void desktop_command_line(void *context, const char *line, size_t length)
         {"mkdir", terminal_command_mkdir, 0},
         {"touch", terminal_command_touch, 0},
         {"cat", terminal_command_cat, 0},
-        {"write", terminal_command_write, 0}
+        {"write", terminal_command_write, 0},
+        {"rm", terminal_command_rm, 0},
+        {"mv", terminal_command_mv, 0}
     };
     enum starstruck_shell_result result;
     (void)context;

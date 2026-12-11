@@ -83,6 +83,30 @@ int main(void)
         &fs, "/", entries, 8U, &count) == 0);
     assert(count == STARSTRUCK_VFS_MAX_NODES - 4U);
 
+    /* Rename preserves file contents; delete removes a subtree and frees slots. */
+    assert(starstruck_vfs_rename(&fs, "/f63", "renamed.txt"));
+    assert(starstruck_vfs_read_file(
+        &fs, "/renamed.txt", buffer, sizeof(buffer), &length));
+    assert(length == 0U);
+    assert(!starstruck_vfs_rename(&fs, "/renamed.txt", "f62"));
+    assert(!starstruck_vfs_rename(&fs, "/", "root-name"));
+    assert(!starstruck_vfs_rename(&fs, "/renamed.txt", "../bad"));
+    assert(starstruck_vfs_delete(&fs, "/renamed.txt"));
+    assert(starstruck_vfs_delete(&fs, "/f62"));
+    assert(starstruck_vfs_delete(&fs, "/f61"));
+    assert(starstruck_vfs_create_directory(&fs, "/", "tree"));
+    assert(starstruck_vfs_create_directory(&fs, "/tree", "child"));
+    assert(starstruck_vfs_create_file(&fs, "/tree/child", "leaf.txt"));
+    assert(starstruck_vfs_write_file(&fs, "/tree/child/leaf.txt", "x", 1U));
+    assert(starstruck_vfs_delete(&fs, "/tree"));
+    assert(!starstruck_vfs_read_file(
+        &fs, "/tree/child/leaf.txt", buffer, sizeof(buffer), &length));
+    assert(!starstruck_vfs_delete(&fs, "/"));
+    assert(!starstruck_vfs_delete(&fs, "/missing"));
+    assert(starstruck_vfs_create_file(&fs, "/", "reused-slot"));
+    assert(starstruck_vfs_read_file(
+        &fs, "/reused-slot", buffer, sizeof(buffer), &length));
+
     puts("x86-64 bounded VFS tests passed");
     return 0;
 }

@@ -107,6 +107,21 @@ static int resolve_path(
     return (int)current;
 }
 
+static void delete_node_tree(struct starstruck_vfs *fs, uint16_t index)
+{
+    uint16_t i;
+    for (i = 1U; i < fs->count; ++i) {
+        if (fs->nodes[i].used != 0U && fs->nodes[i].parent == index)
+            delete_node_tree(fs, i);
+    }
+    fs->nodes[index].used = 0U;
+    fs->nodes[index].name[0] = '\0';
+    fs->nodes[index].content[0] = '\0';
+    fs->nodes[index].size = 0U;
+    fs->nodes[index].type = 0U;
+    fs->nodes[index].parent = 0U;
+}
+
 static int create_node(
     struct starstruck_vfs *fs,
     const char *parent_path,
@@ -116,6 +131,7 @@ static int create_node(
     int parent;
     size_t name_length;
     struct starstruck_vfs_node *node;
+    uint16_t slot;
 
     if (fs == 0 || fs->count == 0U ||
         fs->count > STARSTRUCK_VFS_MAX_NODES ||
@@ -125,11 +141,15 @@ static int create_node(
     parent = resolve_path(fs, parent_path);
     if (parent < 0 ||
         fs->nodes[parent].type != STARSTRUCK_VFS_DIRECTORY ||
-        find_child(fs, (uint16_t)parent, name, name_length) >= 0 ||
-        fs->count >= STARSTRUCK_VFS_MAX_NODES)
+        find_child(fs, (uint16_t)parent, name, name_length) >= 0)
         return 0;
 
-    node = &fs->nodes[fs->count];
+    for (slot = 1U; slot < fs->count; ++slot)
+        if (fs->nodes[slot].used == 0U)
+            break;
+    if (slot == fs->count && fs->count >= STARSTRUCK_VFS_MAX_NODES)
+        return 0;
+    node = &fs->nodes[slot];
     node->name[0] = '\0';
     node->content[0] = '\0';
     node->parent = (uint16_t)parent;
@@ -142,7 +162,8 @@ static int create_node(
             node->name[i] = name[i];
         node->name[name_length] = '\0';
     }
-    ++fs->count;
+    if (slot == fs->count)
+        ++fs->count;
     return 1;
 }
 
@@ -192,6 +213,46 @@ int starstruck_vfs_create_file(
     const char *name)
 {
     return create_node(fs, parent_path, name, STARSTRUCK_VFS_FILE);
+}
+
+int starstruck_vfs_rename(
+    struct starstruck_vfs *fs,
+    const char *path,
+    const char *new_name)
+{
+    int index;
+    int duplicate;
+    size_t name_length;
+    if (fs == 0 || !valid_name(new_name, &name_length))
+        return 0;
+    index = resolve_path(fs, path);
+    if (index <= 0 || fs->nodes[index].used == 0U)
+        return 0;
+    duplicate = find_child(fs, fs->nodes[index].parent,
+        new_name, name_length);
+    if (duplicate >= 0 && duplicate != index)
+        return 0;
+    {
+        size_t i;
+        for (i = 0U; i < name_length; ++i)
+            fs->nodes[index].name[i] = new_name[i];
+        fs->nodes[index].name[name_length] = '\0';
+    }
+    return 1;
+}
+
+int starstruck_vfs_delete(
+    struct starstruck_vfs *fs,
+    const char *path)
+{
+    int index;
+    if (fs == 0)
+        return 0;
+    index = resolve_path(fs, path);
+    if (index <= 0 || fs->nodes[index].used == 0U)
+        return 0;
+    delete_node_tree(fs, (uint16_t)index);
+    return 1;
 }
 
 int starstruck_vfs_write_file(

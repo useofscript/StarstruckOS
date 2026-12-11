@@ -43,6 +43,13 @@ int starstruck_vfs_create_file(
     struct starstruck_vfs *fs,
     const char *parent_path,
     const char *name);
+int starstruck_vfs_rename(
+    struct starstruck_vfs *fs,
+    const char *path,
+    const char *new_name);
+int starstruck_vfs_delete(
+    struct starstruck_vfs *fs,
+    const char *path);
 int starstruck_vfs_write_file(
     struct starstruck_vfs *fs,
     const char *path,
