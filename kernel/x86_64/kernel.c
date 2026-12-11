@@ -1181,7 +1181,7 @@ static int terminal_command_mv(
     path[path_length] = '\\0';
     name[name_length] = '\\0';
     if (terminal_path_contains(path, starstruck_explorer_current_path)) {
-        set_terminal_status("CANNOT RENAME CURRENT PATH", 27U);
+        set_terminal_status("CANNOT RENAME CURRENT PATH", 26U);
         return 0;
     }
     if (!starstruck_vfs_rename(&starstruck_vfs_state, path, name)) {
