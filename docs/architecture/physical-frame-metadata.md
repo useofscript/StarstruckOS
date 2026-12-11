@@ -57,6 +57,8 @@ The metadata region is kernel-owned memory. It must be mapped supervisor read/wr
 
 Physical-address lookup must find the containing managed range, compute the frame's compact metadata index with overflow-safe arithmetic, and reject unmanaged or unaligned addresses. The lookup must not assume that physical memory is contiguous across managed ranges.
 
+The supervisor and user VMM map/unmap APIs acquire and release mapping references when the PMM has metadata enabled. A failed counter update leaves the leaf PTE unchanged. The current PMM/VMM path is single-CPU only.
+
 The following operations are implemented and separately testable:
 
 - Acquire/release a mapping reference for an allocated frame.
