@@ -4,7 +4,7 @@
 
 The kernel currently has one global runtime VMM rooted at the CR3 value captured during kernel initialization. Its page-table pool is identity mapped, and the VMM can create supervisor and user leaf mappings. The PMM tracks per-frame mapping references and transient pins; VMM map/unmap operations update mapping references. The VMM can validate user ranges, pin all frames in a range with rollback on partial failure, and perform bounded caller-buffer copy-in/copy-out without allocating memory.
 
-There is not yet a process abstraction, a per-process address-space object, a scheduler, a syscall entry path, a mapping-lock implementation, user-copy fault recovery, or concurrent address-space teardown. The copy helpers dereference the validated user virtual range after pinning; callers must prevent concurrent unmapping for the full copy. They are not a complete fault-contained user-copy boundary and must not yet be exposed to untrusted ring-3 code.
+There is not yet a process abstraction, a per-process address-space object, a scheduler, a syscall entry path, user-copy fault recovery, or concurrent address-space teardown. The current VMM has one mapping lock that serializes map/unmap, range validation, pinning, and copies while disabling local interrupts. Copy helpers hold it across the entire operation. This is not an address-space-object lock and is not a complete SMP synchronization protocol. The copy helpers still dereference the user virtual range directly; a page fault during the copy can halt the kernel. Do not expose them to untrusted ring-3 code yet.
 
 ## Address-space object
 
@@ -37,9 +37,9 @@ The required ordering for a user-memory operation is:
 3. Validate the entire user range, including overflow, canonical bounds, page presence, user permission, and the requested read/write/execute access.
 4. Pin every physical frame covered by the range. If any pin fails, release all pins already acquired and fail without exposing a partial result.
 5. Retain the caller-owned array of pinned physical frames and its count.
-6. Keep the mapping lock held for the entire copy. The current implementation does not have an address-space lock or a kernel-owned pin handle, so callers must provide external serialization.
+6. Keep the VMM mapping lock held for the entire copy. The current copy helpers acquire this lock internally; the standalone pin API releases it before returning and does not make a later user-virtual dereference safe.
 7. Perform the copy through the current user virtual mapping. The current helper does not have page-fault fixups; a fault during the copy can still halt the kernel.
-8. Release all pins on every success and error path.
+8. Release all pins and the mapping lock on every success and error path.
 
 Unmapping must follow the complementary order:
 
@@ -47,13 +47,13 @@ Unmapping must follow the complementary order:
 2. Remove the leaf mapping and prevent new pins from being acquired for it.
 3. Invalidate the local TLB entry. With SMP, send TLB shootdowns to every CPU that may have used the address space and wait for acknowledgements.
 4. Release the mapping lock.
-5. Retire the physical frame only after outstanding pins and all required TLB invalidations have completed. The current VMM API updates mapping references and local TLB state, but does not yet provide the lock or SMP shootdown protocol.
+5. Retire the physical frame only after outstanding pins and all required TLB invalidations have completed. The current VMM API serializes local map/unmap operations and performs local TLB invalidation, but does not yet provide per-address-space locks or SMP shootdown coordination.
 
-The physical allocator stores two 32-bit counters per frame: mapping references and transient pins. VMM map/unmap operations maintain mapping references. `starstruck_vmm_pin_user_range` validates the complete range, pins each backing frame, and rolls back all earlier pins if a later pin fails. Double-unpin, underflow, overflow, freeing a pinned frame, and freeing a multiply mapped frame are rejected. These counters are not SMP-safe; no atomic or lock protocol exists yet.
+The physical allocator stores two 32-bit counters per frame: mapping references and transient pins. VMM map/unmap operations maintain mapping references. `starstruck_vmm_pin_user_range` validates the complete range, pins each backing frame, and rolls back all earlier pins if a later pin fails. Double-unpin, underflow, overflow, freeing a pinned frame, and freeing a multiply mapped frame are rejected. These counters are not yet safe for concurrent PMM operations on multiple CPUs; the VMM mapping lock does not replace a dedicated PMM metadata lock.
 
 ## Copy-in and copy-out contract
 
-The VMM now provides `starstruck_vmm_copy_from_user` and `starstruck_vmm_copy_to_user`. They require a caller-supplied array large enough to hold one physical frame address per page. They pin the complete range before copying and unpin afterward. They currently dereference the user virtual address directly and do not recover from page faults; a caller must hold a mapping lock or otherwise prevent unmapping for the whole operation. Do not expose these helpers to ring-3 callers until fault containment and synchronization are implemented.
+The VMM now provides `starstruck_vmm_copy_from_user` and `starstruck_vmm_copy_to_user`. They require a caller-supplied array large enough to hold one physical frame address per page. They pin the complete range before copying and unpin afterward. Each copy is limited to 64 KiB and 256 pages, uses a caller-provided page array, and holds the VMM mapping lock for the entire operation. They currently dereference the user virtual address directly and do not recover from page faults. Do not expose these helpers to ring-3 callers until fault containment and per-address-space synchronization are implemented.
 
 The production syscall copy interface must additionally:
 
@@ -69,7 +69,7 @@ A page-table permission check alone is not a substitute for this contract.
 
 ## Synchronization and TLB rules
 
-The current kernel does not yet provide a general SMP scheduler or address-space locking layer. Start with a single-CPU implementation whose lock semantics are explicit, then extend it for SMP before running address spaces concurrently on multiple CPUs.
+The current kernel has a single VMM mapping lock. In freestanding builds it disables local interrupts while holding the lock, preventing same-CPU interrupt reentrancy during page-table mutation or user-buffer copies. The lock is not yet integrated with a process-owned address-space object, and PMM counters are not protected by a dedicated SMP lock. Extend both before running address spaces concurrently on multiple CPUs.
 
 For SMP, define and test a lock order covering the address-space mapping lock, physical-frame metadata lock, and TLB-shootdown coordination. Never wait for a remote CPU while holding a lock that the remote interrupt or shootdown handler must acquire. Page-table changes must become visible before TLB invalidation is requested; frame reuse must wait until invalidation completion.
 
@@ -81,7 +81,7 @@ Interrupt handlers must not allocate memory or block while holding an address-sp
 2. Define and test kernel-shared versus process-private page-table ownership.
 3. Add per-frame mapping references and pin counts to the physical-memory allocator, with overflow and rollback tests. (Implemented.)
 4. Connect VMM map/unmap operations to mapping references and add bounded user-range pin/copy helpers. (Implemented; external serialization is still required.)
-5. Add address-space mapping locks and test map, unmap, pin, unpin, and teardown interleavings.
+5. Add a per-address-space lock and PMM metadata synchronization; the current global VMM lock is only a single-CPU foundation. Add tests for map, unmap, pin, unpin, and teardown interleavings.
 6. Add fault-contained user-copy fixups and test invalid pointers, page-boundary crossings, concurrent unmap, and partial failures.
 7. Add local TLB invalidation tests and, before SMP, TLB shootdown coordination.
 8. Only then connect syscall buffer validation and controlled ring-3 process launch.
