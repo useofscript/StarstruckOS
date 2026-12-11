@@ -59,14 +59,20 @@ static void test_capacity_and_invalid_transitions(void)
     assert(starstruck_task_create(&manager, &first));
     assert(!starstruck_task_create(&manager, &second));
     assert(!starstruck_task_wake(&manager, first));
-    assert(!starstruck_task_terminate(&manager, first));
-    assert(!starstruck_task_reap(&manager, first));
-    assert(starstruck_task_schedule_next(&manager, &selected));
-    assert(!starstruck_task_terminate(&manager, first));
-    assert(starstruck_task_yield_current(&manager));
+    /* READY tasks may be terminated externally and then reaped. */
     assert(starstruck_task_terminate(&manager, first));
     assert(starstruck_task_reap(&manager, first));
     assert(!starstruck_task_find(&manager, first));
+    /* Reuse the slot, but never reuse the task ID. */
+    assert(starstruck_task_create(&manager, &second));
+    assert(second > first);
+    assert(!starstruck_task_create(&manager, &first));
+    assert(starstruck_task_schedule_next(&manager, &selected));
+    assert(selected == second);
+    assert(!starstruck_task_terminate(&manager, second));
+    assert(starstruck_task_yield_current(&manager));
+    assert(starstruck_task_terminate(&manager, second));
+    assert(starstruck_task_reap(&manager, second));
     assert(starstruck_task_manager_validate(&manager));
 }
 
