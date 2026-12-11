@@ -462,7 +462,7 @@ int starstruck_exception_report(
     } else {
         debug_write(" origin=kernel");
     }
-    debug_write("\\r\\n");
+    debug_write("\r\n");
 
     /*
      * User-mode faults are diagnostic-only until process isolation and
@@ -472,7 +472,7 @@ int starstruck_exception_report(
     if (frame->vector == 3U)
         return 1;
 
-    debug_write("STARSTRUCKOS: halted after exception\\r\\n");
+    debug_write("STARSTRUCKOS: halted after exception\r\n");
     kernel_halt();
 }
 void starstruck_ist_test_report(uint64_t entry_stack_pointer)
@@ -2052,7 +2052,7 @@ static void desktop_command_line(void *context, const char *line, size_t length)
 
     debug_write("STARSTRUCKOS: terminal input: ");
     debug_write(line);
-    debug_write("\\r\\n");
+    debug_write("\r\n");
     starstruck_desktop_redraw_pending = 1U;
 }
 
