@@ -104,7 +104,7 @@ int main(void)
         background_pixel = desktop_buffer[55U * 640U + 300U];
         starstruck_renderer2d_app_window(
             &renderer, 60, 55, 520U, 290U, 3U,
-            "/", 0, 0U, 0U, 0U, 0, 0, 0U, 0U, 0, "HELP", 0, "HELP ABOUT CLEAR ECHO", 0, 0, 0, 0U, 0U);
+            "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U, 0, "HELP", 0, "HELP ABOUT CLEAR ECHO", 0, 0, 0, 0U, 0U);
         assert(desktop_buffer[55U * 640U + 300U] != background_pixel);
         {
             struct starstruck_terminal_output output;
@@ -112,7 +112,7 @@ int main(void)
             assert(starstruck_terminal_output_write(&output, "READY\\nCOMMAND OK", 16U));
             starstruck_renderer2d_app_window(
                 &renderer, 60, 55, 520U, 290U, 3U,
-                "/", 0, 0U, 0U, 0U, 0, 0, 0U, 0U, 0, "HELP", &output, "FALLBACK", 0, 0, 0, 0U, 0U);
+                "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U, 0, "HELP", &output, "FALLBACK", 0, 0, 0, 0U, 0U);
             assert(desktop_buffer[190U * 640U + 100U] != 0U);
         }
         {
@@ -137,7 +137,7 @@ int main(void)
             before = desktop_buffer[210U * 640U + 220U];
             starstruck_renderer2d_app_window(
                 &renderer, 60, 55, 520U, 290U, 2U,
-                "/", 0, 0U, 0U, 0U, 0, 0, 0U, 0U, "", "", 0, "",
+                "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U, "", "", 0, "",
                 "about:help", "BROWSER HELP", page, sizeof(page) - 1U, 0U);
             assert(desktop_buffer[210U * 640U + 220U] != before);
         }
