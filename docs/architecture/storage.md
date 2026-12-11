@@ -1,0 +1,63 @@
+# Storage and Persistent Filesystem Architecture
+
+## Purpose
+
+The desktop currently uses a bounded, kernel-owned RAM filesystem. Its contents are lost on reboot. This document defines the next storage milestone without introducing unsafe disk access or pretending persistence already exists.
+
+## Design constraints
+
+- Keep device I/O behind a small block-device interface. The VFS must not issue port I/O, PCI configuration cycles, or controller commands.
+- Use fixed-width sector addressing and explicit device capacity. Reject overflow and every request outside the device's reported bounds.
+- Keep kernel allocations bounded. A request must not allocate memory based on an unchecked device-provided length.
+- Separate device discovery, block transport, filesystem parsing, and VFS namespace integration.
+- Treat removable or untrusted media as untrusted input. Validate every on-disk offset, length, count, and chain before reading or modifying data.
+- Never probe or write the host machine's physical disks during development. Storage tests use host-side memory-backed devices and disposable QEMU disk images only.
+- Do not make persistent writes part of boot-critical initialization. A missing or damaged data disk must not prevent the desktop from starting.
+
+## Layering
+
+1. **Block device contract** — device capacity in logical sectors, logical sector size, read/write operations, and explicit error results. The initial contract is synchronous and single-request; concurrency and DMA are deferred.
+2. **Transport driver** — discovers and initializes a supported virtual block device. The first emulator target should be a documented QEMU virtual device, not a broad collection of legacy controllers.
+3. **Partition discovery** — read-only parsing first. Validate the MBR/GPT signature, partition bounds, arithmetic overflow, and supported partition types before exposing a partition as a block-device slice.
+4. **Filesystem driver** — begin with a widely interoperable, read-only format implementation and host tests against generated disk images. Add writes only after mount, bounds, and corruption tests are comprehensive.
+5. **VFS adapter** — expose mounted files through the existing path interface while preserving the RAM-backed root and built-in recovery paths. Persistent storage must not silently replace the known-good in-memory system namespace.
+
+## Implementation sequence
+
+### Phase A: testable block I/O
+
+- Add a transport-neutral block-device descriptor and bounded read/write API.
+- Add a memory-backed test device with configurable sector size and capacity.
+- Test zero-length requests, first and last valid sectors, out-of-range requests, arithmetic overflow, null buffers, unsupported sector sizes, and injected I/O failures.
+- Keep this phase independent of hardware and do not wire it into the live desktop.
+
+### Phase B: virtual device discovery
+
+- Add bounded PCI configuration-space enumeration and identify only the selected QEMU virtual block-device class.
+- Add a minimal transport driver with explicit feature negotiation, queue bounds, request timeouts, and reset/error handling.
+- Use QEMU disposable images for integration tests. Do not enable arbitrary DMA until the memory and IOMMU assumptions are documented and validated.
+
+### Phase C: safe volume access
+
+- Parse partition tables read-only and expose only validated partition slices.
+- Implement read-only filesystem mounting and directory/file reads.
+- Add malformed-image, truncated-image, integer-overflow, cyclic-chain, and out-of-volume tests.
+
+### Phase D: controlled persistence
+
+- Add write support with flush semantics, metadata ordering, and crash-consistency tests.
+- Add an explicit user-data volume and mount policy.
+- Keep system files and recovery metadata separate from user-writable data.
+- Add atomic replacement or journaling before allowing ordinary application writes.
+
+## Non-goals for the first storage milestone
+
+- No direct access to host physical disks.
+- No custom filesystem format.
+- No disk writes from the bootloader.
+- No swap, encryption, permissions, symlinks, or concurrent filesystem mutation.
+- No claim of persistent user files until the full write path and reboot-persistence test pass.
+
+## Acceptance criteria
+
+The first block-I/O phase is complete when host tests prove the block contract's bounds and failure behavior, the kernel build remains freestanding, and existing desktop/VFS tests remain unchanged and green. Hardware support is a later phase and must be validated with disposable QEMU images before any desktop mount is enabled.
