@@ -61,6 +61,7 @@ static void test_reject_invalid_contexts(void)
     struct starstruck_x64_task_context invalid = {0};
     assert(!starstruck_x64_task_context_prepare_current(&invalid, 0x1001U, 0x4000U));
     assert(!starstruck_x64_task_context_prepare_current(&invalid, 0x2000U, 0x1000U - 1U));
+    assert(!starstruck_x64_task_context_prepare_current(&invalid, 0x2000U, 0x5000U));
     assert(!starstruck_x64_task_context_initialize(
         &invalid, 0x2000U, 0x4000U, NULL, NULL, worker_exit));
     assert(!starstruck_x64_task_context_valid(NULL));
