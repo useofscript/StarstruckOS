@@ -284,7 +284,7 @@ int starstruck_vmm_pin_user_range(
     last_page = (virtual_address + (uint64_t)length - 1U) &
         ~(STARSTRUCK_VMM_PAGE_SIZE - 1U);
     page_count = ((last_page - first_page) / STARSTRUCK_VMM_PAGE_SIZE) + 1U;
-    if (page_count > SIZE_MAX || (size_t)page_count > physical_page_capacity)
+    if (page_count > (uint64_t)physical_page_capacity)
         return 0;
 
     for (page_address = first_page; ; page_address += STARSTRUCK_VMM_PAGE_SIZE) {
