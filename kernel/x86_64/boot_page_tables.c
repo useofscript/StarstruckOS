@@ -1,3 +1,5 @@
+#include <stddef.h>
+
 #include "boot_page_tables.h"
 
 #define BOOT_PT_PAGE_SIZE 4096ULL
