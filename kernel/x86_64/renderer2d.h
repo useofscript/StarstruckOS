@@ -61,7 +61,12 @@ void starstruck_renderer2d_app_window(
     const char *explorer_status,
     const char *terminal_input,
     const struct starstruck_terminal_output *terminal_output,
-    const char *terminal_status);
+    const char *terminal_status,
+    const char *browser_address,
+    const char *browser_title,
+    const char *browser_content,
+    size_t browser_content_length,
+    uint8_t browser_address_focus);
 void starstruck_renderer2d_aero_window(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height,

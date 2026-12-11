@@ -450,7 +450,12 @@ void starstruck_renderer2d_app_window(
     const char *explorer_status,
     const char *terminal_input,
     const struct starstruck_terminal_output *terminal_output,
-    const char *terminal_status)
+    const char *terminal_status,
+    const char *browser_address,
+    const char *browser_title,
+    const char *browser_content,
+    size_t browser_content_length,
+    uint8_t browser_address_focus)
 {
     const char *title = "STARSTRUCKOS";
     int32_t body_x = x + 18;
@@ -616,15 +621,53 @@ void starstruck_renderer2d_app_window(
                 explorer_status, 0x45677AU, 1U);
         }
     } else if (app_id == 2U) {
+        size_t offset = 0U;
+        size_t line_number = 0U;
         starstruck_renderer2d_round_rect(
             renderer, body_x + 8, body_y + 8, body_width - 16U,
             28U, 6U, 0xFFFFFFU, 235U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 18,
-            "ABOUT:STARSTRUCKOS", 0x23445AU, 1U);
+            browser_address_focus != 0U ? "URL >" : "URL:",
+            0x23445AU, 1U);
         starstruck_renderer2d_text(
-            renderer, body_x + 18, body_y + 66,
-            "BROWSER ENGINE IS NEXT", 0x23445AU, 1U);
+            renderer, body_x + 66, body_y + 18,
+            browser_address != 0 && browser_address[0] != '\0' ?
+                browser_address : "CTRL+L TO ENTER ADDRESS",
+            0x23445AU, 1U);
+        if (browser_title != 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 18, body_y + 52,
+                browser_title, 0x23445AU, 1U);
+        while (browser_content != 0 && offset < browser_content_length &&
+               line_number < 6U) {
+            char line[53];
+            size_t length = 0U;
+            while (offset < browser_content_length &&
+                   browser_content[offset] != '\n' &&
+                   length < sizeof(line) - 1U)
+                line[length++] = browser_content[offset++];
+            if (offset < browser_content_length &&
+                browser_content[offset] == '\n')
+                ++offset;
+            line[length] = '\0';
+            starstruck_renderer2d_text(
+                renderer, body_x + 18,
+                body_y + 78 + (int32_t)line_number * 18,
+                line, 0x45677AU, 1U);
+            ++line_number;
+        }
+        if (offset < browser_content_length)
+            starstruck_renderer2d_text(
+                renderer, body_x + 18, body_y + 170,
+                "MORE TEXT NOT SHOWN", 0x45677AU, 1U);
+        starstruck_renderer2d_text(
+            renderer, body_x + 18,
+            body_y + (int32_t)body_height - 18,
+            browser_address_focus != 0U ?
+                "TYPE ADDRESS - ENTER TO OPEN - ESC CANCEL" :
+                "CTRL+L EDIT ADDRESS",
+            0x45677AU, 1U);
     } else if (app_id == 3U) {
         starstruck_renderer2d_round_rect(
             renderer, body_x + 8, body_y + 8, body_width - 16U,
