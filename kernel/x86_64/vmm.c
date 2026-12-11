@@ -2,6 +2,7 @@
 
 #define PTE_PRESENT 0x001ULL
 #define PTE_WRITE   0x002ULL
+#define PTE_USER    0x004ULL
 #define PTE_HUGE    0x080ULL
 #define PTE_ACCESSED 0x020ULL
 #define PTE_DIRTY    0x040ULL
@@ -109,7 +110,8 @@ static int allocate_table(struct starstruck_vmm *vmm, uint64_t *physical_out,
 static int child_table(
     struct starstruck_vmm *vmm,
     uint64_t *parent_entry,
-    uint64_t **child_out)
+    uint64_t **child_out,
+    int user_access)
 {
     uint64_t entry = *parent_entry;
     if ((entry & PTE_PRESENT) != 0U) {
@@ -119,6 +121,10 @@ static int child_table(
         address = entry & PTE_ADDRESS;
         if (!valid_page(address))
             return 0;
+        if (user_access) {
+            entry |= PTE_USER;
+            *parent_entry = entry;
+        }
         *child_out = (uint64_t *)(uintptr_t)address;
         return 1;
     } else {
@@ -126,7 +132,8 @@ static int child_table(
         uint64_t *child;
         if (!allocate_table(vmm, &physical, &child))
             return 0;
-        *parent_entry = physical | PTE_PRESENT | PTE_WRITE;
+        *parent_entry = physical | PTE_PRESENT | PTE_WRITE |
+            (user_access ? PTE_USER : 0U);
         *child_out = child;
         return 1;
     }
@@ -136,6 +143,7 @@ static int walk_to_leaf(
     struct starstruck_vmm *vmm,
     uint64_t virtual_address,
     int create,
+    int user_access,
     uint64_t **leaf_out)
 {
     uint64_t *pml4 = vmm->root_table;
@@ -150,13 +158,13 @@ static int walk_to_leaf(
 
     entry = &pml4[i4];
     if (( *entry & PTE_PRESENT) == 0U && !create) return 0;
-    if (!child_table(vmm, entry, &pdpt)) return 0;
+    if (!child_table(vmm, entry, &pdpt, user_access)) return 0;
     entry = &pdpt[i3];
     if ((*entry & PTE_PRESENT) == 0U && !create) return 0;
-    if (!child_table(vmm, entry, &pd)) return 0;
+    if (!child_table(vmm, entry, &pd, user_access)) return 0;
     entry = &pd[i2];
     if ((*entry & PTE_PRESENT) == 0U && !create) return 0;
-    if (!child_table(vmm, entry, &pt)) return 0;
+    if (!child_table(vmm, entry, &pt, user_access)) return 0;
     *leaf_out = &pt[i1];
     return 1;
 }
@@ -180,7 +188,7 @@ int starstruck_vmm_map_page(
     if (!vmm_ready(vmm) || !valid_page(physical_address) ||
         !valid_page(virtual_address) ||
         !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
-        !walk_to_leaf(vmm, virtual_address, 1, &leaf) ||
+        !walk_to_leaf(vmm, virtual_address, 1, 0, &leaf) ||
         (*leaf & PTE_PRESENT) != 0U)
         return 0;
     *leaf = physical_address | PTE_PRESENT | PTE_WRITE | PTE_NX;
@@ -201,7 +209,51 @@ int starstruck_vmm_unmap_page(
         !starstruck_pmm_page_is_allocated(pmm, physical_address))
         return 0;
     expected = physical_address | PTE_PRESENT | PTE_WRITE | PTE_NX;
-    if (!walk_to_leaf(vmm, virtual_address, 0, &leaf) ||
+    if (!walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) ||
+        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY)) != expected)
+        return 0;
+    *leaf = 0U;
+    invalidate_page(virtual_address);
+    return 1;
+}
+
+int starstruck_vmm_map_user_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t *leaf;
+    if (!vmm_ready(vmm) || !valid_page(physical_address) ||
+        !valid_page(virtual_address) ||
+        !starstruck_pmm_page_is_allocated(pmm, physical_address))
+        return 0;
+    /* Reject collisions before changing any existing ancestor permissions. */
+    if (walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) &&
+        (*leaf & PTE_PRESENT) != 0U)
+        return 0;
+    if (!walk_to_leaf(vmm, virtual_address, 1, 1, &leaf) ||
+        (*leaf & PTE_PRESENT) != 0U)
+        return 0;
+    *leaf = physical_address | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_NX;
+    invalidate_page(virtual_address);
+    return 1;
+}
+
+int starstruck_vmm_unmap_user_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t *leaf;
+    uint64_t expected;
+    if (!vmm_ready(vmm) || !valid_page(physical_address) ||
+        !valid_page(virtual_address) ||
+        !starstruck_pmm_page_is_allocated(pmm, physical_address))
+        return 0;
+    expected = physical_address | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_NX;
+    if (!walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) ||
         (*leaf & ~(PTE_ACCESSED | PTE_DIRTY)) != expected)
         return 0;
     *leaf = 0U;
