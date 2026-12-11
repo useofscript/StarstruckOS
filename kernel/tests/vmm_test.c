@@ -367,6 +367,122 @@ static void test_vmm_mapping_reference_lifecycle(void)
     free(physical);
 }
 
+static struct starstruck_pmm_frame_metadata user_copy_metadata[2]
+    __attribute__((aligned(4096)));
+
+static void test_user_buffer_pin_and_copy(void)
+{
+    uint8_t *physical = aligned_alloc(4096U, 2U * 4096U);
+    uint64_t *root = aligned_alloc(4096U, 4096U);
+    uint8_t *tables = aligned_alloc(4096U, 8U * 4096U);
+    struct starstruck_memory_map_entry map;
+    struct starstruck_pmm pmm;
+    struct starstruck_vmm vmm;
+    uint64_t first_page, second_page;
+    uint64_t pinned_pages[2];
+    uint64_t first_index, second_index;
+    size_t pinned_count = 0U;
+    uint32_t references, pins;
+    uint8_t copied[20], replacement[20];
+    size_t i;
+
+    assert(physical != NULL && root != NULL && tables != NULL);
+    for (i = 0U; i < 4096U; ++i) ((uint8_t *)root)[i] = 0U;
+    map.physical_base = (uint64_t)(uintptr_t)physical;
+    map.page_count = 2U;
+    map.type = STARSTRUCK_MEMORY_USABLE;
+    map.attributes = 0U;
+    assert(starstruck_pmm_init_with_metadata(&pmm, &map, 1U, NULL, 0U,
+        user_copy_metadata, 2U));
+    assert(starstruck_vmm_init(&vmm, (uint64_t)(uintptr_t)root, root,
+        (uint64_t)(uintptr_t)tables, tables, 8U));
+    assert(starstruck_pmm_alloc_page(&pmm, &first_page));
+    assert(starstruck_pmm_alloc_page(&pmm, &second_page));
+    assert(first_page == (uint64_t)(uintptr_t)physical);
+    assert(second_page == first_page + STARSTRUCK_VMM_PAGE_SIZE);
+    assert(starstruck_vmm_map_user_page(&vmm, &pmm, first_page, first_page));
+    assert(starstruck_vmm_map_user_page(&vmm, &pmm, second_page, second_page));
+    assert(starstruck_pmm_frame_metadata_index(&pmm, first_page, &first_index));
+    assert(starstruck_pmm_frame_metadata_index(&pmm, second_page, &second_index));
+
+    for (i = 0U; i < sizeof(copied); ++i)
+        physical[4090U + i] = (uint8_t)(i + 1U);
+
+    assert(starstruck_vmm_pin_user_range(&vmm, &pmm, first_page + 4090U,
+        sizeof(copied), STARSTRUCK_VMM_USER_ACCESS_READ,
+        pinned_pages, 2U, &pinned_count));
+    assert(pinned_count == 2U);
+    assert(pinned_pages[0] == first_page && pinned_pages[1] == second_page);
+    assert(starstruck_pmm_frame_metadata_get(
+        &pmm, first_page, &references, &pins));
+    assert(references == 1U && pins == 1U);
+    assert(starstruck_pmm_frame_metadata_get(
+        &pmm, second_page, &references, &pins));
+    assert(references == 1U && pins == 1U);
+
+    /* A pin still protects the frame after its user mapping is removed. */
+    assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, first_page, first_page));
+    assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, second_page, second_page));
+    assert(!starstruck_pmm_free_page(&pmm, first_page));
+    assert(!starstruck_pmm_free_page(&pmm, second_page));
+    assert(starstruck_vmm_unpin_user_range(&pmm, pinned_pages, pinned_count));
+    assert(starstruck_pmm_frame_metadata_get(
+        &pmm, first_page, &references, &pins));
+    assert(references == 0U && pins == 0U);
+    assert(starstruck_pmm_frame_metadata_get(
+        &pmm, second_page, &references, &pins));
+    assert(references == 0U && pins == 0U);
+
+    assert(starstruck_vmm_map_user_page(&vmm, &pmm, first_page, first_page));
+    assert(starstruck_vmm_map_user_page(&vmm, &pmm, second_page, second_page));
+    assert(!starstruck_vmm_pin_user_range(&vmm, &pmm, first_page + 4090U,
+        sizeof(copied), STARSTRUCK_VMM_USER_ACCESS_READ,
+        pinned_pages, 1U, &pinned_count));
+    assert(pinned_count == 0U);
+
+    /* Failure on the second frame must roll back the first pin. */
+    user_copy_metadata[second_index].transient_pins = UINT32_MAX;
+    assert(!starstruck_vmm_pin_user_range(&vmm, &pmm, first_page + 4090U,
+        sizeof(copied), STARSTRUCK_VMM_USER_ACCESS_READ,
+        pinned_pages, 2U, &pinned_count));
+    assert(pinned_count == 0U);
+    assert(user_copy_metadata[first_index].transient_pins == 0U);
+    assert(user_copy_metadata[second_index].transient_pins == UINT32_MAX);
+    user_copy_metadata[second_index].transient_pins = 0U;
+
+    assert(starstruck_vmm_copy_from_user(&vmm, &pmm, copied,
+        first_page + 4090U, sizeof(copied), pinned_pages, 2U));
+    for (i = 0U; i < sizeof(copied); ++i)
+        assert(copied[i] == (uint8_t)(i + 1U));
+
+    for (i = 0U; i < sizeof(replacement); ++i)
+        replacement[i] = (uint8_t)(0xE0U + i);
+    assert(starstruck_vmm_copy_to_user(&vmm, &pmm, first_page + 4090U,
+        replacement, sizeof(replacement), pinned_pages, 2U));
+    for (i = 0U; i < sizeof(replacement); ++i)
+        assert(physical[4090U + i] == replacement[i]);
+
+    assert(!starstruck_vmm_copy_from_user(&vmm, &pmm, NULL,
+        first_page, 1U, pinned_pages, 2U));
+    assert(!starstruck_vmm_copy_to_user(&vmm, &pmm, first_page,
+        NULL, 1U, pinned_pages, 2U));
+    assert(starstruck_vmm_copy_from_user(&vmm, &pmm, NULL,
+        0U, 0U, NULL, 0U));
+    assert(starstruck_vmm_pin_user_range(&vmm, &pmm, 0U, 0U,
+        STARSTRUCK_VMM_USER_ACCESS_READ, NULL, 0U, &pinned_count));
+    assert(pinned_count == 0U);
+
+    assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, first_page, first_page));
+    assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, second_page, second_page));
+    assert(starstruck_pmm_free_page(&pmm, second_page));
+    assert(starstruck_pmm_free_page(&pmm, first_page));
+    assert(starstruck_pmm_validate(&pmm));
+
+    free(tables);
+    free(root);
+    free(physical);
+}
+
 int main(void)
 {
     test_alloc_zero_unmap_and_free();
@@ -375,5 +491,6 @@ int main(void)
     test_user_mapping_permissions();
     test_user_range_page_table_permissions();
     test_vmm_mapping_reference_lifecycle();
+    test_user_buffer_pin_and_copy();
     return 0;
 }
