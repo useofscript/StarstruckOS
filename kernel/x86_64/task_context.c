@@ -24,9 +24,9 @@ extern void starstruck_x64_task_start(void);
 static int stack_range_valid(uint64_t base, uint64_t size)
 {
     return base >= STARSTRUCK_X64_TASK_CONTEXT_STACK_MINIMUM &&
-        (base & 0xFULL) == 0U &&
+        (base & 0xFFFULL) == 0U &&
         size >= STARSTRUCK_X64_TASK_CONTEXT_STACK_MINIMUM &&
-        (size & 0xFULL) == 0U &&
+        (size & 0xFFFULL) == 0U &&
         base < STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT &&
         size <= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT - base;
 }
