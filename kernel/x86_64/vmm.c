@@ -250,6 +250,152 @@ int starstruck_vmm_user_range_accessible(
     }
 }
 
+int starstruck_vmm_pin_user_range(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t virtual_address,
+    size_t length,
+    uint32_t access,
+    uint64_t *physical_pages_out,
+    size_t physical_page_capacity,
+    size_t *pinned_count_out)
+{
+    uint64_t first_page, last_page, page_address;
+    uint64_t page_count;
+    size_t pinned_count = 0U;
+
+    if (pinned_count_out == NULL)
+        return 0;
+    *pinned_count_out = 0U;
+    if (length == 0U)
+        return 1;
+
+    if (!vmm_ready(vmm) || pmm == NULL || pmm->frame_metadata == NULL ||
+        physical_pages_out == NULL ||
+        (access & ~(STARSTRUCK_VMM_USER_ACCESS_READ |
+                    STARSTRUCK_VMM_USER_ACCESS_WRITE)) != 0U ||
+        (access & (STARSTRUCK_VMM_USER_ACCESS_READ |
+                   STARSTRUCK_VMM_USER_ACCESS_WRITE)) == 0U ||
+        !starstruck_vmm_user_range_accessible(
+            vmm, virtual_address, length, access))
+        return 0;
+
+    first_page = virtual_address & ~(STARSTRUCK_VMM_PAGE_SIZE - 1U);
+    last_page = (virtual_address + (uint64_t)length - 1U) &
+        ~(STARSTRUCK_VMM_PAGE_SIZE - 1U);
+    page_count = ((last_page - first_page) / STARSTRUCK_VMM_PAGE_SIZE) + 1U;
+    if (page_count > (uint64_t)physical_page_capacity)
+        return 0;
+
+    for (page_address = first_page; ; page_address += STARSTRUCK_VMM_PAGE_SIZE) {
+        uint64_t *leaf;
+        uint64_t physical_address;
+
+        if (!walk_to_leaf(vmm, page_address, 0, 1, &leaf) ||
+            (*leaf & (PTE_PRESENT | PTE_USER)) != (PTE_PRESENT | PTE_USER)) {
+            goto rollback;
+        }
+        physical_address = *leaf & PTE_ADDRESS;
+        if (!valid_page(physical_address) ||
+            !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
+            !starstruck_pmm_frame_pin(pmm, physical_address))
+            goto rollback;
+
+        physical_pages_out[pinned_count++] = physical_address;
+        if (page_address == last_page)
+            break;
+    }
+
+    *pinned_count_out = pinned_count;
+    return 1;
+
+rollback:
+    while (pinned_count != 0U) {
+        --pinned_count;
+        (void)starstruck_pmm_frame_unpin(
+            pmm, physical_pages_out[pinned_count]);
+    }
+    return 0;
+}
+
+int starstruck_vmm_unpin_user_range(
+    struct starstruck_pmm *pmm,
+    const uint64_t *physical_pages,
+    size_t physical_page_count)
+{
+    size_t i;
+    int success = 1;
+
+    if (physical_page_count == 0U)
+        return 1;
+    if (pmm == NULL || pmm->frame_metadata == NULL || physical_pages == NULL)
+        return 0;
+
+    for (i = 0U; i < physical_page_count; ++i) {
+        if (!starstruck_pmm_frame_unpin(pmm, physical_pages[i]))
+            success = 0;
+    }
+    return success;
+}
+
+int starstruck_vmm_copy_from_user(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    void *kernel_destination,
+    uint64_t user_source,
+    size_t length,
+    uint64_t *pinned_pages,
+    size_t pinned_page_capacity)
+{
+    size_t pinned_count = 0U;
+    size_t i;
+    volatile const uint8_t *source =
+        (volatile const uint8_t *)(uintptr_t)user_source;
+    uint8_t *destination = (uint8_t *)kernel_destination;
+
+    if (length == 0U)
+        return 1;
+    if (destination == NULL || pinned_pages == NULL ||
+        !starstruck_vmm_pin_user_range(vmm, pmm, user_source, length,
+            STARSTRUCK_VMM_USER_ACCESS_READ, pinned_pages,
+            pinned_page_capacity, &pinned_count))
+        return 0;
+
+    for (i = 0U; i < length; ++i)
+        destination[i] = source[i];
+
+    return starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
+}
+
+int starstruck_vmm_copy_to_user(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t user_destination,
+    const void *kernel_source,
+    size_t length,
+    uint64_t *pinned_pages,
+    size_t pinned_page_capacity)
+{
+    size_t pinned_count = 0U;
+    size_t i;
+    volatile uint8_t *destination =
+        (volatile uint8_t *)(uintptr_t)user_destination;
+    const uint8_t *source = (const uint8_t *)kernel_source;
+
+    if (length == 0U)
+        return 1;
+    if (source == NULL || pinned_pages == NULL ||
+        !starstruck_vmm_pin_user_range(vmm, pmm, user_destination, length,
+            STARSTRUCK_VMM_USER_ACCESS_WRITE, pinned_pages,
+            pinned_page_capacity, &pinned_count))
+        return 0;
+
+    for (i = 0U; i < length; ++i)
+        destination[i] = source[i];
+
+    return starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
+}
+
 static void invalidate_page(uint64_t address)
 {
 #ifdef STARSTRUCK_VMM_FREESTANDING

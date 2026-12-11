@@ -2,9 +2,9 @@
 
 ## Status
 
-The kernel currently has one global runtime VMM rooted at the CR3 value captured during kernel initialization. Its page-table pool is identity mapped, and the VMM can create supervisor and user leaf mappings. The kernel has GDT/TSS preparation, a user IRETQ frame builder, numeric user-range validation, and page-table permission inspection.
+The kernel currently has one global runtime VMM rooted at the CR3 value captured during kernel initialization. Its page-table pool is identity mapped, and the VMM can create supervisor and user leaf mappings. The PMM tracks per-frame mapping references and transient pins; VMM map/unmap operations update mapping references. The VMM can validate user ranges, pin all frames in a range with rollback on partial failure, and perform bounded caller-buffer copy-in/copy-out without allocating memory.
 
-There is not yet a process abstraction, a per-process address-space object, a scheduler, a syscall entry path, user-copy fault recovery, or concurrent address-space teardown. The current page-table permission checker is therefore a validation primitive, not permission to dereference an arbitrary user pointer. It must not be treated as a complete process-isolation boundary.
+There is not yet a process abstraction, a per-process address-space object, a scheduler, a syscall entry path, a mapping-lock implementation, user-copy fault recovery, or concurrent address-space teardown. The copy helpers dereference the validated user virtual range after pinning; callers must prevent concurrent unmapping for the full copy. They are not a complete fault-contained user-copy boundary and must not yet be exposed to untrusted ring-3 code.
 
 ## Address-space object
 
@@ -30,32 +30,32 @@ Do not pass raw CR3 values supplied by user mode into page-table walkers. A walk
 
 ## Mapping lifetime and pinning protocol
 
-The required ordering for a future user-memory operation is:
+The required ordering for a user-memory operation is:
 
 1. Acquire a reference to the target address-space object.
 2. Acquire that address space's mapping lock.
 3. Validate the entire user range, including overflow, canonical bounds, page presence, user permission, and the requested read/write/execute access.
 4. Pin every physical frame covered by the range. If any pin fails, release all pins already acquired and fail without exposing a partial result.
-5. Record the frame references and byte offsets in a bounded kernel-owned pin handle.
-6. Release the mapping lock. The pin handle keeps the physical frames alive even if another thread later removes the virtual mappings.
-7. Perform the copy through a kernel-controlled mapping or a fault-contained copy primitive. Never assume that a prior page-table walk makes a later user virtual-address dereference safe.
-8. Release all pins and the address-space reference on every success and error path.
+5. Retain the caller-owned array of pinned physical frames and its count.
+6. Keep the mapping lock held for the entire copy. The current implementation does not have an address-space lock or a kernel-owned pin handle, so callers must provide external serialization.
+7. Perform the copy through the current user virtual mapping. The current helper does not have page-fault fixups; a fault during the copy can still halt the kernel.
+8. Release all pins on every success and error path.
 
-Unmapping follows the complementary order:
+Unmapping must follow the complementary order:
 
 1. Acquire the address-space mapping lock.
 2. Remove the leaf mapping and prevent new pins from being acquired for it.
 3. Invalidate the local TLB entry. With SMP, send TLB shootdowns to every CPU that may have used the address space and wait for acknowledgements.
 4. Release the mapping lock.
-5. Retire the physical frame only after outstanding pins and all required TLB invalidations have completed.
+5. Retire the physical frame only after outstanding pins and all required TLB invalidations have completed. The current VMM API updates mapping references and local TLB state, but does not yet provide the lock or SMP shootdown protocol.
 
-The physical allocator currently tracks allocated ranges, not per-frame pin counts or mapping references. Add bounded, testable frame-reference metadata before exposing pin/unpin APIs. A failed partial pin must roll back every increment. Double-unpin, underflow, overflow, freeing a pinned frame, and freeing a multiply mapped frame must be rejected.
+The physical allocator stores two 32-bit counters per frame: mapping references and transient pins. VMM map/unmap operations maintain mapping references. `starstruck_vmm_pin_user_range` validates the complete range, pins each backing frame, and rolls back all earlier pins if a later pin fails. Double-unpin, underflow, overflow, freeing a pinned frame, and freeing a multiply mapped frame are rejected. These counters are not SMP-safe; no atomic or lock protocol exists yet.
 
 ## Copy-in and copy-out contract
 
-Do not implement syscall buffer copying by checking a pointer and then using an ordinary C dereference. That creates a time-of-check/time-of-use race and can turn a user fault into an uncontrolled kernel fault.
+The VMM now provides `starstruck_vmm_copy_from_user` and `starstruck_vmm_copy_to_user`. They require a caller-supplied array large enough to hold one physical frame address per page. They pin the complete range before copying and unpin afterward. They currently dereference the user virtual address directly and do not recover from page faults; a caller must hold a mapping lock or otherwise prevent unmapping for the whole operation. Do not expose these helpers to ring-3 callers until fault containment and synchronization are implemented.
 
-The eventual copy interface should:
+The production syscall copy interface must additionally:
 
 - Accept a trusted address-space object, user virtual address, byte length, and explicit direction.
 - Enforce a documented maximum transfer size and bounded page count.
@@ -79,11 +79,12 @@ Interrupt handlers must not allocate memory or block while holding an address-sp
 
 1. Introduce a trusted address-space object and explicit create/destroy operations without launching user code.
 2. Define and test kernel-shared versus process-private page-table ownership.
-3. Add per-frame mapping references and pin counts to the physical-memory allocator, with overflow and rollback tests.
-4. Add address-space mapping locks and test map, unmap, pin, unpin, and teardown interleavings.
-5. Add local TLB invalidation and test stale-translation prevention in QEMU.
-6. Add a fault-contained kernel copy primitive and test invalid pointers, page-boundary crossings, concurrent unmap, and partial failures.
-7. Only then connect syscall buffer validation and controlled ring-3 process launch.
+3. Add per-frame mapping references and pin counts to the physical-memory allocator, with overflow and rollback tests. (Implemented.)
+4. Connect VMM map/unmap operations to mapping references and add bounded user-range pin/copy helpers. (Implemented; external serialization is still required.)
+5. Add address-space mapping locks and test map, unmap, pin, unpin, and teardown interleavings.
+6. Add fault-contained user-copy fixups and test invalid pointers, page-boundary crossings, concurrent unmap, and partial failures.
+7. Add local TLB invalidation tests and, before SMP, TLB shootdown coordination.
+8. Only then connect syscall buffer validation and controlled ring-3 process launch.
 
 ## Acceptance criteria
 

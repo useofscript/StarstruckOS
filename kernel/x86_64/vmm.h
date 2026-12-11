@@ -71,6 +71,44 @@ int starstruck_vmm_user_range_accessible(
     size_t length,
     uint32_t access);
 
+/*
+ * Pins every physical frame backing a user range. The caller must hold the
+ * address-space mapping lock until the returned frames are unpinned.
+ */
+int starstruck_vmm_pin_user_range(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t virtual_address,
+    size_t length,
+    uint32_t access,
+    uint64_t *physical_pages_out,
+    size_t physical_page_capacity,
+    size_t *pinned_count_out);
+
+int starstruck_vmm_unpin_user_range(
+    struct starstruck_pmm *pmm,
+    const uint64_t *physical_pages,
+    size_t physical_page_count);
+
+/* Copies use caller-provided pin storage and do not allocate memory. */
+int starstruck_vmm_copy_from_user(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    void *kernel_destination,
+    uint64_t user_source,
+    size_t length,
+    uint64_t *pinned_pages,
+    size_t pinned_page_capacity);
+
+int starstruck_vmm_copy_to_user(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t user_destination,
+    const void *kernel_source,
+    size_t length,
+    uint64_t *pinned_pages,
+    size_t pinned_page_capacity);
+
 /* Compatibility helpers for identity mappings. */
 int starstruck_vmm_map_allocated_page(
     struct starstruck_vmm *vmm,

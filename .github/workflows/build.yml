@@ -21,6 +21,17 @@ jobs:
           git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git -C "$GITHUB_WORKSPACE" fetch --depth=1 origin "refs/heads/${SOURCE_REF}"
           git -C "$GITHUB_WORKSPACE" checkout --detach FETCH_HEAD
+      - name: Remove unrelated Microsoft package feed from hosted runner
+        run: |
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && grep -q 'packages.microsoft.com' "$source"; then
+              if [ "$source" = /etc/apt/sources.list ]; then
+                sudo sed -i '/packages.microsoft.com/d' "$source"
+              else
+                sudo rm -f "$source"
+              fi
+            fi
+          done
       - name: Install toolchain
         run: |
           sudo apt-get update
