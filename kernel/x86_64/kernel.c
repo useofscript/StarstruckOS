@@ -1460,6 +1460,7 @@ static void desktop_pointer_event(
                 starstruck_explorer_rename_buffer[0] = '\0';
                 starstruck_explorer_rename_length = 0U;
                 starstruck_explorer_delete_pending = 0U;
+                starstruck_explorer_status_hold = 0U;
                 if (starstruck_desktop_manager_state.active_app ==
                     STARSTRUCK_DESKTOP_APP_BROWSER) {
                     if (starstruck_browser_initialized == 0U) {
