@@ -24,6 +24,7 @@ struct starstruck_event_loop {
     struct starstruck_pointer_state *pointer_state;
     starstruck_pointer_event_handler pointer_handler;
     void *pointer_context;
+    uint8_t terminal_focused;
     uint64_t dispatched_lines;
 };
 
@@ -37,6 +38,10 @@ int starstruck_event_loop_attach_pointer(
     struct starstruck_event_loop *loop,
     struct starstruck_pointer_queue *queue,
     struct starstruck_pointer_state *state);
+/* Route typed characters to the terminal only while its window is active. */
+int starstruck_event_loop_set_terminal_focus(
+    struct starstruck_event_loop *loop,
+    int focused);
 int starstruck_event_loop_set_pointer_handler(
     struct starstruck_event_loop *loop,
     starstruck_pointer_event_handler handler,

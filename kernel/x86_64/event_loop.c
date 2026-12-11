@@ -12,6 +12,7 @@ void starstruck_event_loop_init(
     loop->pointer_state = 0;
     loop->pointer_handler = 0;
     loop->pointer_context = 0;
+    loop->terminal_focused = 1U;
     loop->dispatched_lines = 0U;
 }
 
@@ -24,6 +25,20 @@ int starstruck_event_loop_attach_pointer(
         return 0;
     loop->pointer_queue = queue;
     loop->pointer_state = state;
+    return 1;
+}
+
+int starstruck_event_loop_set_terminal_focus(
+    struct starstruck_event_loop *loop,
+    int focused)
+{
+    uint8_t next;
+    if (loop == 0 || loop->keyboard == 0 || loop->terminal == 0)
+        return 0;
+    next = (uint8_t)(focused != 0);
+    if (next == 0U && loop->terminal_focused != 0U)
+        starstruck_tty_init(loop->terminal);
+    loop->terminal_focused = next;
     return 1;
 }
 
@@ -55,8 +70,16 @@ size_t starstruck_event_loop_step(
     if (event_budget > STARSTRUCK_EVENT_LOOP_MAX_EVENTS)
         event_budget = STARSTRUCK_EVENT_LOOP_MAX_EVENTS;
 
-    processed = starstruck_tty_poll_keyboard(
-        loop->terminal, loop->keyboard, event_budget);
+    processed = 0U;
+    if (loop->terminal_focused != 0U) {
+        processed = starstruck_tty_poll_keyboard(
+            loop->terminal, loop->keyboard, event_budget);
+    } else {
+        struct starstruck_keyboard_event discarded;
+        while (processed < event_budget &&
+               starstruck_keyboard_next_event(loop->keyboard, &discarded))
+            ++processed;
+    }
 
     while (processed < event_budget &&
            loop->pointer_queue != 0 && loop->pointer_state != 0) {
@@ -73,7 +96,7 @@ size_t starstruck_event_loop_step(
         ++processed;
     }
 
-    if (handler != 0 &&
+    if (loop->terminal_focused != 0U && handler != 0 &&
         starstruck_tty_read_line(
             loop->terminal, line, sizeof(line), &length)) {
         handler(context, line, length);
