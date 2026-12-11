@@ -131,8 +131,10 @@ int main(void)
                 "Hello editor", 12U, 1U, "READY", "", 0, "", 0, 0, 0, 0U, 0U);
         }
         {
-            uint32_t before = desktop_buffer[210U * 640U + 220U];
+            uint32_t before;
             const char page[] = "Use Ctrl+L to enter an address.";
+            starstruck_renderer2d_desktop_background(&renderer);
+            before = desktop_buffer[210U * 640U + 220U];
             starstruck_renderer2d_app_window(
                 &renderer, 60, 55, 520U, 290U, 2U,
                 "/", 0, 0U, 0U, 0U, 0, 0, 0U, 0U, "", "", 0, "",
