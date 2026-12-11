@@ -12,6 +12,9 @@
 #include "interrupts.h"
 #include "keyboard.h"
 #include "ps2.h"
+#include "ps2_mouse.h"
+#include "mouse.h"
+#include "pointer.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
 
@@ -61,6 +64,9 @@ static volatile uint64_t starstruck_timer_ticks;
 static volatile uint64_t starstruck_unexpected_irq_count;
 static struct starstruck_keyboard starstruck_keyboard_state;
 static struct starstruck_ps2_controller starstruck_ps2_state;
+static struct starstruck_ps2_mouse_controller starstruck_ps2_mouse_state;
+static struct starstruck_ps2_mouse starstruck_mouse_decoder;
+static struct starstruck_pointer_queue starstruck_pointer_events;
 
 static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIES]
     __attribute__((aligned(16), section(".data"))) = {
@@ -173,6 +179,16 @@ void starstruck_irq_dispatch(uint64_t vector)
             if ((status & 0xC0U) == 0U)
                 (void)starstruck_keyboard_enqueue(&starstruck_keyboard_state, scancode);
         }
+    } else if (vector == 0x2CU) {
+        uint8_t status = port_in8(0x64U);
+        if ((status & 0x21U) == 0x21U && (status & 0xC0U) == 0U) {
+            uint8_t value = port_in8(0x60U);
+            struct starstruck_mouse_event event;
+            if (starstruck_mouse_feed(
+                    &starstruck_mouse_decoder, value, &event))
+                (void)starstruck_pointer_queue_push(
+                    &starstruck_pointer_events, &event);
+        }
     } else {
         ++starstruck_unexpected_irq_count;
     }
@@ -191,12 +207,19 @@ static void test_ps2_keyboard_controller(void)
     };
 
     starstruck_keyboard_init(&starstruck_keyboard_state);
+    starstruck_mouse_init(&starstruck_mouse_decoder);
+    starstruck_pointer_queue_init(&starstruck_pointer_events);
     if (starstruck_ps2_initialize_keyboard(&io, &starstruck_ps2_state)) {
         debug_write("STARSTRUCKOS: PS/2 controller and keyboard configured; scanning deferred\r\n");
     } else {
         debug_write("STARSTRUCKOS: PS/2 controller unavailable; keyboard remains disabled\r\n");
     }
-    debug_write("STARSTRUCKOS: PS/2 bounded controller probe completed\r\n");
+    if (starstruck_ps2_initialize_mouse(&io, &starstruck_ps2_mouse_state)) {
+        debug_write("STARSTRUCKOS: PS/2 standard mouse configured; scanning and IRQ12 deferred\r\n");
+    } else {
+        debug_write("STARSTRUCKOS: PS/2 auxiliary mouse unavailable; IRQ12 remains masked\r\n");
+    }
+    debug_write("STARSTRUCKOS: PS/2 keyboard and mouse probes completed\r\n");
 }
 
 static void test_legacy_timer_interrupt(void)
