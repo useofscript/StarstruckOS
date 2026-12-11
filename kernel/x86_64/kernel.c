@@ -98,6 +98,13 @@ static char starstruck_explorer_editor_buffer[STARSTRUCK_VFS_CONTENT_CAPACITY];
 static size_t starstruck_explorer_editor_length;
 static uint8_t starstruck_explorer_editor_open;
 static uint8_t starstruck_explorer_editor_dirty;
+static char starstruck_browser_address[STARSTRUCK_VFS_PATH_CAPACITY];
+static size_t starstruck_browser_address_length;
+static char starstruck_browser_title[64];
+static char starstruck_browser_content[STARSTRUCK_VFS_CONTENT_CAPACITY];
+static size_t starstruck_browser_content_length;
+static uint8_t starstruck_browser_address_focus;
+static uint8_t starstruck_browser_initialized;
 static struct starstruck_vfs starstruck_vfs_state;
 static uint8_t starstruck_keyboard_ready;
 static uint8_t starstruck_mouse_ready;
@@ -1201,6 +1208,88 @@ static int terminal_command_write(
     return 0;
 }
 
+static void browser_set_text_page(const char *title, const char *content)
+{
+    size_t i;
+    for (i = 0U; i + 1U < sizeof(starstruck_browser_title) &&
+         title[i] != '\0'; ++i)
+        starstruck_browser_title[i] = title[i];
+    starstruck_browser_title[i] = '\0';
+    for (i = 0U; i + 1U < sizeof(starstruck_browser_content) &&
+         content[i] != '\0'; ++i)
+        starstruck_browser_content[i] = content[i];
+    starstruck_browser_content[i] = '\0';
+    starstruck_browser_content_length = i;
+}
+
+static int browser_address_equals(const char *value)
+{
+    size_t i = 0U;
+    while (value[i] != '\0' && starstruck_browser_address[i] == value[i])
+        ++i;
+    return value[i] == '\0' && starstruck_browser_address[i] == '\0';
+}
+
+static int browser_address_starts_with(const char *prefix)
+{
+    size_t i = 0U;
+    while (prefix[i] != '\0') {
+        if (starstruck_browser_address[i] != prefix[i])
+            return 0;
+        ++i;
+    }
+    return 1;
+}
+
+static void browser_navigate(void)
+{
+    if (starstruck_browser_address_length == 0U ||
+        browser_address_equals("about:starstruckos")) {
+        browser_set_text_page(
+            "STARSTRUCKOS",
+            "Welcome to StarstruckOS. This local page confirms the browser shell is active.");
+    } else if (browser_address_equals("about:help")) {
+        browser_set_text_page(
+            "BROWSER HELP",
+            "Use Ctrl+L to enter an address. Local routes: about:starstruckos, about:help, and file:///path. HTTP networking is not available yet.");
+    } else if (browser_address_starts_with("file:///")) {
+        char path[STARSTRUCK_VFS_PATH_CAPACITY];
+        size_t source = 8U;
+        size_t length = 1U;
+        path[0] = '/';
+        while (starstruck_browser_address[source] != '\0' &&
+               length + 1U < sizeof(path))
+            path[length++] = starstruck_browser_address[source++];
+        path[length] = '\0';
+        if (starstruck_browser_address[source] != '\0' ||
+            !starstruck_vfs_read_file(
+                &starstruck_vfs_state, path, starstruck_browser_content,
+                sizeof(starstruck_browser_content),
+                &starstruck_browser_content_length)) {
+            browser_set_text_page("LOCAL FILE NOT FOUND", "The requested VFS file could not be opened.");
+        } else {
+            size_t i;
+            const char *title = "LOCAL FILE";
+            for (i = 0U; i + 1U < sizeof(starstruck_browser_title) &&
+                 title[i] != '\0'; ++i)
+                starstruck_browser_title[i] = title[i];
+            starstruck_browser_title[i] = '\0';
+            if (starstruck_browser_content_length <
+                sizeof(starstruck_browser_content))
+                starstruck_browser_content[starstruck_browser_content_length] = '\0';
+        }
+    } else if (browser_address_starts_with("http://") ||
+               browser_address_starts_with("https://")) {
+        browser_set_text_page(
+            "NETWORK NOT READY",
+            "The browser shell is active, but the network stack and HTTP client are not implemented yet.");
+    } else {
+        browser_set_text_page(
+            "PAGE NOT FOUND",
+            "Try about:starstruckos, about:help, or file:///path.");
+    }
+}
+
 static void desktop_redraw(void)
 {
     if (starstruck_renderer_ready == 0U ||
@@ -1232,7 +1321,12 @@ static void desktop_redraw(void)
             starstruck_explorer_status,
             starstruck_terminal.line,
             &starstruck_terminal_output_state,
-            starstruck_terminal_status);
+            starstruck_terminal_status,
+            starstruck_browser_address,
+            starstruck_browser_title,
+            starstruck_browser_content,
+            starstruck_browser_content_length,
+            starstruck_browser_address_focus);
     }
     cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
 }
@@ -1255,6 +1349,20 @@ static void desktop_pointer_event(
         if (changed != 0) {
             starstruck_desktop_redraw_pending = 1U;
             if (previous_app != starstruck_desktop_manager_state.active_app) {
+                if (starstruck_desktop_manager_state.active_app ==
+                    STARSTRUCK_DESKTOP_APP_BROWSER) {
+                    if (starstruck_browser_initialized == 0U) {
+                        starstruck_browser_address[0] = '\0';
+                        starstruck_browser_address_length = 0U;
+                        starstruck_browser_address_focus = 1U;
+                        browser_set_text_page(
+                            "START PAGE",
+                            "Enter about:starstruckos, about:help, or a file:///path address.");
+                        starstruck_browser_initialized = 1U;
+                    } else {
+                        starstruck_browser_address_focus = 0U;
+                    }
+                }
                 if (starstruck_desktop_manager_state.active_app ==
                     STARSTRUCK_DESKTOP_APP_TERMINAL) {
                     starstruck_tty_init(&starstruck_terminal);
@@ -1292,10 +1400,59 @@ static void desktop_keyboard_event(
     const struct starstruck_keyboard_event *event)
 {
     (void)context;
-    if (event == 0 || event->pressed == 0U ||
+    if (event == 0 || event->pressed == 0U)
+        return;
+
+    if (starstruck_desktop_manager_state.active_app ==
+        STARSTRUCK_DESKTOP_APP_BROWSER) {
+        if (event->extended != 0U)
+            return;
+        if ((event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) != 0U &&
+            (event->ascii == 'l' || event->ascii == 'L')) {
+            starstruck_browser_address_focus = 1U;
+            starstruck_browser_address_length = 0U;
+            starstruck_browser_address[0] = '\0';
+            starstruck_desktop_redraw_pending = 1U;
+            return;
+        }
+        if (starstruck_browser_address_focus == 0U)
+            return;
+        if (event->scancode == 0x01U) {
+            starstruck_browser_address_focus = 0U;
+            starstruck_desktop_redraw_pending = 1U;
+            return;
+        }
+        if (event->ascii == '\n') {
+            browser_navigate();
+            starstruck_browser_address_focus = 0U;
+            starstruck_desktop_redraw_pending = 1U;
+            return;
+        }
+        if (event->ascii == '\b') {
+            if (starstruck_browser_address_length != 0U) {
+                --starstruck_browser_address_length;
+                starstruck_browser_address[
+                    starstruck_browser_address_length] = '\0';
+                starstruck_desktop_redraw_pending = 1U;
+            }
+            return;
+        }
+        if (event->ascii >= 0x20U && event->ascii <= 0x7EU &&
+            starstruck_browser_address_length + 1U <
+                sizeof(starstruck_browser_address)) {
+            starstruck_browser_address[
+                starstruck_browser_address_length++] = (char)event->ascii;
+            starstruck_browser_address[
+                starstruck_browser_address_length] = '\0';
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        return;
+    }
+
+    if (event->extended != 0U ||
         starstruck_explorer_editor_open == 0U ||
         starstruck_desktop_manager_state.active_app !=
-            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER || event->extended != 0U)
+            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER)
         return;
 
     if ((event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) != 0U &&
