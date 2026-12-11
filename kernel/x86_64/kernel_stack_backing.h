@@ -23,7 +23,10 @@ struct starstruck_kernel_stack_backing {
     uint8_t reservation_active;
 };
 
-void starstruck_kernel_stack_backing_init(\n    struct starstruck_kernel_stack_backing *backing);\n\nint starstruck_kernel_stack_backing_validate(
+void starstruck_kernel_stack_backing_init(
+    struct starstruck_kernel_stack_backing *backing);
+
+int starstruck_kernel_stack_backing_validate(
     const struct starstruck_kernel_stack_backing *backing,
     const struct starstruck_vrange_allocator *ranges);
 
