@@ -26,25 +26,32 @@ int main(void)
     info.memory_map_physical_address = 0x00104000U;
     info.memory_map_entry_size = sizeof(test_map[0]);
     info.memory_map_entry_count = 1U;
+    info.frame_metadata_physical_base = 0x00106000U;
+    info.frame_metadata_size = 0x1000U;
+    info.frame_metadata_capacity = 32U;
 
     assert(starstruck_pmm_bootstrap(&pmm, &info, test_map));
-    /* Kernel (2 pages) and memory-map buffer (1 page) are reserved. */
-    assert(pmm.managed_pages == 29U);
-    assert(pmm.free_pages == 29U);
+    /* Kernel, map, and frame metadata allocations are reserved. */
+    assert(pmm.managed_pages == 28U);
+    assert(pmm.free_pages == 28U);
     assert(starstruck_pmm_alloc_page(&pmm, &page));
     assert(page == 0x00102000U);
     assert(page != info.kernel_physical_base);
     assert(page != info.memory_map_physical_address);
+    assert(page != info.frame_metadata_physical_base);
 
     info.initrd_physical_base = 0x00103000U;
     info.initrd_size = 0x1000U;
     assert(starstruck_pmm_bootstrap(&pmm, &info, test_map));
-    assert(pmm.managed_pages == 28U);
+    assert(pmm.managed_pages == 27U);
 
     info.initrd_size = 0U;
     assert(!starstruck_pmm_bootstrap(&pmm, &info, test_map));
 
     info.initrd_physical_base = 0U;
+    info.frame_metadata_capacity = 1U;
+    assert(!starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    info.frame_metadata_capacity = 32U;
     info.recovery_info_physical_address = 0x00105000U;
     info.recovery_info_size = 4096U;
     info.flags = STARSTRUCK_BOOT_FLAG_RECOVERY;

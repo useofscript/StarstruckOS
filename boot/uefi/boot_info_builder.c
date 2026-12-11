@@ -9,11 +9,15 @@ enum starstruck_boot_info_build_result starstruck_boot_info_build_uefi(
     uint64_t kernel_size,
     uint64_t kernel_entry,
     uint64_t memory_map_physical_address,
-    uint32_t memory_map_count)
+    uint32_t memory_map_count,
+    uint64_t frame_metadata_physical_base,
+    uint64_t frame_metadata_size,
+    uint64_t frame_metadata_capacity)
 {
     uint8_t *bytes;
     size_t i;
     uint64_t kernel_end;
+    uint64_t metadata_required_bytes;
 
     if (info == NULL) {
         return STARSTRUCK_BOOT_INFO_BUILD_ARGUMENT;
@@ -29,9 +33,20 @@ enum starstruck_boot_info_build_result starstruck_boot_info_build_uefi(
     }
     if ((memory_map_physical_address % STARSTRUCK_BOOT_INFO_PAGE_SIZE) != 0U ||
         (kernel_physical_base % STARSTRUCK_BOOT_INFO_PAGE_SIZE) != 0U ||
+        frame_metadata_physical_base == 0U ||
+        (frame_metadata_physical_base % STARSTRUCK_BOOT_INFO_PAGE_SIZE) != 0U ||
+        frame_metadata_size == 0U ||
+        (frame_metadata_size % STARSTRUCK_BOOT_INFO_PAGE_SIZE) != 0U ||
+        frame_metadata_capacity == 0U ||
+        frame_metadata_capacity > UINT64_MAX / 8U ||
         kernel_physical_base > UINT64_MAX - kernel_size) {
         return STARSTRUCK_BOOT_INFO_BUILD_RANGE;
     }
+
+    metadata_required_bytes = frame_metadata_capacity * 8U;
+    if (metadata_required_bytes > frame_metadata_size ||
+        frame_metadata_size > UINT64_MAX - frame_metadata_physical_base)
+        return STARSTRUCK_BOOT_INFO_BUILD_RANGE;
 
     kernel_end = kernel_physical_base + kernel_size;
     if (kernel_entry < kernel_physical_base || kernel_entry >= kernel_end) {
@@ -53,6 +68,9 @@ enum starstruck_boot_info_build_result starstruck_boot_info_build_uefi(
     info->memory_map_physical_address = memory_map_physical_address;
     info->memory_map_entry_size = (uint32_t)sizeof(struct starstruck_memory_map_entry);
     info->memory_map_entry_count = memory_map_count;
+    info->frame_metadata_physical_base = frame_metadata_physical_base;
+    info->frame_metadata_size = frame_metadata_size;
+    info->frame_metadata_capacity = frame_metadata_capacity;
 
     return STARSTRUCK_BOOT_INFO_BUILD_OK;
 }

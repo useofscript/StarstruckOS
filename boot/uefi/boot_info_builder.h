@@ -24,6 +24,9 @@ enum starstruck_boot_info_build_result starstruck_boot_info_build_uefi(
     uint64_t kernel_size,
     uint64_t kernel_entry,
     uint64_t memory_map_physical_address,
-    uint32_t memory_map_count);
+    uint32_t memory_map_count,
+    uint64_t frame_metadata_physical_base,
+    uint64_t frame_metadata_size,
+    uint64_t frame_metadata_capacity);
 
 #endif

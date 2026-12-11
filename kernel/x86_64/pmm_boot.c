@@ -42,6 +42,8 @@ int starstruck_pmm_bootstrap(
 {
     struct starstruck_pmm_reservation reservations[STARSTRUCK_PMM_MAX_RESERVATIONS];
     uint64_t map_bytes;
+    uint64_t usable_frames = 0U;
+    size_t i;
     size_t reservation_count = 0U;
 
     if (pmm == NULL || info == NULL || entries == NULL ||
@@ -51,18 +53,36 @@ int starstruck_pmm_bootstrap(
         info->memory_map_entry_count == 0U ||
         info->memory_map_entry_count > STARSTRUCK_PMM_MAX_MAP_ENTRIES ||
         info->memory_map_entry_count >
-            UINT64_MAX / info->memory_map_entry_size)
+            UINT64_MAX / info->memory_map_entry_size ||
+        info->frame_metadata_physical_base == 0U ||
+        (info->frame_metadata_physical_base & 0xFFFU) != 0U ||
+        info->frame_metadata_size == 0U ||
+        (info->frame_metadata_size & 0xFFFU) != 0U ||
+        info->frame_metadata_capacity == 0U ||
+        info->frame_metadata_capacity > UINT64_MAX / 8U ||
+        info->frame_metadata_capacity * 8U > info->frame_metadata_size)
         return 0;
 
     map_bytes = (uint64_t)info->memory_map_entry_count *
         info->memory_map_entry_size;
+    for (i = 0U; i < info->memory_map_entry_count; ++i) {
+        if (entries[i].type == STARSTRUCK_MEMORY_USABLE) {
+            if (entries[i].page_count > UINT64_MAX - usable_frames)
+                return 0;
+            usable_frames += entries[i].page_count;
+        }
+    }
+    if (usable_frames == 0U || info->frame_metadata_capacity < usable_frames)
+        return 0;
 
     if (!add_reservation(reservations, &reservation_count,
             (uint64_t)(uintptr_t)info, sizeof(*info)) ||
         !add_reservation(reservations, &reservation_count,
             info->kernel_physical_base, info->kernel_size) ||
         !add_reservation(reservations, &reservation_count,
-            info->memory_map_physical_address, map_bytes))
+            info->memory_map_physical_address, map_bytes) ||
+        !add_reservation(reservations, &reservation_count,
+            info->frame_metadata_physical_base, info->frame_metadata_size))
         return 0;
 
     if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U) {

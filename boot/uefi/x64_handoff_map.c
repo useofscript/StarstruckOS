@@ -122,7 +122,7 @@ enum starstruck_x64_handoff_map_status starstruck_x64_handoff_map_build(
         inputs->loader_image_range_count > STARSTRUCK_PE_MAX_SECTIONS)
         return STARSTRUCK_X64_HANDOFF_MAP_ARGUMENT;
     if (range_capacity < (size_t)plan->segment_count +
-            inputs->loader_image_range_count + 3U +
+            inputs->loader_image_range_count + 4U +
             (inputs->has_framebuffer ? 1U : 0U))
         return STARSTRUCK_X64_HANDOFF_MAP_CAPACITY;
 
@@ -155,6 +155,8 @@ enum starstruck_x64_handoff_map_status starstruck_x64_handoff_map_build(
             STARSTRUCK_X64_MAP_READ) != 0 ||
         append_region(ranges, range_capacity, &count, inputs->memory_map,
             STARSTRUCK_X64_MAP_READ) != 0 ||
+        append_region(ranges, range_capacity, &count, inputs->frame_metadata,
+            STARSTRUCK_X64_MAP_READ | STARSTRUCK_X64_MAP_WRITE) != 0 ||
         !valid_region(inputs->page_table_pool))
         return STARSTRUCK_X64_HANDOFF_MAP_REGION;
 

@@ -6,7 +6,7 @@ The physical memory manager currently stores free and allocated pages as coalesc
 
 Per-frame metadata must be backed by memory reserved before the PMM becomes available. It must not depend on the kernel heap or on PMM allocations themselves; either would create a bootstrap cycle.
 
-This document defines the initial UEFI handoff contract. It is architecture guidance, not an implementation of frame references or pinning.
+The initial UEFI reservation and handoff are implemented in boot-info ABI v3: the loader sizes metadata from an initial normalized map, allocates and zeroes loader-owned pages, takes a final map, and identity-maps the region read/write and non-executable. PMM bootstrap validates the capacity and reserves the region. The PMM does not yet use the records as live mapping-reference or pin counters; that remains future work.
 
 ## Metadata representation
 
@@ -33,11 +33,11 @@ The UEFI loader should obtain an initial firmware memory-map snapshot, sum the p
 
 If the final usable-frame count exceeds capacity, the kernel must reject PMM initialization. It must never truncate the table or silently omit frames. Unused metadata capacity is harmless and remains reserved until a later explicit reclamation design exists.
 
-The loader must account for the additional allocation when sizing its raw memory-map buffer and retry the snapshot if the firmware reports that the buffer is too small. No allocation or free operation may occur between the final successful GetMemoryMap call and ExitBootServices, except the existing bounded retry path that refreshes the map without changing allocations.
+The loader uses a preallocated raw memory-map buffer for both snapshots. If firmware reports that this buffer is too small, boot preparation fails safely rather than attempting an allocation after the final snapshot. No allocation or free operation may occur between the final successful GetMemoryMap call and ExitBootServices, except the existing bounded retry path that refreshes the map without changing allocations.
 
 ## Boot handoff requirements
 
-Extend the versioned boot-info ABI with an optional frame-metadata physical base, byte size, and frame-record capacity. Bump the ABI version when these fields are introduced; do not reinterpret reserved fields in an already published version.
+The version 3 boot-info ABI requires a frame-metadata physical base, allocated byte size, and frame-record capacity. Do not reinterpret reserved fields in an already published version.
 
 Before handoff, the UEFI loader must:
 
@@ -47,13 +47,13 @@ Before handoff, the UEFI loader must:
 4. Publish the physical base, exact allocated byte size, and record capacity in boot info.
 5. Keep the allocation classified as reserved/loader memory in the final normalized memory map.
 
-The kernel must validate the ABI version and structure size, the metadata range arithmetic, page alignment, capacity-to-byte-size relationship, identity mapping, and non-overlap with all other referenced boot artifacts before dereferencing it. The PMM must verify that the supplied capacity covers every managed frame before it accepts the metadata pointer.
+The kernel-side PMM bootstrap validates the ABI version and structure size, metadata range arithmetic, page alignment, capacity-to-byte-size relationship, and reserves the range. The UEFI handoff-map builder validates identity mapping and non-overlap with all other mapped handoff artifacts. The PMM must verify that the supplied capacity covers every managed frame before it accepts the metadata pointer.
 
 The metadata region is kernel-owned memory. It must be mapped supervisor read/write and non-executable. It must never be exposed to user address spaces.
 
 ## PMM API and invariants
 
-The first implementation should add an explicit PMM initialization path that receives a caller-owned metadata buffer and its record capacity. Keep host tests independent of firmware by supplying ordinary aligned arrays. The production bootstrap supplies the validated UEFI-mapped region.
+The next implementation step is an explicit PMM initialization path that receives a caller-owned metadata buffer and its record capacity. Keep host tests independent of firmware by supplying ordinary aligned arrays. The production bootstrap already supplies the reserved UEFI-mapped region, but the PMM has not yet adopted it for per-frame counters.
 
 Physical-address lookup must find the containing managed range, compute the frame's compact metadata index with overflow-safe arithmetic, and reject unmanaged or unaligned addresses. The lookup must not assume that physical memory is contiguous across managed ranges.
 
