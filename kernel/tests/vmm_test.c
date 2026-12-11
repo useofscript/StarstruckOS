@@ -138,10 +138,77 @@ static void test_non_identity_mapping(void)
     free(physical);
 }
 
+static void test_user_mapping_permissions(void)
+{
+    uint8_t *physical = aligned_alloc(4096U, 4U * 4096U);
+    uint64_t *root = aligned_alloc(4096U, 4096U);
+    uint8_t *tables = aligned_alloc(4096U, 8U * 4096U);
+    struct starstruck_memory_map_entry map;
+    struct starstruck_pmm pmm;
+    struct starstruck_vmm vmm;
+    uint64_t user_page;
+    uint64_t supervisor_page;
+    const uint64_t user_address = 0x0000400000000000ULL;
+    const uint64_t supervisor_address = user_address + 4096U;
+    const uint64_t user_flag = 0x004ULL;
+
+    assert(physical != NULL && root != NULL && tables != NULL);
+    for (size_t i = 0U; i < 4096U; ++i) ((uint8_t *)root)[i] = 0U;
+    map.physical_base = (uint64_t)(uintptr_t)physical;
+    map.page_count = 4U;
+    map.type = STARSTRUCK_MEMORY_USABLE;
+    map.attributes = 0U;
+    assert(starstruck_pmm_init(&pmm, &map, 1U, NULL, 0U));
+    assert(starstruck_vmm_init(&vmm, (uint64_t)(uintptr_t)root, root,
+        (uint64_t)(uintptr_t)tables, tables, 8U));
+    assert(starstruck_pmm_alloc_page(&pmm, &user_page));
+    assert(starstruck_pmm_alloc_page(&pmm, &supervisor_page));
+
+    assert(starstruck_vmm_map_user_page(&vmm, &pmm, user_page, user_address));
+    assert((*leaf_for(root, user_address) &
+        ~(0x020ULL | 0x040ULL)) ==
+        (user_page | 0x001ULL | 0x002ULL | user_flag | (1ULL << 63)));
+    assert((root[(user_address >> 39) & 0x1ffU] & user_flag) != 0U);
+    {
+        uint64_t *pdpt = (uint64_t *)(uintptr_t)
+            (root[(user_address >> 39) & 0x1ffU] & 0x000ffffffffff000ULL);
+        uint64_t *pd = (uint64_t *)(uintptr_t)
+            (pdpt[(user_address >> 30) & 0x1ffU] & 0x000ffffffffff000ULL);
+        uint64_t *pt = (uint64_t *)(uintptr_t)
+            (pd[(user_address >> 21) & 0x1ffU] & 0x000ffffffffff000ULL);
+        assert((pdpt[(user_address >> 30) & 0x1ffU] & user_flag) != 0U);
+        assert((pd[(user_address >> 21) & 0x1ffU] & user_flag) != 0U);
+        assert((pt[(user_address >> 12) & 0x1ffU] & user_flag) != 0U);
+    }
+
+    /* A user mapping must not be removable through the supervisor-only API. */
+    assert(!starstruck_vmm_unmap_page(&vmm, &pmm, user_page, user_address));
+    assert(starstruck_vmm_map_page(&vmm, &pmm, supervisor_page,
+        supervisor_address));
+    assert((*leaf_for(root, supervisor_address) & user_flag) == 0U);
+    assert((*leaf_for(root, user_address) & user_flag) != 0U);
+
+    assert(!starstruck_vmm_map_user_page(&vmm, &pmm, supervisor_page,
+        supervisor_address));
+    assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, user_page, user_address));
+    assert(starstruck_vmm_unmap_page(&vmm, &pmm, supervisor_page,
+        supervisor_address));
+    assert(*leaf_for(root, user_address) == 0U);
+    assert(*leaf_for(root, supervisor_address) == 0U);
+    assert(starstruck_pmm_free_page(&pmm, user_page));
+    assert(starstruck_pmm_free_page(&pmm, supervisor_page));
+    assert(starstruck_pmm_validate(&pmm));
+
+    free(tables);
+    free(root);
+    free(physical);
+}
+
 int main(void)
 {
     test_alloc_zero_unmap_and_free();
     test_reject_unowned_and_invalid_pages();
     test_non_identity_mapping();
+    test_user_mapping_permissions();
     return 0;
 }
