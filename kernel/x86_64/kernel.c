@@ -806,7 +806,9 @@ static void refresh_explorer_listing(void)
         starstruck_explorer_entry_count = 0U;
         starstruck_explorer_page = 0U;
     } else {
-        starstruck_explorer_status[0] = '\0';
+        if (starstruck_explorer_rename_active == 0U &&
+            starstruck_explorer_delete_pending == 0U)
+            starstruck_explorer_status[0] = '\0';
         starstruck_explorer_page = starstruck_explorer_page_clamp(
             starstruck_explorer_page, starstruck_explorer_entry_count);
     }
@@ -1451,6 +1453,10 @@ static void desktop_pointer_event(
         if (changed != 0) {
             starstruck_desktop_redraw_pending = 1U;
             if (previous_app != starstruck_desktop_manager_state.active_app) {
+                starstruck_explorer_rename_active = 0U;
+                starstruck_explorer_rename_buffer[0] = '\0';
+                starstruck_explorer_rename_length = 0U;
+                starstruck_explorer_delete_pending = 0U;
                 if (starstruck_desktop_manager_state.active_app ==
                     STARSTRUCK_DESKTOP_APP_BROWSER) {
                     if (starstruck_browser_initialized == 0U) {
@@ -1693,7 +1699,7 @@ static void desktop_keyboard_event(
                     explorer_update_rename_status();
                 }
             } else if (event->extended == 0U &&
-                       event->ascii >= 0x20U && event->ascii <= 0x7EU &&
+                       event->ascii >= 0x21U && event->ascii <= 0x7EU &&
                        starstruck_explorer_rename_length + 1U <
                            sizeof(starstruck_explorer_rename_buffer)) {
                 starstruck_explorer_rename_buffer[
@@ -1754,7 +1760,7 @@ static void desktop_keyboard_event(
                 return;
             case 0x53U: /* Delete: require Enter confirmation */
                 starstruck_explorer_delete_pending = 1U;
-                explorer_set_status("DELETE? ENTER CONFIRM / ESC CANCEL", 33U);
+                explorer_set_status("DELETE? ENTER CONFIRM / ESC CANCEL", 34U);
                 starstruck_desktop_redraw_pending = 1U;
                 return;
             case 0x51U: /* Page Down */
