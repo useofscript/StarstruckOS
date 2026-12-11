@@ -126,7 +126,7 @@ int starstruck_boot_metadata_validate(
         const struct starstruck_memory_map_entry *entry = &entries[i];
         uint64_t bytes, end;
 
-        if (entry->physical_base < BOOT_METADATA_PAGE_SIZE ||
+        if (entry->physical_base >= BOOT_METADATA_CANONICAL_LIMIT ||
             (entry->physical_base & (BOOT_METADATA_PAGE_SIZE - 1U)) != 0U ||
             entry->page_count == 0U ||
             entry->page_count > UINT64_MAX / BOOT_METADATA_PAGE_SIZE)
