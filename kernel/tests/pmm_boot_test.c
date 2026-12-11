@@ -6,6 +6,8 @@
 
 static struct starstruck_memory_map_entry test_map[1]
     __attribute__((aligned(4096)));
+static struct starstruck_pmm_frame_metadata test_metadata[512]
+    __attribute__((aligned(4096)));
 
 int main(void)
 {
@@ -30,7 +32,10 @@ int main(void)
     info.frame_metadata_size = 0x1000U;
     info.frame_metadata_capacity = 32U;
 
-    assert(starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    memset(test_metadata, 0xA5, sizeof(test_metadata));
+    assert(starstruck_pmm_bootstrap_with_metadata(&pmm, &info, test_map, test_metadata));
+    assert(test_metadata[0].mapping_references == 0U);
+    assert(test_metadata[0].transient_pins == 0U);
     /* Kernel, map, and frame metadata allocations are reserved. */
     assert(pmm.managed_pages == 28U);
     assert(pmm.free_pages == 28U);
@@ -42,20 +47,20 @@ int main(void)
 
     info.initrd_physical_base = 0x00103000U;
     info.initrd_size = 0x1000U;
-    assert(starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    assert(starstruck_pmm_bootstrap_with_metadata(&pmm, &info, test_map, test_metadata));
     assert(pmm.managed_pages == 27U);
 
     info.initrd_size = 0U;
-    assert(!starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    assert(!starstruck_pmm_bootstrap_with_metadata(&pmm, &info, test_map, test_metadata));
 
     info.initrd_physical_base = 0U;
     info.frame_metadata_capacity = 1U;
-    assert(!starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    assert(!starstruck_pmm_bootstrap_with_metadata(&pmm, &info, test_map, test_metadata));
     info.frame_metadata_capacity = 32U;
     info.recovery_info_physical_address = 0x00105000U;
     info.recovery_info_size = 4096U;
     info.flags = STARSTRUCK_BOOT_FLAG_RECOVERY;
     /* Recovery memory is rejected until its full mapping contract exists. */
-    assert(!starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    assert(!starstruck_pmm_bootstrap_with_metadata(&pmm, &info, test_map, test_metadata));
     return 0;
 }

@@ -4,6 +4,72 @@
 
 #include "pmm.h"
 
+static struct starstruck_pmm_frame_metadata test_metadata[8]
+    __attribute__((aligned(4096)));
+
+static void test_frame_metadata_lifetime(void)
+{
+    struct starstruck_memory_map_entry map[] = {
+        {0x01000000ULL, 2U, STARSTRUCK_MEMORY_USABLE, 0U},
+        {0x02000000ULL, 3U, STARSTRUCK_MEMORY_USABLE, 0U}
+    };
+    struct starstruck_pmm pmm;
+    uint64_t page, index;
+    uint32_t references, pins;
+
+    memset(test_metadata, 0xA5, sizeof(test_metadata));
+    assert(starstruck_pmm_init_with_metadata(&pmm, map, 2U, NULL, 0U,
+        test_metadata, 8U));
+    assert(starstruck_pmm_validate(&pmm));
+    assert(pmm.managed_pages == 5U);
+    assert(test_metadata[0].mapping_references == 0U);
+    assert(test_metadata[4].transient_pins == 0U);
+
+    assert(starstruck_pmm_frame_metadata_index(&pmm, 0x01000000ULL, &index) && index == 0U);
+    assert(starstruck_pmm_frame_metadata_index(&pmm, 0x01001000ULL, &index) && index == 1U);
+    assert(starstruck_pmm_frame_metadata_index(&pmm, 0x02000000ULL, &index) && index == 2U);
+    assert(starstruck_pmm_frame_metadata_index(&pmm, 0x02002000ULL, &index) && index == 4U);
+    assert(!starstruck_pmm_frame_metadata_index(&pmm, 0x02000001ULL, &index));
+    assert(!starstruck_pmm_frame_metadata_index(&pmm, 0x03000000ULL, &index));
+
+    assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x01000000ULL);
+    assert(starstruck_pmm_mapping_reference_acquire(&pmm, page));
+    assert(starstruck_pmm_frame_metadata_get(&pmm, page, &references, &pins));
+    assert(references == 1U && pins == 0U);
+    assert(!starstruck_pmm_free_page(&pmm, page));
+    assert(starstruck_pmm_mapping_reference_release(&pmm, page));
+    assert(!starstruck_pmm_mapping_reference_release(&pmm, page));
+
+    assert(starstruck_pmm_frame_pin(&pmm, page));
+    assert(starstruck_pmm_frame_metadata_get(&pmm, page, &references, &pins));
+    assert(references == 0U && pins == 1U);
+    assert(!starstruck_pmm_free_page(&pmm, page));
+    assert(starstruck_pmm_frame_unpin(&pmm, page));
+    assert(!starstruck_pmm_frame_unpin(&pmm, page));
+    assert(starstruck_pmm_free_page(&pmm, page));
+    assert(starstruck_pmm_frame_metadata_get(&pmm, page, &references, &pins));
+    assert(references == 0U && pins == 0U);
+
+    assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x01000000ULL);
+    assert(starstruck_pmm_frame_metadata_index(&pmm, page, &index) && index == 0U);
+    test_metadata[index].mapping_references = UINT32_MAX;
+    assert(!starstruck_pmm_mapping_reference_acquire(&pmm, page));
+    assert(test_metadata[index].mapping_references == UINT32_MAX);
+    test_metadata[index].mapping_references = 0U;
+    assert(!starstruck_pmm_mapping_reference_release(&pmm, page));
+    test_metadata[index].transient_pins = UINT32_MAX;
+    assert(!starstruck_pmm_frame_pin(&pmm, page));
+    assert(test_metadata[index].transient_pins == UINT32_MAX);
+    test_metadata[index].transient_pins = 0U;
+    assert(!starstruck_pmm_frame_unpin(&pmm, page));
+    assert(starstruck_pmm_free_page(&pmm, page));
+
+    assert(!starstruck_pmm_init_with_metadata(&pmm, map, 2U, NULL, 0U,
+        test_metadata, 4U));
+    assert(!starstruck_pmm_init_with_metadata(&pmm, map, 2U, NULL, 0U,
+        NULL, 8U));
+}
+
 static void test_reservations_and_allocation(void)
 {
     struct starstruck_memory_map_entry map[] = {
@@ -131,6 +197,7 @@ static void test_reject_invalid_inputs(void)
 
 int main(void)
 {
+    test_frame_metadata_lifetime();
     test_reservations_and_allocation();
     test_free_and_coalesce();
     test_reject_invalid_inputs();

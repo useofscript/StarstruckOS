@@ -21,6 +21,11 @@ struct starstruck_pmm_reservation {
     uint64_t byte_size;
 };
 
+struct starstruck_pmm_frame_metadata {
+    uint32_t mapping_references;
+    uint32_t transient_pins;
+};
+
 /*
  * Fixed-capacity early physical-page allocator.
  * Returned values are physical addresses, not automatically mapped pointers.
@@ -35,6 +40,8 @@ struct starstruck_pmm {
     uint64_t free_pages;
     uint64_t managed_pages;
     uint64_t allocated_pages;
+    struct starstruck_pmm_frame_metadata *frame_metadata;
+    uint64_t frame_metadata_capacity;
 };
 
 int starstruck_pmm_init(
@@ -43,6 +50,39 @@ int starstruck_pmm_init(
     size_t entry_count,
     const struct starstruck_pmm_reservation *reservations,
     size_t reservation_count);
+
+int starstruck_pmm_init_with_metadata(
+    struct starstruck_pmm *pmm,
+    const struct starstruck_memory_map_entry *entries,
+    size_t entry_count,
+    const struct starstruck_pmm_reservation *reservations,
+    size_t reservation_count,
+    struct starstruck_pmm_frame_metadata *frame_metadata,
+    uint64_t frame_metadata_capacity);
+
+int starstruck_pmm_frame_metadata_index(
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t *index_out);
+
+int starstruck_pmm_frame_metadata_get(
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint32_t *mapping_references_out,
+    uint32_t *transient_pins_out);
+
+int starstruck_pmm_mapping_reference_acquire(
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address);
+int starstruck_pmm_mapping_reference_release(
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address);
+int starstruck_pmm_frame_pin(
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address);
+int starstruck_pmm_frame_unpin(
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address);
 
 int starstruck_pmm_validate(const struct starstruck_pmm *pmm);
 

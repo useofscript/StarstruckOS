@@ -6,7 +6,7 @@ The physical memory manager currently stores free and allocated pages as coalesc
 
 Per-frame metadata must be backed by memory reserved before the PMM becomes available. It must not depend on the kernel heap or on PMM allocations themselves; either would create a bootstrap cycle.
 
-The initial UEFI reservation and handoff are implemented in boot-info ABI v3: the loader sizes metadata from an initial normalized map, allocates and zeroes loader-owned pages, takes a final map, and identity-maps the region read/write and non-executable. PMM bootstrap validates the capacity and reserves the region. The PMM does not yet use the records as live mapping-reference or pin counters; that remains future work.
+The initial UEFI reservation and handoff are implemented in boot-info ABI v3: the loader sizes metadata from an initial normalized map, allocates and zeroes loader-owned pages, takes a final map, and identity-maps the region read/write and non-executable. PMM bootstrap validates the capacity and reserves the region. The PMM now attaches the reserved table during bootstrap and uses compact indices across discontiguous managed ranges. It tracks mapping-reference and transient-pin counters, rejects overflow and underflow, and refuses to free a frame while either counter is nonzero. The current protocol is single-CPU only.
 
 ## Metadata representation
 
@@ -53,11 +53,11 @@ The metadata region is kernel-owned memory. It must be mapped supervisor read/wr
 
 ## PMM API and invariants
 
-The next implementation step is an explicit PMM initialization path that receives a caller-owned metadata buffer and its record capacity. Keep host tests independent of firmware by supplying ordinary aligned arrays. The production bootstrap already supplies the reserved UEFI-mapped region, but the PMM has not yet adopted it for per-frame counters.
+`starstruck_pmm_init_with_metadata` accepts a caller-owned metadata buffer and capacity. Host tests supply aligned arrays; production bootstrap passes the identity-mapped UEFI region. The legacy `starstruck_pmm_init` remains available for allocator tests and contexts that intentionally do not enable lifetime tracking.
 
 Physical-address lookup must find the containing managed range, compute the frame's compact metadata index with overflow-safe arithmetic, and reject unmanaged or unaligned addresses. The lookup must not assume that physical memory is contiguous across managed ranges.
 
-The following operations should be separate and testable:
+The following operations are implemented and separately testable:
 
 - Acquire/release a mapping reference for an allocated frame.
 - Pin/unpin an allocated frame for a transient operation.
@@ -80,7 +80,7 @@ Host tests must cover:
 - Successful free after all references are released.
 - Failed operations preserving all counts and allocator range invariants.
 
-UEFI boot tests must verify that the metadata region is identity mapped, excluded from PMM-managed memory, zero initialized, and large enough for the final normalized usable map.
+Host tests verify compact indexing across discontiguous ranges, zero initialization, capacity rejection, counter overflow/underflow, and refusal to free referenced or pinned pages. UEFI boot tests verify that the metadata region is identity mapped, excluded from PMM-managed memory, zero initialized, and large enough for the final normalized usable map.
 
 ## Deferred work
 

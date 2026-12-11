@@ -14,4 +14,11 @@ int starstruck_pmm_bootstrap(
     const struct starstruck_boot_info *info,
     const struct starstruck_memory_map_entry *entries);
 
+/* Host-test variant: metadata_buffer backs the physical range in boot info. */
+int starstruck_pmm_bootstrap_with_metadata(
+    struct starstruck_pmm *pmm,
+    const struct starstruck_boot_info *info,
+    const struct starstruck_memory_map_entry *entries,
+    struct starstruck_pmm_frame_metadata *metadata_buffer);
+
 #endif
