@@ -104,7 +104,9 @@ int main(void)
         background_pixel = desktop_buffer[55U * 640U + 300U];
         starstruck_renderer2d_app_window(
             &renderer, 60, 55, 520U, 290U, 3U,
-            "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U, 0, "HELP", 0, "HELP ABOUT CLEAR ECHO", 0, 0, 0, 0U, 0U);
+            "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U, 0U,
+            "HELP", "", 0, "HELP ABOUT CLEAR ECHO",
+            0, 0, 0, 0U, 0U);
         assert(desktop_buffer[55U * 640U + 300U] != background_pixel);
         {
             struct starstruck_terminal_output output;
