@@ -187,12 +187,14 @@ static int remove_single_page(
     return 0;
 }
 
-int starstruck_pmm_init(
+static int pmm_init_internal(
     struct starstruck_pmm *pmm,
     const struct starstruck_memory_map_entry *entries,
     size_t entry_count,
     const struct starstruck_pmm_reservation *reservations,
-    size_t reservation_count)
+    size_t reservation_count,
+    struct starstruck_pmm_frame_metadata *frame_metadata,
+    uint64_t frame_metadata_capacity)
 {
     struct normalized_reservation normalized[STARSTRUCK_PMM_MAX_RESERVATIONS];
     struct starstruck_pmm candidate;
@@ -295,8 +297,67 @@ int starstruck_pmm_init(
         }
     }
 
+    if (frame_metadata == NULL) {
+        if (frame_metadata_capacity != 0U)
+            return 0;
+    } else {
+        uintptr_t metadata_start = (uintptr_t)frame_metadata;
+        uintptr_t pmm_start = (uintptr_t)pmm;
+        uintptr_t candidate_start = (uintptr_t)&candidate;
+        size_t metadata_bytes;
+        uintptr_t metadata_end, pmm_end, candidate_end;
+
+        if ((metadata_start & 7U) != 0U ||
+            frame_metadata_capacity < candidate.managed_pages ||
+            frame_metadata_capacity > SIZE_MAX /
+                sizeof(struct starstruck_pmm_frame_metadata))
+            return 0;
+        metadata_bytes = (size_t)frame_metadata_capacity *
+            sizeof(struct starstruck_pmm_frame_metadata);
+        if (metadata_start > UINTPTR_MAX - metadata_bytes ||
+            pmm_start > UINTPTR_MAX - sizeof(*pmm) ||
+            candidate_start > UINTPTR_MAX - sizeof(candidate))
+            return 0;
+        metadata_end = metadata_start + metadata_bytes;
+        pmm_end = pmm_start + sizeof(*pmm);
+        candidate_end = candidate_start + sizeof(candidate);
+        if ((metadata_start < pmm_end && pmm_start < metadata_end) ||
+            (metadata_start < candidate_end && candidate_start < metadata_end))
+            return 0;
+
+        candidate.frame_metadata = frame_metadata;
+        candidate.frame_metadata_capacity = frame_metadata_capacity;
+        zero_bytes(frame_metadata, metadata_bytes);
+    }
+
     copy_bytes(pmm, &candidate, sizeof(candidate));
     return 1;
+}
+
+int starstruck_pmm_init(
+    struct starstruck_pmm *pmm,
+    const struct starstruck_memory_map_entry *entries,
+    size_t entry_count,
+    const struct starstruck_pmm_reservation *reservations,
+    size_t reservation_count)
+{
+    return pmm_init_internal(pmm, entries, entry_count, reservations,
+        reservation_count, NULL, 0U);
+}
+
+int starstruck_pmm_init_with_metadata(
+    struct starstruck_pmm *pmm,
+    const struct starstruck_memory_map_entry *entries,
+    size_t entry_count,
+    const struct starstruck_pmm_reservation *reservations,
+    size_t reservation_count,
+    struct starstruck_pmm_frame_metadata *frame_metadata,
+    uint64_t frame_metadata_capacity)
+{
+    if (frame_metadata == NULL || frame_metadata_capacity == 0U)
+        return 0;
+    return pmm_init_internal(pmm, entries, entry_count, reservations,
+        reservation_count, frame_metadata, frame_metadata_capacity);
 }
 
 
@@ -393,6 +454,12 @@ static int range_sets_disjoint(
 int starstruck_pmm_validate(const struct starstruck_pmm *pmm)
 {
     if (pmm == NULL ||
+        (pmm->frame_metadata == NULL && pmm->frame_metadata_capacity != 0U) ||
+        (pmm->frame_metadata != NULL &&
+            (((uintptr_t)pmm->frame_metadata & 7U) != 0U ||
+             pmm->frame_metadata_capacity < pmm->managed_pages ||
+             pmm->frame_metadata_capacity > SIZE_MAX /
+                sizeof(struct starstruck_pmm_frame_metadata))) ||
         pmm->free_pages > UINT64_MAX - pmm->allocated_pages ||
         pmm->free_pages + pmm->allocated_pages != pmm->managed_pages ||
         !range_array_valid(pmm->managed_ranges, pmm->managed_range_count,
@@ -412,6 +479,116 @@ int starstruck_pmm_validate(const struct starstruck_pmm *pmm)
                              pmm->allocated_range_count))
         return 0;
     return 1;
+}
+
+int starstruck_pmm_frame_metadata_index(
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t *index_out)
+{
+    uint64_t index = 0U;
+    size_t i;
+
+    if (pmm == NULL || index_out == NULL || pmm->frame_metadata == NULL ||
+        (physical_address & (STARSTRUCK_PMM_PAGE_SIZE - 1U)) != 0U ||
+        !starstruck_pmm_validate(pmm))
+        return 0;
+
+    for (i = 0U; i < pmm->managed_range_count; ++i) {
+        uint64_t end;
+        const struct starstruck_pmm_range *range = &pmm->managed_ranges[i];
+        if (!checked_range_end(range->physical_base, range->page_count, &end))
+            return 0;
+        if (physical_address >= range->physical_base && physical_address < end) {
+            uint64_t offset = (physical_address - range->physical_base) /
+                STARSTRUCK_PMM_PAGE_SIZE;
+            if (offset > UINT64_MAX - index ||
+                index + offset >= pmm->frame_metadata_capacity)
+                return 0;
+            *index_out = index + offset;
+            return 1;
+        }
+        if (range->page_count > UINT64_MAX - index)
+            return 0;
+        index += range->page_count;
+    }
+    return 0;
+}
+
+int starstruck_pmm_frame_metadata_get(
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint32_t *mapping_references_out,
+    uint32_t *transient_pins_out)
+{
+    uint64_t index;
+    const struct starstruck_pmm_frame_metadata *record;
+    if (mapping_references_out == NULL || transient_pins_out == NULL ||
+        !starstruck_pmm_frame_metadata_index(pmm, physical_address, &index))
+        return 0;
+    record = &pmm->frame_metadata[index];
+    *mapping_references_out = record->mapping_references;
+    *transient_pins_out = record->transient_pins;
+    return 1;
+}
+
+static int update_frame_counter(
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    int mapping_reference,
+    int increment)
+{
+    uint64_t index;
+    struct starstruck_pmm_frame_metadata *record;
+
+    if (pmm == NULL || pmm->frame_metadata == NULL ||
+        !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
+        !starstruck_pmm_frame_metadata_index(pmm, physical_address, &index))
+        return 0;
+
+    record = &pmm->frame_metadata[index];
+    if (mapping_reference) {
+        if (increment) {
+            if (record->mapping_references == UINT32_MAX) return 0;
+            ++record->mapping_references;
+        } else {
+            if (record->mapping_references == 0U) return 0;
+            --record->mapping_references;
+        }
+    } else {
+        if (increment) {
+            if (record->transient_pins == UINT32_MAX) return 0;
+            ++record->transient_pins;
+        } else {
+            if (record->transient_pins == 0U) return 0;
+            --record->transient_pins;
+        }
+    }
+    return 1;
+}
+
+int starstruck_pmm_mapping_reference_acquire(
+    struct starstruck_pmm *pmm, uint64_t physical_address)
+{
+    return update_frame_counter(pmm, physical_address, 1, 1);
+}
+
+int starstruck_pmm_mapping_reference_release(
+    struct starstruck_pmm *pmm, uint64_t physical_address)
+{
+    return update_frame_counter(pmm, physical_address, 1, 0);
+}
+
+int starstruck_pmm_frame_pin(
+    struct starstruck_pmm *pmm, uint64_t physical_address)
+{
+    return update_frame_counter(pmm, physical_address, 0, 1);
+}
+
+int starstruck_pmm_frame_unpin(
+    struct starstruck_pmm *pmm, uint64_t physical_address)
+{
+    return update_frame_counter(pmm, physical_address, 0, 0);
 }
 
 int starstruck_pmm_page_is_allocated(
@@ -447,6 +624,15 @@ int starstruck_pmm_alloc_page(
 
     range = &pmm->free_ranges[0];
     address = range->physical_base;
+    if (pmm->frame_metadata != NULL) {
+        uint64_t metadata_index;
+        const struct starstruck_pmm_frame_metadata *record;
+        if (!starstruck_pmm_frame_metadata_index(pmm, address, &metadata_index))
+            return 0;
+        record = &pmm->frame_metadata[metadata_index];
+        if (record->mapping_references != 0U || record->transient_pins != 0U)
+            return 0;
+    }
     if (!insert_single_page(pmm->allocated_ranges,
                             &pmm->allocated_range_count,
                             &pmm->allocated_pages, address))
@@ -483,6 +669,17 @@ int starstruck_pmm_free_page(
         pmm->allocated_pages == 0U)
         return 0;
     page_end = physical_address + STARSTRUCK_PMM_PAGE_SIZE;
+
+    if (pmm->frame_metadata != NULL) {
+        uint64_t metadata_index;
+        const struct starstruck_pmm_frame_metadata *record;
+        if (!starstruck_pmm_frame_metadata_index(
+                pmm, physical_address, &metadata_index))
+            return 0;
+        record = &pmm->frame_metadata[metadata_index];
+        if (record->mapping_references != 0U || record->transient_pins != 0U)
+            return 0;
+    }
 
     for (i = 0U; i < pmm->free_range_count; ++i) {
         uint64_t free_end;
