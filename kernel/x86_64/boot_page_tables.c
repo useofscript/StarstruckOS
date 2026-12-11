@@ -57,6 +57,7 @@ int starstruck_x64_identity_range_rw_nx(
     uint64_t end, address;
 
     if (root_table == NULL ||
+        (uint64_t)(uintptr_t)root_table >= BOOT_PT_CANONICAL_LIMIT ||
         ((uintptr_t)root_table & (BOOT_PT_PAGE_SIZE - 1U)) != 0U ||
         physical_base < BOOT_PT_PAGE_SIZE ||
         (physical_base & (BOOT_PT_PAGE_SIZE - 1U)) != 0U ||
