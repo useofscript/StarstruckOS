@@ -154,8 +154,6 @@ int starstruck_boot_metadata_validate(
             entry->type == STARSTRUCK_MEMORY_USABLE)
             return 0;
         cursor = end < metadata_end ? end : metadata_end;
-        if (cursor == metadata_end)
-            break;
     }
 
     return cursor == metadata_end &&
