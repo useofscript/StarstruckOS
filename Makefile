@@ -242,7 +242,7 @@ test-x64-kernel-stack: | $(BUILD)
 	$(BUILD)/x64_kernel_stack_test
 
 test-x64-kernel-stack-backing: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
+	$(CC) -std=c11 -g -fsanitize=address -fno-omit-frame-pointer -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
 		kernel/x86_64/kernel_stack_backing.c kernel/x86_64/kernel_stack.c \
 		kernel/x86_64/virtual_range.c kernel/x86_64/pmm.c kernel/x86_64/vmm.c \
 		kernel/tests/kernel_stack_backing_test.c -o $(BUILD)/x64_kernel_stack_backing_test
