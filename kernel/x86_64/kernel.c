@@ -22,6 +22,7 @@
 #include "desktop_manager.h"
 #include "shell.h"
 #include "vfs.h"
+#include "explorer_paging.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
 
@@ -89,6 +90,7 @@ static struct starstruck_terminal_output starstruck_terminal_output_state;
 static char starstruck_explorer_current_path[STARSTRUCK_VFS_PATH_CAPACITY] = "/";
 static struct starstruck_vfs_entry starstruck_explorer_entries[STARSTRUCK_VFS_MAX_NODES];
 static size_t starstruck_explorer_entry_count;
+static size_t starstruck_explorer_page;
 static uint8_t starstruck_explorer_new_item_id;
 static char starstruck_explorer_status[64];
 static struct starstruck_vfs starstruck_vfs_state;
@@ -745,6 +747,13 @@ static void cursor_draw_at(int32_t x, int32_t y)
 
 static void set_terminal_status(const char *value, size_t length);
 
+static void explorer_show_last_page(void)
+{
+    size_t pages = starstruck_explorer_page_count(
+        starstruck_explorer_entry_count);
+    starstruck_explorer_page = pages == 0U ? 0U : pages - 1U;
+}
+
 static void refresh_explorer_listing(void)
 {
     starstruck_explorer_entry_count = 0U;
@@ -777,8 +786,11 @@ static void refresh_explorer_listing(void)
         starstruck_explorer_status[20] = 'D';
         starstruck_explorer_status[21] = '\0';
         starstruck_explorer_entry_count = 0U;
+        starstruck_explorer_page = 0U;
     } else {
         starstruck_explorer_status[0] = '\0';
+        starstruck_explorer_page = starstruck_explorer_page_clamp(
+            starstruck_explorer_page, starstruck_explorer_entry_count);
     }
 }
 
@@ -811,6 +823,7 @@ static int desktop_explorer_click(
                         starstruck_explorer_current_path, name)) {
                     set_terminal_status("FOLDER CREATED", 14U);
                     refresh_explorer_listing();
+                    explorer_show_last_page();
                     return 1;
                 }
             }
@@ -829,6 +842,7 @@ static int desktop_explorer_click(
                         starstruck_explorer_current_path, name)) {
                     set_terminal_status("FILE CREATED", 12U);
                     refresh_explorer_listing();
+                    explorer_show_last_page();
                     return 1;
                 }
             }
@@ -853,16 +867,36 @@ static int desktop_explorer_click(
             else
                 starstruck_explorer_current_path[slash - 1U] = '\0';
             set_terminal_status("UP ONE LEVEL", 12U);
+            starstruck_explorer_page = 0U;
             refresh_explorer_listing();
             return 1;
         }
     }
 
-    if (row > 7U || row - 1U >= starstruck_explorer_entry_count)
+    if (row == 8U) {
+        if (pointer->x >= window->x + 338 &&
+            pointer->x < window->x + 380)
+            return starstruck_explorer_page_move(
+                &starstruck_explorer_page,
+                starstruck_explorer_entry_count, -1);
+        if (pointer->x >= window->x + 435 &&
+            pointer->x < window->x + 490)
+            return starstruck_explorer_page_move(
+                &starstruck_explorer_page,
+                starstruck_explorer_entry_count, 1);
+        return 0;
+    }
+    if (row > STARSTRUCK_EXPLORER_PAGE_SIZE)
         return 0;
     {
-        const struct starstruck_vfs_entry *entry =
-            &starstruck_explorer_entries[row - 1U];
+        size_t entry_index;
+        const struct starstruck_vfs_entry *entry;
+        if (!starstruck_explorer_page_entry_index(
+                starstruck_explorer_entry_count,
+                starstruck_explorer_page, (size_t)row - 1U,
+                &entry_index))
+            return 0;
+        entry = &starstruck_explorer_entries[entry_index];
         if (entry->type == STARSTRUCK_VFS_DIRECTORY) {
             size_t path_length = 0U;
             size_t name_length = 0U;
@@ -882,6 +916,7 @@ static int desktop_explorer_click(
                     entry->name[i];
             starstruck_explorer_current_path[path_length + name_length] = '\0';
             set_terminal_status("OPENED DIRECTORY", 16U);
+            starstruck_explorer_page = 0U;
             refresh_explorer_listing();
             return 1;
         } else {
@@ -1174,6 +1209,7 @@ static void desktop_redraw(void)
             starstruck_explorer_current_path,
             starstruck_explorer_entries,
             starstruck_explorer_entry_count,
+            starstruck_explorer_page,
             starstruck_explorer_status,
             starstruck_terminal.line,
             &starstruck_terminal_output_state,
