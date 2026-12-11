@@ -2,6 +2,19 @@
 
 #include <stddef.h>
 
+_Static_assert(offsetof(struct starstruck_x64_task_context, rsp) == 0U, "context RSP offset changed");
+_Static_assert(offsetof(struct starstruck_x64_task_context, rip) == 8U, "context RIP offset changed");
+_Static_assert(offsetof(struct starstruck_x64_task_context, rbx) == 16U, "context RBX offset changed");
+_Static_assert(offsetof(struct starstruck_x64_task_context, rbp) == 24U, "context RBP offset changed");
+_Static_assert(offsetof(struct starstruck_x64_task_context, r12) == 32U, "context R12 offset changed");
+_Static_assert(offsetof(struct starstruck_x64_task_context, r13) == 40U, "context R13 offset changed");
+_Static_assert(offsetof(struct starstruck_x64_task_context, r14) == 48U, "context R14 offset changed");
+_Static_assert(offsetof(struct starstruck_x64_task_context, r15) == 56U, "context R15 offset changed");
+_Static_assert(offsetof(struct starstruck_x64_task_context, stack_base) == 64U, "context stack base offset changed");
+_Static_assert(offsetof(struct starstruck_x64_task_context, stack_size) == 72U, "context stack size offset changed");
+_Static_assert(offsetof(struct starstruck_x64_task_context, flags) == 80U, "context flags offset changed");
+_Static_assert(sizeof(struct starstruck_x64_task_context) == 88U, "context size changed");
+
 extern void starstruck_x64_task_context_switch_asm(
     struct starstruck_x64_task_context *current,
     const struct starstruck_x64_task_context *next);
