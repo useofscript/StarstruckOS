@@ -31,6 +31,10 @@ The registry scans its fixed array in round-robin order and selects the next REA
 
 The implementation is bounded to 32 entries, uses caller-owned static storage, and does not allocate memory. It is currently single-CPU and must be protected by a scheduler-level critical section before use from concurrent execution contexts.
 
+## Cooperative context-switch primitive
+
+A separately tested x86-64 cooperative context-switch primitive and initial kernel-task context builder now exist. Their ABI, stack requirements, and limitations are documented in [cooperative-context-switch.md](cooperative-context-switch.md). The primitive is not yet connected to this lifecycle registry.
+
 ## Deferred prerequisites
 
 Before this becomes an executing scheduler, the kernel still needs:
