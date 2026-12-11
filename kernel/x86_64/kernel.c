@@ -407,7 +407,7 @@ static int install_tss(void)
         "movw %%ax, %%ds\n"
         "movw %%ax, %%es\n"
         "movw %%ax, %%ss\n"
-        "movw $0x18, %%ax\n"
+        "movw $0x28, %%ax\n"
         "ltr %%ax\n"
         :
         : "r"(&gdtr)
