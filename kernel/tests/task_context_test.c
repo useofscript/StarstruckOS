@@ -69,7 +69,7 @@ static void test_reject_invalid_contexts(void)
 
     invalid.stack_base = 0x2000U;
     invalid.stack_size = 0x4000U;
-    invalid.rsp = 0x2008U;
+    invalid.rsp = 0x2010U;
     invalid.rip = 0x3000U;
     invalid.flags = STARSTRUCK_X64_TASK_CONTEXT_PREPARED |
         STARSTRUCK_X64_TASK_CONTEXT_INITIAL;
