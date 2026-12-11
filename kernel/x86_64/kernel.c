@@ -1531,19 +1531,19 @@ static void desktop_keyboard_event(
             }
         }
 
-        if (event->ascii == '\\b') {
+        if (event->ascii == '\b') {
             struct starstruck_pointer_state up_click = starstruck_pointer;
             up_click.x = starstruck_desktop_manager_state.window.x + 200;
             up_click.y = starstruck_desktop_manager_state.window.y + 105;
             if (starstruck_explorer_current_path[0] == '/' &&
-                starstruck_explorer_current_path[1] != '\\0') {
+                starstruck_explorer_current_path[1] != '\0') {
                 (void)desktop_explorer_click(&up_click);
                 starstruck_explorer_selected_row = 0U;
                 starstruck_desktop_redraw_pending = 1U;
             }
             return;
         }
-        if (event->ascii == '\\n' && visible != 0U &&
+        if (event->ascii == '\n' && visible != 0U &&
             starstruck_explorer_selected_row < visible) {
             struct starstruck_pointer_state open_click = starstruck_pointer;
             open_click.x = starstruck_desktop_manager_state.window.x + 160;
