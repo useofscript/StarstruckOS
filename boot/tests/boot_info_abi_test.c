@@ -15,7 +15,9 @@ _Static_assert(offsetof(struct starstruck_boot_info, acpi_rsdp_physical_address)
                "firmware table fields moved");
 _Static_assert(offsetof(struct starstruck_boot_info, recovery_info_physical_address) == 168,
                "recovery pointer moved");
-_Static_assert(sizeof(struct starstruck_boot_info) == 184,
+_Static_assert(offsetof(struct starstruck_boot_info, frame_metadata_physical_base) == 184,
+               "frame metadata fields moved");
+_Static_assert(sizeof(struct starstruck_boot_info) == 208,
                "boot info ABI size changed");
 _Static_assert(offsetof(struct starstruck_recovery_info,
                         crash_record_physical_address) == 24,
@@ -25,6 +27,6 @@ _Static_assert(sizeof(struct starstruck_recovery_info) == 56,
 
 int main(void)
 {
-    return STARSTRUCK_BOOT_INFO_VERSION == 2u &&
+    return STARSTRUCK_BOOT_INFO_VERSION == 3u &&
            STARSTRUCK_RECOVERY_INFO_VERSION == 1u ? 0 : 1;
 }
