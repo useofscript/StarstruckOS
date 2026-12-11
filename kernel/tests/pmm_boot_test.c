@@ -28,12 +28,12 @@ int main(void)
     info.memory_map_physical_address = 0x00104000U;
     info.memory_map_entry_size = sizeof(test_map[0]);
     info.memory_map_entry_count = 1U;
-    info.frame_metadata_physical_base = (uint64_t)(uintptr_t)test_metadata;
+    info.frame_metadata_physical_base = 0x00106000U;
     info.frame_metadata_size = 0x1000U;
     info.frame_metadata_capacity = 32U;
 
     memset(test_metadata, 0xA5, sizeof(test_metadata));
-    assert(starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    assert(starstruck_pmm_bootstrap_with_metadata(&pmm, &info, test_map, test_metadata));
     assert(test_metadata[0].mapping_references == 0U);
     assert(test_metadata[0].transient_pins == 0U);
     /* Kernel, map, and frame metadata allocations are reserved. */
