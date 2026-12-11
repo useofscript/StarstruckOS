@@ -47,7 +47,7 @@ Before handoff, the UEFI loader must:
 4. Publish the physical base, exact allocated byte size, and record capacity in boot info.
 5. Keep the allocation classified as reserved/loader memory in the final normalized memory map.
 
-The kernel-side PMM bootstrap validates the ABI version and structure size, metadata range arithmetic, page alignment, capacity-to-byte-size relationship, and reserves the range. The UEFI handoff-map builder validates identity mapping and non-overlap with all other mapped handoff artifacts. The PMM must verify that the supplied capacity covers every managed frame before it accepts the metadata pointer.
+Before PMM bootstrap dereferences the metadata buffer, kernel validation checks the ABI version and structure size, range arithmetic, page alignment, capacity-to-byte-size relationship, non-overlap with published boot artifacts, and complete coverage by non-usable memory-map entries. It also walks the active x86-64 page tables to require identity-mapped supervisor read/write, non-executable leaves for every metadata page. The UEFI handoff-map builder independently validates identity mapping and non-overlap with the loader's other mapped handoff artifacts. PMM bootstrap then verifies that capacity covers every usable frame and reserves the region.
 
 The metadata region is kernel-owned memory. It must be mapped supervisor read/write and non-executable. It must never be exposed to user address spaces.
 
