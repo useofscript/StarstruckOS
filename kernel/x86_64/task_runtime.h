@@ -13,6 +13,7 @@
 struct starstruck_task_runtime_slot {
     struct starstruck_kernel_stack_backing stack;
     struct starstruck_x64_task_context context;
+    uint8_t execution_active;
 };
 
 /*
@@ -68,7 +69,15 @@ int starstruck_task_runtime_terminate(
     struct starstruck_task_runtime *runtime,
     uint64_t task_id);
 
-/* Reap only a ZOMBIE task; stack release is refused for the RUNNING task. */
+/*
+ * A scheduler calls this only after context switching onto a different stack.
+ * It acknowledges that the task no longer executes on its owned stack.
+ */
+int starstruck_task_runtime_mark_switched_off(
+    struct starstruck_task_runtime *runtime,
+    uint64_t task_id);
+
+/* Reap only a ZOMBIE task whose execution_active flag has been cleared. */
 int starstruck_task_runtime_reap(
     struct starstruck_task_runtime *runtime,
     uint64_t task_id);
