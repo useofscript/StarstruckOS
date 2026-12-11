@@ -122,7 +122,10 @@ int starstruck_pmm_bootstrap(
      * USABLE descriptors, so those live allocations cannot enter its pool.
      * They remain unreclaimed until a later, separately validated reclaim pass.
      */
-    return starstruck_pmm_init(
+    return starstruck_pmm_init_with_metadata(
         pmm, entries, info->memory_map_entry_count,
-        reservations, reservation_count);
+        reservations, reservation_count,
+        (struct starstruck_pmm_frame_metadata *)(uintptr_t)
+            info->frame_metadata_physical_base,
+        info->frame_metadata_capacity);
 }
