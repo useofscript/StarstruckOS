@@ -263,6 +263,8 @@ static void test_user_range_page_table_permissions(void)
         STARSTRUCK_VMM_PAGE_SIZE, 1U, STARSTRUCK_VMM_USER_ACCESS_READ));
     assert(!starstruck_vmm_user_range_accessible(&vmm, user_address +
         STARSTRUCK_VMM_PAGE_SIZE - 8U, 16U, STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(starstruck_vmm_unmap_page(&vmm, &pmm, supervisor_page,
+        user_address + STARSTRUCK_VMM_PAGE_SIZE));
 
     assert(starstruck_vmm_map_user_page(&vmm, &pmm, user_page_b,
         user_address + STARSTRUCK_VMM_PAGE_SIZE));
@@ -283,8 +285,6 @@ static void test_user_range_page_table_permissions(void)
 
     assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, user_page_a, user_address));
     assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, user_page_b,
-        user_address + STARSTRUCK_VMM_PAGE_SIZE));
-    assert(starstruck_vmm_unmap_page(&vmm, &pmm, supervisor_page,
         user_address + STARSTRUCK_VMM_PAGE_SIZE));
     assert(starstruck_pmm_free_page(&pmm, user_page_a));
     assert(starstruck_pmm_free_page(&pmm, user_page_b));
