@@ -78,6 +78,25 @@ int main(void)
     processed = starstruck_event_loop_step(&loop, 1000U, capture_line, &capture);
     assert(processed == 8U);
 
+    /* Unfocused windows drain keyboard input without feeding the terminal. */
+    assert(starstruck_event_loop_set_terminal_focus(&loop, 0));
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x23U)); /* h */
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x17U)); /* i */
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x1CU)); /* Enter */
+    processed = starstruck_event_loop_step(&loop, 8U, capture_line, &capture);
+    assert(processed == 3U && capture.calls == 1U);
+    assert(terminal.length == 0U && terminal.line_ready == 0U);
+
+    /* Restoring Terminal focus starts with a clean line and accepts new input. */
+    assert(starstruck_event_loop_set_terminal_focus(&loop, 1));
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x18U)); /* o */
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x25U)); /* k */
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x1CU)); /* Enter */
+    processed = starstruck_event_loop_step(&loop, 8U, capture_line, &capture);
+    assert(processed == 3U && capture.calls == 2U);
+    assert(capture.length == 2U && capture.line[0] == 'o' && capture.line[1] == 'k');
+    assert(loop.dispatched_lines == 2U);
+
     /* Pointer events are applied by the foreground consumer under the same budget. */
     {
         struct starstruck_pointer_queue pointer_queue;

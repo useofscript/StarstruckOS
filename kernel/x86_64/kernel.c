@@ -1205,6 +1205,11 @@ static void desktop_pointer_event(
                     starstruck_tty_init(&starstruck_terminal);
                     set_terminal_status("TYPE HELP", 9U);
                 }
+                if (!starstruck_event_loop_set_terminal_focus(
+                        &starstruck_event_loop_state,
+                        starstruck_desktop_manager_state.active_app ==
+                            STARSTRUCK_DESKTOP_APP_TERMINAL))
+                    kernel_panic("unable to update terminal keyboard focus");
                 debug_write("STARSTRUCKOS: active desktop app changed\\r\\n");
             }
             return;
@@ -1362,7 +1367,11 @@ static __attribute__((noreturn)) void start_desktop_session(void)
             &starstruck_pointer_events,
             &starstruck_pointer) ||
         !starstruck_event_loop_set_pointer_handler(
-            &starstruck_event_loop_state, desktop_pointer_event, 0))
+            &starstruck_event_loop_state, desktop_pointer_event, 0) ||
+        !starstruck_event_loop_set_terminal_focus(
+            &starstruck_event_loop_state,
+            starstruck_desktop_manager_state.active_app ==
+                STARSTRUCK_DESKTOP_APP_TERMINAL))
         kernel_panic("unable to attach desktop input handlers");
     if (starstruck_desktop_redraw_pending != 0U) {
         desktop_redraw();
