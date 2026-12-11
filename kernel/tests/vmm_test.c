@@ -219,11 +219,89 @@ static void test_user_mapping_permissions(void)
     free(physical);
 }
 
+
+static void test_user_range_page_table_permissions(void)
+{
+    uint8_t *physical = aligned_alloc(4096U, 4U * 4096U);
+    uint64_t *root = aligned_alloc(4096U, 4096U);
+    uint8_t *tables = aligned_alloc(4096U, 8U * 4096U);
+    struct starstruck_memory_map_entry map;
+    struct starstruck_pmm pmm;
+    struct starstruck_vmm vmm;
+    uint64_t user_page_a;
+    uint64_t user_page_b;
+    uint64_t supervisor_page;
+    const uint64_t user_address = 0x0000400000000000ULL;
+
+    assert(physical != NULL && root != NULL && tables != NULL);
+    for (size_t i = 0U; i < 4096U; ++i) ((uint8_t *)root)[i] = 0U;
+    map.physical_base = (uint64_t)(uintptr_t)physical;
+    map.page_count = 4U;
+    map.type = STARSTRUCK_MEMORY_USABLE;
+    map.attributes = 0U;
+    assert(starstruck_pmm_init(&pmm, &map, 1U, NULL, 0U));
+    assert(starstruck_vmm_init(&vmm, (uint64_t)(uintptr_t)root, root,
+        (uint64_t)(uintptr_t)tables, tables, 8U));
+    assert(starstruck_pmm_alloc_page(&pmm, &user_page_a));
+    assert(starstruck_pmm_alloc_page(&pmm, &user_page_b));
+    assert(starstruck_pmm_alloc_page(&pmm, &supervisor_page));
+
+    assert(starstruck_vmm_map_user_page(&vmm, &pmm, user_page_a, user_address));
+    assert(starstruck_vmm_map_page(&vmm, &pmm, supervisor_page,
+        user_address + STARSTRUCK_VMM_PAGE_SIZE));
+
+    assert(starstruck_vmm_user_range_accessible(&vmm, user_address, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(starstruck_vmm_user_range_accessible(&vmm, user_address + 17U, 64U,
+        STARSTRUCK_VMM_USER_ACCESS_WRITE));
+    assert(starstruck_vmm_user_range_accessible(&vmm, user_address,
+        STARSTRUCK_VMM_PAGE_SIZE,
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE));
+    assert(!starstruck_vmm_user_range_accessible(&vmm, user_address, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
+    assert(!starstruck_vmm_user_range_accessible(&vmm, user_address +
+        STARSTRUCK_VMM_PAGE_SIZE, 1U, STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(!starstruck_vmm_user_range_accessible(&vmm, user_address +
+        STARSTRUCK_VMM_PAGE_SIZE - 8U, 16U, STARSTRUCK_VMM_USER_ACCESS_READ));
+
+    assert(starstruck_vmm_map_user_page(&vmm, &pmm, user_page_b,
+        user_address + STARSTRUCK_VMM_PAGE_SIZE));
+    assert(starstruck_vmm_user_range_accessible(&vmm, user_address +
+        STARSTRUCK_VMM_PAGE_SIZE - 8U, 16U, STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(!starstruck_vmm_user_range_accessible(&vmm, user_address,
+        STARSTRUCK_VMM_PAGE_SIZE * 2U, STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
+
+    assert(!starstruck_vmm_user_range_accessible(&vmm, 0U, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(!starstruck_vmm_user_range_accessible(&vmm, user_address, 0U,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(!starstruck_vmm_user_range_accessible(&vmm, user_address, 1U, 0U));
+    assert(!starstruck_vmm_user_range_accessible(&vmm, user_address, 1U, 8U));
+    assert(!starstruck_vmm_user_range_accessible(&vmm,
+        STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT - 1U, 2U,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+
+    assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, user_page_a, user_address));
+    assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, user_page_b,
+        user_address + STARSTRUCK_VMM_PAGE_SIZE));
+    assert(starstruck_vmm_unmap_page(&vmm, &pmm, supervisor_page,
+        user_address + STARSTRUCK_VMM_PAGE_SIZE));
+    assert(starstruck_pmm_free_page(&pmm, user_page_a));
+    assert(starstruck_pmm_free_page(&pmm, user_page_b));
+    assert(starstruck_pmm_free_page(&pmm, supervisor_page));
+    assert(starstruck_pmm_validate(&pmm));
+
+    free(tables);
+    free(root);
+    free(physical);
+}
+
 int main(void)
 {
     test_alloc_zero_unmap_and_free();
     test_reject_unowned_and_invalid_pages();
     test_non_identity_mapping();
     test_user_mapping_permissions();
+    test_user_range_page_table_permissions();
     return 0;
 }
