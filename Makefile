@@ -236,8 +236,8 @@ test-x64-task-context: | $(BUILD)
 
 
 test-x64-kernel-stack: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \\
-		kernel/x86_64/kernel_stack.c kernel/x86_64/virtual_range.c \\
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
+		kernel/x86_64/kernel_stack.c kernel/x86_64/virtual_range.c \
 		kernel/tests/kernel_stack_test.c -o $(BUILD)/x64_kernel_stack_test
 	$(BUILD)/x64_kernel_stack_test
 
