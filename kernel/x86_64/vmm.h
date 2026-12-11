@@ -35,7 +35,7 @@ int starstruck_vmm_init(
 /* Maps a PMM-owned physical page at a lower-half virtual address as supervisor RW/NX. */
 int starstruck_vmm_map_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address);
 
