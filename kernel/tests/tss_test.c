@@ -15,6 +15,14 @@ int main(void)
 
     memset(&tss, 0, sizeof(tss));
     assert(sizeof(tss) == 104U);
+    assert(starstruck_tss_configure_rsp0(&tss, stack_base, stack_size));
+    assert(tss.rsp0 == stack_base + stack_size);
+    assert((tss.rsp0 & 0xFULL) == 0U);
+    assert(!starstruck_tss_configure_rsp0(&tss, stack_base + 1U, stack_size));
+    assert(!starstruck_tss_configure_rsp0(&tss, stack_base, 2048U));
+    assert(!starstruck_tss_configure_rsp0(&tss, UINT64_MAX - 0xFFFU, 0x2000U));
+    assert(!starstruck_tss_configure_rsp0(&tss, 0x00007FFFFFFFF000ULL, 0x4000U));
+    assert(!starstruck_tss_configure_rsp0(&tss, 0U, stack_size));
     assert(starstruck_tss_configure_ist1(&tss, stack_base, stack_size));
     assert(tss.ist1 == stack_base + stack_size);
     assert((tss.ist1 & 0xFU) == 0U);
