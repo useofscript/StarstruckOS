@@ -6,6 +6,8 @@
 
 static struct starstruck_memory_map_entry test_map[1]
     __attribute__((aligned(4096)));
+static struct starstruck_pmm_frame_metadata test_metadata[512]
+    __attribute__((aligned(4096)));
 
 int main(void)
 {
@@ -26,11 +28,14 @@ int main(void)
     info.memory_map_physical_address = 0x00104000U;
     info.memory_map_entry_size = sizeof(test_map[0]);
     info.memory_map_entry_count = 1U;
-    info.frame_metadata_physical_base = 0x00106000U;
+    info.frame_metadata_physical_base = (uint64_t)(uintptr_t)test_metadata;
     info.frame_metadata_size = 0x1000U;
     info.frame_metadata_capacity = 32U;
 
+    memset(test_metadata, 0xA5, sizeof(test_metadata));
     assert(starstruck_pmm_bootstrap(&pmm, &info, test_map));
+    assert(test_metadata[0].mapping_references == 0U);
+    assert(test_metadata[0].transient_pins == 0U);
     /* Kernel, map, and frame metadata allocations are reserved. */
     assert(pmm.managed_pages == 28U);
     assert(pmm.free_pages == 28U);
