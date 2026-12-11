@@ -350,6 +350,14 @@ static void test_vmm_mapping_reference_lifecycle(void)
     metadata[index].mapping_references = UINT32_MAX;
     assert(!starstruck_vmm_map_page(&vmm, &pmm, page, first_virtual));
     assert(*leaf_for(root, first_virtual) == 0U);
+    {
+        const uint64_t isolated_user_address = 0x0000200000000000ULL;
+        const uint64_t root_index = (isolated_user_address >> 39) & 0x1FFU;
+        assert(root[root_index] == 0U);
+        assert(!starstruck_vmm_map_user_page(
+            &vmm, &pmm, page, isolated_user_address));
+        assert(root[root_index] == 0U);
+    }
     metadata[index].mapping_references = 0U;
     assert(starstruck_pmm_free_page(&pmm, page));
 
