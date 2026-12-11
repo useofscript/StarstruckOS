@@ -35,28 +35,28 @@ int starstruck_vmm_init(
 /* Maps a PMM-owned physical page at a lower-half virtual address as supervisor RW/NX. */
 int starstruck_vmm_map_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address);
 
 /* Removes the exact supervisor RW/NX mapping installed by map_page. */
 int starstruck_vmm_unmap_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address);
 
 /* Maps a PMM-owned page for ring-3 access as user RW/NX. */
 int starstruck_vmm_map_user_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address);
 
 /* Removes only the exact user RW/NX mapping installed by map_user_page. */
 int starstruck_vmm_unmap_user_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address);
 
@@ -74,13 +74,13 @@ int starstruck_vmm_user_range_accessible(
 /* Compatibility helpers for identity mappings. */
 int starstruck_vmm_map_allocated_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address);
 
 /* Removes only the identity mapping created by this interface. */
 int starstruck_vmm_unmap_allocated_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address);
 
 int starstruck_vmm_alloc_zeroed_page_at(

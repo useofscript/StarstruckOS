@@ -261,7 +261,7 @@ static void invalidate_page(uint64_t address)
 
 int starstruck_vmm_map_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address)
 {
@@ -272,6 +272,9 @@ int starstruck_vmm_map_page(
         !walk_to_leaf(vmm, virtual_address, 1, 0, &leaf) ||
         (*leaf & PTE_PRESENT) != 0U)
         return 0;
+    if (pmm->frame_metadata != NULL &&
+        !starstruck_pmm_mapping_reference_acquire(pmm, physical_address))
+        return 0;
     *leaf = physical_address | PTE_PRESENT | PTE_WRITE | PTE_NX;
     invalidate_page(virtual_address);
     return 1;
@@ -279,7 +282,7 @@ int starstruck_vmm_map_page(
 
 int starstruck_vmm_unmap_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address)
 {
@@ -293,6 +296,9 @@ int starstruck_vmm_unmap_page(
     if (!walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) ||
         (*leaf & ~(PTE_ACCESSED | PTE_DIRTY)) != expected)
         return 0;
+    if (pmm->frame_metadata != NULL &&
+        !starstruck_pmm_mapping_reference_release(pmm, physical_address))
+        return 0;
     *leaf = 0U;
     invalidate_page(virtual_address);
     return 1;
@@ -300,7 +306,7 @@ int starstruck_vmm_unmap_page(
 
 int starstruck_vmm_map_user_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address)
 {
@@ -313,9 +319,15 @@ int starstruck_vmm_map_user_page(
     if (walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) &&
         (*leaf & PTE_PRESENT) != 0U)
         return 0;
-    if (!walk_to_leaf(vmm, virtual_address, 1, 1, &leaf) ||
-        (*leaf & PTE_PRESENT) != 0U)
+    if (pmm->frame_metadata != NULL &&
+        !starstruck_pmm_mapping_reference_acquire(pmm, physical_address))
         return 0;
+    if (!walk_to_leaf(vmm, virtual_address, 1, 1, &leaf) ||
+        (*leaf & PTE_PRESENT) != 0U) {
+        if (pmm->frame_metadata != NULL)
+            (void)starstruck_pmm_mapping_reference_release(pmm, physical_address);
+        return 0;
+    }
     *leaf = physical_address | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_NX;
     invalidate_page(virtual_address);
     return 1;
@@ -323,7 +335,7 @@ int starstruck_vmm_map_user_page(
 
 int starstruck_vmm_unmap_user_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address)
 {
@@ -337,6 +349,9 @@ int starstruck_vmm_unmap_user_page(
     if (!walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) ||
         (*leaf & ~(PTE_ACCESSED | PTE_DIRTY)) != expected)
         return 0;
+    if (pmm->frame_metadata != NULL &&
+        !starstruck_pmm_mapping_reference_release(pmm, physical_address))
+        return 0;
     *leaf = 0U;
     invalidate_page(virtual_address);
     return 1;
@@ -344,7 +359,7 @@ int starstruck_vmm_unmap_user_page(
 
 int starstruck_vmm_map_allocated_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address)
 {
     return starstruck_vmm_map_page(vmm, pmm, physical_address, physical_address);
@@ -352,7 +367,7 @@ int starstruck_vmm_map_allocated_page(
 
 int starstruck_vmm_unmap_allocated_page(
     struct starstruck_vmm *vmm,
-    const struct starstruck_pmm *pmm,
+    struct starstruck_pmm *pmm,
     uint64_t physical_address)
 {
     return starstruck_vmm_unmap_page(vmm, pmm, physical_address, physical_address);

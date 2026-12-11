@@ -296,6 +296,77 @@ static void test_user_range_page_table_permissions(void)
     free(physical);
 }
 
+static void test_vmm_mapping_reference_lifecycle(void)
+{
+    uint8_t *physical = aligned_alloc(4096U, 4U * 4096U);
+    uint64_t *root = aligned_alloc(4096U, 4096U);
+    uint8_t *tables = aligned_alloc(4096U, 8U * 4096U);
+    struct starstruck_pmm_frame_metadata metadata[4]
+        __attribute__((aligned(4096)));
+    struct starstruck_memory_map_entry map;
+    struct starstruck_pmm pmm;
+    struct starstruck_vmm vmm;
+    uint64_t page, index;
+    uint32_t references, pins;
+    const uint64_t first_virtual = 0x0000400000000000ULL;
+    const uint64_t second_virtual = first_virtual + STARSTRUCK_VMM_PAGE_SIZE;
+
+    assert(physical != NULL && root != NULL && tables != NULL);
+    for (size_t i = 0U; i < 4096U; ++i) ((uint8_t *)root)[i] = 0U;
+    map.physical_base = (uint64_t)(uintptr_t)physical;
+    map.page_count = 4U;
+    map.type = STARSTRUCK_MEMORY_USABLE;
+    map.attributes = 0U;
+    assert(starstruck_pmm_init_with_metadata(&pmm, &map, 1U, NULL, 0U,
+        metadata, 4U));
+    assert(starstruck_vmm_init(&vmm, (uint64_t)(uintptr_t)root, root,
+        (uint64_t)(uintptr_t)tables, tables, 8U));
+
+    assert(starstruck_pmm_alloc_page(&pmm, &page));
+    assert(starstruck_pmm_frame_metadata_index(&pmm, page, &index));
+    assert(starstruck_vmm_map_page(&vmm, &pmm, page, first_virtual));
+    assert(starstruck_pmm_frame_metadata_get(&pmm, page, &references, &pins));
+    assert(references == 1U && pins == 0U);
+    assert(!starstruck_pmm_free_page(&pmm, page));
+
+    assert(starstruck_vmm_map_user_page(&vmm, &pmm, page, second_virtual));
+    assert(starstruck_pmm_frame_metadata_get(&pmm, page, &references, &pins));
+    assert(references == 2U && pins == 0U);
+    assert(starstruck_vmm_unmap_page(&vmm, &pmm, page, first_virtual));
+    assert(starstruck_pmm_frame_metadata_get(&pmm, page, &references, &pins));
+    assert(references == 1U && pins == 0U);
+    assert(!starstruck_pmm_free_page(&pmm, page));
+    assert(starstruck_vmm_unmap_user_page(&vmm, &pmm, page, second_virtual));
+    assert(starstruck_pmm_frame_metadata_get(&pmm, page, &references, &pins));
+    assert(references == 0U && pins == 0U);
+
+    assert(starstruck_pmm_frame_pin(&pmm, page));
+    assert(!starstruck_pmm_free_page(&pmm, page));
+    assert(starstruck_pmm_frame_unpin(&pmm, page));
+    assert(starstruck_pmm_free_page(&pmm, page));
+
+    assert(starstruck_pmm_alloc_page(&pmm, &page));
+    assert(starstruck_pmm_frame_metadata_index(&pmm, page, &index));
+    metadata[index].mapping_references = UINT32_MAX;
+    assert(!starstruck_vmm_map_page(&vmm, &pmm, page, first_virtual));
+    assert(*leaf_for(root, first_virtual) == 0U);
+    {
+        const uint64_t isolated_user_address = 0x0000200000000000ULL;
+        const uint64_t root_index = (isolated_user_address >> 39) & 0x1FFU;
+        assert(root[root_index] == 0U);
+        assert(!starstruck_vmm_map_user_page(
+            &vmm, &pmm, page, isolated_user_address));
+        assert(root[root_index] == 0U);
+    }
+    metadata[index].mapping_references = 0U;
+    assert(starstruck_pmm_free_page(&pmm, page));
+
+    assert(starstruck_pmm_validate(&pmm));
+    free(tables);
+    free(root);
+    free(physical);
+}
+
 int main(void)
 {
     test_alloc_zero_unmap_and_free();
@@ -303,5 +374,6 @@ int main(void)
     test_non_identity_mapping();
     test_user_mapping_permissions();
     test_user_range_page_table_permissions();
+    test_vmm_mapping_reference_lifecycle();
     return 0;
 }
