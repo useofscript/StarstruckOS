@@ -42,6 +42,20 @@ int starstruck_vmm_unmap_page(
     uint64_t physical_address,
     uint64_t virtual_address);
 
+/* Maps a PMM-owned page for ring-3 access as user RW/NX. */
+int starstruck_vmm_map_user_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address);
+
+/* Removes only the exact user RW/NX mapping installed by map_user_page. */
+int starstruck_vmm_unmap_user_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address);
+
 /* Compatibility helpers for identity mappings. */
 int starstruck_vmm_map_allocated_page(
     struct starstruck_vmm *vmm,
