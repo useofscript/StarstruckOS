@@ -13,6 +13,7 @@
 #include "heap_memory.h"
 #include "interrupts.h"
 #include "interrupt_frame.h"
+#include "user_copy_fault.h"
 #include "keyboard.h"
 #include "ps2.h"
 #include "ps2_mouse.h"
@@ -444,10 +445,17 @@ static void install_idt(void)
 }
 
 int starstruck_exception_report(
-    const struct starstruck_x64_interrupt_frame *frame)
+    struct starstruck_x64_interrupt_frame *frame)
 {
     if (frame == NULL)
         kernel_panic("null interrupt frame");
+
+    if (frame->vector == 14U) {
+        uint64_t fault_address;
+        __asm__ __volatile__("mov %%cr2, %0" : "=r"(fault_address));
+        if (starstruck_x64_user_copy_handle_page_fault(frame, fault_address))
+            return 1;
+    }
 
     debug_write("STARSTRUCKOS: EXCEPTION vector=");
     debug_write_u64(frame->vector);
