@@ -630,3 +630,12 @@ The PS/2 controller now has a separately testable auxiliary-port initialization 
 Only device ID 0 (the standard three-byte mouse packet format) is accepted by this stage. Wheel and five-button device IDs are rejected because their extended packet formats are not yet implemented. Every status wait is bounded by the existing PS/2 poll limit. On failure, the routine attempts to disable the auxiliary port again.
 
 **Interrupt and runtime boundary:** the routine clears the controller's IRQ12-enable bit and leaves mouse scanning disabled with the F5 command. It does not unmask PIC IRQ12, enable global interrupts, poll mouse data, or attach the packet decoder to the event loop. Hardware access is not performed by the host tests; a callback-driven mock validates command ordering, device identification, port-test failure, unsupported device IDs, and safe failure state.
+
+
+## 49. Add a bounded pointer event queue and cursor state
+
+The input layer now has a fixed-capacity single-producer/single-consumer queue for decoded mouse events. The interrupt-side producer can enqueue movement and button-state changes without allocation or rendering work; the foreground consumer drains events later. The queue holds 63 events and increments a dropped-event counter when full.
+
+A separate pointer-state helper initializes the cursor at the display center, applies relative movement using widened arithmetic, clamps coordinates to the framebuffer bounds, and tracks current button state. Host tests cover FIFO behavior, queue saturation, index wrap-around, null arguments, coordinate clamping, and button updates.
+
+**Current limits:** neither the queue nor pointer state is connected to IRQ12, the foreground event loop, compositor, or framebuffer cursor renderer. The mouse remains inactive at boot. The queue assumes exactly one producer and one consumer on the current single-CPU design; it is not an SMP queue and has no lock-free multi-producer guarantees.
