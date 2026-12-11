@@ -10,6 +10,7 @@
 #include "virtual_range.h"
 #include "heap_memory.h"
 #include "interrupts.h"
+#include "interrupt_frame.h"
 #include "keyboard.h"
 #include "ps2.h"
 #include "ps2_mouse.h"
@@ -441,26 +442,39 @@ static void install_idt(void)
 }
 
 int starstruck_exception_report(
-    uint64_t vector,
-    uint64_t error_code,
-    uint64_t instruction_pointer)
+    const struct starstruck_x64_interrupt_frame *frame)
 {
-    debug_write("STARSTRUCKOS: EXCEPTION vector=");
-    debug_write_u64(vector);
-    debug_write(" error=");
-    debug_write_u64(error_code);
-    debug_write(" rip=");
-    debug_write_hex_u64(instruction_pointer);
-    debug_write("\r\n");
+    if (frame == NULL)
+        kernel_panic("null interrupt frame");
 
-    /* #BP is a trap: after logging it is safe to resume at the saved RIP. */
-    if (vector == 3U)
+    debug_write("STARSTRUCKOS: EXCEPTION vector=");
+    debug_write_u64(frame->vector);
+    debug_write(" error=");
+    debug_write_u64(frame->error_code);
+    debug_write(" rip=");
+    debug_write_hex_u64(frame->instruction_pointer);
+
+    if (starstruck_x64_frame_from_user(frame)) {
+        debug_write(" origin=user rsp=");
+        debug_write_hex_u64(starstruck_x64_frame_user_stack_pointer(frame));
+        debug_write(" ss=");
+        debug_write_hex_u64(starstruck_x64_frame_user_stack_segment(frame));
+    } else {
+        debug_write(" origin=kernel");
+    }
+    debug_write("\\r\\n");
+
+    /*
+     * User-mode faults are diagnostic-only until process isolation and
+     * termination exist. Do not attempt to resume a faulting user context.
+     * #BP remains resumable because it is an intentional trap probe.
+     */
+    if (frame->vector == 3U)
         return 1;
 
-    debug_write("STARSTRUCKOS: halted after exception\r\n");
+    debug_write("STARSTRUCKOS: halted after exception\\r\\n");
     kernel_halt();
 }
-
 void starstruck_ist_test_report(uint64_t entry_stack_pointer)
 {
     uint64_t stack_base = (uint64_t)(uintptr_t)&starstruck_double_fault_stack[0];
