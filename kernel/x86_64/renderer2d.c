@@ -442,6 +442,11 @@ void starstruck_renderer2d_app_window(
     const struct starstruck_vfs_entry *explorer_entries,
     size_t explorer_entry_count,
     size_t explorer_page,
+    uint8_t explorer_editor_open,
+    const char *explorer_editor_path,
+    const char *explorer_editor_content,
+    size_t explorer_editor_length,
+    uint8_t explorer_editor_dirty,
     const char *explorer_status,
     const char *terminal_input,
     const struct starstruck_terminal_output *terminal_output,
@@ -483,20 +488,67 @@ void starstruck_renderer2d_app_window(
             "QUICK ACCESS", 0x23445AU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 140, body_y + 10,
-            "PATH:", 0x23445AU, 1U);
-        if (explorer_path != 0)
+            explorer_editor_open != 0U ? "FILE:" : "PATH:",
+            0x23445AU, 1U);
+        if (explorer_editor_open != 0U && explorer_editor_path != 0)
+            starstruck_renderer2d_text(
+                renderer, body_x + 176, body_y + 10,
+                explorer_editor_path, 0x23445AU, 1U);
+        else if (explorer_path != 0)
             starstruck_renderer2d_text(
                 renderer, body_x + 176, body_y + 10,
                 explorer_path, 0x23445AU, 1U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 140, body_y + 34,
-            "UP ONE LEVEL", 0x45677AU, 1U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 260, body_y + 34,
-            "NEW FOLDER", 0x45677AU, 1U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 370, body_y + 34,
-            "NEW FILE", 0x45677AU, 1U);
+        if (explorer_editor_open == 0U) {
+            starstruck_renderer2d_text(
+                renderer, body_x + 140, body_y + 34,
+                "UP ONE LEVEL", 0x45677AU, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 260, body_y + 34,
+                "NEW FOLDER", 0x45677AU, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 370, body_y + 34,
+                "NEW FILE", 0x45677AU, 1U);
+        } else {
+            starstruck_renderer2d_text(
+                renderer, body_x + 140, body_y + 34,
+                "TEXT EDITOR", 0x45677AU, 1U);
+        }
+        if (explorer_editor_open != 0U) {
+            size_t offset = 0U;
+            size_t line_number = 0U;
+            if (explorer_editor_content != 0 && explorer_editor_length == 0U)
+                starstruck_renderer2d_text(
+                    renderer, body_x + 140, body_y + 62,
+                    "EMPTY FILE", 0x45677AU, 1U);
+            while (explorer_editor_content != 0 &&
+                   offset < explorer_editor_length && line_number < 6U) {
+                char line[43];
+                size_t length = 0U;
+                while (offset < explorer_editor_length &&
+                       explorer_editor_content[offset] != '\n' &&
+                       length < sizeof(line) - 1U)
+                    line[length++] = explorer_editor_content[offset++];
+                if (offset < explorer_editor_length &&
+                    explorer_editor_content[offset] == '\n')
+                    ++offset;
+                line[length] = '\0';
+                starstruck_renderer2d_text(
+                    renderer, body_x + 140,
+                    body_y + 62 + (int32_t)line_number * 18,
+                    line, 0x23445AU, 1U);
+                ++line_number;
+            }
+            if (offset < explorer_editor_length)
+                starstruck_renderer2d_text(
+                    renderer, body_x + 140, body_y + 170,
+                    "MORE TEXT NOT SHOWN", 0x45677AU, 1U);
+            starstruck_renderer2d_text(
+                renderer, body_x + 140,
+                body_y + (int32_t)body_height - 18,
+                explorer_editor_dirty != 0U ?
+                    "UNSAVED - CTRL+S SAVE" : "CTRL+S SAVE - ESC CLOSE",
+                explorer_editor_dirty != 0U ? 0xA04B36U : 0x45677AU, 1U);
+        } else {
         {
             size_t pages = starstruck_explorer_page_count(explorer_entry_count);
             size_t page = starstruck_explorer_page_clamp(
@@ -562,6 +614,7 @@ void starstruck_renderer2d_app_window(
                 renderer, body_x + 140,
                 body_y + (int32_t)body_height - 18,
                 explorer_status, 0x45677AU, 1U);
+        }
     } else if (app_id == 2U) {
         starstruck_renderer2d_round_rect(
             renderer, body_x + 8, body_y + 8, body_width - 16U,
