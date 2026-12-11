@@ -132,6 +132,8 @@ int starstruck_x64_task_context_switch(
     if (current == NULL || next == NULL || current == next ||
         (current->flags != STARSTRUCK_X64_TASK_CONTEXT_PREPARED &&
          current->flags != (STARSTRUCK_X64_TASK_CONTEXT_PREPARED |
+                            STARSTRUCK_X64_TASK_CONTEXT_INITIAL) &&
+         current->flags != (STARSTRUCK_X64_TASK_CONTEXT_PREPARED |
                             STARSTRUCK_X64_TASK_CONTEXT_SAVED)) ||
         !stack_range_valid(current->stack_base, current->stack_size) ||
         !starstruck_x64_task_context_valid(next))
