@@ -2222,7 +2222,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     test_kernel_heap_runtime();
     test_legacy_timer_interrupt();
     test_ps2_keyboard_controller();
-    debug_write("STARSTRUCKOS: boot-info v2 validated\r\n");
+    debug_write("STARSTRUCKOS: boot-info v3 and frame metadata validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
     debug_write("; free pages: ");
