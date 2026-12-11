@@ -327,7 +327,8 @@ static int pin_user_range_locked(
     last_page = (virtual_address + (uint64_t)length - 1U) &
         ~(STARSTRUCK_VMM_PAGE_SIZE - 1U);
     page_count = ((last_page - first_page) / STARSTRUCK_VMM_PAGE_SIZE) + 1U;
-    if (page_count > (uint64_t)physical_page_capacity)
+    if (page_count > STARSTRUCK_VMM_MAX_USER_PIN_PAGES ||
+        page_count > (uint64_t)physical_page_capacity)
         return 0;
 
     for (page_address = first_page; ; page_address += STARSTRUCK_VMM_PAGE_SIZE) {
@@ -404,34 +405,7 @@ int starstruck_vmm_unpin_user_range(
     return success;
 }
 
-static int copy_from_user_old(
-    struct starstruck_vmm *vmm,
-    struct starstruck_pmm *pmm,
-    void *kernel_destination,
-    uint64_t user_source,
-    size_t length,
-    uint64_t *pinned_pages,
-    size_t pinned_page_capacity)
-{
-    size_t pinned_count = 0U;
-    size_t i;
-    volatile const uint8_t *source =
-        (volatile const uint8_t *)(uintptr_t)user_source;
-    uint8_t *destination = (uint8_t *)kernel_destination;
 
-    if (length == 0U)
-        return 1;
-    if (destination == NULL || pinned_pages == NULL ||
-        !starstruck_vmm_pin_user_range(vmm, pmm, user_source, length,
-            STARSTRUCK_VMM_USER_ACCESS_READ, pinned_pages,
-            pinned_page_capacity, &pinned_count))
-        return 0;
-
-    for (i = 0U; i < length; ++i)
-        destination[i] = source[i];
-
-    return starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
-}
 
 int starstruck_vmm_copy_from_user(
     struct starstruck_vmm *vmm,
@@ -471,34 +445,7 @@ int starstruck_vmm_copy_from_user(
     return result;
 }
 
-static int copy_to_user_old(
-    struct starstruck_vmm *vmm,
-    struct starstruck_pmm *pmm,
-    uint64_t user_destination,
-    const void *kernel_source,
-    size_t length,
-    uint64_t *pinned_pages,
-    size_t pinned_page_capacity)
-{
-    size_t pinned_count = 0U;
-    size_t i;
-    volatile uint8_t *destination =
-        (volatile uint8_t *)(uintptr_t)user_destination;
-    const uint8_t *source = (const uint8_t *)kernel_source;
 
-    if (length == 0U)
-        return 1;
-    if (source == NULL || pinned_pages == NULL ||
-        !starstruck_vmm_pin_user_range(vmm, pmm, user_destination, length,
-            STARSTRUCK_VMM_USER_ACCESS_WRITE, pinned_pages,
-            pinned_page_capacity, &pinned_count))
-        return 0;
-
-    for (i = 0U; i < length; ++i)
-        destination[i] = source[i];
-
-    return starstruck_vmm_unpin_user_range(pmm, pinned_pages, pinned_count);
-}
 
 int starstruck_vmm_copy_to_user(
     struct starstruck_vmm *vmm,
