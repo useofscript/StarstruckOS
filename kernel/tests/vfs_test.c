@@ -62,6 +62,8 @@ int main(void)
     assert(!starstruck_vfs_list_directory(&fs, "/", 0, 8U, &count));
     assert(!starstruck_vfs_read_file(&fs, "/", buffer, sizeof(buffer), &length));
     assert(!starstruck_vfs_read_file(
+        &fs, "welcome.txt", buffer, sizeof(buffer), &length));
+    assert(!starstruck_vfs_read_file(
         &fs, "/welcome.txt/..", buffer, sizeof(buffer), &length));
     assert(!starstruck_vfs_create_file(&fs, "/", "name-that-is-definitely-too-long-123"));
     assert(!starstruck_vfs_init(0));
