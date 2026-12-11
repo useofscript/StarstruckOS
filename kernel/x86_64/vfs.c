@@ -115,8 +115,8 @@ static void delete_node_tree(struct starstruck_vfs *fs, uint16_t index)
             delete_node_tree(fs, i);
     }
     fs->nodes[index].used = 0U;
-    fs->nodes[index].name[0] = '\\0';
-    fs->nodes[index].content[0] = '\\0';
+    fs->nodes[index].name[0] = '\0';
+    fs->nodes[index].content[0] = '\0';
     fs->nodes[index].size = 0U;
     fs->nodes[index].type = 0U;
     fs->nodes[index].parent = 0U;
@@ -238,7 +238,7 @@ int starstruck_vfs_rename(
         size_t i;
         for (i = 0U; i < name_length; ++i)
             fs->nodes[index].name[i] = new_name[i];
-        fs->nodes[index].name[name_length] = '\\0';
+        fs->nodes[index].name[name_length] = '\0';
     }
     return 1;
 }

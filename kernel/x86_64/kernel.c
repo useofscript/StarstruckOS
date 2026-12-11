@@ -1110,12 +1110,12 @@ static int terminal_path_contains(const char *parent, const char *child)
     size_t i = 0U;
     if (parent == 0 || child == 0)
         return 0;
-    if (parent[0] == '/' && parent[1] == '\\0')
+    if (parent[0] == '/' && parent[1] == '\0')
         return child[0] == '/';
-    while (parent[i] != '\\0' && parent[i] == child[i])
+    while (parent[i] != '\0' && parent[i] == child[i])
         ++i;
-    return parent[i] == '\\0' &&
-        (child[i] == '\\0' || child[i] == '/');
+    return parent[i] == '\0' &&
+        (child[i] == '\0' || child[i] == '/');
 }
 
 static int terminal_command_rm(
@@ -1130,7 +1130,7 @@ static int terminal_command_rm(
     }
     for (i = 0U; i < length; ++i)
         path[i] = arguments[i];
-    path[length] = '\\0';
+    path[length] = '\0';
     if (terminal_path_contains(path, starstruck_explorer_current_path)) {
         set_terminal_status("CANNOT REMOVE CURRENT DIRECTORY", 31U);
         return 0;
@@ -1178,8 +1178,8 @@ static int terminal_command_mv(
     }
     for (i = 0U; i < path_length; ++i)
         path[i] = arguments[i];
-    path[path_length] = '\\0';
-    name[name_length] = '\\0';
+    path[path_length] = '\0';
+    name[name_length] = '\0';
     if (terminal_path_contains(path, starstruck_explorer_current_path)) {
         set_terminal_status("CANNOT RENAME CURRENT PATH", 26U);
         return 0;
@@ -1619,19 +1619,19 @@ static void desktop_keyboard_event(
             }
         }
 
-        if (event->ascii == '\\b') {
+        if (event->ascii == '\b') {
             struct starstruck_pointer_state up_click = starstruck_pointer;
             up_click.x = starstruck_desktop_manager_state.window.x + 200;
             up_click.y = starstruck_desktop_manager_state.window.y + 105;
             if (starstruck_explorer_current_path[0] == '/' &&
-                starstruck_explorer_current_path[1] != '\\0') {
+                starstruck_explorer_current_path[1] != '\0') {
                 (void)desktop_explorer_click(&up_click);
                 starstruck_explorer_selected_row = 0U;
                 starstruck_desktop_redraw_pending = 1U;
             }
             return;
         }
-        if (event->ascii == '\\n' && visible != 0U &&
+        if (event->ascii == '\n' && visible != 0U &&
             starstruck_explorer_selected_row < visible) {
             struct starstruck_pointer_state open_click = starstruck_pointer;
             open_click.x = starstruck_desktop_manager_state.window.x + 160;
