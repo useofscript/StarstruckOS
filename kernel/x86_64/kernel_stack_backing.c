@@ -138,7 +138,9 @@ int starstruck_kernel_stack_backing_reserve(
         usable_stack_pages > STARSTRUCK_KERNEL_STACK_MAX_PAGES)
         return 0;
 
-    clear_backing(backing);
+    if (!starstruck_kernel_stack_backing_validate(backing, ranges) ||
+        backing->reservation_active != 0U)
+        return 0;
     if (!starstruck_kernel_stack_reserve(
             &backing->stack, ranges, usable_stack_pages))
         return 0;
