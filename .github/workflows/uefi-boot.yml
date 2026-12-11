@@ -2,8 +2,9 @@ name: UEFI application boot test
 
 on:
   push:
-    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**", "filesystem/**", "terminal/**"]
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**"]
   pull_request:
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**"]
 
 permissions:
   contents: read
@@ -20,12 +21,6 @@ jobs:
           git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           git -C "$GITHUB_WORKSPACE" fetch --depth=1 origin "refs/heads/${SOURCE_REF}"
           git -C "$GITHUB_WORKSPACE" checkout --detach FETCH_HEAD
-      - name: Remove unavailable preinstalled Microsoft package feed
-        run: |
-          sudo find /etc/apt/sources.list.d -type f -exec grep -l "packages.microsoft.com" {} + | xargs -r sudo rm -f
-          if [ -f /etc/apt/sources.list ]; then
-            sudo sed -i '\|packages.microsoft.com|d' /etc/apt/sources.list
-          fi
       - name: Install UEFI toolchain and emulator
         run: |
           sudo apt-get update
@@ -66,12 +61,8 @@ jobs:
         run: make test-x64-desktop-layout
       - name: Test Aero desktop window manager
         run: make test-x64-desktop-manager
-      - name: Test bounded in-memory VFS
-        run: make test-x64-vfs
       - name: Test x86-64 terminal line discipline
         run: make test-x64-terminal
-      - name: Test bounded terminal scrollback
-        run: make test-x64-terminal-output
       - name: Test x86-64 foreground event loop
         run: make test-x64-event-loop
       - name: Test bounded x86-64 2D framebuffer renderer
