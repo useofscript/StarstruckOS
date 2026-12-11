@@ -53,6 +53,7 @@ int starstruck_boot_metadata_validate(
         info->memory_map_entry_size != sizeof(*entries) ||
         boot_info_physical_address < BOOT_METADATA_PAGE_SIZE ||
         boot_info_physical_address >= BOOT_METADATA_CANONICAL_LIMIT ||
+        (boot_info_physical_address & (BOOT_METADATA_PAGE_SIZE - 1U)) != 0U ||
         sizeof(*info) > UINT64_MAX - boot_info_physical_address)
         return 0;
 
@@ -81,6 +82,8 @@ int starstruck_boot_metadata_validate(
     if (!checked_range(info->memory_map_physical_address, map_bytes, &map_end))
         return 0;
     info_end = boot_info_physical_address + sizeof(*info);
+    if (info_end > BOOT_METADATA_CANONICAL_LIMIT)
+        return 0;
 
     if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U) {
         if (!checked_range(info->framebuffer.physical_base,
