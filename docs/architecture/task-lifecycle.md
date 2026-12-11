@@ -35,6 +35,10 @@ The implementation is bounded to 32 entries, uses caller-owned static storage, a
 
 A separately tested x86-64 cooperative context-switch primitive and initial kernel-task context builder now exist. Their ABI, stack requirements, and limitations are documented in [cooperative-context-switch.md](cooperative-context-switch.md). The primitive is not yet connected to this lifecycle registry.
 
+## Kernel stack reservations
+
+The virtual-address reservation layer for guarded kernel stacks is documented in [kernel-stack-reservation.md](kernel-stack-reservation.md). It reserves lower and upper guard extents but does not yet allocate frames or enforce unmapped guards.
+
 ## Deferred prerequisites
 
 Before this becomes an executing scheduler, the kernel still needs:
