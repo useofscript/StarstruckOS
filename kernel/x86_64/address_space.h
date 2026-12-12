@@ -15,6 +15,8 @@ struct starstruck_address_space_mapping {
     uint64_t physical_address;
     uint8_t kernel_mapped;
     uint8_t user_mapped;
+    uint32_t user_access;
+    uint32_t kernel_access;
 };
 
 struct starstruck_address_space {
@@ -63,6 +65,12 @@ int starstruck_address_space_allocate_user_page(
 int starstruck_address_space_unmap_user_page(
     struct starstruck_address_space *space,
     uint64_t virtual_address);
+
+/* Seal an RW/NX page as read-only NX or read-only executable (never W+X). */
+int starstruck_address_space_seal_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint32_t access);
 
 int starstruck_address_space_user_range_accessible(
     struct starstruck_address_space *space,
