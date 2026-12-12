@@ -18,7 +18,7 @@ enum starstruck_boot_info_build_result starstruck_boot_info_build_uefi(
 {
     uint8_t *bytes;
     size_t i;
-    uint64_t kernel_end, metadata_end, map_bytes, map_end, stack_end;
+    uint64_t kernel_end, metadata_end, map_bytes, map_end, stack_end, guard_base;
     uint64_t metadata_required_bytes;
 
     if (info == NULL) {
@@ -58,6 +58,7 @@ enum starstruck_boot_info_build_result starstruck_boot_info_build_uefi(
     kernel_end = kernel_physical_base + kernel_size;
     metadata_end = frame_metadata_physical_base + frame_metadata_size;
     stack_end = kernel_stack_physical_base + kernel_stack_size;
+    guard_base = kernel_stack_physical_base - STARSTRUCK_BOOT_INFO_PAGE_SIZE;
     if (memory_map_count > UINT64_MAX / sizeof(struct starstruck_memory_map_entry))
         return STARSTRUCK_BOOT_INFO_BUILD_RANGE;
     map_bytes = (uint64_t)memory_map_count * sizeof(struct starstruck_memory_map_entry);
@@ -65,9 +66,9 @@ enum starstruck_boot_info_build_result starstruck_boot_info_build_uefi(
         return STARSTRUCK_BOOT_INFO_BUILD_RANGE;
     map_end = memory_map_physical_address + map_bytes;
     if (stack_end > 0x0000800000000000ULL ||
-        (kernel_stack_physical_base < kernel_end && kernel_physical_base < stack_end) ||
-        (kernel_stack_physical_base < metadata_end && frame_metadata_physical_base < stack_end) ||
-        (kernel_stack_physical_base < map_end && memory_map_physical_address < stack_end))
+        (guard_base < kernel_end && kernel_physical_base < stack_end) ||
+        (guard_base < metadata_end && frame_metadata_physical_base < stack_end) ||
+        (guard_base < map_end && memory_map_physical_address < stack_end))
         return STARSTRUCK_BOOT_INFO_BUILD_RANGE;
     if (kernel_entry < kernel_physical_base || kernel_entry >= kernel_end) {
         return STARSTRUCK_BOOT_INFO_BUILD_RANGE;
