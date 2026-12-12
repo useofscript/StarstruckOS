@@ -198,6 +198,10 @@ test-x64-interrupt-frame: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/tests/interrupt_frame_test.c -o $(BUILD)/x64_interrupt_frame_test
 	$(BUILD)/x64_interrupt_frame_test
 
+test-x64-exception-policy: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/tests/exception_policy_test.c -o $(BUILD)/x64_exception_policy_test
+	$(BUILD)/x64_exception_policy_test
+
 test-x64-user-iret-frame: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/user_iret_frame.c kernel/tests/user_iret_frame_test.c -o $(BUILD)/x64_user_iret_frame_test
 	$(BUILD)/x64_user_iret_frame_test
