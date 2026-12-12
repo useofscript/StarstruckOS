@@ -104,3 +104,10 @@ Interrupt handlers must not allocate memory or block while holding an address-sp
 ## Acceptance criteria
 
 No user process may launch until the kernel can prove that kernel mappings remain supervisor-only, user mappings cannot escape their owning address space, pinned frames cannot be freed or reused, concurrent unmapping cannot invalidate an in-flight copy, TLB invalidation completes before frame reuse, and all error paths release references. The tests must exercise malicious ranges and teardown races under the emulator.
+
+
+## User-fault diagnostic snapshots
+
+The exception path captures an allocation-free snapshot for CPL3 exceptions: the scheduler task ID currently known to the kernel, vector, hardware error code, user RIP/RFLAGS/RSP/SS, and CR2 for page faults. CR2 is recorded only for vector 14; other exception records require a zero fault address. The helper rejects kernel-origin frames and vectors outside the architectural exception range.
+
+This is diagnostic state only. It does not resume the user context, mark a task ZOMBIE, release an address space, or make ring-3 execution safe. The live dispatcher still halts after recording a user fault. A future containment path must prove that the interrupted task is a registered user process, switch away from its exception stack, and perform termination and reaping from a different kernel stack.

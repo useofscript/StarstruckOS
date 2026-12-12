@@ -14,6 +14,7 @@
 #include "interrupts.h"
 #include "interrupt_frame.h"
 #include "exception_policy.h"
+#include "user_fault.h"
 #include "keyboard.h"
 #include "ps2.h"
 #include "ps2_mouse.h"
@@ -95,6 +96,7 @@ static struct starstruck_renderer2d starstruck_desktop_renderer;
 static struct starstruck_x64_task_context starstruck_bootstrap_context;
 static struct starstruck_task_runtime starstruck_task_runtime_state;
 static struct starstruck_x64_scheduler starstruck_scheduler_state;
+static struct starstruck_x64_user_fault_record starstruck_last_user_fault;
 static struct starstruck_address_space starstruck_scheduler_smoke_space;
 static uint64_t starstruck_scheduler_prewarm_task_id;
 static uint64_t starstruck_scheduler_smoke_task_id;
@@ -488,8 +490,23 @@ int starstruck_exception_report(
         STARSTRUCK_X64_EXCEPTION_RESUME_KERNEL_BREAKPOINT)
         return 1;
 
-    if (starstruck_x64_frame_from_user(frame))
-        debug_write("STARSTRUCKOS: user exception requires process fault containment; halting until termination support exists\r\n");
+    if (starstruck_x64_frame_from_user(frame)) {
+        uint64_t fault_address = 0U;
+        if (frame->vector == STARSTRUCK_X64_PAGE_FAULT_VECTOR)
+            __asm__ __volatile__("mov %%cr2, %0" : "=r"(fault_address) : : "memory");
+        if (!starstruck_x64_user_fault_capture(
+                &starstruck_last_user_fault, frame,
+                starstruck_scheduler_state.current_task_id, fault_address))
+            kernel_panic("unable to capture user exception record");
+        debug_write("STARSTRUCKOS: captured user fault for task ");
+        debug_write_u64(starstruck_last_user_fault.task_id);
+        debug_write(" vector=");
+        debug_write_u64(starstruck_last_user_fault.vector);
+        debug_write(" fault-address=");
+        debug_write_hex_u64(starstruck_last_user_fault.fault_address);
+        debug_write("\\r\\n");
+        debug_write("STARSTRUCKOS: user exception requires process fault containment; halting until termination support exists\\r\\n");
+    }
 
     debug_write("STARSTRUCKOS: halted after exception\r\n");
     kernel_halt();
