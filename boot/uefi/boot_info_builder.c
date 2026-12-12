@@ -59,8 +59,6 @@ enum starstruck_boot_info_build_result starstruck_boot_info_build_uefi(
     metadata_end = frame_metadata_physical_base + frame_metadata_size;
     stack_end = kernel_stack_physical_base + kernel_stack_size;
     guard_base = kernel_stack_physical_base - STARSTRUCK_BOOT_INFO_PAGE_SIZE;
-    if (memory_map_count > UINT64_MAX / sizeof(struct starstruck_memory_map_entry))
-        return STARSTRUCK_BOOT_INFO_BUILD_RANGE;
     map_bytes = (uint64_t)memory_map_count * sizeof(struct starstruck_memory_map_entry);
     if (map_bytes > UINT64_MAX - memory_map_physical_address)
         return STARSTRUCK_BOOT_INFO_BUILD_RANGE;
