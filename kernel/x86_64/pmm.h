@@ -94,6 +94,12 @@ int starstruck_pmm_alloc_page(
     struct starstruck_pmm *pmm,
     uint64_t *physical_address_out);
 
+/* Allocate a physically contiguous run of page_count frames. */
+int starstruck_pmm_alloc_contiguous(
+    struct starstruck_pmm *pmm,
+    uint64_t page_count,
+    uint64_t *physical_base_out);
+
 int starstruck_pmm_free_page(
     struct starstruck_pmm *pmm,
     uint64_t physical_address);
