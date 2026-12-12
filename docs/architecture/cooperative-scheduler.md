@@ -30,7 +30,7 @@ A scheduler switch is a two-phase operation:
 3. **Acknowledge:** only after execution has resumed on the destination stack may the scheduler mark the outgoing task switched-off.
 4. **Reclaim:** only a ZOMBIE task with execution ownership cleared may be reaped. Stack unmapping and PMM release occur from a different stack.
 
-The current `starstruck_task_runtime_select_next()` delegates to the lifecycle manager, which does not know about execution-active stack ownership. It must not be treated as a safe scheduler candidate selector until that mismatch is resolved. The current explicit switched-off acknowledgement is a caller contract, not hardware proof.
+The runtime selector now passes all execution-active task IDs to the lifecycle manager's exclusion-aware round-robin selector. READY tasks remain ineligible until `starstruck_task_runtime_mark_switched_off()` acknowledges that execution has moved to another stack. If no eligible task exists, selection fails without changing task state; the scheduler must use its idle context. The current explicit switched-off acknowledgement is a caller contract, not hardware proof.
 
 ## Yield, block, and exit
 
@@ -71,7 +71,7 @@ The current context-switch assembly does not save SIMD/FPU state, change CR3, ch
 
 ## Implementation sequence
 
-1. Add an execution-aware READY candidate selector that excludes stacks still active on the CPU.
+1. ~~Add an execution-aware READY candidate selector that excludes stacks still active on the CPU.~~ Implemented in the task manager/runtime; integration still requires a real scheduler and idle context.
 2. Add a validated bootstrap context using actual kernel stack bounds.
 3. Implement a scheduler-owned switch routine with rollback-safe state transitions.
 4. Add an idle context and deferred zombie-reap queue.
