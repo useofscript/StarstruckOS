@@ -8,18 +8,11 @@ The repository contains a bounded task lifecycle registry, resource-owning task 
 
 The scheduler is single-CPU, cooperative, kernel-mode only, and non-preemptive. Tasks may run in the kernel root or in a private address space that shares the kernel PML4 entries; all tasks still execute at ring 0. A task runs until it explicitly yields, blocks, or exits. No timer interrupt may switch task contexts in this milestone.
 
-All scheduler and task-runtime mutations are serialized on the single CPU and may be called only from bootstrap or normal task context, never from an interrupt handler. The current IRQ handlers only enqueue keyboard/pointer input or update diagnostic tick counters; they do not access scheduler state, task records, PMM, or VMM. The scheduler saves IF and disables maskable interrupts while it changes task state, updates TSS RSP0, changes CR3, and switches stacks. A resumed task restores its saved IF state; a newly started task begins with interrupts enabled. Timer-driven scheduling remains disabled.
+All scheduler and task-runtime mutations are serialized on the single CPU and may be called only from bootstrap or normal task context, never from an interrupt handler. The current IRQ handlers only enqueue keyboard/pointer input or update diagnostic tick counters; they do not access scheduler state, task records, PMM, or VMM. The scheduler saves IF and disables maskable interrupts while it changes task state, updates TSS RSP0, changes CR3, and switches stacks. A resumed task restores its saved IF state; a newly started task acknowledges the outgoing stack before enabling interrupts. Timer-driven scheduling remains disabled.
 
 ## Bootstrap context
 
-The initial execution context is not an ordinary allocated task. It is the bootstrap context whose stack was established by the kernel entry path. Before the first switch, the scheduler must:
-
-1. Validate the active stack bounds against linker/boot metadata rather than guessing a broad address range.
-2. Initialize a dedicated bootstrap context descriptor for the currently executing stack.
-3. Keep the bootstrap descriptor outside the task-slot array and never pass it to task reaping.
-4. Establish a defined idle path before allowing the final runnable task to yield or block.
-
-A synthetic stack range is not acceptable. The context-switch routine checks that the live RSP lies inside the supplied range, so the bounds must be real and validated.
+The initial execution context is not an ordinary allocated task. It is the bootstrap context whose stack was established by the kernel entry path. The UEFI kernel validates the active stack bounds against boot metadata, initializes a dedicated bootstrap context descriptor, and keeps it outside the task-slot array. The context-switch routine also verifies that the live RSP lies inside the supplied range. The bootstrap context is the idle/wakeup path when no task is runnable; it is never passed to task reaping.
 
 ## Switching protocol
 
@@ -78,20 +71,13 @@ The existing assembly switch preserves the SysV x86-64 callee-saved general-purp
 
 The current context-switch assembly does not save SIMD/FPU state, change privilege level, or provide preemption. The scheduler now updates TSS RSP0 and changes CR3 for address-space-bound kernel tasks, but does not yet launch ring-3 code or dispatch syscalls. The kernel build currently disables SSE/MMX for the freestanding x86-64 objects; retain that restriction until state management is implemented.
 
-## Required tests before scheduler integration
+## Scheduler regression coverage
 
-1. Bootstrap-to-initial-task and initial-task-to-bootstrap round trip.
-2. Two saved tasks yielding back and forth without stack corruption.
-3. A single READY task yielding without selecting its own still-active stack.
-4. Block/wake while another task runs; verify it is not selected before switched-off acknowledgement.
-5. Task exit followed by a switch to another stack and only then stack reclamation.
-6. Failed switch validation leaves task states, context descriptors, and PMM accounting unchanged.
-7. No-runnable-task path enters idle and wakes correctly.
-8. Verify guard pages remain unmapped after repeated create/yield/exit/reap cycles.
+Host tests cover bootstrap/task round trips, task-to-task yield/resume, block/wake, exit/reap ordering, guarded-stack accounting, and per-task TSS RSP0. Address-space scheduler tests cover kernel-root/private-root transitions and address-space reference cleanup. The UEFI/QEMU boot smoke test executes a temporary kernel task under a private CR3 root, verifies the hardware CR3 and TSS RSP0 from inside that task, then returns to the kernel root and destroys the address space before starting the desktop task.
 
 ## Implemented scheduler core
 
-The scheduler owns the bootstrap context and task-runtime transitions. It supports kernel task creation, address-space-bound kernel task creation, cooperative yield, blocking/waking, returning to the bootstrap context when no task is runnable, and deferred reaping from the bootstrap context. A single global scheduler instance is enforced because the implementation is single-CPU and uses one active scheduler pointer. The bootstrap context serves as the idle context; there is no separate idle task. The UEFI kernel activates it for one foreground desktop event task, which continues to use the kernel root. Address-space switching is available to future kernel tasks; ring-3 launch and syscall entry remain unimplemented.
+The scheduler owns the bootstrap context and task-runtime transitions. It supports kernel task creation, address-space-bound kernel task creation, cooperative yield, blocking/waking, returning to the bootstrap context when no task is runnable, and deferred reaping from the bootstrap context. A single global scheduler instance is enforced because the implementation is single-CPU and uses one active scheduler pointer. The bootstrap context serves as the idle context; there is no separate idle task. The UEFI kernel activates it for one foreground desktop event task, which continues to use the kernel root. Before desktop startup, a boot-time smoke task switches to a private kernel address space and verifies the hardware CR3 and TSS stack, then safely returns to the kernel root. General user-mode execution and syscall entry remain unimplemented.
 
 A task's first-entry trampoline acknowledges the previous stack switch before calling the task entry. A resumed task acknowledges the outgoing task after its saved context resumes. Task exit transitions to ZOMBIE and switches away permanently. If a validated context switch unexpectedly fails after a lifecycle transition, the scheduler traps rather than continuing with inconsistent execution ownership.
 
