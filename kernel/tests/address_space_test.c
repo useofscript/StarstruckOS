@@ -2,6 +2,7 @@
 #include <stdint.h>
 
 #include "address_space.h"
+#include "boot_page_tables.h"
 
 #define TEST_PHYSICAL_PAGES 128U
 #define TEST_PML4_USER_FIRST 224U
