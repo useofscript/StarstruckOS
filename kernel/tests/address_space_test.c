@@ -275,6 +275,11 @@ static void test_wx_sealing_and_read_only_copy(void)
     assert(starstruck_address_space_create(&space, &kernel_vmm, &pmm, 16U));
     assert(starstruck_address_space_allocate_user_page(
         &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, &executable_page));
+    assert(!starstruck_vmm_protect_user_page(
+        &space.vmm, &pmm, executable_page,
+        STARSTRUCK_ADDRESS_SPACE_USER_BASE,
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE |
+            STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
     page_bytes = (volatile uint8_t *)(uintptr_t)executable_page;
     for (i = 0U; i < sizeof(code); ++i)
         page_bytes[i] = code[i];
