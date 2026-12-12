@@ -16,15 +16,14 @@ struct starstruck_x64_user_fault_record {
 /*
  * Reject malformed privilege-transition frames before recording them.
  * The selectors must be the kernel's configured user descriptors, RIP/RSP
- * must remain in the lower user virtual window, and privileged/reserved
- * RFLAGS fields must not be set. CR2 is retained verbatim for #PF because
- * the attempted access may have targeted a non-user canonical address.
+ * must remain in the lower user virtual window, and RFLAGS may contain only
+ * architecturally permitted user-visible bits. CR2 is retained verbatim for
+ * #PF because the attempted access may target a non-user canonical address.
  */
 static inline int starstruck_x64_user_fault_frame_valid(
     const struct starstruck_x64_interrupt_frame *frame)
 {
-    const uint64_t forbidden_rflags =
-        (3ULL << 12) | (1ULL << 14) | (1ULL << 17) | (3ULL << 19);
+    const uint64_t allowed_rflags = 0x0000000000250FF7ULL;
 
     if (frame == 0 || !starstruck_x64_frame_from_user(frame) ||
         frame->code_segment != STARSTRUCK_X64_USER_CODE_SELECTOR ||
@@ -34,8 +33,7 @@ static inline int starstruck_x64_user_fault_frame_valid(
         frame->stack_pointer < STARSTRUCK_X64_USER_MIN_ADDRESS ||
         frame->stack_pointer > STARSTRUCK_X64_USER_ADDRESS_LIMIT ||
         (frame->rflags & 0x2ULL) == 0U ||
-        (frame->rflags & forbidden_rflags) != 0U ||
-        (frame->rflags >> 22) != 0U)
+        (frame->rflags & ~allowed_rflags) != 0U)
         return 0;
 
     return 1;
