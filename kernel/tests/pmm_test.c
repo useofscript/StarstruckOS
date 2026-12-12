@@ -131,6 +131,51 @@ static void test_free_and_coalesce(void)
     assert(pmm.free_ranges[0].page_count == 4U);
 }
 
+
+static void test_contiguous_allocation(void)
+{
+    struct starstruck_memory_map_entry map[] = {
+        {0x00900000U, 8U, STARSTRUCK_MEMORY_USABLE, 0U}
+    };
+    struct starstruck_memory_map_entry fragmented[] = {
+        {0x00A00000U, 2U, STARSTRUCK_MEMORY_USABLE, 0U},
+        {0x00A03000U, 2U, STARSTRUCK_MEMORY_USABLE, 0U}
+    };
+    struct starstruck_pmm pmm;
+    uint64_t first, run, unchanged_free;
+
+    assert(starstruck_pmm_init(&pmm, map, 1U, NULL, 0U));
+    assert(starstruck_pmm_alloc_page(&pmm, &first));
+    assert(first == 0x00900000U);
+    assert(starstruck_pmm_alloc_contiguous(&pmm, 3U, &run));
+    assert(run == 0x00901000U);
+    assert(pmm.allocated_pages == 4U && pmm.free_pages == 4U);
+    assert(starstruck_pmm_validate(&pmm));
+
+    assert(!starstruck_pmm_alloc_contiguous(&pmm, 5U, &run));
+    assert(run == 0U && pmm.allocated_pages == 4U && pmm.free_pages == 4U);
+
+    assert(starstruck_pmm_free_page(&pmm, first));
+    assert(starstruck_pmm_free_page(&pmm, run));
+    assert(starstruck_pmm_free_page(&pmm, run + STARSTRUCK_PMM_PAGE_SIZE));
+    assert(starstruck_pmm_free_page(&pmm, run + 2U * STARSTRUCK_PMM_PAGE_SIZE));
+    assert(pmm.allocated_pages == 0U && pmm.free_pages == 8U);
+    assert(pmm.free_range_count == 1U);
+    assert(pmm.free_ranges[0].physical_base == 0x00900000U);
+    assert(pmm.free_ranges[0].page_count == 8U);
+    assert(starstruck_pmm_validate(&pmm));
+
+    assert(starstruck_pmm_init(&pmm, fragmented, 2U, NULL, 0U));
+    unchanged_free = pmm.free_pages;
+    run = UINT64_MAX;
+    assert(!starstruck_pmm_alloc_contiguous(&pmm, 3U, &run));
+    assert(run == 0U && pmm.free_pages == unchanged_free &&
+        pmm.allocated_pages == 0U);
+    assert(!starstruck_pmm_alloc_contiguous(&pmm, 0U, &run));
+    assert(!starstruck_pmm_alloc_contiguous(&pmm, UINT64_MAX, &run));
+    assert(starstruck_pmm_validate(&pmm));
+}
+
 static void test_allocator_invariants(void)
 {
     struct starstruck_memory_map_entry map[] = {
@@ -200,6 +245,7 @@ int main(void)
     test_frame_metadata_lifetime();
     test_reservations_and_allocation();
     test_free_and_coalesce();
+    test_contiguous_allocation();
     test_reject_invalid_inputs();
     test_allocator_invariants();
     return 0;
