@@ -4,9 +4,9 @@
  * System V AMD64 arguments:
  *   RDI = new CR3, RSI = new stack top, RDX = kernel entry, RCX = boot info.
  *
- * This routine is deliberately not called by the current diagnostic loader.
- * The caller must have successfully completed ExitBootServices and validated
- * that every address touched below is mapped by the supplied page tables.
+ * The UEFI loader calls this after successfully completing ExitBootServices.
+ * The caller must have validated that every address touched below is mapped
+ * by the supplied page tables.
  */
 .section .text
 .code64

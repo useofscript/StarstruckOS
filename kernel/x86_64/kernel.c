@@ -28,9 +28,10 @@
 #include "explorer_paging.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
+#include "task_context.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
-#define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
+#define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
 #define STARSTRUCK_IDT_ENTRIES 256U
 #define STARSTRUCK_IST_STACK_SIZE (16U * 1024U)
 #define STARSTRUCK_TSS_SELECTOR 0x28U
@@ -87,6 +88,7 @@ static struct starstruck_event_loop starstruck_event_loop_state;
 static struct starstruck_desktop_layout starstruck_desktop_layout_state;
 static struct starstruck_desktop_manager starstruck_desktop_manager_state;
 static struct starstruck_renderer2d starstruck_desktop_renderer;
+static struct starstruck_x64_task_context starstruck_bootstrap_context;
 static uint8_t starstruck_renderer_ready;
 static uint8_t starstruck_desktop_layout_ready;
 static uint8_t starstruck_desktop_manager_ready;
@@ -492,7 +494,8 @@ void starstruck_ist_test_report(uint64_t entry_stack_pointer)
 
 static int validate_boot_information(
     const struct starstruck_boot_info *info,
-    uint64_t *usable_pages_out)
+    uint64_t *usable_pages_out,
+    uint64_t current_stack_pointer)
 {
     const struct starstruck_memory_map_entry *entries;
     uint64_t kernel_end, map_bytes, map_end, usable_pages = 0U;
@@ -500,7 +503,7 @@ static int validate_boot_information(
     uint32_t i;
 
     if (info == NULL || usable_pages_out == NULL) return 0;
-    if ((uint64_t)(uintptr_t)info >= STARSTRUCK_X64_LOWER_CANONICAL_LIMIT)
+    if ((uint64_t)(uintptr_t)info >= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT)
         return 0;
     if (info->version != STARSTRUCK_BOOT_INFO_VERSION ||
         info->structure_size < sizeof(*info))
@@ -516,7 +519,7 @@ static int validate_boot_information(
         info->kernel_size > UINT64_MAX - info->kernel_physical_base)
         return 0;
     kernel_end = info->kernel_physical_base + info->kernel_size;
-    if (kernel_end > STARSTRUCK_X64_LOWER_CANONICAL_LIMIT ||
+    if (kernel_end > STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT ||
         info->kernel_entry < info->kernel_physical_base ||
         info->kernel_entry >= kernel_end)
         return 0;
@@ -534,7 +537,7 @@ static int validate_boot_information(
     if (map_bytes > UINT64_MAX - info->memory_map_physical_address)
         return 0;
     map_end = info->memory_map_physical_address + map_bytes;
-    if (map_end > STARSTRUCK_X64_LOWER_CANONICAL_LIMIT)
+    if (map_end > STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT)
         return 0;
 
     if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U) {
@@ -558,7 +561,7 @@ static int validate_boot_information(
         const struct starstruck_memory_map_entry *entry = &entries[i];
         uint64_t bytes, end;
 
-        if (entry->physical_base >= STARSTRUCK_X64_LOWER_CANONICAL_LIMIT ||
+        if (entry->physical_base >= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT ||
             (entry->physical_base % STARSTRUCK_KERNEL_PAGE_SIZE) != 0U ||
             entry->page_count == 0U ||
             entry->page_count > UINT64_MAX / STARSTRUCK_KERNEL_PAGE_SIZE)
@@ -566,7 +569,7 @@ static int validate_boot_information(
         bytes = entry->page_count * STARSTRUCK_KERNEL_PAGE_SIZE;
         if (bytes > UINT64_MAX - entry->physical_base) return 0;
         end = entry->physical_base + bytes;
-        if (end > STARSTRUCK_X64_LOWER_CANONICAL_LIMIT ||
+        if (end > STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT ||
             (i != 0U && entry->physical_base < previous_end))
             return 0;
         if (entry->type < (uint32_t)STARSTRUCK_MEMORY_USABLE ||
@@ -579,6 +582,13 @@ static int validate_boot_information(
         previous_end = end;
     }
 
+    if (info->kernel_stack_physical_base >= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT ||
+        info->kernel_stack_size == 0U ||
+        info->kernel_stack_size > UINT64_MAX - info->kernel_stack_physical_base ||
+        current_stack_pointer < info->kernel_stack_physical_base ||
+        current_stack_pointer >= info->kernel_stack_physical_base +
+            info->kernel_stack_size)
+        return 0;
     if (!starstruck_boot_metadata_validate(
             info, entries, info->memory_map_entry_count,
             (uint64_t)(uintptr_t)info))
@@ -592,7 +602,11 @@ static int validate_boot_information(
         if (!starstruck_x64_identity_range_rw_nx(
                 root_table,
                 info->frame_metadata_physical_base,
-                info->frame_metadata_size))
+                info->frame_metadata_size) ||
+            !starstruck_x64_identity_range_rw_nx(
+                root_table,
+                info->kernel_stack_physical_base,
+                info->kernel_stack_size))
             return 0;
     }
 
@@ -2199,12 +2213,20 @@ __attribute__((noreturn))
 void starstruck_kernel_main(struct starstruck_boot_info *info)
 {
     uint64_t usable_pages = 0U;
+    uint64_t current_stack_pointer;
+    __asm__ __volatile__("movq %%rsp, %0" : "=r"(current_stack_pointer));
 
     if (!install_tss())
         kernel_panic("unable to install x86-64 TSS");
     install_idt();
-    if (!validate_boot_information(info, &usable_pages))
-        kernel_panic("invalid boot-information or memory-map structure");
+    if (!validate_boot_information(info, &usable_pages, current_stack_pointer))
+        kernel_panic("invalid boot-information, memory-map, or bootstrap stack");
+    if (!starstruck_x64_task_context_prepare_current(
+            &starstruck_bootstrap_context,
+            info->kernel_stack_physical_base,
+            info->kernel_stack_size))
+        kernel_panic("unable to prepare validated bootstrap context");
+    debug_write("STARSTRUCKOS: bootstrap stack validated; context prepared\r\n");
 
     if (!starstruck_pmm_bootstrap(
             &starstruck_physical_memory,
@@ -2222,7 +2244,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     test_kernel_heap_runtime();
     test_legacy_timer_interrupt();
     test_ps2_keyboard_controller();
-    debug_write("STARSTRUCKOS: boot-info v3 and frame metadata validated\r\n");
+    debug_write("STARSTRUCKOS: boot-info v4, frame metadata, and bootstrap stack validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
     debug_write("; free pages: ");

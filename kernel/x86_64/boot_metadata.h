@@ -6,7 +6,7 @@
 
 #include "boot_info.h"
 
-/* Validates the v3 metadata range, its reserved memory-map coverage, and aliases. */
+/* Validates the v4 metadata and bootstrap-stack ranges, its reserved memory-map coverage, and aliases. */
 int starstruck_boot_metadata_validate(
     const struct starstruck_boot_info *info,
     const struct starstruck_memory_map_entry *entries,

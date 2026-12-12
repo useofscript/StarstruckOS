@@ -18,7 +18,13 @@ static void setup_info(
     map[2] = (struct starstruck_memory_map_entry){
         0x00102000ULL, 2U, STARSTRUCK_MEMORY_RESERVED, 0U};
     map[3] = (struct starstruck_memory_map_entry){
-        0x00104000ULL, 2U, STARSTRUCK_MEMORY_USABLE, 0U};
+        0x00104000ULL, 1U, STARSTRUCK_MEMORY_USABLE, 0U};
+    map[4] = (struct starstruck_memory_map_entry){
+        0x00105000ULL, 1U, STARSTRUCK_MEMORY_RESERVED, 0U};
+    map[5] = (struct starstruck_memory_map_entry){
+        0x00106000ULL, 4U, STARSTRUCK_MEMORY_RESERVED, 0U};
+    map[6] = (struct starstruck_memory_map_entry){
+        0x0010A000ULL, 1U, STARSTRUCK_MEMORY_USABLE, 0U};
     info->version = STARSTRUCK_BOOT_INFO_VERSION;
     info->structure_size = sizeof(*info);
     info->kernel_physical_base = 0x00200000ULL;
@@ -26,43 +32,54 @@ static void setup_info(
     info->kernel_entry = 0x00200000ULL;
     info->memory_map_physical_address = 0x00300000ULL;
     info->memory_map_entry_size = sizeof(*map);
-    info->memory_map_entry_count = 4U;
+    info->memory_map_entry_count = 7U;
     info->frame_metadata_physical_base = 0x00102000ULL;
     info->frame_metadata_size = 0x2000ULL;
     info->frame_metadata_capacity = 768U;
+    info->kernel_stack_physical_base = 0x00106000ULL;
+    info->kernel_stack_size = 0x4000ULL;
 }
 
 static void test_boot_metadata_range(void)
 {
     struct starstruck_boot_info info;
-    struct starstruck_memory_map_entry map[4];
+    struct starstruck_memory_map_entry map[7];
 
     setup_info(&info, map);
-    assert(starstruck_boot_metadata_validate(&info, map, 4U, 0x00400000ULL));
+    assert(starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
 
     info.frame_metadata_capacity = 3U;
-    assert(!starstruck_boot_metadata_validate(&info, map, 4U, 0x00400000ULL));
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
     setup_info(&info, map);
     info.frame_metadata_physical_base += 1U;
-    assert(!starstruck_boot_metadata_validate(&info, map, 4U, 0x00400000ULL));
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
     setup_info(&info, map);
     info.frame_metadata_size = 0x1000ULL;
-    assert(!starstruck_boot_metadata_validate(&info, map, 4U, 0x00400000ULL));
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
     setup_info(&info, map);
     info.frame_metadata_physical_base = info.kernel_physical_base;
-    assert(!starstruck_boot_metadata_validate(&info, map, 4U, 0x00400000ULL));
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
     setup_info(&info, map);
     info.frame_metadata_physical_base = info.memory_map_physical_address;
-    assert(!starstruck_boot_metadata_validate(&info, map, 4U, 0x00400000ULL));
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
     setup_info(&info, map);
     info.frame_metadata_physical_base = 0x00100000ULL;
     info.frame_metadata_size = 0x3000ULL;
-    assert(!starstruck_boot_metadata_validate(&info, map, 4U, 0x00400000ULL));
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
     setup_info(&info, map);
     map[2].type = STARSTRUCK_MEMORY_USABLE;
-    assert(!starstruck_boot_metadata_validate(&info, map, 4U, 0x00400000ULL));
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
     setup_info(&info, map);
     assert(!starstruck_boot_metadata_validate(&info, map, 3U, 0x00400000ULL));
+    setup_info(&info, map);
+    info.kernel_stack_physical_base += 1U;
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
+    setup_info(&info, map);
+    map[5].type = STARSTRUCK_MEMORY_USABLE;
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
+    setup_info(&info, map);
+    map[4].type = STARSTRUCK_MEMORY_USABLE;
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
 }
 
 static void set_table_entry(uint64_t *table, uint64_t index, uint64_t value)

@@ -729,3 +729,17 @@ Terminal navigation also supports `cd /absolute/path` and `pwd`. `cd` validates 
 ## 61. Bounded terminal scrollback
 
 The Terminal now maintains an eight-line circular output history with 63 printable bytes per line and a 512-byte maximum write per call. Long output is split into 63-byte display lines; when the eight-line history fills, the oldest lines are overwritten. The Aero terminal window renders the retained lines beneath the current input. `clear` resets the history, and file reads preserve their full bounded contents in the scrollback rather than truncating to the one-line status field. This is a small kernel-owned console buffer, not a PTY or multi-session terminal system.
+
+
+## 62. Publish and validate the live bootstrap stack in boot-info v4
+
+The UEFI handoff ABI is now version 4. It appends the physical base and size of the usable kernel bootstrap stack; the leading guard page is excluded from those fields. Both the initial boot-information build and the final-memory-map retry path derive these values from the validated UEFI stack allocation.
+
+Before using the stack as a scheduler context, the x86-64 kernel now:
+- Confirms its live RSP lies inside the reported usable stack range.
+- Confirms the stack and its preceding guard page are covered by reserved memory-map entries.
+- Rejects overlap between the complete guard-plus-stack allocation and the kernel, frame metadata, memory map, boot information, framebuffer, and optional boot artifacts.
+- Verifies the usable stack is identity-mapped writable and non-executable.
+- Initializes a dedicated bootstrap task-context descriptor using the validated stack bounds.
+
+This prepares the currently executing kernel context for a future cooperative scheduler. It does not switch contexts, activate task scheduling, or enable preemption. The guard page is still protected by the handoff page-table builder's omission rule; a later kernel-side mapping audit can independently verify its absence from the active page tables.

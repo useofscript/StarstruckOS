@@ -6,6 +6,7 @@
  *
  * Version 2 added a pointer to a separately versioned recovery handoff record.
  * Version 3 adds the reserved physical-frame metadata region and capacity.
+ * Version 4 adds the physical range of the live, guarded kernel bootstrap stack.
  * All address fields are physical addresses. Memory-map entries are normalized
  * StarstruckOS entries, not raw firmware descriptors.
  *
@@ -16,7 +17,7 @@
 
 #include <stdint.h>
 
-#define STARSTRUCK_BOOT_INFO_VERSION 3u
+#define STARSTRUCK_BOOT_INFO_VERSION 4u
 #define STARSTRUCK_RECOVERY_INFO_VERSION 1u
 
 #define STARSTRUCK_BOOT_FLAG_UEFI          (1u << 0)
@@ -144,6 +145,8 @@ struct starstruck_boot_info {
     uint64_t frame_metadata_physical_base;
     uint64_t frame_metadata_size;
     uint64_t frame_metadata_capacity;
+    uint64_t kernel_stack_physical_base;
+    uint64_t kernel_stack_size;
 };
 
 #endif /* STARSTRUCK_BOOT_INFO_H */
