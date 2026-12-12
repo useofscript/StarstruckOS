@@ -1,4 +1,5 @@
 #include "scheduler.h"
+#include "address_space.h"
 
 #include <stddef.h>
 
@@ -9,6 +10,53 @@ static void scheduler_trap(void) __attribute__((noreturn));
 static void scheduler_trap(void)
 {
     __builtin_trap();
+}
+
+static uint64_t scheduler_irq_save_disable(void)
+{
+#if defined(STARSTRUCK_SCHEDULER_FREESTANDING)
+    uint64_t flags;
+    __asm__ __volatile__(
+        "pushfq\n\t"
+        "popq %0\n\t"
+        "cli"
+        : "=r"(flags)
+        :
+        : "memory");
+    return flags;
+#else
+    return 0U;
+#endif
+}
+
+static void scheduler_irq_restore(uint64_t flags)
+{
+#if defined(STARSTRUCK_SCHEDULER_FREESTANDING)
+    if ((flags & (1ULL << 9)) != 0U)
+        __asm__ __volatile__("sti" ::: "memory");
+#else
+    (void)flags;
+#endif
+}
+
+static void scheduler_irq_enable(void)
+{
+#if defined(STARSTRUCK_SCHEDULER_FREESTANDING)
+    __asm__ __volatile__("sti" ::: "memory");
+#endif
+}
+
+static void scheduler_load_cr3(uint64_t root_physical_address)
+{
+#if defined(STARSTRUCK_SCHEDULER_FREESTANDING)
+    __asm__ __volatile__(
+        "mov %0, %%cr3"
+        :
+        : "r"(root_physical_address)
+        : "memory");
+#else
+    (void)root_physical_address;
+#endif
 }
 
 static size_t scheduler_task_index(
@@ -39,17 +87,24 @@ static int scheduler_complete_pending_switch(
 
 static int scheduler_select_task(
     struct starstruck_x64_scheduler *scheduler,
-    struct starstruck_x64_task_context **context_out)
+    struct starstruck_x64_task_context **context_out,
+    struct starstruck_x64_scheduler_task **task_out)
 {
     uint64_t task_id = STARSTRUCK_TASK_INVALID_ID;
     const struct starstruck_x64_task_context *context;
-    if (context_out == NULL ||
+    size_t index;
+
+    if (context_out == NULL || task_out == NULL ||
         !starstruck_task_runtime_select_next(scheduler->runtime, &task_id))
         return 0;
     context = starstruck_task_runtime_context(scheduler->runtime, task_id);
-    if (context == NULL)
+    index = scheduler_task_index(scheduler, task_id);
+    if (context == NULL || index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS)
         scheduler_trap();
-    *context_out = (struct starstruck_x64_task_context *)(uintptr_t)context;
+    *task_out = &scheduler->tasks[index];
+    if ((*task_out)->context != context)
+        scheduler_trap();
+    *context_out = (*task_out)->context;
     return 1;
 }
 
@@ -63,6 +118,39 @@ static int scheduler_apply_rsp0(
         return 0;
     return starstruck_tss_configure_rsp0(
         scheduler->tss, context->stack_base, context->stack_size);
+}
+
+static int scheduler_apply_context(
+    struct starstruck_x64_scheduler *scheduler,
+    const struct starstruck_x64_task_context *context,
+    struct starstruck_address_space *address_space)
+{
+    uint64_t target_root;
+
+    if (!scheduler_apply_rsp0(scheduler, context))
+        return 0;
+    if (scheduler->cr3_switching_enabled == 0U)
+        return address_space == NULL;
+    if (scheduler->kernel_vmm == NULL)
+        return 0;
+
+    if (address_space != NULL) {
+        if (address_space->kernel_vmm != scheduler->kernel_vmm ||
+            address_space->pmm != scheduler->runtime->pmm ||
+            !starstruck_address_space_validate(address_space))
+            return 0;
+        target_root = address_space->vmm.root_physical_address;
+    } else {
+        target_root = scheduler->kernel_vmm->root_physical_address;
+    }
+
+    if ((target_root & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U)
+        return 0;
+    if (target_root != scheduler->active_cr3) {
+        scheduler_load_cr3(target_root);
+        scheduler->active_cr3 = target_root;
+    }
+    return 1;
 }
 
 static uint64_t scheduler_task_entry(void *argument)
@@ -80,6 +168,7 @@ static uint64_t scheduler_task_entry(void *argument)
     scheduler->current_task_id = task->id;
     if (!scheduler_complete_pending_switch(scheduler))
         scheduler_trap();
+    scheduler_irq_enable();
     return task->entry(task->argument);
 }
 
@@ -90,6 +179,7 @@ static void scheduler_task_exit(uint64_t result)
 {
     struct starstruck_x64_scheduler *scheduler = active_scheduler;
     struct starstruck_x64_scheduler_task *outgoing;
+    struct starstruck_x64_scheduler_task *next_task = NULL;
     struct starstruck_x64_task_context *next_context = NULL;
     (void)result;
 
@@ -97,18 +187,21 @@ static void scheduler_task_exit(uint64_t result)
         scheduler->current == NULL ||
         scheduler->current_task_id != scheduler->current->id)
         scheduler_trap();
+    (void)scheduler_irq_save_disable();
     outgoing = scheduler->current;
     if (!starstruck_task_runtime_terminate_current(scheduler->runtime))
         scheduler_trap();
 
     scheduler->pending_outgoing_id = outgoing->id;
-    if (scheduler_select_task(scheduler, &next_context)) {
-        if (!scheduler_apply_rsp0(scheduler, next_context) ||
+    if (scheduler_select_task(scheduler, &next_context, &next_task)) {
+        if (!scheduler_apply_context(
+                scheduler, next_context, next_task->address_space) ||
             !starstruck_x64_task_context_switch(
                 outgoing->context, next_context))
             scheduler_trap();
     } else {
-        if (!scheduler_apply_rsp0(scheduler, &scheduler->bootstrap_context) ||
+        if (!scheduler_apply_context(
+                scheduler, &scheduler->bootstrap_context, NULL) ||
             !starstruck_x64_task_context_switch(
                 outgoing->context, &scheduler->bootstrap_context))
             scheduler_trap();
@@ -165,6 +258,36 @@ int starstruck_x64_scheduler_configure_tss(
     return 1;
 }
 
+int starstruck_x64_scheduler_configure_kernel_vmm(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_vmm *kernel_vmm)
+{
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U || scheduler->tss_configured == 0U ||
+        scheduler->cr3_switching_enabled != 0U || kernel_vmm == NULL ||
+        kernel_vmm != scheduler->runtime->vmm ||
+        scheduler->current != NULL ||
+        scheduler->runtime->manager.current_task_id !=
+            STARSTRUCK_TASK_INVALID_ID ||
+        !starstruck_vmm_validate(kernel_vmm))
+        return 0;
+
+#if defined(STARSTRUCK_SCHEDULER_FREESTANDING)
+    {
+        uint64_t current_cr3;
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(current_cr3));
+        if ((current_cr3 & 0x000FFFFFFFFFF000ULL) !=
+            kernel_vmm->root_physical_address)
+            return 0;
+    }
+#endif
+
+    scheduler->kernel_vmm = kernel_vmm;
+    scheduler->active_cr3 = kernel_vmm->root_physical_address;
+    scheduler->cr3_switching_enabled = 1U;
+    return 1;
+}
+
 int starstruck_x64_scheduler_create(
     struct starstruck_x64_scheduler *scheduler,
     starstruck_x64_task_entry entry,
@@ -194,6 +317,7 @@ int starstruck_x64_scheduler_create(
     task->scheduler = scheduler;
     task->entry = entry;
     task->argument = argument;
+    task->address_space = NULL;
     task->occupied = 1U;
 
     if (!starstruck_task_runtime_create(
@@ -237,18 +361,73 @@ int starstruck_x64_scheduler_create(
     return 1;
 }
 
+int starstruck_x64_scheduler_create_in_address_space(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_address_space *address_space,
+    starstruck_x64_task_entry entry,
+    void *argument,
+    uint64_t *task_id_out)
+{
+    size_t index;
+    uint64_t task_id = STARSTRUCK_TASK_INVALID_ID;
+
+    if (task_id_out == NULL)
+        return 0;
+    *task_id_out = STARSTRUCK_TASK_INVALID_ID;
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U ||
+        scheduler->cr3_switching_enabled == 0U ||
+        address_space == NULL || entry == NULL ||
+        address_space->kernel_vmm != scheduler->kernel_vmm ||
+        address_space->pmm != scheduler->runtime->pmm ||
+        !starstruck_address_space_validate(address_space))
+        return 0;
+
+    if (!starstruck_x64_scheduler_create(
+            scheduler, entry, argument, &task_id)) {
+        *task_id_out = task_id;
+        return 0;
+    }
+
+    index = scheduler_task_index(scheduler, task_id);
+    if (index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS)
+        scheduler_trap();
+
+    /* Stack allocation may add lower-level mappings under a shared kernel PML4 entry. */
+    if (!starstruck_address_space_validate(address_space) ||
+        !starstruck_address_space_retain(address_space)) {
+        if (!starstruck_task_runtime_terminate(scheduler->runtime, task_id))
+            scheduler_trap();
+        if (starstruck_x64_scheduler_reap(scheduler, task_id))
+            *task_id_out = STARSTRUCK_TASK_INVALID_ID;
+        else
+            *task_id_out = task_id;
+        return 0;
+    }
+
+    scheduler->tasks[index].address_space = address_space;
+    *task_id_out = task_id;
+    return 1;
+}
+
 int starstruck_x64_scheduler_run(
     struct starstruck_x64_scheduler *scheduler)
 {
+    struct starstruck_x64_scheduler_task *next_task = NULL;
     struct starstruck_x64_task_context *next_context = NULL;
+    uint64_t interrupt_flags;
     if (scheduler == NULL || scheduler != active_scheduler ||
         scheduler->initialized == 0U || scheduler->current != NULL ||
         scheduler->runtime->manager.current_task_id !=
             STARSTRUCK_TASK_INVALID_ID)
         return 0;
-    if (!scheduler_select_task(scheduler, &next_context))
+    interrupt_flags = scheduler_irq_save_disable();
+    if (!scheduler_select_task(scheduler, &next_context, &next_task)) {
+        scheduler_irq_restore(interrupt_flags);
         return 0;
-    if (!scheduler_apply_rsp0(scheduler, next_context))
+    }
+    if (!scheduler_apply_context(
+            scheduler, next_context, next_task->address_space))
         scheduler_trap();
 
     scheduler->pending_outgoing_id = STARSTRUCK_TASK_INVALID_ID;
@@ -260,6 +439,7 @@ int starstruck_x64_scheduler_run(
     scheduler->current_task_id = STARSTRUCK_TASK_INVALID_ID;
     if (!scheduler_complete_pending_switch(scheduler))
         scheduler_trap();
+    scheduler_irq_restore(interrupt_flags);
     return 1;
 }
 
@@ -267,29 +447,35 @@ static int scheduler_switch_from_current(
     struct starstruck_x64_scheduler *scheduler,
     int block)
 {
-    struct starstruck_x64_scheduler_task *outgoing;
+    struct starstruck_x64_scheduler_task *outgoing, *next_task = NULL;
     struct starstruck_x64_task_context *next_context = NULL;
+    uint64_t interrupt_flags;
     int transitioned;
 
     if (scheduler == NULL || scheduler != active_scheduler ||
         scheduler->initialized == 0U || scheduler->current == NULL ||
         scheduler->current_task_id != scheduler->current->id)
         return 0;
+    interrupt_flags = scheduler_irq_save_disable();
     outgoing = scheduler->current;
     transitioned = block
         ? starstruck_task_runtime_block_current(scheduler->runtime)
         : starstruck_task_runtime_yield_current(scheduler->runtime);
-    if (!transitioned)
+    if (!transitioned) {
+        scheduler_irq_restore(interrupt_flags);
         return 0;
+    }
 
     scheduler->pending_outgoing_id = outgoing->id;
-    if (scheduler_select_task(scheduler, &next_context)) {
-        if (!scheduler_apply_rsp0(scheduler, next_context) ||
+    if (scheduler_select_task(scheduler, &next_context, &next_task)) {
+        if (!scheduler_apply_context(
+                scheduler, next_context, next_task->address_space) ||
             !starstruck_x64_task_context_switch(
                 outgoing->context, next_context))
             scheduler_trap();
     } else {
-        if (!scheduler_apply_rsp0(scheduler, &scheduler->bootstrap_context) ||
+        if (!scheduler_apply_context(
+                scheduler, &scheduler->bootstrap_context, NULL) ||
             !starstruck_x64_task_context_switch(
                 outgoing->context, &scheduler->bootstrap_context))
             scheduler_trap();
@@ -300,6 +486,7 @@ static int scheduler_switch_from_current(
     scheduler->current_task_id = outgoing->id;
     if (!scheduler_complete_pending_switch(scheduler))
         scheduler_trap();
+    scheduler_irq_restore(interrupt_flags);
     return 1;
 }
 
@@ -341,6 +528,18 @@ int starstruck_x64_scheduler_reap(
     if (index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS)
         return 0;
     task = &scheduler->tasks[index];
+    if (task->address_space != NULL) {
+        if (scheduler->cr3_switching_enabled == 0U ||
+            scheduler->active_cr3 != scheduler->kernel_vmm->root_physical_address)
+            return 0;
+        if (task->address_space->reference_count == 1U) {
+            if (!starstruck_address_space_destroy(task->address_space))
+                return 0;
+        } else if (!starstruck_address_space_release(task->address_space)) {
+            return 0;
+        }
+        task->address_space = NULL;
+    }
     if (!starstruck_task_runtime_reap(scheduler->runtime, task_id))
         return 0;
     for (index = 0U; index < sizeof(*task); ++index)
