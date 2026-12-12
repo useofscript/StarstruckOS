@@ -493,6 +493,22 @@ static int mapping_record_matches(
     return 0;
 }
 
+static int address_space_copy_cr3_compatible(
+    const struct starstruck_address_space *space)
+{
+#if defined(STARSTRUCK_ADDRESS_SPACE_FREESTANDING)
+    uint64_t active_cr3;
+    uint64_t active_root;
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(active_cr3));
+    active_root = active_cr3 & ADDRESS_SPACE_PTE_ADDRESS;
+    return active_root == space->kernel_vmm->root_physical_address ||
+        active_root == space->vmm.root_physical_address;
+#else
+    (void)space;
+    return 1;
+#endif
+}
+
 static int copy_user_range(
     struct starstruck_address_space *space,
     void *kernel_destination,
@@ -516,6 +532,7 @@ static int copy_user_range(
         (copy_to_user != 0 ? kernel_source == NULL :
             kernel_destination == NULL) ||
         !starstruck_address_space_validate(space) ||
+        !address_space_copy_cr3_compatible(space) ||
         user_address < STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
         user_address >= STARSTRUCK_ADDRESS_SPACE_USER_LIMIT ||
         (uint64_t)length >
