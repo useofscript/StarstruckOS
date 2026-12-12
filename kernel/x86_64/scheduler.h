@@ -6,6 +6,8 @@
 
 #include "task_runtime.h"
 
+struct starstruck_x64_scheduler;
+
 #define STARSTRUCK_X64_SCHEDULER_MAX_TASKS STARSTRUCK_TASK_RUNTIME_MAX_COUNT
 
 struct starstruck_x64_scheduler_task {
