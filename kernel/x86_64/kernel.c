@@ -13,6 +13,7 @@
 #include "heap_memory.h"
 #include "interrupts.h"
 #include "interrupt_frame.h"
+#include "exception_policy.h"
 #include "keyboard.h"
 #include "ps2.h"
 #include "ps2_mouse.h"
@@ -479,12 +480,16 @@ int starstruck_exception_report(
     debug_write("\r\n");
 
     /*
-     * User-mode faults are diagnostic-only until process isolation and
-     * termination exist. Do not attempt to resume a faulting user context.
-     * #BP remains resumable because it is an intentional trap probe.
+     * Only the intentional kernel breakpoint probe may resume. User-origin
+     * exceptions, including #BP, fail closed until process fault termination
+     * and containment are implemented.
      */
-    if (frame->vector == 3U)
+    if (starstruck_x64_exception_classify(frame) ==
+        STARSTRUCK_X64_EXCEPTION_RESUME_KERNEL_BREAKPOINT)
         return 1;
+
+    if (starstruck_x64_frame_from_user(frame))
+        debug_write("STARSTRUCKOS: user exception requires process fault containment; halting until termination support exists\r\n");
 
     debug_write("STARSTRUCKOS: halted after exception\r\n");
     kernel_halt();
