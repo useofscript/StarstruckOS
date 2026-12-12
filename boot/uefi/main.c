@@ -444,6 +444,13 @@ static EFI_STATUS exit_boot_services_with_retry(
     struct starstruck_boot_artifacts *a)
 {
     UINTN attempt;
+    struct starstruck_x64_stack_layout stack_layout;
+
+    if (starstruck_x64_stack_layout_build(
+            a->stack_allocation_address,
+            a->stack_allocation_pages,
+            &stack_layout) != STARSTRUCK_X64_STACK_OK)
+        return EFI_COMPROMISED_DATA;
 
     for (attempt = 0U; attempt < 3U; ++attempt) {
         EFI_STATUS status;
