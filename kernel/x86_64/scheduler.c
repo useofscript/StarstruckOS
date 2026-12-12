@@ -129,6 +129,7 @@ static int scheduler_stack_is_shared_kernel_range(
     if (context == NULL ||
         context->stack_base < STARSTRUCK_VMM_PAGE_SIZE ||
         context->stack_size == 0U ||
+        context->stack_size > UINT64_MAX - STARSTRUCK_VMM_PAGE_SIZE ||
         context->stack_base > UINT64_MAX - context->stack_size -
             STARSTRUCK_VMM_PAGE_SIZE)
         return 0;
@@ -162,6 +163,8 @@ static int scheduler_apply_context(
 
     if (address_space != NULL) {
         if (!scheduler_stack_is_shared_kernel_range(context) ||
+            address_space->vmm.root_physical_address ==
+                scheduler->kernel_vmm->root_physical_address ||
             address_space->kernel_vmm != scheduler->kernel_vmm ||
             address_space->pmm != scheduler->runtime->pmm ||
             !starstruck_address_space_validate(address_space))
@@ -406,6 +409,8 @@ int starstruck_x64_scheduler_create_in_address_space(
         scheduler->initialized == 0U ||
         scheduler->cr3_switching_enabled == 0U ||
         address_space == NULL || entry == NULL ||
+        address_space->vmm.root_physical_address ==
+            scheduler->kernel_vmm->root_physical_address ||
         address_space->kernel_vmm != scheduler->kernel_vmm ||
         address_space->pmm != scheduler->runtime->pmm ||
         !starstruck_address_space_validate(address_space))
