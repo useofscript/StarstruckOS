@@ -207,7 +207,7 @@ test-x64-user-range: | $(BUILD)
 	$(BUILD)/x64_user_range_test
 
 test-x64-user-process: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Ikernel/x86_64 \
 		kernel/x86_64/user_process.c kernel/x86_64/user_iret_frame.c \
 		kernel/tests/user_process_test.c -o $(BUILD)/x64_user_process_test
 	$(BUILD)/x64_user_process_test
