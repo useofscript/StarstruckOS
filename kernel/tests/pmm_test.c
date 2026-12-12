@@ -64,6 +64,14 @@ static void test_frame_metadata_lifetime(void)
     assert(!starstruck_pmm_frame_unpin(&pmm, page));
     assert(starstruck_pmm_free_page(&pmm, page));
 
+    assert(starstruck_pmm_alloc_contiguous(&pmm, 2U, &page));
+    assert(page == 0x01000000ULL);
+    assert(starstruck_pmm_mapping_reference_acquire(&pmm, page));
+    assert(!starstruck_pmm_free_page(&pmm, page));
+    assert(starstruck_pmm_mapping_reference_release(&pmm, page));
+    assert(starstruck_pmm_free_page(&pmm, page));
+    assert(starstruck_pmm_free_page(&pmm, page + STARSTRUCK_PMM_PAGE_SIZE));
+
     assert(!starstruck_pmm_init_with_metadata(&pmm, map, 2U, NULL, 0U,
         test_metadata, 4U));
     assert(!starstruck_pmm_init_with_metadata(&pmm, map, 2U, NULL, 0U,
@@ -142,7 +150,7 @@ static void test_contiguous_allocation(void)
         {0x00A03000U, 2U, STARSTRUCK_MEMORY_USABLE, 0U}
     };
     struct starstruck_pmm pmm;
-    uint64_t first, run, unchanged_free;
+    uint64_t first, run, rejected, unchanged_free;
 
     assert(starstruck_pmm_init(&pmm, map, 1U, NULL, 0U));
     assert(starstruck_pmm_alloc_page(&pmm, &first));
@@ -152,8 +160,8 @@ static void test_contiguous_allocation(void)
     assert(pmm.allocated_pages == 4U && pmm.free_pages == 4U);
     assert(starstruck_pmm_validate(&pmm));
 
-    assert(!starstruck_pmm_alloc_contiguous(&pmm, 5U, &run));
-    assert(run == 0U && pmm.allocated_pages == 4U && pmm.free_pages == 4U);
+    assert(!starstruck_pmm_alloc_contiguous(&pmm, 5U, &rejected));
+    assert(rejected == 0U && pmm.allocated_pages == 4U && pmm.free_pages == 4U);
 
     assert(starstruck_pmm_free_page(&pmm, first));
     assert(starstruck_pmm_free_page(&pmm, run));
