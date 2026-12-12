@@ -23,7 +23,7 @@ struct starstruck_x64_user_fault_record {
 static inline int starstruck_x64_user_fault_frame_valid(
     const struct starstruck_x64_interrupt_frame *frame)
 {
-    const uint64_t allowed_rflags = 0x0000000000250FF7ULL;
+    const uint64_t allowed_rflags = 0x0000000000250FD7ULL;
 
     if (frame == 0 || !starstruck_x64_frame_from_user(frame) ||
         frame->code_segment != STARSTRUCK_X64_USER_CODE_SELECTOR ||
