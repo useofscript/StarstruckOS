@@ -178,6 +178,16 @@ static int cleanup_mapping(
     if (space == NULL || index >= space->mapping_count)
         return 0;
     mapping = &space->mappings[index];
+    {
+        uint32_t references, pins;
+        uint32_t expected_references =
+            (uint32_t)mapping->kernel_mapped +
+            (uint32_t)mapping->user_mapped;
+        if (!starstruck_pmm_frame_metadata_get(
+                space->pmm, mapping->physical_address, &references, &pins) ||
+            references != expected_references || pins != 0U)
+            return 0;
+    }
 
     if (mapping->user_mapped != 0U) {
         if (!starstruck_vmm_unmap_user_page(
