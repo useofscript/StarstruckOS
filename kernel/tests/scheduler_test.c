@@ -1,4 +1,5 @@
 #include "scheduler.h"
+#include "address_space.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -20,6 +21,8 @@ static struct starstruck_task_runtime runtime;
 static struct starstruck_pmm pmm;
 static struct starstruck_vmm vmm;
 static struct starstruck_vrange_allocator ranges;
+static struct starstruck_address_space test_space;
+static uint64_t free_before_space;
 static struct starstruck_memory_map_entry map;
 static struct starstruck_pmm_reservation reservation;
 static struct starstruck_pmm_frame_metadata metadata[TEST_ARENA_PAGES]
@@ -31,6 +34,8 @@ static uint64_t root[TEST_PAGE_SIZE / sizeof(uint64_t)]
 static uint8_t tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * TEST_PAGE_SIZE]
     __attribute__((aligned(TEST_PAGE_SIZE)));
 static uint8_t bootstrap_stack[64U * 1024U]
+    __attribute__((aligned(TEST_PAGE_SIZE)));
+static uint8_t stack_arena[TEST_ARENA_PAGES * TEST_PAGE_SIZE]
     __attribute__((aligned(TEST_PAGE_SIZE)));
 static volatile uint32_t stage;
 
@@ -52,10 +57,12 @@ static uint64_t task_a(void *argument)
 {
     assert(argument == (void *)(uintptr_t)0xA1U);
     assert(tss.rsp0 == task_stack_top(task_a_id));
+    assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
     assert(stage == 0U);
     stage = 1U;
     assert(starstruck_x64_scheduler_yield_current(&scheduler));
     assert(tss.rsp0 == task_stack_top(task_a_id));
+    assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
     assert(stage == 2U);
     stage = 3U;
     return 0xA11CEU;
@@ -65,10 +72,12 @@ static uint64_t task_b(void *argument)
 {
     assert(argument == (void *)(uintptr_t)0xB2U);
     assert(tss.rsp0 == task_stack_top(task_b_id));
+    assert(scheduler.active_cr3 == vmm.root_physical_address);
     assert(stage == 1U);
     stage = 2U;
     assert(starstruck_x64_scheduler_yield_current(&scheduler));
     assert(tss.rsp0 == task_stack_top(task_b_id));
+    assert(scheduler.active_cr3 == vmm.root_physical_address);
     assert(stage == 3U);
     stage = 4U;
     return 0xB00BU;
@@ -78,9 +87,11 @@ static uint64_t task_block(void *argument)
 {
     uint64_t *task_id = (uint64_t *)argument;
     assert(tss.rsp0 == task_stack_top(*task_id));
+    assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
     stage = 5U;
     assert(starstruck_x64_scheduler_block_current(&scheduler));
     assert(tss.rsp0 == task_stack_top(*task_id));
+    assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
     stage = 6U;
     return *task_id;
 }
@@ -88,6 +99,7 @@ static uint64_t task_block(void *argument)
 static void initialize_runtime(void)
 {
     size_t i;
+    uint64_t dummy_page = 0U;
     map.physical_base = (uint64_t)(uintptr_t)physical;
     map.page_count = TEST_ARENA_PAGES;
     map.type = STARSTRUCK_MEMORY_USABLE;
@@ -107,10 +119,18 @@ static void initialize_runtime(void)
     assert(starstruck_vmm_init(
         &vmm, (uint64_t)(uintptr_t)root, root,
         (uint64_t)(uintptr_t)tables, tables, STARSTRUCK_VMM_MAX_TABLE_PAGES));
+    assert(starstruck_pmm_alloc_page(&pmm, &dummy_page));
+    assert(starstruck_vmm_map_page(
+        &vmm, &pmm, dummy_page, 0x600000000000ULL));
+    assert(starstruck_vmm_unmap_page(
+        &vmm, &pmm, dummy_page, 0x600000000000ULL));
+    assert(starstruck_pmm_free_page(&pmm, dummy_page));
     assert(starstruck_vrange_init(
-        &ranges, map.physical_base, sizeof(physical)));
+        &ranges, (uint64_t)(uintptr_t)stack_arena, sizeof(stack_arena)));
     assert(starstruck_task_runtime_init(
         &runtime, 4U, &ranges, &pmm, &vmm, 4U));
+    free_before_space = pmm.free_pages;
+    assert(starstruck_address_space_create(&test_space, &vmm, &pmm, 16U));
 }
 
 static void run_scheduler_test(void *unused)
@@ -125,8 +145,10 @@ static void run_scheduler_test(void *unused)
         sizeof(bootstrap_stack)));
     assert(starstruck_x64_scheduler_configure_tss(&scheduler, &tss));
     assert(tss.rsp0 == (uint64_t)(uintptr_t)(bootstrap_stack + sizeof(bootstrap_stack)));
-    assert(starstruck_x64_scheduler_create(
-        &scheduler, task_a, (void *)(uintptr_t)0xA1U, &first));
+    assert(starstruck_x64_scheduler_configure_kernel_vmm(&scheduler, &vmm));
+    assert(scheduler.active_cr3 == vmm.root_physical_address);
+    assert(starstruck_x64_scheduler_create_in_address_space(
+        &scheduler, &test_space, task_a, (void *)(uintptr_t)0xA1U, &first));
     assert(starstruck_x64_scheduler_create(
         &scheduler, task_b, (void *)(uintptr_t)0xB2U, &second));
     assert(first != second);
@@ -135,6 +157,7 @@ static void run_scheduler_test(void *unused)
     stage = 0U;
     assert(starstruck_x64_scheduler_run(&scheduler));
     assert(stage == 4U);
+    assert(scheduler.active_cr3 == vmm.root_physical_address);
     assert(tss.rsp0 == (uint64_t)(uintptr_t)(bootstrap_stack + sizeof(bootstrap_stack)));
     assert(runtime.manager.tasks[0].state == STARSTRUCK_TASK_ZOMBIE);
     assert(runtime.manager.tasks[1].state == STARSTRUCK_TASK_ZOMBIE);
@@ -143,22 +166,28 @@ static void run_scheduler_test(void *unused)
     assert(pmm.free_pages == initial_free);
     assert(ranges.allocated_pages == 0U);
 
-    assert(starstruck_x64_scheduler_create(
-        &scheduler, task_block, &blocked, &blocked));
+    assert(starstruck_x64_scheduler_create_in_address_space(
+        &scheduler, &test_space, task_block, &blocked, &blocked));
     stage = 0U;
     assert(starstruck_x64_scheduler_run(&scheduler));
     assert(stage == 5U);
+    assert(scheduler.active_cr3 == vmm.root_physical_address);
     assert(tss.rsp0 == (uint64_t)(uintptr_t)(bootstrap_stack + sizeof(bootstrap_stack)));
     assert(starstruck_task_find(&runtime.manager, blocked)->state ==
         STARSTRUCK_TASK_BLOCKED);
     assert(starstruck_x64_scheduler_wake(&scheduler, blocked));
     assert(starstruck_x64_scheduler_run(&scheduler));
     assert(stage == 6U);
+    assert(scheduler.active_cr3 == vmm.root_physical_address);
     assert(tss.rsp0 == (uint64_t)(uintptr_t)(bootstrap_stack + sizeof(bootstrap_stack)));
     assert(starstruck_x64_scheduler_reap(&scheduler, blocked));
     assert(pmm.free_pages == initial_free);
     assert(ranges.allocated_pages == 0U);
     assert(starstruck_task_runtime_validate(&runtime));
+    assert(test_space.reference_count == 1U);
+    assert(starstruck_address_space_destroy(&test_space));
+    assert(pmm.free_pages == free_before_space);
+    assert(starstruck_pmm_validate(&pmm));
 }
 
 int main(void)

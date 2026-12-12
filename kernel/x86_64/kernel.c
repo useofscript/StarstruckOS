@@ -31,6 +31,7 @@
 #include "task_context.h"
 #include "task_runtime.h"
 #include "scheduler.h"
+#include "address_space.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
@@ -93,6 +94,10 @@ static struct starstruck_renderer2d starstruck_desktop_renderer;
 static struct starstruck_x64_task_context starstruck_bootstrap_context;
 static struct starstruck_task_runtime starstruck_task_runtime_state;
 static struct starstruck_x64_scheduler starstruck_scheduler_state;
+static struct starstruck_address_space starstruck_scheduler_smoke_space;
+static uint64_t starstruck_scheduler_prewarm_task_id;
+static uint64_t starstruck_scheduler_smoke_task_id;
+static volatile uint8_t starstruck_scheduler_smoke_passed;
 static uint64_t starstruck_desktop_task_id;
 static uint8_t starstruck_renderer_ready;
 static uint8_t starstruck_desktop_layout_ready;
@@ -2129,9 +2134,41 @@ static uint64_t desktop_event_task(void *context)
             if (!starstruck_x64_scheduler_block_current(
                     &starstruck_scheduler_state))
                 kernel_panic("desktop event task could not block");
+            __asm__ __volatile__("sti" : : : "memory");
         }
     }
 }
+
+static uint64_t scheduler_stack_prewarm_task(void *argument)
+{
+    (void)argument;
+    return 0U;
+}
+
+static uint64_t scheduler_address_space_smoke_task(void *argument)
+{
+    struct starstruck_address_space *space =
+        (struct starstruck_address_space *)argument;
+    uint64_t current_cr3;
+    struct starstruck_x64_scheduler_task *current =
+        starstruck_scheduler_state.current;
+
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    if (space != &starstruck_scheduler_smoke_space || current == NULL ||
+        current->context == NULL ||
+        (current_cr3 & 0x000FFFFFFFFFF000ULL) !=
+            space->vmm.root_physical_address ||
+        starstruck_scheduler_state.active_cr3 !=
+            space->vmm.root_physical_address ||
+        starstruck_tss.rsp0 !=
+            current->context->stack_base + current->context->stack_size ||
+        !starstruck_address_space_validate(space))
+        kernel_panic("address-space CR3 switch smoke test failed");
+
+    starstruck_scheduler_smoke_passed = 1U;
+    return 0U;
+}
+
 
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
@@ -2212,12 +2249,53 @@ static __attribute__((noreturn)) void start_desktop_session(
             info->kernel_stack_size) ||
         !starstruck_x64_scheduler_configure_tss(
             &starstruck_scheduler_state, &starstruck_tss) ||
-        !starstruck_x64_scheduler_create(
+        !starstruck_x64_scheduler_configure_kernel_vmm(
+            &starstruck_scheduler_state, &starstruck_virtual_memory))
+        kernel_panic("unable to initialize cooperative desktop scheduler");
+
+    /* Establish the shared kernel-stack PML4 slot before cloning address spaces. */
+    if (!starstruck_x64_scheduler_create(
+            &starstruck_scheduler_state,
+            scheduler_stack_prewarm_task,
+            NULL,
+            &starstruck_scheduler_prewarm_task_id) ||
+        !starstruck_task_runtime_terminate(
+            &starstruck_task_runtime_state,
+            starstruck_scheduler_prewarm_task_id) ||
+        !starstruck_x64_scheduler_reap(
+            &starstruck_scheduler_state,
+            starstruck_scheduler_prewarm_task_id))
+        kernel_panic("unable to prewarm shared kernel task-stack mappings");
+
+    if (!starstruck_address_space_create(
+            &starstruck_scheduler_smoke_space,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            16U) ||
+        !starstruck_x64_scheduler_create_in_address_space(
+            &starstruck_scheduler_state,
+            &starstruck_scheduler_smoke_space,
+            scheduler_address_space_smoke_task,
+            &starstruck_scheduler_smoke_space,
+            &starstruck_scheduler_smoke_task_id) ||
+        !starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
+        starstruck_scheduler_smoke_passed == 0U ||
+        starstruck_scheduler_state.active_cr3 !=
+            starstruck_virtual_memory.root_physical_address ||
+        !starstruck_x64_scheduler_reap(
+            &starstruck_scheduler_state,
+            starstruck_scheduler_smoke_task_id) ||
+        !starstruck_address_space_destroy(&starstruck_scheduler_smoke_space))
+        kernel_panic("unable to validate scheduler address-space switching");
+
+    debug_write("STARSTRUCKOS: scheduler CR3 and TSS smoke test passed\r\n");
+
+    if (!starstruck_x64_scheduler_create(
             &starstruck_scheduler_state,
             desktop_event_task,
             NULL,
             &starstruck_desktop_task_id))
-        kernel_panic("unable to initialize cooperative desktop task");
+        kernel_panic("unable to create cooperative desktop task");
     debug_write("STARSTRUCKOS: desktop event task created with guarded stack\r\n");
 
     /* Configure controller IRQ bits while PIC lines are still masked. */
