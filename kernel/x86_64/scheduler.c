@@ -306,7 +306,7 @@ int starstruck_x64_scheduler_configure_kernel_vmm(
 #if defined(STARSTRUCK_SCHEDULER_FREESTANDING)
     {
         uint64_t current_cr3;
-        __asm__ __volatile__("mov %%cr3, %0" : "=r"(current_cr3));
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
         if ((current_cr3 & 0x000FFFFFFFFFF000ULL) !=
             kernel_vmm->root_physical_address)
             return 0;
