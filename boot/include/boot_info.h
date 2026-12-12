@@ -6,6 +6,7 @@
  *
  * Version 2 added a pointer to a separately versioned recovery handoff record.
  * Version 3 adds the reserved physical-frame metadata region and capacity.
+ * Version 4 adds the physical range of the live, guarded kernel bootstrap stack.
  * All address fields are physical addresses. Memory-map entries are normalized
  * StarstruckOS entries, not raw firmware descriptors.
  *
