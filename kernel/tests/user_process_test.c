@@ -1,0 +1,136 @@
+#include <assert.h>
+#include <stdint.h>
+
+#include "user_process.h"
+
+#define TEST_ENTRY 0x0000700000001000ULL
+#define TEST_STACK 0x0000700000004000ULL
+
+static struct starstruck_address_space fake_space;
+static int entry_executable = 1;
+static int stack_writable = 1;
+
+int starstruck_address_space_validate(
+    const struct starstruck_address_space *space)
+{
+    return space == &fake_space && space->initialized == 1U &&
+        space->reference_count != 0U;
+}
+
+int starstruck_address_space_user_range_accessible(
+    struct starstruck_address_space *space,
+    uint64_t address,
+    size_t length,
+    uint32_t access)
+{
+    if (space != &fake_space || length != 1U)
+        return 0;
+    if (address == TEST_ENTRY)
+        return entry_executable &&
+            access == (STARSTRUCK_VMM_USER_ACCESS_READ |
+                       STARSTRUCK_VMM_USER_ACCESS_EXECUTE);
+    if (address == TEST_STACK - 1U)
+        return stack_writable &&
+            access == (STARSTRUCK_VMM_USER_ACCESS_READ |
+                       STARSTRUCK_VMM_USER_ACCESS_WRITE);
+    return 0;
+}
+
+int starstruck_address_space_retain(struct starstruck_address_space *space)
+{
+    if (!starstruck_address_space_validate(space) ||
+        space->reference_count == UINT32_MAX)
+        return 0;
+    ++space->reference_count;
+    return 1;
+}
+
+int starstruck_address_space_release(struct starstruck_address_space *space)
+{
+    if (!starstruck_address_space_validate(space) ||
+        space->reference_count <= 1U)
+        return 0;
+    --space->reference_count;
+    return 1;
+}
+
+static void reset_space(void)
+{
+    fake_space.initialized = 1U;
+    fake_space.reference_count = 1U;
+    entry_executable = 1;
+    stack_writable = 1;
+}
+
+static void test_prepare_and_destroy(void)
+{
+    struct starstruck_x64_user_process process = {0};
+
+    reset_space();
+    assert(starstruck_x64_user_process_prepare(
+        &process, &fake_space, TEST_ENTRY, TEST_STACK, 0x202U));
+    assert(fake_space.reference_count == 2U);
+    assert(process.initialized == 1U);
+    assert(process.initial_frame.instruction_pointer == TEST_ENTRY);
+    assert(process.initial_frame.code_segment ==
+        STARSTRUCK_X64_USER_CODE_SELECTOR);
+    assert(process.initial_frame.stack_pointer == TEST_STACK);
+    assert(process.initial_frame.stack_segment ==
+        STARSTRUCK_X64_USER_DATA_SELECTOR);
+    assert((process.initial_frame.rflags & 0x200U) != 0U);
+    assert(starstruck_x64_user_process_validate(&process));
+    assert(!starstruck_x64_user_process_prepare(
+        &process, &fake_space, TEST_ENTRY, TEST_STACK, 0x202U));
+    assert(starstruck_x64_user_process_destroy(&process));
+    assert(fake_space.reference_count == 1U);
+    assert(process.initialized == 0U);
+    assert(process.address_space == NULL);
+    assert(!starstruck_x64_user_process_destroy(&process));
+}
+
+static void test_reject_invalid_entry_and_stack(void)
+{
+    struct starstruck_x64_user_process process = {0};
+
+    reset_space();
+    entry_executable = 0;
+    assert(!starstruck_x64_user_process_prepare(
+        &process, &fake_space, TEST_ENTRY, TEST_STACK, 0x202U));
+    assert(fake_space.reference_count == 1U);
+
+    entry_executable = 1;
+    stack_writable = 0;
+    assert(!starstruck_x64_user_process_prepare(
+        &process, &fake_space, TEST_ENTRY, TEST_STACK, 0x202U));
+    assert(fake_space.reference_count == 1U);
+
+    stack_writable = 1;
+    assert(!starstruck_x64_user_process_prepare(
+        &process, &fake_space, STARSTRUCK_ADDRESS_SPACE_USER_LIMIT,
+        TEST_STACK, 0x202U));
+    assert(!starstruck_x64_user_process_prepare(
+        &process, &fake_space, TEST_ENTRY, TEST_STACK + 1U, 0x202U));
+    assert(fake_space.reference_count == 1U);
+}
+
+static void test_revalidation_detects_mapping_loss(void)
+{
+    struct starstruck_x64_user_process process = {0};
+
+    reset_space();
+    assert(starstruck_x64_user_process_prepare(
+        &process, &fake_space, TEST_ENTRY, TEST_STACK, 0x202U));
+    entry_executable = 0;
+    assert(!starstruck_x64_user_process_validate(&process));
+    entry_executable = 1;
+    assert(starstruck_x64_user_process_validate(&process));
+    assert(starstruck_x64_user_process_destroy(&process));
+}
+
+int main(void)
+{
+    test_prepare_and_destroy();
+    test_reject_invalid_entry_and_stack();
+    test_revalidation_detects_mapping_loss();
+    return 0;
+}
