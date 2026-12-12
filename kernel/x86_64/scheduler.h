@@ -17,6 +17,7 @@ struct starstruck_x64_scheduler_task {
     starstruck_x64_task_entry entry;
     void *argument;
     struct starstruck_x64_task_context *context;
+    struct starstruck_address_space *address_space;
     uint64_t id;
     uint8_t occupied;
 };
