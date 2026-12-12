@@ -504,8 +504,8 @@ int starstruck_exception_report(
         debug_write_u64(starstruck_last_user_fault.vector);
         debug_write(" fault-address=");
         debug_write_hex_u64(starstruck_last_user_fault.fault_address);
-        debug_write("\\r\\n");
-        debug_write("STARSTRUCKOS: user exception requires process fault containment; halting until termination support exists\\r\\n");
+        debug_write("\r\n");
+        debug_write("STARSTRUCKOS: user exception requires process fault containment; halting until termination support exists\r\n");
     }
 
     debug_write("STARSTRUCKOS: halted after exception\r\n");
