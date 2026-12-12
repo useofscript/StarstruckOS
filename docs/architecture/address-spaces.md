@@ -4,7 +4,7 @@
 
 The kernel currently has one global runtime VMM rooted at the CR3 value captured during kernel initialization. Its page-table pool is identity mapped, and the VMM can create supervisor and user leaf mappings. The PMM tracks per-frame mapping references and transient pins; VMM map/unmap operations update mapping references. The VMM can validate user ranges, pin all frames in a range with rollback on partial failure, and perform bounded caller-buffer copy-in/copy-out without allocating memory.
 
-The kernel now has a single-CPU cooperative scheduler used by one foreground desktop event task. A trusted address-space object can create a private CR3 root and bounded page-table pool, share approved kernel PML4 entries, allocate owned user data pages, and tear the object down after it is no longer active. There is still no process abstraction, CR3 context switch, syscall entry path, executable user-page mapping, user-copy fault recovery, or concurrent address-space teardown. Each address space embeds its own VMM mapping lock; PMM metadata still lacks an SMP lock. The copy helpers still dereference the user virtual range directly; a page fault during the copy can halt the kernel. Do not expose them to untrusted ring-3 code yet.
+The kernel now has a single-CPU cooperative scheduler used by one foreground desktop event task. A trusted address-space object can create a private CR3 root and bounded page-table pool, share approved kernel PML4 entries, allocate owned user data pages, and tear the object down after it is no longer active. There is still no process abstraction, CR3 context switch, syscall entry path, executable user-page mapping, general page-fault recovery, or concurrent address-space teardown. Each address space embeds its own VMM mapping lock; PMM metadata still lacks an SMP lock. The generic VMM copy helpers still dereference user virtual addresses directly and can halt the kernel on a fault. The address-space copy wrappers use supervisor identity mappings instead, but they are not yet wired to a syscall ABI.
 
 ## Address-space object
 
@@ -48,23 +48,25 @@ Unmapping must follow the complementary order:
 2. Remove the leaf mapping and prevent new pins from being acquired for it.
 3. Invalidate the local TLB entry. With SMP, send TLB shootdowns to every CPU that may have used the address space and wait for acknowledgements.
 4. Release the mapping lock.
-5. Retire the physical frame only after outstanding pins and all required TLB invalidations have completed. The address-space object now provides a per-root VMM lock and local TLB invalidation for its own map/unmap operations. It does not yet provide a unified pin-and-copy transaction or SMP shootdown coordination.
+5. Retire the physical frame only after outstanding pins and all required TLB invalidations have completed. The address-space object provides a per-root VMM lock and local TLB invalidation. Its owned-page cleanup rejects unmap while pins remain; generic VMM unmap calls do not enforce that ownership policy. SMP shootdown coordination is not implemented.
 
 The physical allocator stores two 32-bit counters per frame: mapping references and transient pins. VMM map/unmap operations maintain mapping references. `starstruck_vmm_pin_user_range` validates the complete range, pins each backing frame, and rolls back all earlier pins if a later pin fails. Double-unpin, underflow, overflow, freeing a pinned frame, and freeing a multiply mapped frame are rejected. These counters are not yet safe for concurrent PMM operations on multiple CPUs; the VMM mapping lock does not replace a dedicated PMM metadata lock.
 
 ## Copy-in and copy-out contract
 
-The VMM now provides `starstruck_vmm_copy_from_user` and `starstruck_vmm_copy_to_user`. They require a caller-supplied array large enough to hold one physical frame address per page. They pin the complete range before copying and unpin afterward. Each copy is limited to 64 KiB and 256 pages, uses a caller-provided page array, and holds the VMM mapping lock for the entire operation. They currently dereference the user virtual address directly and do not recover from page faults. Do not expose these helpers to ring-3 callers until fault containment and per-address-space synchronization are implemented.
+The generic VMM helpers `starstruck_vmm_copy_from_user` and `starstruck_vmm_copy_to_user` still dereference the supplied user virtual address directly. They pin pages and hold the VMM lock, but they do not recover from a page fault. Do not use these generic helpers for the new address-space objects.
 
-The production syscall copy interface must additionally:
+The address-space API now provides `starstruck_address_space_copy_from_user` and `starstruck_address_space_copy_to_user`:
 
-- Accept a trusted address-space object, user virtual address, byte length, and explicit direction.
-- Enforce a documented maximum transfer size and bounded page count.
-- Pin the complete range before copying, or copy in bounded chunks while preserving an explicit partial-transfer contract.
-- Use kernel-only mappings or a recoverable page-fault fixup path for every user-memory access.
-- Return a structured error for invalid, unmapped, permission-denied, or faulting ranges.
-- Release every pin and reference on all exits.
-- Never expose kernel virtual addresses or physical frame numbers to user mode.
+- Accept a trusted address-space object, user virtual address, byte length, and explicit copy direction.
+- Enforce the fixed user window and a 64 KiB maximum transfer size, with a bounded page list.
+- Pin the complete user range through that address space before copying.
+- Verify each pinned frame matches an owned user-mapping record and has a supervisor RW/NX identity mapping in the kernel root.
+- Copy through those supervisor identity mappings; the user virtual address is never dereferenced by the copy loop.
+- Release all pins and the temporary address-space reference on success and failure paths.
+- Address-space unmap and destroy refuse to remove owned mappings while transient frame pins remain.
+
+This removes the normal invalid-user-pointer fault path from these copies, provided the kernel identity mappings and metadata remain valid. In freestanding builds, the current CR3 must be either the kernel root or the target address-space root so those supervisor identity mappings are actually present. It is still a single-CPU contract: PMM metadata updates are not SMP-locked, and there is no general kernel page-fault recovery. The wrappers currently return a boolean rather than a structured error code. They are not yet connected to a syscall ABI.
 
 A page-table permission check alone is not a substitute for this contract.
 

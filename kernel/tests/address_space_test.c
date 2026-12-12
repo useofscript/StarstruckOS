@@ -47,8 +47,10 @@ static void initialize_memory(void)
 static void test_create_map_and_destroy(void)
 {
     struct starstruck_address_space space = {0};
-    uint64_t first_page, second_page, duplicate;
+    uint64_t first_page, second_page, last_page, duplicate;
     uint32_t references, pins;
+    uint8_t copied[8];
+    const uint8_t replacement[8] = {9U, 10U, 11U, 12U, 13U, 14U, 15U, 16U};
     uint64_t original_free = pmm.free_pages;
     uint32_t i;
 
@@ -130,8 +132,11 @@ static void test_create_map_and_destroy(void)
     assert(kernel_root[TEST_PML4_USER_FIRST] == 0U);
 
     assert(starstruck_address_space_allocate_user_page(
-        &space, STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - STARSTRUCK_VMM_PAGE_SIZE,
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE,
         &second_page));
+    assert(starstruck_address_space_allocate_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - STARSTRUCK_VMM_PAGE_SIZE,
+        &last_page));
     assert(starstruck_address_space_user_range_accessible(
         &space,
         STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - STARSTRUCK_VMM_PAGE_SIZE,
@@ -142,6 +147,50 @@ static void test_create_map_and_destroy(void)
         STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - STARSTRUCK_VMM_PAGE_SIZE,
         STARSTRUCK_VMM_PAGE_SIZE + 1U,
         STARSTRUCK_VMM_USER_ACCESS_READ));
+
+    {
+        volatile uint8_t *first_bytes = (volatile uint8_t *)(uintptr_t)first_page;
+        volatile uint8_t *second_bytes = (volatile uint8_t *)(uintptr_t)second_page;
+        size_t i;
+        for (i = 0U; i < 4U; ++i) {
+            first_bytes[STARSTRUCK_VMM_PAGE_SIZE - 4U + i] = (uint8_t)(i + 1U);
+            second_bytes[i] = (uint8_t)(i + 5U);
+        }
+        assert(starstruck_address_space_copy_from_user(
+            &space, copied,
+            STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE - 4U,
+            sizeof(copied)));
+        for (i = 0U; i < sizeof(copied); ++i)
+            assert(copied[i] == (uint8_t)(i + 1U));
+        assert(starstruck_address_space_copy_to_user(
+            &space,
+            STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE - 4U,
+            replacement, sizeof(replacement)));
+        for (i = 0U; i < 4U; ++i) {
+            assert(first_bytes[STARSTRUCK_VMM_PAGE_SIZE - 4U + i] ==
+                replacement[i]);
+            assert(second_bytes[i] == replacement[i + 4U]);
+        }
+    }
+    assert(starstruck_pmm_frame_metadata_get(
+        &pmm, first_page, &references, &pins));
+    assert(pins == 0U);
+    assert(starstruck_pmm_frame_metadata_get(
+        &pmm, second_page, &references, &pins));
+    assert(pins == 0U);
+    assert(space.reference_count == 1U);
+    assert(!starstruck_address_space_copy_from_user(
+        &space, copied, STARSTRUCK_ADDRESS_SPACE_USER_BASE - 1U, 1U));
+    assert(!starstruck_address_space_copy_to_user(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE +
+            2U * STARSTRUCK_VMM_PAGE_SIZE - 4U,
+        replacement, sizeof(replacement)));
+    assert(starstruck_pmm_frame_metadata_get(
+        &pmm, second_page, &references, &pins));
+    assert(pins == 0U);
+    assert(!starstruck_address_space_copy_from_user(
+        &space, copied, STARSTRUCK_ADDRESS_SPACE_USER_BASE,
+        STARSTRUCK_VMM_MAX_USER_COPY_BYTES + 1U));
 
     assert(starstruck_address_space_unmap_user_page(
         &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE));
