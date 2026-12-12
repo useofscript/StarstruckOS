@@ -72,6 +72,9 @@ int main(void)
     frame.rflags |= 1ULL << 3;
     assert(!starstruck_x64_user_fault_frame_valid(&frame));
     make_valid_frame(&frame);
+    frame.rflags |= 1ULL << 5;
+    assert(!starstruck_x64_user_fault_frame_valid(&frame));
+    make_valid_frame(&frame);
     frame.rflags |= 1ULL << 15;
     assert(!starstruck_x64_user_fault_frame_valid(&frame));
     make_valid_frame(&frame);
