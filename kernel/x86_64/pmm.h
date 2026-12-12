@@ -100,6 +100,12 @@ int starstruck_pmm_alloc_contiguous(
     uint64_t page_count,
     uint64_t *physical_base_out);
 
+/* Return an exact contiguous run to the free ledger after all references clear. */
+int starstruck_pmm_free_contiguous(
+    struct starstruck_pmm *pmm,
+    uint64_t physical_base,
+    uint64_t page_count);
+
 int starstruck_pmm_free_page(
     struct starstruck_pmm *pmm,
     uint64_t physical_address);

@@ -252,6 +252,66 @@ static int remove_single_page(
     return 0;
 }
 
+
+static int remove_range(
+    struct starstruck_pmm_range *ranges,
+    size_t *range_count,
+    uint64_t *page_total,
+    uint64_t base,
+    uint64_t page_count)
+{
+    uint64_t end;
+    size_t i;
+
+    if (ranges == NULL || range_count == NULL || page_total == NULL ||
+        page_count == 0U || page_count > *page_total ||
+        (base & (STARSTRUCK_PMM_PAGE_SIZE - 1U)) != 0U ||
+        !checked_range_end(base, page_count, &end) ||
+        *range_count > STARSTRUCK_PMM_MAX_RANGES)
+        return 0;
+
+    for (i = 0U; i < *range_count; ++i) {
+        uint64_t range_end;
+        uint64_t prefix_pages, suffix_pages;
+
+        if (!checked_range_end(ranges[i].physical_base,
+                ranges[i].page_count, &range_end))
+            return 0;
+        if (base < ranges[i].physical_base || end > range_end)
+            continue;
+
+        prefix_pages = (base - ranges[i].physical_base) /
+            STARSTRUCK_PMM_PAGE_SIZE;
+        suffix_pages = (range_end - end) / STARSTRUCK_PMM_PAGE_SIZE;
+        if (prefix_pages != 0U && suffix_pages != 0U &&
+            *range_count >= STARSTRUCK_PMM_MAX_RANGES)
+            return 0;
+
+        if (prefix_pages == 0U && suffix_pages == 0U) {
+            for (size_t j = i + 1U; j < *range_count; ++j)
+                ranges[j - 1U] = ranges[j];
+            --(*range_count);
+        } else if (prefix_pages == 0U) {
+            ranges[i].physical_base = end;
+            ranges[i].page_count = suffix_pages;
+        } else if (suffix_pages == 0U) {
+            ranges[i].page_count = prefix_pages;
+        } else {
+            for (size_t j = *range_count; j > i + 1U; --j)
+                ranges[j] = ranges[j - 1U];
+            ranges[i].page_count = prefix_pages;
+            ranges[i + 1U].physical_base = end;
+            ranges[i + 1U].page_count = suffix_pages;
+            ++(*range_count);
+        }
+
+        *page_total -= page_count;
+        return 1;
+    }
+
+    return 0;
+}
+
 static int pmm_init_internal(
     struct starstruck_pmm *pmm,
     const struct starstruck_memory_map_entry *entries,
@@ -782,6 +842,66 @@ int starstruck_pmm_alloc_contiguous(
     }
 
     return 0;
+}
+
+
+int starstruck_pmm_free_contiguous(
+    struct starstruck_pmm *pmm,
+    uint64_t physical_base,
+    uint64_t page_count)
+{
+    uint64_t metadata_index = 0U;
+    uint64_t page;
+
+    if (pmm == NULL || page_count == 0U ||
+        (physical_base & (STARSTRUCK_PMM_PAGE_SIZE - 1U)) != 0U ||
+        page_count > UINT64_MAX / STARSTRUCK_PMM_PAGE_SIZE ||
+        !starstruck_pmm_validate(pmm) ||
+        page_count > pmm->allocated_pages)
+        return 0;
+
+    if (pmm->frame_metadata != NULL) {
+        if (!starstruck_pmm_frame_metadata_index(
+                pmm, physical_base, &metadata_index) ||
+            page_count > pmm->frame_metadata_capacity - metadata_index)
+            return 0;
+        for (page = 0U; page < page_count; ++page) {
+            const struct starstruck_pmm_frame_metadata *record =
+                &pmm->frame_metadata[metadata_index + page];
+            if (record->mapping_references != 0U ||
+                record->transient_pins != 0U)
+                return 0;
+        }
+    }
+
+    /*
+     * Insert into the free ledger first. If the allocated ledger cannot
+     * release the exact run, remove this insertion to preserve both ledgers.
+     */
+    if (!insert_range(
+            pmm->free_ranges,
+            &pmm->free_range_count,
+            &pmm->free_pages,
+            physical_base,
+            page_count))
+        return 0;
+
+    if (!remove_range(
+            pmm->allocated_ranges,
+            &pmm->allocated_range_count,
+            &pmm->allocated_pages,
+            physical_base,
+            page_count)) {
+        (void)remove_range(
+            pmm->free_ranges,
+            &pmm->free_range_count,
+            &pmm->free_pages,
+            physical_base,
+            page_count);
+        return 0;
+    }
+
+    return 1;
 }
 
 int starstruck_pmm_free_page(
