@@ -854,6 +854,7 @@ int starstruck_pmm_free_contiguous(
     uint64_t page;
 
     if (pmm == NULL || page_count == 0U ||
+        (physical_base & (STARSTRUCK_PMM_PAGE_SIZE - 1U)) != 0U ||
         page_count > UINT64_MAX / STARSTRUCK_PMM_PAGE_SIZE ||
         !starstruck_pmm_validate(pmm) ||
         page_count > pmm->allocated_pages)
