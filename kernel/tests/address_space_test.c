@@ -46,7 +46,8 @@ static void initialize_memory(void)
 static void test_create_map_and_destroy(void)
 {
     struct starstruck_address_space space = {0};
-    uint64_t first_page, second_page, duplicate, references, pins;
+    uint64_t first_page, second_page, duplicate;
+    uint32_t references, pins;
     uint64_t original_free = pmm.free_pages;
     uint32_t i;
 
@@ -74,7 +75,7 @@ static void test_create_map_and_destroy(void)
     ((volatile uint8_t *)(uintptr_t)first_page)[0] = 0xA5U;
     assert(((volatile uint8_t *)(uintptr_t)first_page)[0] == 0xA5U);
     assert(starstruck_pmm_frame_metadata_get(
-        &pmm, first_page, (uint32_t *)&references, (uint32_t *)&pins));
+        &pmm, first_page, &references, &pins));
     assert(references == 2U && pins == 0U);
 
     assert(!starstruck_address_space_allocate_user_page(
