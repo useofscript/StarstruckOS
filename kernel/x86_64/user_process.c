@@ -1,0 +1,109 @@
+#include "user_process.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+static void clear_process(struct starstruck_x64_user_process *process)
+{
+    volatile uint8_t *bytes = (volatile uint8_t *)process;
+    size_t i;
+    for (i = 0U; i < sizeof(*process); ++i)
+        bytes[i] = 0U;
+}
+
+static int launch_mappings_valid(
+    struct starstruck_address_space *address_space,
+    uint64_t entry,
+    uint64_t stack_pointer)
+{
+    if (address_space == NULL ||
+        !starstruck_address_space_validate(address_space) ||
+        entry < STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
+        entry >= STARSTRUCK_ADDRESS_SPACE_USER_LIMIT ||
+        stack_pointer <= STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
+        stack_pointer > STARSTRUCK_ADDRESS_SPACE_USER_LIMIT ||
+        (stack_pointer & 0xFULL) != 0U)
+        return 0;
+
+    /* Check the actual entry byte, not merely its numeric address shape. */
+    if (!starstruck_address_space_user_range_accessible(
+            address_space, entry, 1U,
+            STARSTRUCK_VMM_USER_ACCESS_READ |
+                STARSTRUCK_VMM_USER_ACCESS_EXECUTE))
+        return 0;
+
+    /* The byte below the initial stack top must be writable user memory. */
+    return starstruck_address_space_user_range_accessible(
+        address_space, stack_pointer - 1U, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_READ |
+            STARSTRUCK_VMM_USER_ACCESS_WRITE);
+}
+
+int starstruck_x64_user_process_prepare(
+    struct starstruck_x64_user_process *process,
+    struct starstruck_address_space *address_space,
+    uint64_t entry,
+    uint64_t stack_pointer,
+    uint64_t requested_rflags)
+{
+    struct starstruck_x64_user_iret_frame frame;
+
+    if (process == NULL || process->initialized != 0U ||
+        !launch_mappings_valid(address_space, entry, stack_pointer))
+        return 0;
+
+    if (!starstruck_x64_build_user_iret_frame(
+            &frame, entry, stack_pointer, requested_rflags))
+        return 0;
+
+    if (!starstruck_address_space_retain(address_space))
+        return 0;
+
+    process->address_space = address_space;
+    process->initial_frame = frame;
+    process->entry = entry;
+    process->stack_pointer = stack_pointer;
+    process->initialized = 1U;
+    return 1;
+}
+
+int starstruck_x64_user_process_validate(
+    const struct starstruck_x64_user_process *process)
+{
+    struct starstruck_x64_user_iret_frame expected;
+
+    if (process == NULL || process->initialized != 1U ||
+        process->address_space == NULL ||
+        !launch_mappings_valid(
+            process->address_space, process->entry, process->stack_pointer) ||
+        !starstruck_x64_build_user_iret_frame(
+            &expected,
+            process->entry,
+            process->stack_pointer,
+            process->initial_frame.rflags) ||
+        process->initial_frame.instruction_pointer != expected.instruction_pointer ||
+        process->initial_frame.code_segment != expected.code_segment ||
+        process->initial_frame.rflags != expected.rflags ||
+        process->initial_frame.stack_pointer != expected.stack_pointer ||
+        process->initial_frame.stack_segment != expected.stack_segment)
+        return 0;
+
+    return 1;
+}
+
+int starstruck_x64_user_process_destroy(
+    struct starstruck_x64_user_process *process)
+{
+    struct starstruck_address_space *address_space;
+
+    if (process == NULL || process->initialized != 1U ||
+        process->address_space == NULL)
+        return 0;
+
+    address_space = process->address_space;
+    if (!starstruck_address_space_release(address_space))
+        return 0;
+
+    clear_process(process);
+    return 1;
+}
