@@ -70,6 +70,18 @@ This removes the normal invalid-user-pointer fault path from these copies, provi
 
 A page-table permission check alone is not a substitute for this contract.
 
+## Validated user-process launch descriptor
+
+The kernel now has a trusted, kernel-owned user-process descriptor that binds a launch entry point and initial stack to one validated address-space object:
+
+- The entry byte must be present, user-accessible, readable, and executable in that address space.
+- The byte immediately below the initial stack top must be present, user-accessible, readable, and writable.
+- The stack top must be 16-byte aligned and remain inside the address-space user window.
+- The descriptor retains the address-space object before publishing its initialized state and releases that reference only during explicit destruction.
+- Its IRETQ frame is built with the existing sanitized selector and RFLAGS policy. Validation rechecks the mappings and frame before a future launch operation.
+
+This is launch metadata only. It does not create a scheduler task, change CPL, execute IRETQ, or expose a syscall. Mapping checks can become stale after validation; the eventual launch path must serialize mapping changes with process activation and must establish fault containment before enabling user execution. A failed mapping revalidation prevents launch. Do not treat a prepared descriptor as proof that ring-3 execution is ready.
+
 ## Synchronization and TLB rules
 
 Each address-space object embeds its own VMM mapping lock. In freestanding builds it disables local interrupts while held, preventing same-CPU interrupt reentrancy during page-table mutation or user-buffer copies. The kernel VMM retains its own lock for shared kernel mappings. PMM counters are not protected by a dedicated SMP lock, and there is no TLB shootdown coordination. Extend both before running address spaces concurrently on multiple CPUs.
@@ -85,7 +97,7 @@ Interrupt handlers must not allocate memory or block while holding an address-sp
 3. ~~Add per-frame mapping references and pin counts to the physical-memory allocator, with overflow and rollback tests.~~ Implemented.
 4. Connect VMM map/unmap operations to mapping references and add bounded user-range pin/copy helpers. (Implemented; external serialization is still required.)
 5. ~~Add a per-address-space VMM mapping lock.~~ Implemented. Add a dedicated PMM metadata lock and concurrency tests before SMP; current PMM operations remain single-CPU only.
-6. Add fault-contained user-copy fixups and test invalid pointers, page-boundary crossings, concurrent unmap, and partial failures.
+6. ~~Add a kernel-owned user-process launch descriptor that validates executable entry and writable stack mappings and retains its address space.~~ Implemented as preparation metadata only; it does not launch ring-3 code. Add fault-contained user-copy fixups and test invalid pointers, page-boundary crossings, concurrent unmap, and partial failures.
 7. Add local TLB invalidation tests and, before SMP, TLB shootdown coordination.
 8. Only then connect syscall buffer validation and controlled ring-3 process launch.
 
