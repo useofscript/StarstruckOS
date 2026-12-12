@@ -96,6 +96,8 @@ static void test_create_map_and_destroy(void)
         assert(pinned_count == 1U && pinned_pages[0] == first_page);
         assert(!starstruck_address_space_unmap_user_page(
             &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE));
+        assert(starstruck_x64_identity_range_rw_nx(
+            kernel_root, first_page, STARSTRUCK_VMM_PAGE_SIZE));
         assert(starstruck_address_space_user_range_accessible(
             &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, 1U,
             STARSTRUCK_VMM_USER_ACCESS_READ));
@@ -142,6 +144,8 @@ static void test_create_map_and_destroy(void)
 
     assert(starstruck_address_space_unmap_user_page(
         &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE));
+    assert(!starstruck_x64_identity_range_rw_nx(
+        kernel_root, first_page, STARSTRUCK_VMM_PAGE_SIZE));
     assert(!starstruck_pmm_page_is_allocated(&pmm, first_page));
     assert(starstruck_address_space_validate(&space));
     assert(starstruck_address_space_retain(&space));
