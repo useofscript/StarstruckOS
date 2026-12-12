@@ -70,6 +70,19 @@ int starstruck_address_space_user_range_accessible(
     size_t length,
     uint32_t access);
 
+/* Safe copies use pinned frames through supervisor identity mappings, not user VAs. */
+int starstruck_address_space_copy_from_user(
+    struct starstruck_address_space *space,
+    void *kernel_destination,
+    uint64_t user_source,
+    size_t length);
+
+int starstruck_address_space_copy_to_user(
+    struct starstruck_address_space *space,
+    uint64_t user_destination,
+    const void *kernel_source,
+    size_t length);
+
 /*
  * Destroy only after switching away from this CR3. All owned user pages are
  * released first; shared kernel page tables are never freed by this object.
