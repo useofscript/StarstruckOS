@@ -1,0 +1,65 @@
+#ifndef STARSTRUCK_X64_SCHEDULER_H
+#define STARSTRUCK_X64_SCHEDULER_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "task_runtime.h"
+
+#define STARSTRUCK_X64_SCHEDULER_MAX_TASKS STARSTRUCK_TASK_RUNTIME_MAX_COUNT
+
+struct starstruck_x64_scheduler_task {
+    struct starstruck_x64_scheduler *scheduler;
+    starstruck_x64_task_entry entry;
+    void *argument;
+    struct starstruck_x64_task_context *context;
+    uint64_t id;
+    uint8_t occupied;
+};
+
+struct starstruck_x64_scheduler {
+    struct starstruck_task_runtime *runtime;
+    struct starstruck_x64_task_context bootstrap_context;
+    struct starstruck_x64_scheduler_task tasks[STARSTRUCK_X64_SCHEDULER_MAX_TASKS];
+    struct starstruck_x64_scheduler_task *current;
+    uint64_t pending_outgoing_id;
+    uint64_t current_task_id;
+    uint8_t initialized;
+};
+
+/*
+ * Single-CPU cooperative scheduler core. The bootstrap context is the idle
+ * context: when no task is runnable, execution returns to the caller of run().
+ * All APIs must be serialized on the bootstrap/task execution path.
+ */
+int starstruck_x64_scheduler_init(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_task_runtime *runtime,
+    uint64_t bootstrap_stack_base,
+    uint64_t bootstrap_stack_size);
+
+int starstruck_x64_scheduler_create(
+    struct starstruck_x64_scheduler *scheduler,
+    starstruck_x64_task_entry entry,
+    void *argument,
+    uint64_t *task_id_out);
+
+/* Run until a task yields/blocks/exits back to the bootstrap context. */
+int starstruck_x64_scheduler_run(
+    struct starstruck_x64_scheduler *scheduler);
+
+/* Valid only from a currently running scheduler task. */
+int starstruck_x64_scheduler_yield_current(
+    struct starstruck_x64_scheduler *scheduler);
+int starstruck_x64_scheduler_block_current(
+    struct starstruck_x64_scheduler *scheduler);
+int starstruck_x64_scheduler_wake(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id);
+
+/* Reaping is restricted to the bootstrap context, after switch-off acknowledgement. */
+int starstruck_x64_scheduler_reap(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id);
+
+#endif
