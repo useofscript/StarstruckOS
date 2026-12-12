@@ -64,7 +64,7 @@ int starstruck_vmm_map_user_page(
     uint64_t physical_address,
     uint64_t virtual_address);
 
-/* Removes only the exact user RW/NX mapping installed by map_user_page. */
+/* Removes an owned user RW/NX, RO/NX, or RX mapping. */
 int starstruck_vmm_unmap_user_page(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
