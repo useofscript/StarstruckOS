@@ -2134,6 +2134,7 @@ static uint64_t desktop_event_task(void *context)
             if (!starstruck_x64_scheduler_block_current(
                     &starstruck_scheduler_state))
                 kernel_panic("desktop event task could not block");
+            __asm__ __volatile__("sti" : : : "memory");
         }
     }
 }
