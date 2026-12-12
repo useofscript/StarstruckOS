@@ -9,6 +9,7 @@
 #define ADDRESS_SPACE_PTE_ACCESSED 0x020ULL
 #define ADDRESS_SPACE_PML4_USER_FIRST 224U
 #define ADDRESS_SPACE_PML4_USER_END 256U
+#define ADDRESS_SPACE_MAX_COPY_PAGES 17U
 
 static void zero_bytes(volatile uint8_t *destination, size_t length)
 {
@@ -501,7 +502,7 @@ static int copy_user_range(
     uint32_t access,
     int copy_to_user)
 {
-    uint64_t pinned_pages[STARSTRUCK_VMM_MAX_USER_PIN_PAGES];
+    uint64_t pinned_pages[ADDRESS_SPACE_MAX_COPY_PAGES];
     uint64_t first_page, page_address;
     size_t pinned_count = 0U;
     size_t expected_count, first_offset;
@@ -529,7 +530,7 @@ static int copy_user_range(
             length,
             access,
             pinned_pages,
-            STARSTRUCK_VMM_MAX_USER_PIN_PAGES,
+            ADDRESS_SPACE_MAX_COPY_PAGES,
             &pinned_count)) {
         (void)starstruck_address_space_release(space);
         return 0;
