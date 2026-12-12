@@ -5,6 +5,7 @@
 #include "boot_page_tables.h"
 
 #define ADDRESS_SPACE_PTE_ADDRESS 0x000ffffffffff000ULL
+#define ADDRESS_SPACE_PTE_USER 0x004ULL
 #define ADDRESS_SPACE_PML4_USER_FIRST 224U
 #define ADDRESS_SPACE_PML4_USER_END 256U
 
@@ -105,6 +106,13 @@ int starstruck_address_space_validate(
         space->vmm.table_pool_page_count != space->table_pool_page_count ||
         space->vmm.table_pool_pages_used > space->table_pool_page_count)
         return 0;
+
+    for (i = 0U; i < 512U; ++i) {
+        if ((i < ADDRESS_SPACE_PML4_USER_FIRST ||
+             i >= ADDRESS_SPACE_PML4_USER_END) &&
+            (space->vmm.root_table[i] & ADDRESS_SPACE_PTE_USER) != 0U)
+            return 0;
+    }
 
     for (i = 0U; i < space->mapping_count; ++i) {
         if (!address_space_mapping_valid(space, &space->mappings[i]))
@@ -210,10 +218,15 @@ int starstruck_address_space_create(
         table_pool_page_count > STARSTRUCK_VMM_MAX_TABLE_PAGES)
         return 0;
 
-    for (i = ADDRESS_SPACE_PML4_USER_FIRST;
-         i < ADDRESS_SPACE_PML4_USER_END; ++i) {
-        if (kernel_vmm->root_table[i] != 0U)
+    for (i = 0U; i < 512U; ++i) {
+        if (i >= ADDRESS_SPACE_PML4_USER_FIRST &&
+            i < ADDRESS_SPACE_PML4_USER_END) {
+            if (kernel_vmm->root_table[i] != 0U)
+                return 0;
+        } else if ((kernel_vmm->root_table[i] &
+                    ADDRESS_SPACE_PTE_USER) != 0U) {
             return 0;
+        }
     }
 
     total_pages = table_pool_page_count + 1U;
