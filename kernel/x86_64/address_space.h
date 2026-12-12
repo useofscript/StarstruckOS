@@ -1,0 +1,79 @@
+#ifndef STARSTRUCK_X64_ADDRESS_SPACE_H
+#define STARSTRUCK_X64_ADDRESS_SPACE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "vmm.h"
+
+#define STARSTRUCK_ADDRESS_SPACE_USER_BASE  0x0000700000000000ULL
+#define STARSTRUCK_ADDRESS_SPACE_USER_LIMIT 0x0000800000000000ULL
+#define STARSTRUCK_ADDRESS_SPACE_MAX_MAPPINGS 256U
+
+struct starstruck_address_space_mapping {
+    uint64_t virtual_address;
+    uint64_t physical_address;
+    uint8_t kernel_mapped;
+    uint8_t user_mapped;
+};
+
+struct starstruck_address_space {
+    struct starstruck_vmm vmm;
+    struct starstruck_vmm *kernel_vmm;
+    struct starstruck_pmm *pmm;
+    uint64_t allocation_base;
+    uint32_t table_pool_page_count;
+    uint32_t reference_count;
+    uint32_t mapping_count;
+    uint8_t initialized;
+    struct starstruck_address_space_mapping
+        mappings[STARSTRUCK_ADDRESS_SPACE_MAX_MAPPINGS];
+};
+
+/*
+ * Create an isolated lower-half user window with a private CR3 root and
+ * page-table pool. The caller must pass a zero-initialized object.
+ *
+ * Kernel PML4 entries are shared except slots 224..255, reserved for user
+ * mappings. Kernel virtual mappings must remain outside that reserved window.
+ */
+int starstruck_address_space_create(
+    struct starstruck_address_space *space,
+    struct starstruck_vmm *kernel_vmm,
+    struct starstruck_pmm *pmm,
+    uint32_t table_pool_page_count);
+
+int starstruck_address_space_validate(
+    const struct starstruck_address_space *space);
+
+int starstruck_address_space_retain(struct starstruck_address_space *space);
+int starstruck_address_space_release(struct starstruck_address_space *space);
+
+/*
+ * Allocate a zeroed PMM frame, keep a supervisor identity mapping for kernel
+ * loading, and add a user RW/NX mapping. The returned physical address is
+ * kernel-internal and must never be exposed to user mode.
+ */
+int starstruck_address_space_allocate_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint64_t *physical_address_out);
+
+/* Removes the user mapping and its supervisor identity mapping, then frees the frame. */
+int starstruck_address_space_unmap_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address);
+
+int starstruck_address_space_user_range_accessible(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    size_t length,
+    uint32_t access);
+
+/*
+ * Destroy only after switching away from this CR3. All owned user pages are
+ * released first; shared kernel page tables are never freed by this object.
+ */
+int starstruck_address_space_destroy(struct starstruck_address_space *space);
+
+#endif

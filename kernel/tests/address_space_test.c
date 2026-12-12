@@ -1,0 +1,218 @@
+#include <assert.h>
+#include <stdint.h>
+
+#include "address_space.h"
+#include "boot_page_tables.h"
+
+#define TEST_PHYSICAL_PAGES 128U
+#define TEST_PML4_USER_FIRST 224U
+#define TEST_PML4_USER_END 256U
+#define PTE_USER 0x004ULL
+
+static uint8_t test_physical_memory[
+    TEST_PHYSICAL_PAGES * STARSTRUCK_VMM_PAGE_SIZE]
+    __attribute__((aligned(4096)));
+static struct starstruck_pmm_frame_metadata test_metadata[
+    TEST_PHYSICAL_PAGES] __attribute__((aligned(4096)));
+static uint64_t kernel_root[512] __attribute__((aligned(4096)));
+static uint8_t kernel_table_pool[
+    STARSTRUCK_VMM_MAX_TABLE_PAGES * STARSTRUCK_VMM_PAGE_SIZE]
+    __attribute__((aligned(4096)));
+
+static struct starstruck_pmm pmm;
+static struct starstruck_vmm kernel_vmm;
+
+static void initialize_memory(void)
+{
+    struct starstruck_memory_map_entry map;
+
+    map.physical_base = (uint64_t)(uintptr_t)test_physical_memory;
+    map.page_count = TEST_PHYSICAL_PAGES;
+    map.type = STARSTRUCK_MEMORY_USABLE;
+    map.attributes = 0U;
+
+    assert(map.physical_base < STARSTRUCK_ADDRESS_SPACE_USER_BASE);
+    assert(starstruck_pmm_init_with_metadata(
+        &pmm, &map, 1U, NULL, 0U,
+        test_metadata, TEST_PHYSICAL_PAGES));
+    assert(starstruck_vmm_init(
+        &kernel_vmm,
+        (uint64_t)(uintptr_t)kernel_root,
+        kernel_root,
+        (uint64_t)(uintptr_t)kernel_table_pool,
+        kernel_table_pool,
+        STARSTRUCK_VMM_MAX_TABLE_PAGES));
+}
+
+static void test_create_map_and_destroy(void)
+{
+    struct starstruck_address_space space = {0};
+    uint64_t first_page, second_page, duplicate;
+    uint32_t references, pins;
+    uint64_t original_free = pmm.free_pages;
+    uint32_t i;
+
+    assert(starstruck_address_space_create(&space, &kernel_vmm, &pmm, 16U));
+    assert(starstruck_address_space_validate(&space));
+    assert(space.reference_count == 1U);
+    assert(space.vmm.root_physical_address == space.allocation_base);
+    assert(space.vmm.table_pool_page_count == 16U);
+
+    for (i = 0U; i < 512U; ++i) {
+        if (i >= TEST_PML4_USER_FIRST && i < TEST_PML4_USER_END)
+            assert(space.vmm.root_table[i] == 0U);
+        else
+            assert(space.vmm.root_table[i] == kernel_root[i]);
+    }
+    {
+        uint64_t shared_index =
+            ((uint64_t)(uintptr_t)test_physical_memory >> 39) & 0x1FFU;
+        space.vmm.root_table[shared_index] |= 0x020U;
+        assert(starstruck_address_space_validate(&space));
+    }
+
+    assert(!starstruck_vmm_user_range_accessible(
+        &space.vmm, space.allocation_base, STARSTRUCK_VMM_PAGE_SIZE,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+
+    assert(starstruck_address_space_allocate_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, &first_page));
+    assert(first_page != 0U);
+    assert(((volatile uint8_t *)(uintptr_t)first_page)[0] == 0U);
+    ((volatile uint8_t *)(uintptr_t)first_page)[0] = 0xA5U;
+    assert(((volatile uint8_t *)(uintptr_t)first_page)[0] == 0xA5U);
+    assert(starstruck_pmm_frame_metadata_get(
+        &pmm, first_page, &references, &pins));
+    assert(references == 2U && pins == 0U);
+    assert(!starstruck_vmm_user_range_accessible(
+        &kernel_vmm, first_page, STARSTRUCK_VMM_PAGE_SIZE,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    {
+        uint64_t pinned_pages[1] = {0U};
+        size_t pinned_count = 0U;
+        assert(starstruck_vmm_pin_user_range(
+            &space.vmm, &pmm, STARSTRUCK_ADDRESS_SPACE_USER_BASE,
+            STARSTRUCK_VMM_PAGE_SIZE, STARSTRUCK_VMM_USER_ACCESS_READ,
+            pinned_pages, 1U, &pinned_count));
+        assert(pinned_count == 1U && pinned_pages[0] == first_page);
+        assert(!starstruck_address_space_unmap_user_page(
+            &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE));
+        assert(starstruck_x64_identity_range_rw_nx(
+            kernel_root, first_page, STARSTRUCK_VMM_PAGE_SIZE));
+        assert(starstruck_address_space_user_range_accessible(
+            &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, 1U,
+            STARSTRUCK_VMM_USER_ACCESS_READ));
+        assert(starstruck_vmm_unpin_user_range(
+            &pmm, pinned_pages, pinned_count));
+    }
+
+    assert(!starstruck_address_space_allocate_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, &duplicate));
+    assert(duplicate == 0U);
+    assert(!starstruck_address_space_allocate_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE - STARSTRUCK_VMM_PAGE_SIZE,
+        &duplicate));
+    assert(duplicate == 0U);
+
+    assert(starstruck_address_space_user_range_accessible(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(starstruck_address_space_user_range_accessible(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_WRITE));
+    assert(!starstruck_address_space_user_range_accessible(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
+    assert(!starstruck_address_space_user_range_accessible(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE - 1U, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert((space.vmm.root_table[TEST_PML4_USER_FIRST] & PTE_USER) != 0U);
+    assert(kernel_root[TEST_PML4_USER_FIRST] == 0U);
+
+    assert(starstruck_address_space_allocate_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - STARSTRUCK_VMM_PAGE_SIZE,
+        &second_page));
+    assert(starstruck_address_space_user_range_accessible(
+        &space,
+        STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - STARSTRUCK_VMM_PAGE_SIZE,
+        STARSTRUCK_VMM_PAGE_SIZE,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(!starstruck_address_space_user_range_accessible(
+        &space,
+        STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - STARSTRUCK_VMM_PAGE_SIZE,
+        STARSTRUCK_VMM_PAGE_SIZE + 1U,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+
+    assert(starstruck_address_space_unmap_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE));
+    assert(!starstruck_x64_identity_range_rw_nx(
+        kernel_root, first_page, STARSTRUCK_VMM_PAGE_SIZE));
+    assert(!starstruck_pmm_page_is_allocated(&pmm, first_page));
+    assert(starstruck_address_space_validate(&space));
+    assert(starstruck_address_space_retain(&space));
+    assert(!starstruck_address_space_destroy(&space));
+    assert(starstruck_address_space_release(&space));
+
+    assert(starstruck_address_space_destroy(&space));
+    assert(space.initialized == 0U);
+    assert(pmm.allocated_pages == 0U);
+    assert(pmm.free_pages == original_free);
+    assert(starstruck_pmm_validate(&pmm));
+    assert(kernel_root[TEST_PML4_USER_FIRST] == 0U);
+}
+
+static void test_reserved_user_window_and_pool_bounds(void)
+{
+    struct starstruck_address_space space = {0};
+    uint64_t free_before = pmm.free_pages;
+
+    kernel_root[TEST_PML4_USER_FIRST] = 0x1003U;
+    assert(!starstruck_address_space_create(&space, &kernel_vmm, &pmm, 16U));
+    assert(pmm.free_pages == free_before);
+    kernel_root[TEST_PML4_USER_FIRST] = 0U;
+
+    {
+        uint64_t shared_index =
+            ((uint64_t)(uintptr_t)test_physical_memory >> 39) & 0x1FFU;
+        uint64_t saved_entry = kernel_root[shared_index];
+        assert(shared_index < TEST_PML4_USER_FIRST);
+        assert(saved_entry != 0U && (saved_entry & PTE_USER) == 0U);
+        kernel_root[shared_index] = saved_entry | PTE_USER;
+        assert(!starstruck_address_space_create(
+            &space, &kernel_vmm, &pmm, 16U));
+        kernel_root[shared_index] = saved_entry;
+        assert(pmm.free_pages == free_before);
+    }
+
+    assert(!starstruck_address_space_create(
+        &space, &kernel_vmm, &pmm, STARSTRUCK_VMM_MAX_TABLE_PAGES + 1U));
+    assert(pmm.free_pages == free_before);
+    assert(starstruck_pmm_validate(&pmm));
+}
+
+static void test_page_table_pool_exhaustion_rolls_back_user_frame(void)
+{
+    struct starstruck_address_space space = {0};
+    uint64_t physical = 0U;
+    uint64_t free_before = pmm.free_pages;
+
+    assert(starstruck_address_space_create(&space, &kernel_vmm, &pmm, 1U));
+    assert(!starstruck_address_space_allocate_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, &physical));
+    assert(physical == 0U);
+    assert(space.mapping_count == 0U);
+    assert(starstruck_address_space_validate(&space));
+    assert(starstruck_address_space_destroy(&space));
+    assert(pmm.free_pages == free_before);
+    assert(pmm.allocated_pages == 0U);
+    assert(starstruck_pmm_validate(&pmm));
+}
+
+int main(void)
+{
+    initialize_memory();
+    test_create_map_and_destroy();
+    test_reserved_user_window_and_pool_bounds();
+    test_page_table_pool_exhaustion_rolls_back_user_frame();
+    return 0;
+}

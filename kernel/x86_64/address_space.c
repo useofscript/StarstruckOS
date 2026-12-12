@@ -1,0 +1,559 @@
+#include <stddef.h>
+#include <stdint.h>
+
+#include "address_space.h"
+#include "boot_page_tables.h"
+
+#define ADDRESS_SPACE_PTE_ADDRESS 0x000ffffffffff000ULL
+#define ADDRESS_SPACE_PTE_USER 0x004ULL
+#define ADDRESS_SPACE_PTE_ACCESSED 0x020ULL
+#define ADDRESS_SPACE_PML4_USER_FIRST 224U
+#define ADDRESS_SPACE_PML4_USER_END 256U
+
+static void zero_bytes(volatile uint8_t *destination, size_t length)
+{
+    size_t i;
+    for (i = 0U; i < length; ++i)
+        destination[i] = 0U;
+}
+
+static int valid_user_page_address(uint64_t address)
+{
+    return address >= STARSTRUCK_ADDRESS_SPACE_USER_BASE &&
+        address < STARSTRUCK_ADDRESS_SPACE_USER_LIMIT &&
+        (address & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) == 0U;
+}
+
+static int ranges_overlap(
+    uint64_t a_base,
+    uint64_t a_size,
+    uint64_t b_base,
+    uint64_t b_size)
+{
+    uint64_t a_end, b_end;
+
+    if (a_size == 0U || b_size == 0U ||
+        a_size > UINT64_MAX - a_base ||
+        b_size > UINT64_MAX - b_base)
+        return 1;
+    a_end = a_base + a_size;
+    b_end = b_base + b_size;
+    return a_base < b_end && b_base < a_end;
+}
+
+static int kernel_vmm_valid(const struct starstruck_vmm *vmm)
+{
+    uint64_t pool_bytes;
+
+    if (vmm == NULL || vmm->root_table == NULL || vmm->table_pool == NULL ||
+        vmm->root_physical_address == 0U ||
+        vmm->table_pool_physical_address == 0U ||
+        (vmm->root_physical_address &
+            (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
+        (vmm->table_pool_physical_address &
+            (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
+        vmm->root_physical_address !=
+            (uint64_t)(uintptr_t)vmm->root_table ||
+        vmm->table_pool_physical_address !=
+            (uint64_t)(uintptr_t)vmm->table_pool ||
+        vmm->table_pool_page_count == 0U ||
+        vmm->table_pool_page_count > STARSTRUCK_VMM_MAX_TABLE_PAGES ||
+        vmm->table_pool_pages_used > vmm->table_pool_page_count ||
+        vmm->root_physical_address >= STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT ||
+        vmm->table_pool_physical_address >=
+            STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT)
+        return 0;
+
+    pool_bytes = (uint64_t)vmm->table_pool_page_count *
+        STARSTRUCK_VMM_PAGE_SIZE;
+    return pool_bytes <= STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT -
+        vmm->table_pool_physical_address &&
+        STARSTRUCK_VMM_PAGE_SIZE <= STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT -
+        vmm->root_physical_address &&
+        !ranges_overlap(vmm->root_physical_address,
+            STARSTRUCK_VMM_PAGE_SIZE,
+            vmm->table_pool_physical_address, pool_bytes);
+}
+
+static int address_space_mapping_valid(
+    const struct starstruck_address_space *space,
+    const struct starstruck_address_space_mapping *mapping)
+{
+    if (!valid_user_page_address(mapping->virtual_address) ||
+        mapping->physical_address == 0U ||
+        mapping->physical_address >= STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
+        (mapping->physical_address & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
+        mapping->kernel_mapped > 1U || mapping->user_mapped > 1U ||
+        (mapping->user_mapped != 0U && mapping->kernel_mapped == 0U) ||
+        !starstruck_pmm_page_is_allocated(
+            space->pmm, mapping->physical_address))
+        return 0;
+    return 1;
+}
+
+int starstruck_address_space_validate(
+    const struct starstruck_address_space *space)
+{
+    uint64_t pool_base, allocation_pages;
+    size_t i, j;
+
+    if (space == NULL || space->initialized != 1U ||
+        space->kernel_vmm == NULL || !kernel_vmm_valid(space->kernel_vmm) ||
+        space->pmm == NULL || space->pmm->frame_metadata == NULL ||
+        !starstruck_pmm_validate(space->pmm) ||
+        space->allocation_base == 0U ||
+        (space->allocation_base & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
+        space->allocation_base >= STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
+        space->table_pool_page_count == 0U ||
+        space->table_pool_page_count > STARSTRUCK_VMM_MAX_TABLE_PAGES ||
+        space->reference_count == 0U ||
+        space->mapping_count > STARSTRUCK_ADDRESS_SPACE_MAX_MAPPINGS)
+        return 0;
+
+    allocation_pages = (uint64_t)space->table_pool_page_count + 1U;
+    if (allocation_pages > UINT64_MAX / STARSTRUCK_VMM_PAGE_SIZE)
+        return 0;
+    pool_base = space->allocation_base + STARSTRUCK_VMM_PAGE_SIZE;
+    if (pool_base < space->allocation_base ||
+        pool_base >= STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
+        allocation_pages * STARSTRUCK_VMM_PAGE_SIZE >
+            STARSTRUCK_ADDRESS_SPACE_USER_BASE - space->allocation_base)
+        return 0;
+
+    if (space->vmm.root_physical_address != space->allocation_base ||
+        space->vmm.root_table !=
+            (uint64_t *)(uintptr_t)space->allocation_base ||
+        space->vmm.table_pool_physical_address != pool_base ||
+        space->vmm.table_pool != (uint8_t *)(uintptr_t)pool_base ||
+        space->vmm.table_pool_page_count != space->table_pool_page_count ||
+        space->vmm.table_pool_pages_used > space->table_pool_page_count)
+        return 0;
+
+    for (i = 0U; i < 512U; ++i) {
+        if (i >= ADDRESS_SPACE_PML4_USER_FIRST &&
+            i < ADDRESS_SPACE_PML4_USER_END) {
+            if (space->kernel_vmm->root_table[i] != 0U)
+                return 0;
+        } else if ((space->vmm.root_table[i] &
+                    ADDRESS_SPACE_PTE_USER) != 0U ||
+                   (space->kernel_vmm->root_table[i] &
+                    ADDRESS_SPACE_PTE_USER) != 0U ||
+                   ((space->vmm.root_table[i] ^
+                     space->kernel_vmm->root_table[i]) &
+                    ~ADDRESS_SPACE_PTE_ACCESSED) != 0U) {
+            return 0;
+        }
+    }
+
+    for (i = 0U; i < space->mapping_count; ++i) {
+        if (!address_space_mapping_valid(space, &space->mappings[i]))
+            return 0;
+        for (j = i + 1U; j < space->mapping_count; ++j) {
+            if (space->mappings[i].virtual_address ==
+                space->mappings[j].virtual_address)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static void remove_mapping_record(
+    struct starstruck_address_space *space,
+    size_t index)
+{
+    size_t i;
+    for (i = index + 1U; i < space->mapping_count; ++i)
+        space->mappings[i - 1U] = space->mappings[i];
+    --space->mapping_count;
+    zero_bytes((volatile uint8_t *)&space->mappings[space->mapping_count],
+        sizeof(space->mappings[0]));
+}
+
+static int cleanup_mapping(
+    struct starstruck_address_space *space,
+    size_t index)
+{
+    struct starstruck_address_space_mapping *mapping;
+
+    if (space == NULL || index >= space->mapping_count)
+        return 0;
+    mapping = &space->mappings[index];
+    {
+        uint32_t references, pins;
+        uint32_t expected_references =
+            (uint32_t)mapping->kernel_mapped +
+            (uint32_t)mapping->user_mapped;
+        if (!starstruck_pmm_frame_metadata_get(
+                space->pmm, mapping->physical_address, &references, &pins) ||
+            references != expected_references || pins != 0U)
+            return 0;
+    }
+
+    if (mapping->user_mapped != 0U) {
+        if (!starstruck_vmm_unmap_user_page(
+                &space->vmm,
+                space->pmm,
+                mapping->physical_address,
+                mapping->virtual_address))
+            return 0;
+        mapping->user_mapped = 0U;
+    }
+
+    if (mapping->kernel_mapped != 0U) {
+        if (!starstruck_vmm_unmap_allocated_page(
+                space->kernel_vmm,
+                space->pmm,
+                mapping->physical_address))
+            return 0;
+        mapping->kernel_mapped = 0U;
+    }
+
+    if (!starstruck_pmm_free_page(space->pmm, mapping->physical_address))
+        return 0;
+
+    remove_mapping_record(space, index);
+    return 1;
+}
+
+static int rollback_root_allocation(
+    struct starstruck_vmm *kernel_vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t allocation_base,
+    uint32_t total_pages,
+    uint32_t mapped_pages)
+{
+    uint32_t i;
+
+    for (i = 0U; i < mapped_pages; ++i) {
+        uint64_t physical = allocation_base +
+            (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE;
+        if (!starstruck_vmm_unmap_allocated_page(
+                kernel_vmm, pmm, physical))
+            return 0;
+    }
+    return starstruck_pmm_free_contiguous(
+        pmm, allocation_base, total_pages);
+}
+
+int starstruck_address_space_create(
+    struct starstruck_address_space *space,
+    struct starstruck_vmm *kernel_vmm,
+    struct starstruck_pmm *pmm,
+    uint32_t table_pool_page_count)
+{
+    uint64_t allocation_base, allocation_pages, allocation_bytes;
+    uint64_t kernel_pool_bytes;
+    uint64_t *root;
+    uint32_t total_pages, mapped_pages = 0U;
+    uint32_t i;
+
+    if (space == NULL)
+        return 0;
+    if (space->initialized != 0U)
+        return 0;
+    zero_bytes((volatile uint8_t *)space, sizeof(*space));
+
+    if (!kernel_vmm_valid(kernel_vmm) || pmm == NULL ||
+        pmm->frame_metadata == NULL || !starstruck_pmm_validate(pmm) ||
+        table_pool_page_count == 0U ||
+        table_pool_page_count > STARSTRUCK_VMM_MAX_TABLE_PAGES)
+        return 0;
+
+    for (i = 0U; i < 512U; ++i) {
+        if (i >= ADDRESS_SPACE_PML4_USER_FIRST &&
+            i < ADDRESS_SPACE_PML4_USER_END) {
+            if (kernel_vmm->root_table[i] != 0U)
+                return 0;
+        } else if ((kernel_vmm->root_table[i] &
+                    ADDRESS_SPACE_PTE_USER) != 0U) {
+            return 0;
+        }
+    }
+
+    total_pages = table_pool_page_count + 1U;
+    allocation_pages = total_pages;
+    allocation_bytes = allocation_pages * STARSTRUCK_VMM_PAGE_SIZE;
+    kernel_pool_bytes = (uint64_t)kernel_vmm->table_pool_page_count *
+        STARSTRUCK_VMM_PAGE_SIZE;
+
+    if (ranges_overlap(
+            kernel_vmm->root_physical_address,
+            STARSTRUCK_VMM_PAGE_SIZE,
+            kernel_vmm->table_pool_physical_address,
+            kernel_pool_bytes))
+        return 0;
+
+    if (!starstruck_pmm_alloc_contiguous(
+            pmm, allocation_pages, &allocation_base))
+        return 0;
+
+    if (allocation_base == 0U ||
+        allocation_base >= STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
+        allocation_bytes >
+            STARSTRUCK_ADDRESS_SPACE_USER_BASE - allocation_base ||
+        ranges_overlap(allocation_base, allocation_bytes,
+            kernel_vmm->root_physical_address, STARSTRUCK_VMM_PAGE_SIZE) ||
+        ranges_overlap(allocation_base, allocation_bytes,
+            kernel_vmm->table_pool_physical_address, kernel_pool_bytes)) {
+        (void)starstruck_pmm_free_contiguous(
+            pmm, allocation_base, allocation_pages);
+        return 0;
+    }
+
+    for (i = 0U; i < total_pages; ++i) {
+        uint64_t physical = allocation_base +
+            (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE;
+        if (!starstruck_vmm_map_allocated_page(
+                kernel_vmm, pmm, physical)) {
+            (void)rollback_root_allocation(
+                kernel_vmm, pmm, allocation_base, total_pages, mapped_pages);
+            return 0;
+        }
+        ++mapped_pages;
+    }
+
+    zero_bytes((volatile uint8_t *)(uintptr_t)allocation_base,
+        (size_t)allocation_bytes);
+    root = (uint64_t *)(uintptr_t)allocation_base;
+    for (i = 0U; i < 512U; ++i) {
+        if (i < ADDRESS_SPACE_PML4_USER_FIRST ||
+            i >= ADDRESS_SPACE_PML4_USER_END)
+            root[i] = kernel_vmm->root_table[i];
+    }
+
+    if (!starstruck_vmm_init(
+            &space->vmm,
+            allocation_base,
+            root,
+            allocation_base + STARSTRUCK_VMM_PAGE_SIZE,
+            (void *)(uintptr_t)(allocation_base + STARSTRUCK_VMM_PAGE_SIZE),
+            table_pool_page_count)) {
+        (void)rollback_root_allocation(
+            kernel_vmm, pmm, allocation_base, total_pages, mapped_pages);
+        zero_bytes((volatile uint8_t *)space, sizeof(*space));
+        return 0;
+    }
+
+    space->kernel_vmm = kernel_vmm;
+    space->pmm = pmm;
+    space->allocation_base = allocation_base;
+    space->table_pool_page_count = table_pool_page_count;
+    space->reference_count = 1U;
+    space->mapping_count = 0U;
+    space->initialized = 1U;
+
+    if (!starstruck_address_space_validate(space)) {
+        (void)rollback_root_allocation(
+            kernel_vmm, pmm, allocation_base, total_pages, mapped_pages);
+        zero_bytes((volatile uint8_t *)space, sizeof(*space));
+        return 0;
+    }
+    return 1;
+}
+
+int starstruck_address_space_retain(struct starstruck_address_space *space)
+{
+    if (!starstruck_address_space_validate(space) ||
+        space->reference_count == UINT32_MAX)
+        return 0;
+    ++space->reference_count;
+    return 1;
+}
+
+int starstruck_address_space_release(struct starstruck_address_space *space)
+{
+    if (!starstruck_address_space_validate(space) ||
+        space->reference_count <= 1U)
+        return 0;
+    --space->reference_count;
+    return 1;
+}
+
+int starstruck_address_space_allocate_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint64_t *physical_address_out)
+{
+    uint64_t physical;
+    size_t index;
+
+    if (physical_address_out == NULL)
+        return 0;
+    *physical_address_out = 0U;
+
+    if (!starstruck_address_space_validate(space) ||
+        !valid_user_page_address(virtual_address) ||
+        space->mapping_count >= STARSTRUCK_ADDRESS_SPACE_MAX_MAPPINGS)
+        return 0;
+
+    for (index = 0U; index < space->mapping_count; ++index) {
+        if (space->mappings[index].virtual_address == virtual_address)
+            return 0;
+    }
+
+    if (!starstruck_pmm_alloc_page(space->pmm, &physical))
+        return 0;
+    if (physical == 0U ||
+        physical >= STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
+        STARSTRUCK_VMM_PAGE_SIZE >
+            STARSTRUCK_ADDRESS_SPACE_USER_BASE - physical) {
+        (void)starstruck_pmm_free_page(space->pmm, physical);
+        return 0;
+    }
+    {
+        uint64_t pml4_index = (physical >> 39) & 0x1FFU;
+        if (pml4_index >= ADDRESS_SPACE_PML4_USER_FIRST ||
+            space->vmm.root_table[pml4_index] == 0U ||
+            ((space->vmm.root_table[pml4_index] ^
+              space->kernel_vmm->root_table[pml4_index]) &
+             ~ADDRESS_SPACE_PTE_ACCESSED) != 0U) {
+            (void)starstruck_pmm_free_page(space->pmm, physical);
+            return 0;
+        }
+    }
+
+    if (!starstruck_vmm_map_allocated_page(
+            space->kernel_vmm, space->pmm, physical)) {
+        (void)starstruck_pmm_free_page(space->pmm, physical);
+        return 0;
+    }
+
+    index = space->mapping_count++;
+    space->mappings[index].virtual_address = virtual_address;
+    space->mappings[index].physical_address = physical;
+    space->mappings[index].kernel_mapped = 1U;
+    space->mappings[index].user_mapped = 0U;
+
+    zero_bytes((volatile uint8_t *)(uintptr_t)physical,
+        (size_t)STARSTRUCK_VMM_PAGE_SIZE);
+
+    if (!starstruck_vmm_map_user_page(
+            &space->vmm, space->pmm, physical, virtual_address)) {
+        (void)cleanup_mapping(space, index);
+        return 0;
+    }
+
+    space->mappings[index].user_mapped = 1U;
+    *physical_address_out = physical;
+    return 1;
+}
+
+int starstruck_address_space_unmap_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address)
+{
+    size_t i;
+
+    if (!starstruck_address_space_validate(space) ||
+        !valid_user_page_address(virtual_address))
+        return 0;
+
+    for (i = 0U; i < space->mapping_count; ++i) {
+        if (space->mappings[i].virtual_address == virtual_address)
+            return cleanup_mapping(space, i);
+    }
+    return 0;
+}
+
+int starstruck_address_space_user_range_accessible(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    size_t length,
+    uint32_t access)
+{
+    if (!starstruck_address_space_validate(space) || length == 0U ||
+        virtual_address < STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
+        virtual_address >= STARSTRUCK_ADDRESS_SPACE_USER_LIMIT ||
+        (uint64_t)length >
+            STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - virtual_address)
+        return 0;
+
+    return starstruck_vmm_user_range_accessible(
+        &space->vmm, virtual_address, length, access);
+}
+
+static int address_space_cr3_is_active(
+    const struct starstruck_address_space *space)
+{
+#if defined(STARSTRUCK_ADDRESS_SPACE_FREESTANDING)
+    uint64_t active_cr3;
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(active_cr3));
+    return (active_cr3 & ADDRESS_SPACE_PTE_ADDRESS) ==
+        space->vmm.root_physical_address;
+#else
+    (void)space;
+    return 0;
+#endif
+}
+
+int starstruck_address_space_destroy(struct starstruck_address_space *space)
+{
+    uint64_t allocation_pages, allocation_bytes;
+    uint32_t i, unmapped = 0U;
+
+    if (!starstruck_address_space_validate(space) ||
+        space->reference_count != 1U ||
+        address_space_cr3_is_active(space))
+        return 0;
+
+    while (space->mapping_count != 0U) {
+        if (!cleanup_mapping(space, space->mapping_count - 1U))
+            return 0;
+    }
+
+    allocation_pages = (uint64_t)space->table_pool_page_count + 1U;
+    allocation_bytes = allocation_pages * STARSTRUCK_VMM_PAGE_SIZE;
+
+    if (!starstruck_x64_identity_range_rw_nx(
+            space->kernel_vmm->root_table,
+            space->allocation_base,
+            allocation_bytes))
+        return 0;
+
+    for (i = 0U; i < allocation_pages; ++i) {
+        uint64_t physical = space->allocation_base +
+            (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE;
+        uint32_t references, pins;
+        if (!starstruck_pmm_frame_metadata_get(
+                space->pmm, physical, &references, &pins) ||
+            references != 1U || pins != 0U)
+            return 0;
+    }
+
+    for (i = 0U; i < allocation_pages; ++i) {
+        uint64_t physical = space->allocation_base +
+            (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE;
+        if (!starstruck_vmm_unmap_allocated_page(
+                space->kernel_vmm, space->pmm, physical)) {
+            uint32_t restore;
+            for (restore = 0U; restore < unmapped; ++restore) {
+                uint64_t prior = space->allocation_base +
+                    (uint64_t)restore * STARSTRUCK_VMM_PAGE_SIZE;
+                if (!starstruck_vmm_map_allocated_page(
+                        space->kernel_vmm, space->pmm, prior)) {
+                    zero_bytes((volatile uint8_t *)space, sizeof(*space));
+                    return 0;
+                }
+            }
+            return 0;
+        }
+        ++unmapped;
+    }
+
+    if (!starstruck_pmm_free_contiguous(
+            space->pmm, space->allocation_base, allocation_pages)) {
+        for (i = 0U; i < allocation_pages; ++i) {
+            uint64_t physical = space->allocation_base +
+                (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE;
+            if (!starstruck_vmm_map_allocated_page(
+                    space->kernel_vmm, space->pmm, physical)) {
+                zero_bytes((volatile uint8_t *)space, sizeof(*space));
+                return 0;
+            }
+        }
+        return 0;
+    }
+
+    zero_bytes((volatile uint8_t *)space, sizeof(*space));
+    return 1;
+}
