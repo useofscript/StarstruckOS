@@ -9,4 +9,9 @@ int starstruck_x64_identity_range_rw_nx(
     uint64_t physical_base,
     uint64_t byte_size);
 
+int starstruck_x64_identity_range_r_nx(
+    const uint64_t *root_table,
+    uint64_t physical_base,
+    uint64_t byte_size);
+
 #endif
