@@ -6,6 +6,7 @@
 
 #define ADDRESS_SPACE_PTE_ADDRESS 0x000ffffffffff000ULL
 #define ADDRESS_SPACE_PTE_USER 0x004ULL
+#define ADDRESS_SPACE_PTE_ACCESSED 0x020ULL
 #define ADDRESS_SPACE_PML4_USER_FIRST 224U
 #define ADDRESS_SPACE_PML4_USER_END 256U
 
@@ -116,8 +117,9 @@ int starstruck_address_space_validate(
                     ADDRESS_SPACE_PTE_USER) != 0U ||
                    (space->kernel_vmm->root_table[i] &
                     ADDRESS_SPACE_PTE_USER) != 0U ||
-                   space->vmm.root_table[i] !=
-                    space->kernel_vmm->root_table[i]) {
+                   ((space->vmm.root_table[i] ^
+                     space->kernel_vmm->root_table[i]) &
+                    ~ADDRESS_SPACE_PTE_ACCESSED) != 0U) {
             return 0;
         }
     }
