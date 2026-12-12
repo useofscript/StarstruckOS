@@ -108,10 +108,18 @@ int starstruck_address_space_validate(
         return 0;
 
     for (i = 0U; i < 512U; ++i) {
-        if ((i < ADDRESS_SPACE_PML4_USER_FIRST ||
-             i >= ADDRESS_SPACE_PML4_USER_END) &&
-            (space->vmm.root_table[i] & ADDRESS_SPACE_PTE_USER) != 0U)
+        if (i >= ADDRESS_SPACE_PML4_USER_FIRST &&
+            i < ADDRESS_SPACE_PML4_USER_END) {
+            if (space->kernel_vmm->root_table[i] != 0U)
+                return 0;
+        } else if ((space->vmm.root_table[i] &
+                    ADDRESS_SPACE_PTE_USER) != 0U ||
+                   (space->kernel_vmm->root_table[i] &
+                    ADDRESS_SPACE_PTE_USER) != 0U ||
+                   space->vmm.root_table[i] !=
+                    space->kernel_vmm->root_table[i]) {
             return 0;
+        }
     }
 
     for (i = 0U; i < space->mapping_count; ++i) {
@@ -358,6 +366,16 @@ int starstruck_address_space_allocate_user_page(
             STARSTRUCK_ADDRESS_SPACE_USER_BASE - physical) {
         (void)starstruck_pmm_free_page(space->pmm, physical);
         return 0;
+    }
+    {
+        uint64_t pml4_index = (physical >> 39) & 0x1FFU;
+        if (pml4_index >= ADDRESS_SPACE_PML4_USER_FIRST ||
+            space->vmm.root_table[pml4_index] == 0U ||
+            space->vmm.root_table[pml4_index] !=
+                space->kernel_vmm->root_table[pml4_index]) {
+            (void)starstruck_pmm_free_page(space->pmm, physical);
+            return 0;
+        }
     }
 
     if (!starstruck_vmm_map_allocated_page(
