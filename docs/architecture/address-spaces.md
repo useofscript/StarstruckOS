@@ -4,13 +4,13 @@
 
 The kernel currently has one global runtime VMM rooted at the CR3 value captured during kernel initialization. Its page-table pool is identity mapped, and the VMM can create supervisor and user leaf mappings. The PMM tracks per-frame mapping references and transient pins; VMM map/unmap operations update mapping references. The VMM can validate user ranges, pin all frames in a range with rollback on partial failure, and perform bounded caller-buffer copy-in/copy-out without allocating memory.
 
-There is not yet a process abstraction, a per-process address-space object, a scheduler, a syscall entry path, user-copy fault recovery, or concurrent address-space teardown. The current VMM has one mapping lock that serializes map/unmap, range validation, pinning, and copies while disabling local interrupts. Copy helpers hold it across the entire operation. This is not an address-space-object lock and is not a complete SMP synchronization protocol. The copy helpers still dereference the user virtual range directly; a page fault during the copy can halt the kernel. Do not expose them to untrusted ring-3 code yet.
+The kernel now has a single-CPU cooperative scheduler used by one foreground desktop event task. There is not yet a process abstraction, a per-process address-space object, a syscall entry path, user-copy fault recovery, or concurrent address-space teardown. The current VMM has one mapping lock that serializes map/unmap, range validation, pinning, and copies while disabling local interrupts. Copy helpers hold it across the entire operation. This is not an address-space-object lock and is not a complete SMP synchronization protocol. The copy helpers still dereference the user virtual range directly; a page fault during the copy can halt the kernel. Do not expose them to untrusted ring-3 code yet.
 
 ## Address-space object
 
 Before the first untrusted ring-3 process is launched, introduce an explicit address-space object with at least:
 
-- A physical CR3 root and a kernel-accessible mapping for its root page.
+- A physical CR3 root and a kernel-accessible mapping for its root page. The PMM now supports contiguous frame allocation for the root and a bounded private page-table pool.
 - Ownership metadata for every page-table page allocated to the address space.
 - A bounded user virtual-range allocator and a record of user mappings.
 - A mapping lock that serializes page-table walks, map/unmap operations, and pin acquisition.
