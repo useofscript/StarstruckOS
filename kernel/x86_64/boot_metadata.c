@@ -31,7 +31,7 @@ static int reserved_range_covered(
     uint64_t base,
     uint64_t end)
 {
-    uint64_t cursor = base;
+    uint64_t cursor = base, previous_end = 0U;
     size_t i;
     for (i = 0U; i < entry_count && cursor < end; ++i) {
         uint64_t bytes, entry_end;
@@ -41,6 +41,9 @@ static int reserved_range_covered(
         if (bytes > UINT64_MAX - entries[i].physical_base)
             return 0;
         entry_end = entries[i].physical_base + bytes;
+        if (i != 0U && entries[i].physical_base < previous_end)
+            return 0;
+        previous_end = entry_end;
         if (entry_end <= cursor)
             continue;
         if (entries[i].physical_base > cursor ||
