@@ -472,6 +472,160 @@ int starstruck_address_space_user_range_accessible(
         &space->vmm, virtual_address, length, access);
 }
 
+
+static int mapping_record_matches(
+    const struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint64_t physical_address)
+{
+    size_t i;
+
+    for (i = 0U; i < space->mapping_count; ++i) {
+        const struct starstruck_address_space_mapping *mapping =
+            &space->mappings[i];
+        if (mapping->virtual_address == virtual_address &&
+            mapping->physical_address == physical_address &&
+            mapping->kernel_mapped != 0U &&
+            mapping->user_mapped != 0U)
+            return 1;
+    }
+    return 0;
+}
+
+static int copy_user_range(
+    struct starstruck_address_space *space,
+    void *kernel_destination,
+    const void *kernel_source,
+    uint64_t user_address,
+    size_t length,
+    uint32_t access,
+    int copy_to_user)
+{
+    uint64_t pinned_pages[STARSTRUCK_VMM_MAX_USER_PIN_PAGES];
+    uint64_t first_page, page_address;
+    size_t pinned_count = 0U;
+    size_t expected_count, first_offset;
+    size_t page_index, copied = 0U;
+    int copy_valid = 0;
+    int unpin_valid, release_valid;
+
+    if (length == 0U)
+        return 1;
+    if (length > STARSTRUCK_VMM_MAX_USER_COPY_BYTES ||
+        (copy_to_user != 0 ? kernel_source == NULL :
+            kernel_destination == NULL) ||
+        !starstruck_address_space_validate(space) ||
+        user_address < STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
+        user_address >= STARSTRUCK_ADDRESS_SPACE_USER_LIMIT ||
+        (uint64_t)length >
+            STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - user_address ||
+        !starstruck_address_space_retain(space))
+        return 0;
+
+    if (!starstruck_vmm_pin_user_range(
+            &space->vmm,
+            space->pmm,
+            user_address,
+            length,
+            access,
+            pinned_pages,
+            STARSTRUCK_VMM_MAX_USER_PIN_PAGES,
+            &pinned_count)) {
+        (void)starstruck_address_space_release(space);
+        return 0;
+    }
+
+    first_page = user_address & ~(STARSTRUCK_VMM_PAGE_SIZE - 1U);
+    first_offset = (size_t)(user_address &
+        (STARSTRUCK_VMM_PAGE_SIZE - 1U));
+    expected_count = (first_offset + length +
+        (size_t)STARSTRUCK_VMM_PAGE_SIZE - 1U) /
+        (size_t)STARSTRUCK_VMM_PAGE_SIZE;
+
+    if (pinned_count != expected_count)
+        goto cleanup;
+
+    for (page_index = 0U; page_index < pinned_count; ++page_index) {
+        page_address = first_page +
+            (uint64_t)page_index * STARSTRUCK_VMM_PAGE_SIZE;
+        if (!mapping_record_matches(
+                space, page_address, pinned_pages[page_index]) ||
+            !starstruck_x64_identity_range_rw_nx(
+                space->kernel_vmm->root_table,
+                pinned_pages[page_index],
+                STARSTRUCK_VMM_PAGE_SIZE))
+            goto cleanup;
+    }
+
+    page_index = 0U;
+    while (copied < length) {
+        uint64_t current_address = user_address + (uint64_t)copied;
+        size_t page_offset = (size_t)(current_address &
+            (STARSTRUCK_VMM_PAGE_SIZE - 1U));
+        size_t chunk = (size_t)STARSTRUCK_VMM_PAGE_SIZE - page_offset;
+        size_t i;
+        volatile uint8_t *identity_page =
+            (volatile uint8_t *)(uintptr_t)(
+                pinned_pages[page_index] + page_offset);
+
+        if (chunk > length - copied)
+            chunk = length - copied;
+
+        if (copy_to_user != 0) {
+            const uint8_t *source = (const uint8_t *)kernel_source;
+            for (i = 0U; i < chunk; ++i)
+                identity_page[i] = source[copied + i];
+        } else {
+            uint8_t *destination = (uint8_t *)kernel_destination;
+            for (i = 0U; i < chunk; ++i)
+                destination[copied + i] = identity_page[i];
+        }
+
+        copied += chunk;
+        ++page_index;
+    }
+
+    copy_valid = 1;
+
+cleanup:
+    unpin_valid = starstruck_vmm_unpin_user_range(
+        space->pmm, pinned_pages, pinned_count);
+    release_valid = starstruck_address_space_release(space);
+    return copy_valid && unpin_valid && release_valid;
+}
+
+int starstruck_address_space_copy_from_user(
+    struct starstruck_address_space *space,
+    void *kernel_destination,
+    uint64_t user_source,
+    size_t length)
+{
+    return copy_user_range(
+        space,
+        kernel_destination,
+        NULL,
+        user_source,
+        length,
+        STARSTRUCK_VMM_USER_ACCESS_READ,
+        0);
+}
+
+int starstruck_address_space_copy_to_user(
+    struct starstruck_address_space *space,
+    uint64_t user_destination,
+    const void *kernel_source,
+    size_t length)
+{
+    return copy_user_range(
+        space,
+        NULL,
+        kernel_source,
+        user_destination,
+        length,
+        STARSTRUCK_VMM_USER_ACCESS_WRITE,
+        1);
+}
+
 static int address_space_cr3_is_active(
     const struct starstruck_address_space *space)
 {
