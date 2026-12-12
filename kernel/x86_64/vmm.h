@@ -49,7 +49,8 @@ int starstruck_vmm_unmap_page(
     uint64_t physical_address,
     uint64_t virtual_address);
 
-/* Changes an existing supervisor identity mapping between RW/NX and RO/NX. */
+/* Changes an existing supervisor NX mapping between RW/NX and RO/NX. */
+/* Use the address-space sealing API for user-frame aliases to preserve W^X. */
 int starstruck_vmm_protect_page(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
