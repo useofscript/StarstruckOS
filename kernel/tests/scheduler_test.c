@@ -118,9 +118,9 @@ static void initialize_runtime(void)
         &vmm, (uint64_t)(uintptr_t)root, root,
         (uint64_t)(uintptr_t)tables, tables, STARSTRUCK_VMM_MAX_TABLE_PAGES));
     assert(starstruck_pmm_allocate_page(&pmm, &dummy_page));
-    assert(starstruck_vmm_map_allocated_page(
+    assert(starstruck_vmm_map_page(
         &vmm, &pmm, dummy_page, 0x600000000000ULL));
-    assert(starstruck_vmm_unmap_allocated_page(
+    assert(starstruck_vmm_unmap_page(
         &vmm, &pmm, dummy_page, 0x600000000000ULL));
     assert(starstruck_pmm_free_page(&pmm, dummy_page));
     assert(starstruck_vrange_init(
