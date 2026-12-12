@@ -35,6 +35,8 @@ static uint8_t tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * TEST_PAGE_SIZE]
     __attribute__((aligned(TEST_PAGE_SIZE)));
 static uint8_t bootstrap_stack[64U * 1024U]
     __attribute__((aligned(TEST_PAGE_SIZE)));
+static uint8_t stack_arena[TEST_ARENA_PAGES * TEST_PAGE_SIZE]
+    __attribute__((aligned(TEST_PAGE_SIZE)));
 static volatile uint32_t stage;
 
 static uint64_t task_stack_top(uint64_t task_id)
@@ -124,7 +126,7 @@ static void initialize_runtime(void)
         &vmm, &pmm, dummy_page, 0x600000000000ULL));
     assert(starstruck_pmm_free_page(&pmm, dummy_page));
     assert(starstruck_vrange_init(
-        &ranges, 0x600000000000ULL, sizeof(physical)));
+        &ranges, (uint64_t)(uintptr_t)stack_arena, sizeof(stack_arena)));
     assert(starstruck_task_runtime_init(
         &runtime, 4U, &ranges, &pmm, &vmm, 4U));
     free_before_space = pmm.free_pages;
