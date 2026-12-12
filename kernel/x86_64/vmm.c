@@ -114,6 +114,11 @@ static int vmm_ready(const struct starstruck_vmm *vmm)
             STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT;
 }
 
+int starstruck_vmm_validate(const struct starstruck_vmm *vmm)
+{
+    return vmm_ready(vmm);
+}
+
 static uint64_t *pool_table(struct starstruck_vmm *vmm, uint32_t index)
 {
     return (uint64_t *)(void *)(vmm->table_pool +
