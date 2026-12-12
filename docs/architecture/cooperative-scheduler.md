@@ -2,7 +2,7 @@
 
 ## Status
 
-The repository contains a bounded task lifecycle registry, resource-owning task runtime, guarded PMM-backed kernel stacks, and a cooperative x86-64 context-switch primitive. These pieces are not yet connected into a scheduler. The current UEFI path is an application smoke test and does not enter the kernel; the legacy BIOS kernel remains a separate 32-bit demonstration. This document defines the integration contract only.
+The repository contains a bounded task lifecycle registry, resource-owning task runtime, guarded PMM-backed kernel stacks, and a cooperative x86-64 context-switch primitive. These pieces are not yet connected into a scheduler. The UEFI boot path loads the x86-64 ELF kernel, exits firmware boot services, and transfers control to the kernel entry point; the current smoke tests exercise kernel initialization but do not activate task scheduling. The legacy BIOS kernel remains a separate 32-bit demonstration. This document defines the integration contract only.
 
 ## Required execution model
 
