@@ -72,7 +72,7 @@ The current context-switch assembly does not save SIMD/FPU state, change CR3, ch
 ## Implementation sequence
 
 1. ~~Add an execution-aware READY candidate selector that excludes stacks still active on the CPU.~~ Implemented in the task manager/runtime; integration still requires a real scheduler and idle context.
-2. Add a validated bootstrap context using actual kernel stack bounds.
+2. ~~Add a validated bootstrap context using actual kernel stack bounds.~~ Implemented using the v4 boot handoff and the live kernel RSP check; the descriptor is initialized separately from task slots.
 3. Implement a scheduler-owned switch routine with rollback-safe state transitions.
 4. Add an idle context and deferred zombie-reap queue.
 5. Add deterministic host tests for scheduler state transitions and emulator tests for real assembly switches.
