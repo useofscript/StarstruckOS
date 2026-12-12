@@ -31,7 +31,7 @@
 #include "task_context.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
-#define STARSTRUCK_X64_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
+#define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
 #define STARSTRUCK_IDT_ENTRIES 256U
 #define STARSTRUCK_IST_STACK_SIZE (16U * 1024U)
 #define STARSTRUCK_TSS_SELECTOR 0x28U
@@ -503,7 +503,7 @@ static int validate_boot_information(
     uint32_t i;
 
     if (info == NULL || usable_pages_out == NULL) return 0;
-    if ((uint64_t)(uintptr_t)info >= STARSTRUCK_X64_LOWER_CANONICAL_LIMIT)
+    if ((uint64_t)(uintptr_t)info >= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT)
         return 0;
     if (info->version != STARSTRUCK_BOOT_INFO_VERSION ||
         info->structure_size < sizeof(*info))
@@ -519,7 +519,7 @@ static int validate_boot_information(
         info->kernel_size > UINT64_MAX - info->kernel_physical_base)
         return 0;
     kernel_end = info->kernel_physical_base + info->kernel_size;
-    if (kernel_end > STARSTRUCK_X64_LOWER_CANONICAL_LIMIT ||
+    if (kernel_end > STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT ||
         info->kernel_entry < info->kernel_physical_base ||
         info->kernel_entry >= kernel_end)
         return 0;
@@ -537,7 +537,7 @@ static int validate_boot_information(
     if (map_bytes > UINT64_MAX - info->memory_map_physical_address)
         return 0;
     map_end = info->memory_map_physical_address + map_bytes;
-    if (map_end > STARSTRUCK_X64_LOWER_CANONICAL_LIMIT)
+    if (map_end > STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT)
         return 0;
 
     if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U) {
@@ -561,7 +561,7 @@ static int validate_boot_information(
         const struct starstruck_memory_map_entry *entry = &entries[i];
         uint64_t bytes, end;
 
-        if (entry->physical_base >= STARSTRUCK_X64_LOWER_CANONICAL_LIMIT ||
+        if (entry->physical_base >= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT ||
             (entry->physical_base % STARSTRUCK_KERNEL_PAGE_SIZE) != 0U ||
             entry->page_count == 0U ||
             entry->page_count > UINT64_MAX / STARSTRUCK_KERNEL_PAGE_SIZE)
@@ -569,7 +569,7 @@ static int validate_boot_information(
         bytes = entry->page_count * STARSTRUCK_KERNEL_PAGE_SIZE;
         if (bytes > UINT64_MAX - entry->physical_base) return 0;
         end = entry->physical_base + bytes;
-        if (end > STARSTRUCK_X64_LOWER_CANONICAL_LIMIT ||
+        if (end > STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT ||
             (i != 0U && entry->physical_base < previous_end))
             return 0;
         if (entry->type < (uint32_t)STARSTRUCK_MEMORY_USABLE ||
@@ -582,7 +582,7 @@ static int validate_boot_information(
         previous_end = end;
     }
 
-    if (info->kernel_stack_physical_base >= STARSTRUCK_X64_LOWER_CANONICAL_LIMIT ||
+    if (info->kernel_stack_physical_base >= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT ||
         info->kernel_stack_size == 0U ||
         info->kernel_stack_size > UINT64_MAX - info->kernel_stack_physical_base ||
         current_stack_pointer < info->kernel_stack_physical_base ||
