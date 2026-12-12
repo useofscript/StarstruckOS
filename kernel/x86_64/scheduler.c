@@ -22,7 +22,7 @@ static uint64_t scheduler_irq_save_disable(void)
         "cli"
         : "=r"(flags)
         :
-        : "memory");
+        : "cc", "memory");
     return flags;
 #else
     return 0U;
@@ -33,7 +33,7 @@ static void scheduler_irq_restore(uint64_t flags)
 {
 #if defined(STARSTRUCK_SCHEDULER_FREESTANDING)
     if ((flags & (1ULL << 9)) != 0U)
-        __asm__ __volatile__("sti" ::: "memory");
+        __asm__ __volatile__("sti" ::: "cc", "memory");
 #else
     (void)flags;
 #endif
