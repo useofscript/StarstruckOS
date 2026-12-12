@@ -86,6 +86,22 @@ static void test_create_map_and_destroy(void)
     assert(!starstruck_vmm_user_range_accessible(
         &kernel_vmm, first_page, STARSTRUCK_VMM_PAGE_SIZE,
         STARSTRUCK_VMM_USER_ACCESS_READ));
+    {
+        uint64_t pinned_pages[1] = {0U};
+        size_t pinned_count = 0U;
+        assert(starstruck_vmm_pin_user_range(
+            &space.vmm, &pmm, STARSTRUCK_ADDRESS_SPACE_USER_BASE,
+            STARSTRUCK_VMM_PAGE_SIZE, STARSTRUCK_VMM_USER_ACCESS_READ,
+            pinned_pages, 1U, &pinned_count));
+        assert(pinned_count == 1U && pinned_pages[0] == first_page);
+        assert(!starstruck_address_space_unmap_user_page(
+            &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE));
+        assert(starstruck_address_space_user_range_accessible(
+            &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, 1U,
+            STARSTRUCK_VMM_USER_ACCESS_READ));
+        assert(starstruck_vmm_unpin_user_range(
+            &pmm, pinned_pages, pinned_count));
+    }
 
     assert(!starstruck_address_space_allocate_user_page(
         &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, &duplicate));
