@@ -53,6 +53,18 @@ static int scheduler_select_task(
     return 1;
 }
 
+static int scheduler_apply_rsp0(
+    const struct starstruck_x64_scheduler *scheduler,
+    const struct starstruck_x64_task_context *context)
+{
+    if (scheduler->tss_configured == 0U)
+        return 1;
+    if (scheduler->tss == NULL || context == NULL)
+        return 0;
+    return starstruck_tss_configure_rsp0(
+        scheduler->tss, context->stack_base, context->stack_size);
+}
+
 static uint64_t scheduler_task_entry(void *argument)
 {
     struct starstruck_x64_scheduler_task *task =
@@ -91,11 +103,13 @@ static void scheduler_task_exit(uint64_t result)
 
     scheduler->pending_outgoing_id = outgoing->id;
     if (scheduler_select_task(scheduler, &next_context)) {
-        if (!starstruck_x64_task_context_switch(
+        if (!scheduler_apply_rsp0(scheduler, next_context) ||
+            !starstruck_x64_task_context_switch(
                 outgoing->context, next_context))
             scheduler_trap();
     } else {
-        if (!starstruck_x64_task_context_switch(
+        if (!scheduler_apply_rsp0(scheduler, &scheduler->bootstrap_context) ||
+            !starstruck_x64_task_context_switch(
                 outgoing->context, &scheduler->bootstrap_context))
             scheduler_trap();
     }
@@ -124,8 +138,30 @@ int starstruck_x64_scheduler_init(
         return 0;
 
     scheduler->runtime = runtime;
+    scheduler->pending_outgoing_id = STARSTRUCK_TASK_INVALID_ID;
+    scheduler->current_task_id = STARSTRUCK_TASK_INVALID_ID;
     scheduler->initialized = 1U;
     active_scheduler = scheduler;
+    return 1;
+}
+
+int starstruck_x64_scheduler_configure_tss(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_tss *tss)
+{
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U || tss == NULL ||
+        scheduler->tss_configured != 0U || scheduler->current != NULL ||
+        scheduler->runtime->manager.current_task_id !=
+            STARSTRUCK_TASK_INVALID_ID ||
+        !starstruck_tss_configure_rsp0(
+            tss,
+            scheduler->bootstrap_context.stack_base,
+            scheduler->bootstrap_context.stack_size))
+        return 0;
+
+    scheduler->tss = tss;
+    scheduler->tss_configured = 1U;
     return 1;
 }
 
@@ -212,6 +248,8 @@ int starstruck_x64_scheduler_run(
         return 0;
     if (!scheduler_select_task(scheduler, &next_context))
         return 0;
+    if (!scheduler_apply_rsp0(scheduler, next_context))
+        scheduler_trap();
 
     scheduler->pending_outgoing_id = STARSTRUCK_TASK_INVALID_ID;
     if (!starstruck_x64_task_context_switch(
@@ -246,11 +284,13 @@ static int scheduler_switch_from_current(
 
     scheduler->pending_outgoing_id = outgoing->id;
     if (scheduler_select_task(scheduler, &next_context)) {
-        if (!starstruck_x64_task_context_switch(
+        if (!scheduler_apply_rsp0(scheduler, next_context) ||
+            !starstruck_x64_task_context_switch(
                 outgoing->context, next_context))
             scheduler_trap();
     } else {
-        if (!starstruck_x64_task_context_switch(
+        if (!scheduler_apply_rsp0(scheduler, &scheduler->bootstrap_context) ||
+            !starstruck_x64_task_context_switch(
                 outgoing->context, &scheduler->bootstrap_context))
             scheduler_trap();
     }

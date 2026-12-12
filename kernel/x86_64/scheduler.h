@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "task_runtime.h"
+#include "tss.h"
 
 struct starstruck_x64_scheduler;
 
@@ -26,6 +27,8 @@ struct starstruck_x64_scheduler {
     struct starstruck_x64_scheduler_task *current;
     uint64_t pending_outgoing_id;
     uint64_t current_task_id;
+    struct starstruck_x64_tss *tss;
+    uint8_t tss_configured;
     uint8_t initialized;
 };
 
@@ -39,6 +42,11 @@ int starstruck_x64_scheduler_init(
     struct starstruck_task_runtime *runtime,
     uint64_t bootstrap_stack_base,
     uint64_t bootstrap_stack_size);
+
+/* Configure the TSS RSP0 to follow the currently executing task stack. */
+int starstruck_x64_scheduler_configure_tss(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_tss *tss);
 
 int starstruck_x64_scheduler_create(
     struct starstruck_x64_scheduler *scheduler,

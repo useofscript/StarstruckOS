@@ -14,6 +14,8 @@ extern void starstruck_test_call_on_stack(
     void *argument);
 
 static struct starstruck_x64_scheduler scheduler;
+static struct starstruck_x64_tss tss;
+static uint64_t task_a_id, task_b_id;
 static struct starstruck_task_runtime runtime;
 static struct starstruck_pmm pmm;
 static struct starstruck_vmm vmm;
@@ -32,12 +34,28 @@ static uint8_t bootstrap_stack[64U * 1024U]
     __attribute__((aligned(TEST_PAGE_SIZE)));
 static volatile uint32_t stage;
 
+static uint64_t task_stack_top(uint64_t task_id)
+{
+    size_t i;
+    for (i = 0U; i < STARSTRUCK_X64_SCHEDULER_MAX_TASKS; ++i) {
+        if (scheduler.tasks[i].occupied != 0U &&
+            scheduler.tasks[i].id == task_id) {
+            return scheduler.tasks[i].context->stack_base +
+                scheduler.tasks[i].context->stack_size;
+        }
+    }
+    assert(0 && "scheduler task stack not found");
+    return 0U;
+}
+
 static uint64_t task_a(void *argument)
 {
     assert(argument == (void *)(uintptr_t)0xA1U);
+    assert(tss.rsp0 == task_stack_top(task_a_id));
     assert(stage == 0U);
     stage = 1U;
     assert(starstruck_x64_scheduler_yield_current(&scheduler));
+    assert(tss.rsp0 == task_stack_top(task_a_id));
     assert(stage == 2U);
     stage = 3U;
     return 0xA11CEU;
@@ -46,9 +64,11 @@ static uint64_t task_a(void *argument)
 static uint64_t task_b(void *argument)
 {
     assert(argument == (void *)(uintptr_t)0xB2U);
+    assert(tss.rsp0 == task_stack_top(task_b_id));
     assert(stage == 1U);
     stage = 2U;
     assert(starstruck_x64_scheduler_yield_current(&scheduler));
+    assert(tss.rsp0 == task_stack_top(task_b_id));
     assert(stage == 3U);
     stage = 4U;
     return 0xB00BU;
@@ -57,8 +77,10 @@ static uint64_t task_b(void *argument)
 static uint64_t task_block(void *argument)
 {
     uint64_t *task_id = (uint64_t *)argument;
+    assert(tss.rsp0 == task_stack_top(*task_id));
     stage = 5U;
     assert(starstruck_x64_scheduler_block_current(&scheduler));
+    assert(tss.rsp0 == task_stack_top(*task_id));
     stage = 6U;
     return *task_id;
 }
@@ -101,14 +123,19 @@ static void run_scheduler_test(void *unused)
         &scheduler, &runtime,
         (uint64_t)(uintptr_t)bootstrap_stack,
         sizeof(bootstrap_stack)));
+    assert(starstruck_x64_scheduler_configure_tss(&scheduler, &tss));
+    assert(tss.rsp0 == (uint64_t)(uintptr_t)(bootstrap_stack + sizeof(bootstrap_stack)));
     assert(starstruck_x64_scheduler_create(
         &scheduler, task_a, (void *)(uintptr_t)0xA1U, &first));
     assert(starstruck_x64_scheduler_create(
         &scheduler, task_b, (void *)(uintptr_t)0xB2U, &second));
     assert(first != second);
+    task_a_id = first;
+    task_b_id = second;
     stage = 0U;
     assert(starstruck_x64_scheduler_run(&scheduler));
     assert(stage == 4U);
+    assert(tss.rsp0 == (uint64_t)(uintptr_t)(bootstrap_stack + sizeof(bootstrap_stack)));
     assert(runtime.manager.tasks[0].state == STARSTRUCK_TASK_ZOMBIE);
     assert(runtime.manager.tasks[1].state == STARSTRUCK_TASK_ZOMBIE);
     assert(starstruck_x64_scheduler_reap(&scheduler, first));
@@ -121,11 +148,13 @@ static void run_scheduler_test(void *unused)
     stage = 0U;
     assert(starstruck_x64_scheduler_run(&scheduler));
     assert(stage == 5U);
+    assert(tss.rsp0 == (uint64_t)(uintptr_t)(bootstrap_stack + sizeof(bootstrap_stack)));
     assert(starstruck_task_find(&runtime.manager, blocked)->state ==
         STARSTRUCK_TASK_BLOCKED);
     assert(starstruck_x64_scheduler_wake(&scheduler, blocked));
     assert(starstruck_x64_scheduler_run(&scheduler));
     assert(stage == 6U);
+    assert(tss.rsp0 == (uint64_t)(uintptr_t)(bootstrap_stack + sizeof(bootstrap_stack)));
     assert(starstruck_x64_scheduler_reap(&scheduler, blocked));
     assert(pmm.free_pages == initial_free);
     assert(ranges.allocated_pages == 0U);
