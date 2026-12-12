@@ -357,7 +357,7 @@ static EFI_STATUS prepare_persistent_boot_info(
     if (starstruck_boot_info_build_uefi(info, kernel_base, kernel_end - kernel_base,
             loaded->entry_point, a->memory_map_address, (uint32_t)count,
             a->frame_metadata_address, a->frame_metadata_size,
-            a->frame_metadata_capacity) !=
+            a->frame_metadata_capacity, stack_layout.usable_base, stack_layout.usable_size) !=
             STARSTRUCK_BOOT_INFO_BUILD_OK) {
         status = EFI_COMPROMISED_DATA; goto fail;
     }
@@ -497,7 +497,7 @@ static EFI_STATUS exit_boot_services_with_retry(
                 (uint32_t)count,
                 a->frame_metadata_address,
                 a->frame_metadata_size,
-                a->frame_metadata_capacity) != STARSTRUCK_BOOT_INFO_BUILD_OK) {
+                a->frame_metadata_capacity, stack_layout.usable_base, stack_layout.usable_size) != STARSTRUCK_BOOT_INFO_BUILD_OK) {
             if (attempt != 0U) halt_after_exit_boot_services_failure();
             return EFI_COMPROMISED_DATA;
         }
