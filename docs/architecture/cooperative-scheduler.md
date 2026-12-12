@@ -2,13 +2,13 @@
 
 ## Status
 
-The repository contains a bounded task lifecycle registry, resource-owning task runtime, guarded PMM-backed kernel stacks, and a cooperative x86-64 context-switch primitive. These pieces are not yet connected into a scheduler. The UEFI boot path loads the x86-64 ELF kernel, exits firmware boot services, and transfers control to the kernel entry point; the current smoke tests exercise kernel initialization but do not activate task scheduling. The legacy BIOS kernel remains a separate 32-bit demonstration. This document defines the integration contract only.
+The repository contains a bounded task lifecycle registry, resource-owning task runtime, guarded PMM-backed kernel stacks, and a cooperative x86-64 context-switch primitive. These pieces are connected to the UEFI kernel through a single foreground desktop event task. The bootstrap context remains the idle/wakeup context; the desktop task blocks when its input queues are empty, and the bootstrap wakes it after keyboard or pointer input arrives. This is the first runtime scheduler integration, not general-purpose desktop multitasking. The legacy BIOS kernel remains a separate 32-bit demonstration.
 
 ## Required execution model
 
 The first scheduler is single-CPU, cooperative, kernel-mode only, and non-preemptive. Tasks share one address space and one privilege level. A task runs until it explicitly yields, blocks, or exits. No timer interrupt may switch task contexts in this milestone.
 
-The scheduler must own all task-runtime mutations. Until a real scheduler lock and interrupt-state protocol exist, callers must execute with interrupts disabled or in a boot-time environment where interrupts are not enabled, and must serialize all operations on the sole CPU.
+All scheduler and task-runtime mutations are serialized on the single CPU and may be called only from bootstrap or normal task context, never from an interrupt handler. The current IRQ handlers only enqueue keyboard/pointer input or update diagnostic tick counters; they do not access scheduler state, task records, PMM, or VMM. Interrupts may remain enabled while a task runs because IRQs do not preempt or switch tasks. Timer-driven scheduling remains disabled.
 
 ## Bootstrap context
 
@@ -65,14 +65,14 @@ The current context-switch assembly does not save SIMD/FPU state, change CR3, ch
 
 ## Implemented scheduler core
 
-The first scheduler core now owns the bootstrap context and task-runtime transitions. It supports task creation, cooperative yield, blocking/waking, returning to the bootstrap context when no task is runnable, and deferred reaping from the bootstrap context. A single global scheduler instance is enforced because the implementation is single-CPU and uses one active scheduler pointer. The bootstrap context serves as the idle context; there is no separate idle task. The scheduler remains a standalone, host-tested component and is not yet activated by the kernel boot path.
+The first scheduler core now owns the bootstrap context and task-runtime transitions. It supports task creation, cooperative yield, blocking/waking, returning to the bootstrap context when no task is runnable, and deferred reaping from the bootstrap context. A single global scheduler instance is enforced because the implementation is single-CPU and uses one active scheduler pointer. The bootstrap context serves as the idle context; there is no separate idle task. The scheduler is now activated by the UEFI kernel path for one foreground desktop event task. It remains cooperative and single-CPU.
 
 A task's first-entry trampoline acknowledges the previous stack switch before calling the task entry. A resumed task acknowledges the outgoing task after its saved context resumes. Task exit transitions to ZOMBIE and switches away permanently. If a validated context switch unexpectedly fails after a lifecycle transition, the scheduler traps rather than continuing with inconsistent execution ownership.
 
 ## Explicitly out of scope
 
 - Timer-driven preemption, SMP, user-mode tasks, process address spaces, syscall entry, signals, priorities, real-time scheduling, and FPU context switching.
-- Connecting this experimental scheduler to the current UEFI application smoke test.
+- Multiple concurrent desktop services, background jobs, and general-purpose task scheduling.
 - Claiming the graphical desktop is bootable.
 
 ## Implementation sequence
@@ -82,4 +82,4 @@ A task's first-entry trampoline acknowledges the previous stack switch before ca
 3. ~~Implement a scheduler-owned switch routine and bootstrap fallback.~~ Implemented as a standalone cooperative scheduler core; kernel activation remains pending.
 4. ~~Add a bootstrap idle path and deferred zombie reaping.~~ The validated bootstrap context is used as the idle path, and zombie reaping is restricted to that context.
 5. ~~Add deterministic host tests for scheduler state transitions and real assembly switches.~~ Host tests cover task-to-task switching, yield, block/wake, bootstrap return, and reaping.
-6. Connect the scheduler to the kernel boot path only after a dedicated integration milestone defines interrupt-state, lock, and event-loop ownership.
+6. ~~Connect the scheduler to the kernel boot path after defining interrupt ownership and a race-free idle/wakeup path.~~ The desktop event loop now runs as a cooperative task; IRQ handlers only enqueue input, and the bootstrap context performs wakeup and idle handling.

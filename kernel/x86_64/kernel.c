@@ -29,6 +29,8 @@
 #include "framebuffer.h"
 #include "renderer2d.h"
 #include "task_context.h"
+#include "task_runtime.h"
+#include "scheduler.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
@@ -89,6 +91,9 @@ static struct starstruck_desktop_layout starstruck_desktop_layout_state;
 static struct starstruck_desktop_manager starstruck_desktop_manager_state;
 static struct starstruck_renderer2d starstruck_desktop_renderer;
 static struct starstruck_x64_task_context starstruck_bootstrap_context;
+static struct starstruck_task_runtime starstruck_task_runtime_state;
+static struct starstruck_x64_scheduler starstruck_scheduler_state;
+static uint64_t starstruck_desktop_task_id;
 static uint8_t starstruck_renderer_ready;
 static uint8_t starstruck_desktop_layout_ready;
 static uint8_t starstruck_desktop_manager_ready;
@@ -2089,7 +2094,47 @@ static void desktop_command_line(void *context, const char *line, size_t length)
     starstruck_desktop_redraw_pending = 1U;
 }
 
-static __attribute__((noreturn)) void start_desktop_session(void)
+static int desktop_input_pending(void)
+{
+    return starstruck_keyboard_state.head != starstruck_keyboard_state.tail ||
+        starstruck_pointer_events.head != starstruck_pointer_events.tail;
+}
+
+static uint64_t desktop_event_task(void *context)
+{
+    size_t processed;
+    (void)context;
+
+    for (;;) {
+        processed = starstruck_event_loop_step(
+            &starstruck_event_loop_state,
+            STARSTRUCK_EVENT_LOOP_MAX_EVENTS,
+            desktop_command_line,
+            0);
+        if (starstruck_desktop_redraw_pending != 0U ||
+            (processed != 0U &&
+             starstruck_desktop_manager_state.active_app ==
+                STARSTRUCK_DESKTOP_APP_TERMINAL)) {
+            desktop_redraw();
+            starstruck_desktop_redraw_pending = 0U;
+        }
+
+        if (processed == 0U && starstruck_desktop_redraw_pending == 0U) {
+            /* Close the queue-check/block race with the IRQ producers. */
+            __asm__ __volatile__("cli" : : : "memory");
+            if (desktop_input_pending()) {
+                __asm__ __volatile__("sti" : : : "memory");
+                continue;
+            }
+            if (!starstruck_x64_scheduler_block_current(
+                    &starstruck_scheduler_state))
+                kernel_panic("desktop event task could not block");
+        }
+    }
+}
+
+static __attribute__((noreturn)) void start_desktop_session(
+    const struct starstruck_boot_info *info)
 {
     const struct starstruck_ps2_io io = {
         0, ps2_read_status, ps2_read_data, ps2_write_command, ps2_write_data
@@ -2098,7 +2143,8 @@ static __attribute__((noreturn)) void start_desktop_session(void)
     uint8_t mouse_active = 0U;
     uint8_t master_mask = 0xFEU;
     uint8_t slave_mask = 0xFFU;
-    size_t processed;
+    if (info == NULL)
+        kernel_panic("missing boot information for desktop scheduler");
 
     starstruck_terminal_output_init(&starstruck_terminal_output_state);
     if (!starstruck_vfs_init(&starstruck_vfs_state))
@@ -2152,6 +2198,26 @@ static __attribute__((noreturn)) void start_desktop_session(void)
         starstruck_desktop_redraw_pending = 0U;
     }
 
+    if (!starstruck_task_runtime_init(
+            &starstruck_task_runtime_state,
+            8U,
+            &starstruck_heap_virtual_ranges,
+            &starstruck_physical_memory,
+            &starstruck_virtual_memory,
+            16U) ||
+        !starstruck_x64_scheduler_init(
+            &starstruck_scheduler_state,
+            &starstruck_task_runtime_state,
+            info->kernel_stack_physical_base,
+            info->kernel_stack_size) ||
+        !starstruck_x64_scheduler_create(
+            &starstruck_scheduler_state,
+            desktop_event_task,
+            NULL,
+            &starstruck_desktop_task_id))
+        kernel_panic("unable to initialize cooperative desktop task");
+    debug_write("STARSTRUCKOS: desktop event task created with guarded stack\r\n");
+
     /* Configure controller IRQ bits while PIC lines are still masked. */
     if (starstruck_ps2_set_device_irqs(
             &io, &starstruck_ps2_state,
@@ -2190,22 +2256,24 @@ static __attribute__((noreturn)) void start_desktop_session(void)
     pic_set_masks(master_mask, slave_mask);
     debug_write("STARSTRUCKOS: persistent foreground input session started\r\n");
     __asm__ __volatile__("sti" : : : "memory");
+    debug_write("STARSTRUCKOS: cooperative desktop scheduler active\r\n");
+
+    /* Start the foreground task; it blocks back to this bootstrap context. */
+    if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state))
+        kernel_panic("unable to start cooperative desktop scheduler");
 
     for (;;) {
-        processed = starstruck_event_loop_step(
-            &starstruck_event_loop_state,
-            STARSTRUCK_EVENT_LOOP_MAX_EVENTS,
-            desktop_command_line,
-            0);
-        if (starstruck_desktop_redraw_pending != 0U ||
-            (processed != 0U &&
-             starstruck_desktop_manager_state.active_app ==
-                STARSTRUCK_DESKTOP_APP_TERMINAL)) {
-            desktop_redraw();
-            starstruck_desktop_redraw_pending = 0U;
+        __asm__ __volatile__("cli" : : : "memory");
+        if (!desktop_input_pending()) {
+            /* STI inhibits recognition until HLT, preventing a lost wakeup. */
+            __asm__ __volatile__("sti; hlt" : : : "memory");
+            continue;
         }
-        if (processed == 0U)
-            __asm__ __volatile__("hlt" : : : "memory");
+        __asm__ __volatile__("sti" : : : "memory");
+        if (!starstruck_x64_scheduler_wake(
+                &starstruck_scheduler_state, starstruck_desktop_task_id) ||
+            !starstruck_x64_scheduler_run(&starstruck_scheduler_state))
+            kernel_panic("unable to wake cooperative desktop task");
     }
 }
 
@@ -2258,5 +2326,5 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     /* Exercise vector 3, then verify hardware switches to IST1 on vector 0x81. */
     __asm__ __volatile__("int3");
     __asm__ __volatile__("int $0x81");
-    start_desktop_session();
+    start_desktop_session(info);
 }
