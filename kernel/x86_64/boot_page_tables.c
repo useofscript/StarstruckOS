@@ -18,9 +18,13 @@ static int valid_table_address(uint64_t address)
         (address & (BOOT_PT_PAGE_SIZE - 1U)) == 0U;
 }
 
-static int page_identity_rw_nx(const uint64_t *root, uint64_t address)
+static int page_identity_nx(
+    const uint64_t *root,
+    uint64_t address,
+    int require_write)
 {
-    const uint64_t required = PTE_PRESENT | PTE_WRITE;
+    const uint64_t required = PTE_PRESENT |
+        (require_write != 0 ? PTE_WRITE : 0U);
     const uint64_t indexes[4] = {
         (address >> 39) & 0x1FFU,
         (address >> 30) & 0x1FFU,
@@ -51,10 +55,11 @@ static int page_identity_rw_nx(const uint64_t *root, uint64_t address)
     return 0;
 }
 
-int starstruck_x64_identity_range_rw_nx(
+static int identity_range_nx(
     const uint64_t *root_table,
     uint64_t physical_base,
-    uint64_t byte_size)
+    uint64_t byte_size,
+    int require_write)
 {
     uint64_t end, address;
 
@@ -74,8 +79,24 @@ int starstruck_x64_identity_range_rw_nx(
 
     for (address = physical_base; address < end;
          address += BOOT_PT_PAGE_SIZE) {
-        if (!page_identity_rw_nx(root_table, address))
+        if (!page_identity_nx(root_table, address, require_write))
             return 0;
     }
     return 1;
+}
+
+int starstruck_x64_identity_range_rw_nx(
+    const uint64_t *root_table,
+    uint64_t physical_base,
+    uint64_t byte_size)
+{
+    return identity_range_nx(root_table, physical_base, byte_size, 1);
+}
+
+int starstruck_x64_identity_range_r_nx(
+    const uint64_t *root_table,
+    uint64_t physical_base,
+    uint64_t byte_size)
+{
+    return identity_range_nx(root_table, physical_base, byte_size, 0);
 }
