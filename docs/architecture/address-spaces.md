@@ -13,7 +13,7 @@ The initial trusted address-space object is implemented. It is a kernel-owned ob
 - A physical CR3 root and a kernel-accessible identity mapping for its root page. The root and private page-table pool are allocated as one contiguous PMM run.
 - Ownership of the entire root/page-table-pool run. Shared kernel page-table structures are never owned or freed by the address-space object.
 - A fixed user window from `0x700000000000` up to (but excluding) `0x800000000000`, occupying PML4 slots 224 through 255. This is a fixed policy boundary, not yet a virtual-range allocator.
-- A bounded record of owned user pages. Each page is zeroed through a supervisor identity mapping and mapped user read/write, non-executable.
+- A bounded record of owned user pages. Each page is zeroed through a supervisor identity mapping and mapped user read/write, non-executable. Unmap and teardown refuse to remove either mapping while the frame has outstanding transient pins.
 - A per-address-space VMM mapping lock and a lifetime reference count.
 - No TLB generation or CPU set yet; those remain future SMP requirements.
 
