@@ -66,7 +66,7 @@ int starstruck_address_space_unmap_user_page(
     struct starstruck_address_space *space,
     uint64_t virtual_address);
 
-/* Seal an RW/NX page as read-only NX or read-only executable (never W+X). */
+/* One-way seal from RW/NX to RO/NX or RX; the writable alias is removed first. */
 int starstruck_address_space_seal_user_page(
     struct starstruck_address_space *space,
     uint64_t virtual_address,
