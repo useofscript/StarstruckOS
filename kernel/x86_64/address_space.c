@@ -567,7 +567,8 @@ int starstruck_address_space_user_range_accessible(
 static int mapping_record_matches(
     const struct starstruck_address_space *space,
     uint64_t virtual_address,
-    uint64_t physical_address)
+    uint64_t physical_address,
+    uint32_t required_access)
 {
     size_t i;
 
@@ -577,7 +578,10 @@ static int mapping_record_matches(
         if (mapping->virtual_address == virtual_address &&
             mapping->physical_address == physical_address &&
             mapping->kernel_mapped != 0U &&
-            mapping->user_mapped != 0U)
+            mapping->user_mapped != 0U &&
+            (mapping->user_access & required_access) == required_access &&
+            ((required_access & STARSTRUCK_VMM_USER_ACCESS_WRITE) == 0U ||
+             (mapping->kernel_access & STARSTRUCK_VMM_USER_ACCESS_WRITE) != 0U))
             return 1;
     }
     return 0;
@@ -657,7 +661,7 @@ static int copy_user_range(
         page_address = first_page +
             (uint64_t)page_index * STARSTRUCK_VMM_PAGE_SIZE;
         if (!mapping_record_matches(
-                space, page_address, pinned_pages[page_index]) ||
+                space, page_address, pinned_pages[page_index], access) ||
             !starstruck_x64_identity_range_r_nx(
                 space->kernel_vmm->root_table,
                 pinned_pages[page_index],
