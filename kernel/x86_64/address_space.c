@@ -373,8 +373,9 @@ int starstruck_address_space_allocate_user_page(
         uint64_t pml4_index = (physical >> 39) & 0x1FFU;
         if (pml4_index >= ADDRESS_SPACE_PML4_USER_FIRST ||
             space->vmm.root_table[pml4_index] == 0U ||
-            space->vmm.root_table[pml4_index] !=
-                space->kernel_vmm->root_table[pml4_index]) {
+            ((space->vmm.root_table[pml4_index] ^
+              space->kernel_vmm->root_table[pml4_index]) &
+             ~ADDRESS_SPACE_PTE_ACCESSED) != 0U) {
             (void)starstruck_pmm_free_page(space->pmm, physical);
             return 0;
         }
