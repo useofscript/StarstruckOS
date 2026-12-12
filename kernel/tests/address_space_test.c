@@ -63,6 +63,12 @@ static void test_create_map_and_destroy(void)
         else
             assert(space.vmm.root_table[i] == kernel_root[i]);
     }
+    {
+        uint64_t shared_index =
+            ((uint64_t)(uintptr_t)test_physical_memory >> 39) & 0x1FFU;
+        space.vmm.root_table[shared_index] |= 0x020U;
+        assert(starstruck_address_space_validate(&space));
+    }
 
     assert(!starstruck_vmm_user_range_accessible(
         &space.vmm, space.allocation_base, STARSTRUCK_VMM_PAGE_SIZE,
