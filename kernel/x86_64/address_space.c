@@ -661,12 +661,20 @@ static int copy_user_range(
         page_address = first_page +
             (uint64_t)page_index * STARSTRUCK_VMM_PAGE_SIZE;
         if (!mapping_record_matches(
-                space, page_address, pinned_pages[page_index], access) ||
-            !starstruck_x64_identity_range_readable_nx(
+                space, page_address, pinned_pages[page_index], access))
+            goto cleanup;
+        if ((access & STARSTRUCK_VMM_USER_ACCESS_WRITE) != 0U) {
+            if (!starstruck_x64_identity_range_rw_nx(
+                    space->kernel_vmm->root_table,
+                    pinned_pages[page_index],
+                    STARSTRUCK_VMM_PAGE_SIZE))
+                goto cleanup;
+        } else if (!starstruck_x64_identity_range_readable_nx(
                 space->kernel_vmm->root_table,
                 pinned_pages[page_index],
-                STARSTRUCK_VMM_PAGE_SIZE))
+                STARSTRUCK_VMM_PAGE_SIZE)) {
             goto cleanup;
+        }
     }
 
     page_index = 0U;
