@@ -8,6 +8,7 @@
 #include "tss.h"
 
 struct starstruck_x64_scheduler;
+struct starstruck_address_space;
 
 #define STARSTRUCK_X64_SCHEDULER_MAX_TASKS STARSTRUCK_TASK_RUNTIME_MAX_COUNT
 
@@ -28,7 +29,10 @@ struct starstruck_x64_scheduler {
     uint64_t pending_outgoing_id;
     uint64_t current_task_id;
     struct starstruck_x64_tss *tss;
+    struct starstruck_vmm *kernel_vmm;
+    uint64_t active_cr3;
     uint8_t tss_configured;
+    uint8_t cr3_switching_enabled;
     uint8_t initialized;
 };
 
@@ -48,8 +52,21 @@ int starstruck_x64_scheduler_configure_tss(
     struct starstruck_x64_scheduler *scheduler,
     struct starstruck_x64_tss *tss);
 
+/* Enable address-space CR3 switching using the runtime kernel VMM root. */
+int starstruck_x64_scheduler_configure_kernel_vmm(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_vmm *kernel_vmm);
+
 int starstruck_x64_scheduler_create(
     struct starstruck_x64_scheduler *scheduler,
+    starstruck_x64_task_entry entry,
+    void *argument,
+    uint64_t *task_id_out);
+
+/* Create a kernel task that executes with the supplied address space active. */
+int starstruck_x64_scheduler_create_in_address_space(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_address_space *address_space,
     starstruck_x64_task_entry entry,
     void *argument,
     uint64_t *task_id_out);
