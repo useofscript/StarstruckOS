@@ -93,7 +93,7 @@ int starstruck_x64_identity_range_rw_nx(
     return identity_range_nx(root_table, physical_base, byte_size, 1);
 }
 
-int starstruck_x64_identity_range_r_nx(
+int starstruck_x64_identity_range_readable_nx(
     const uint64_t *root_table,
     uint64_t physical_base,
     uint64_t byte_size)
