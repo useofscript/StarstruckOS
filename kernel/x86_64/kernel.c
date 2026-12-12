@@ -2204,7 +2204,7 @@ static __attribute__((noreturn)) void start_desktop_session(
             &starstruck_heap_virtual_ranges,
             &starstruck_physical_memory,
             &starstruck_virtual_memory,
-            4U) ||
+            16U) ||
         !starstruck_x64_scheduler_init(
             &starstruck_scheduler_state,
             &starstruck_task_runtime_state,
