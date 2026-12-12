@@ -97,6 +97,7 @@ static uint64_t task_block(void *argument)
 static void initialize_runtime(void)
 {
     size_t i;
+    uint64_t dummy_page = 0U;
     map.physical_base = (uint64_t)(uintptr_t)physical;
     map.page_count = TEST_ARENA_PAGES;
     map.type = STARSTRUCK_MEMORY_USABLE;
@@ -116,8 +117,14 @@ static void initialize_runtime(void)
     assert(starstruck_vmm_init(
         &vmm, (uint64_t)(uintptr_t)root, root,
         (uint64_t)(uintptr_t)tables, tables, STARSTRUCK_VMM_MAX_TABLE_PAGES));
+    assert(starstruck_pmm_allocate_page(&pmm, &dummy_page));
+    assert(starstruck_vmm_map_allocated_page(
+        &vmm, &pmm, dummy_page, 0x600000000000ULL));
+    assert(starstruck_vmm_unmap_allocated_page(
+        &vmm, &pmm, dummy_page, 0x600000000000ULL));
+    assert(starstruck_pmm_free_page(&pmm, dummy_page));
     assert(starstruck_vrange_init(
-        &ranges, map.physical_base, sizeof(physical)));
+        &ranges, 0x600000000000ULL, sizeof(physical)));
     assert(starstruck_task_runtime_init(
         &runtime, 4U, &ranges, &pmm, &vmm, 4U));
     free_before_space = pmm.free_pages;
