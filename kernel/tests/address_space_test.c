@@ -99,6 +99,9 @@ static void test_create_map_and_destroy(void)
         assert(pinned_count == 1U && pinned_pages[0] == first_page);
         assert(!starstruck_address_space_unmap_user_page(
             &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE));
+        assert(!starstruck_address_space_seal_user_page(
+            &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
         assert(starstruck_x64_identity_range_rw_nx(
             kernel_root, first_page, STARSTRUCK_VMM_PAGE_SIZE));
         assert(starstruck_address_space_user_range_accessible(
@@ -257,11 +260,96 @@ static void test_page_table_pool_exhaustion_rolls_back_user_frame(void)
     assert(starstruck_pmm_validate(&pmm));
 }
 
+
+static void test_wx_sealing_and_read_only_copy(void)
+{
+    struct starstruck_address_space space = {0};
+    uint64_t executable_page, read_only_page;
+    uint64_t free_before = pmm.free_pages;
+    const uint8_t code[4] = {0x90U, 0x90U, 0x90U, 0xC3U};
+    const uint8_t replacement[4] = {1U, 2U, 3U, 4U};
+    uint8_t copied[4];
+    volatile uint8_t *page_bytes;
+    size_t i;
+
+    assert(starstruck_address_space_create(&space, &kernel_vmm, &pmm, 16U));
+    assert(starstruck_address_space_allocate_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, &executable_page));
+    page_bytes = (volatile uint8_t *)(uintptr_t)executable_page;
+    for (i = 0U; i < sizeof(code); ++i)
+        page_bytes[i] = code[i];
+
+    assert(starstruck_address_space_seal_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE,
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
+    assert(starstruck_address_space_user_range_accessible(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(starstruck_address_space_user_range_accessible(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
+    assert(!starstruck_address_space_user_range_accessible(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_WRITE));
+    assert(starstruck_x64_identity_range_r_nx(
+        kernel_root, executable_page, STARSTRUCK_VMM_PAGE_SIZE));
+    assert(!starstruck_x64_identity_range_rw_nx(
+        kernel_root, executable_page, STARSTRUCK_VMM_PAGE_SIZE));
+    assert(starstruck_address_space_copy_from_user(
+        &space, copied, STARSTRUCK_ADDRESS_SPACE_USER_BASE, sizeof(copied)));
+    for (i = 0U; i < sizeof(code); ++i)
+        assert(copied[i] == code[i]);
+    assert(!starstruck_address_space_copy_to_user(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE,
+        replacement, sizeof(replacement)));
+    assert(!starstruck_address_space_seal_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE,
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE));
+    assert(!starstruck_address_space_seal_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE,
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE |
+            STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
+    assert(starstruck_address_space_unmap_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE));
+
+    assert(starstruck_address_space_allocate_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE,
+        &read_only_page));
+    assert(starstruck_address_space_seal_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(starstruck_address_space_user_range_accessible(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE,
+        1U, STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(!starstruck_address_space_user_range_accessible(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE,
+        1U, STARSTRUCK_VMM_USER_ACCESS_WRITE));
+    assert(!starstruck_address_space_user_range_accessible(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE,
+        1U, STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
+    assert(starstruck_x64_identity_range_r_nx(
+        kernel_root, read_only_page, STARSTRUCK_VMM_PAGE_SIZE));
+    assert(!starstruck_x64_identity_range_rw_nx(
+        kernel_root, read_only_page, STARSTRUCK_VMM_PAGE_SIZE));
+    assert(!starstruck_address_space_copy_to_user(
+        &space,
+        STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE,
+        replacement, sizeof(replacement)));
+    assert(starstruck_address_space_unmap_user_page(
+        &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE));
+
+    assert(starstruck_address_space_destroy(&space));
+    assert(pmm.free_pages == free_before);
+    assert(pmm.allocated_pages == 0U);
+    assert(starstruck_pmm_validate(&pmm));
+}
+
 int main(void)
 {
     initialize_memory();
     test_create_map_and_destroy();
     test_reserved_user_window_and_pool_bounds();
     test_page_table_pool_exhaustion_rolls_back_user_frame();
+    test_wx_sealing_and_read_only_copy();
     return 0;
 }
