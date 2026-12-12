@@ -85,15 +85,27 @@ static void test_task_stack_ownership_and_reaping(void)
     assert(starstruck_task_runtime_select_next(&runtime, &selected));
     assert(selected == first);
     assert(!starstruck_task_runtime_reap(&runtime, first));
+
+    /* A yielded task remains ineligible until execution leaves its stack. */
+    assert(starstruck_task_runtime_yield_current(&runtime));
+    assert(starstruck_task_runtime_select_next(&runtime, &selected));
+    assert(selected == second);
+    assert(starstruck_task_runtime_yield_current(&runtime));
+    assert(!starstruck_task_runtime_select_next(&runtime, &selected));
+    assert(selected == STARSTRUCK_TASK_INVALID_ID);
+
+    assert(starstruck_task_runtime_mark_switched_off(&runtime, first));
+    assert(starstruck_task_runtime_select_next(&runtime, &selected));
+    assert(selected == first);
     assert(starstruck_task_runtime_terminate_current(&runtime));
     assert(!starstruck_task_runtime_reap(&runtime, first));
-    assert(!starstruck_task_runtime_mark_switched_off(&runtime, second));
     assert(starstruck_task_runtime_mark_switched_off(&runtime, first));
     assert(starstruck_task_runtime_reap(&runtime, first));
     assert(starstruck_task_runtime_context(&runtime, first) == NULL);
     assert(pmm.free_pages == initial_free - 4U);
 
     assert(starstruck_task_runtime_terminate(&runtime, second));
+    assert(starstruck_task_runtime_mark_switched_off(&runtime, second));
     assert(starstruck_task_runtime_reap(&runtime, second));
     assert(pmm.free_pages == initial_free);
     assert(ranges.allocated_pages == 0U);
