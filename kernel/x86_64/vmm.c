@@ -542,9 +542,9 @@ static int unmap_page_locked(
         !valid_page(virtual_address) ||
         !starstruck_pmm_page_is_allocated(pmm, physical_address))
         return 0;
-    expected = physical_address | PTE_PRESENT | PTE_WRITE | PTE_NX;
+    expected = physical_address | PTE_PRESENT | PTE_NX;
     if (!walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) ||
-        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY)) != expected)
+        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY | PTE_WRITE)) != expected)
         return 0;
     if (pmm->frame_metadata != NULL &&
         !starstruck_pmm_mapping_reference_release(pmm, physical_address))
@@ -565,6 +565,53 @@ int starstruck_vmm_unmap_page(
     if (!vmm_ready(vmm)) return 0;
     flags = mapping_lock_acquire(vmm);
     result = unmap_page_locked(vmm, pmm, physical_address, virtual_address);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
+static int protect_page_locked(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address,
+    uint32_t access)
+{
+    uint64_t *leaf;
+    uint64_t expected, hardware_bits;
+
+    if (!vmm_ready(vmm) || !valid_page(physical_address) ||
+        !valid_page(virtual_address) ||
+        !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
+        (access & ~(STARSTRUCK_VMM_USER_ACCESS_READ |
+                    STARSTRUCK_VMM_USER_ACCESS_WRITE)) != 0U ||
+        (access & STARSTRUCK_VMM_USER_ACCESS_READ) == 0U)
+        return 0;
+
+    expected = physical_address | PTE_PRESENT | PTE_NX;
+    if (!walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) ||
+        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY | PTE_WRITE)) != expected)
+        return 0;
+
+    hardware_bits = *leaf & (PTE_ACCESSED | PTE_DIRTY);
+    *leaf = expected | hardware_bits |
+        ((access & STARSTRUCK_VMM_USER_ACCESS_WRITE) != 0U ? PTE_WRITE : 0U);
+    invalidate_page(virtual_address);
+    return 1;
+}
+
+int starstruck_vmm_protect_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address,
+    uint32_t access)
+{
+    uint64_t flags;
+    int result;
+    if (!vmm_ready(vmm)) return 0;
+    flags = mapping_lock_acquire(vmm);
+    result = protect_page_locked(
+        vmm, pmm, physical_address, virtual_address, access);
     mapping_lock_release(vmm, flags);
     return result;
 }
@@ -625,9 +672,10 @@ static int unmap_user_page_locked(
         !valid_page(virtual_address) ||
         !starstruck_pmm_page_is_allocated(pmm, physical_address))
         return 0;
-    expected = physical_address | PTE_PRESENT | PTE_WRITE | PTE_USER | PTE_NX;
+    expected = physical_address | PTE_PRESENT | PTE_USER;
     if (!walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) ||
-        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY)) != expected)
+        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY | PTE_WRITE | PTE_NX)) != expected ||
+        ((*leaf & PTE_WRITE) != 0U && (*leaf & PTE_NX) == 0U))
         return 0;
     if (pmm->frame_metadata != NULL &&
         !starstruck_pmm_mapping_reference_release(pmm, physical_address))
@@ -648,6 +696,61 @@ int starstruck_vmm_unmap_user_page(
     if (!vmm_ready(vmm)) return 0;
     flags = mapping_lock_acquire(vmm);
     result = unmap_user_page_locked(vmm, pmm, physical_address, virtual_address);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
+static int protect_user_page_locked(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address,
+    uint32_t access)
+{
+    uint64_t *leaf;
+    uint64_t expected, hardware_bits, permissions;
+
+    if (!vmm_ready(vmm) || !valid_page(physical_address) ||
+        !valid_page(virtual_address) ||
+        !starstruck_pmm_page_is_allocated(pmm, physical_address) ||
+        (access & ~(STARSTRUCK_VMM_USER_ACCESS_READ |
+                    STARSTRUCK_VMM_USER_ACCESS_WRITE |
+                    STARSTRUCK_VMM_USER_ACCESS_EXECUTE)) != 0U ||
+        (access & STARSTRUCK_VMM_USER_ACCESS_READ) == 0U ||
+        ((access & STARSTRUCK_VMM_USER_ACCESS_WRITE) != 0U &&
+         (access & STARSTRUCK_VMM_USER_ACCESS_EXECUTE) != 0U))
+        return 0;
+
+    expected = physical_address | PTE_PRESENT | PTE_USER;
+    if (!walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) ||
+        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY | PTE_WRITE | PTE_NX)) != expected ||
+        ((*leaf & PTE_WRITE) != 0U && (*leaf & PTE_NX) == 0U))
+        return 0;
+
+    hardware_bits = *leaf & (PTE_ACCESSED | PTE_DIRTY);
+    permissions = expected | hardware_bits;
+    if ((access & STARSTRUCK_VMM_USER_ACCESS_WRITE) != 0U)
+        permissions |= PTE_WRITE;
+    if ((access & STARSTRUCK_VMM_USER_ACCESS_EXECUTE) == 0U)
+        permissions |= PTE_NX;
+    *leaf = permissions;
+    invalidate_page(virtual_address);
+    return 1;
+}
+
+int starstruck_vmm_protect_user_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address,
+    uint32_t access)
+{
+    uint64_t flags;
+    int result;
+    if (!vmm_ready(vmm)) return 0;
+    flags = mapping_lock_acquire(vmm);
+    result = protect_user_page_locked(
+        vmm, pmm, physical_address, virtual_address, access);
     mapping_lock_release(vmm, flags);
     return result;
 }

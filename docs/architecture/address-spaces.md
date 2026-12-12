@@ -4,7 +4,7 @@
 
 The kernel currently has one global runtime VMM rooted at the CR3 value captured during kernel initialization. Its page-table pool is identity mapped, and the VMM can create supervisor and user leaf mappings. The PMM tracks per-frame mapping references and transient pins; VMM map/unmap operations update mapping references. The VMM can validate user ranges, pin all frames in a range with rollback on partial failure, and perform bounded caller-buffer copy-in/copy-out without allocating memory.
 
-The kernel now has a single-CPU cooperative scheduler used by one foreground desktop event task. A trusted address-space object can create a private CR3 root and bounded page-table pool, share approved kernel PML4 entries, allocate owned user data pages, and tear the object down after it is no longer active. There is still no process abstraction, CR3 context switch, syscall entry path, executable user-page mapping, general page-fault recovery, or concurrent address-space teardown. Each address space embeds its own VMM mapping lock; PMM metadata still lacks an SMP lock. The generic VMM copy helpers still dereference user virtual addresses directly and can halt the kernel on a fault. The address-space copy wrappers use supervisor identity mappings instead, but they are not yet wired to a syscall ABI.
+The kernel now has a single-CPU cooperative scheduler used by one foreground desktop event task. A trusted address-space object can create a private CR3 root and bounded page-table pool, share approved kernel PML4 entries, allocate owned user data pages, and tear the object down after it is no longer active. There is still no process abstraction, CR3 context switch, syscall entry path, user-mode launch, general page-fault recovery, or concurrent address-space teardown. Each address space embeds its own VMM mapping lock; PMM metadata still lacks an SMP lock. The generic VMM copy helpers still dereference user virtual addresses directly and can halt the kernel on a fault. The address-space copy wrappers use supervisor identity mappings instead, but they are not yet wired to a syscall ABI.
 
 ## Address-space object
 
@@ -13,7 +13,7 @@ The initial trusted address-space object is implemented. It is a kernel-owned ob
 - A physical CR3 root and a kernel-accessible identity mapping for its root page. The root and private page-table pool are allocated as one contiguous PMM run.
 - Ownership of the entire root/page-table-pool run. Shared kernel page-table structures are never owned or freed by the address-space object.
 - A fixed user window from `0x700000000000` up to (but excluding) `0x800000000000`, occupying PML4 slots 224 through 255. This is a fixed policy boundary, not yet a virtual-range allocator.
-- A bounded record of owned user pages. Each page is zeroed through a supervisor identity mapping and mapped user read/write, non-executable. Unmap and teardown refuse to remove either mapping while the frame has outstanding transient pins.
+- A bounded record of owned user pages. Each page starts user RW/NX with a supervisor RW/NX identity alias. After loading, it can be sealed read-only NX or read-only executable. For executable pages, sealing removes user write permission, then removes the supervisor writable alias, and only then clears NX on the user mapping. Unmap and teardown refuse to remove either mapping while the frame has outstanding transient pins.
 - A per-address-space VMM mapping lock and a lifetime reference count.
 - No TLB generation or CPU set yet; those remain future SMP requirements.
 
@@ -24,7 +24,7 @@ Do not pass raw CR3 values supplied by user mode into page-table walkers. A walk
 - The initial user window is fixed at `0x700000000000` through `0x7FFFFFFFFFFF`. Addresses outside it are rejected by the address-space API.
 - PML4 slots 224 through 255 must be empty in the kernel root before an address space is created. Those slots are private to that address space.
 - All other PML4 entries are copied from the kernel root and must remain equivalent and supervisor-only at the top level. The validator ignores only the hardware-maintained accessed bit; it rejects any other shared-root divergence or a user bit in a shared PML4 entry. New kernel PML4 slots must be propagated to every address space before use; the current implementation instead fails validation if the roots diverge.
-- User data pages are read/write and non-executable. Executable user code mappings are not implemented yet. Never create writable-executable user mappings.
+- New pages start RW/NX for loading. `starstruck_address_space_seal_user_page` can transition them to read-only NX or read-only executable. Executable pages retain a supervisor read-only/NX alias; the user mapping becomes RX only after the writable alias is removed. Sealing is one-way: a sealed page cannot be returned to writable state through the address-space API. If a later protection step fails, the page may remain RO/NX (or user RO/NX with a still-writable NX kernel alias if rollback also fails); it never becomes W+X. Never create writable-executable user mappings. Do not use the lower-level VMM protection calls to alter an address-space-owned page; only the address-space sealing API coordinates both aliases.
 - User page-table pages remain private to their owning address space; shared kernel page tables are never freed by address-space teardown.
 - Reject unsupported page sizes and paging modes explicitly. The initial implementation uses four-level paging and 4 KiB user pages; huge pages and LA57 require separate validated support.
 - Keep physical page ownership distinct from virtual mapping ownership. A physical frame must not be returned to the allocator while any live mapping or pin still references it.
@@ -61,12 +61,12 @@ The address-space API now provides `starstruck_address_space_copy_from_user` and
 - Accept a trusted address-space object, user virtual address, byte length, and explicit copy direction.
 - Enforce the fixed user window and a 64 KiB maximum transfer size, with a bounded page list.
 - Pin the complete user range through that address space before copying.
-- Verify each pinned frame matches an owned user-mapping record and has a supervisor RW/NX identity mapping in the kernel root.
+- Verify each pinned frame matches an owned user-mapping record and has a supervisor NX identity mapping in the kernel root (RW for writable data, RO for sealed pages).
 - Copy through those supervisor identity mappings; the user virtual address is never dereferenced by the copy loop.
 - Release all pins and the temporary address-space reference on success and failure paths.
 - Address-space unmap and destroy refuse to remove owned mappings while transient frame pins remain.
 
-This removes the normal invalid-user-pointer fault path from these copies, provided the kernel identity mappings and metadata remain valid. In freestanding builds, the current CR3 must be either the kernel root or the target address-space root so those supervisor identity mappings are actually present. It is still a single-CPU contract: PMM metadata updates are not SMP-locked, and there is no general kernel page-fault recovery. The wrappers currently return a boolean rather than a structured error code. They are not yet connected to a syscall ABI.
+This removes the normal invalid-user-pointer fault path from these copies, provided the kernel identity mappings and metadata remain valid. Read-only executable user pages can be copied from; copy-out is denied by their user mapping permissions. In freestanding builds, the current CR3 must be either the kernel root or the target address-space root so those supervisor identity mappings are actually present. It is still a single-CPU contract: PMM metadata updates are not SMP-locked, and there is no general kernel page-fault recovery. The wrappers currently return a boolean rather than a structured error code. They are not yet connected to a syscall ABI.
 
 A page-table permission check alone is not a substitute for this contract.
 
