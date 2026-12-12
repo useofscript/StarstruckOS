@@ -23,7 +23,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-boot-abi test-boot-state test-crash-record test-recovery-validate \
-        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-frame-metadata test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-address-space test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-interrupts test-x64-user-iret-frame test-x64-user-range test-x64-boot-metadata test-x64-keyboard test-x64-ps2 test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-explorer-paging test-x64-task-manager test-x64-task-context test-x64-task-runtime test-x64-scheduler test-x64-kernel-stack test-x64-kernel-stack-backing test-x64-vfs test-x64-terminal-output audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-frame-metadata test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-address-space test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-interrupts test-x64-user-iret-frame test-x64-user-range test-x64-user-process test-x64-boot-metadata test-x64-keyboard test-x64-ps2 test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-explorer-paging test-x64-task-manager test-x64-task-context test-x64-task-runtime test-x64-scheduler test-x64-kernel-stack test-x64-kernel-stack-backing test-x64-vfs test-x64-terminal-output audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -62,7 +62,7 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-frame-metadata test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-interrupts test-x64-interrupt-frame test-x64-user-iret-frame test-x64-user-range test-x64-boot-metadata test-x64-pmm test-x64-vmm test-x64-address-space test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-explorer-paging test-x64-vfs test-x64-terminal-output test-x64-task-manager test-x64-task-context test-x64-task-runtime test-x64-scheduler test-x64-kernel-stack test-x64-kernel-stack-backing $(BUILD)/starstruckos.img
+test: test-boot-abi test-boot-state test-crash-record test-recovery-validate test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-frame-metadata test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-interrupts test-x64-interrupt-frame test-x64-user-iret-frame test-x64-user-range test-x64-user-process test-x64-boot-metadata test-x64-pmm test-x64-vmm test-x64-address-space test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-explorer-paging test-x64-vfs test-x64-terminal-output test-x64-task-manager test-x64-task-context test-x64-task-runtime test-x64-scheduler test-x64-kernel-stack test-x64-kernel-stack-backing $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
@@ -205,6 +205,12 @@ test-x64-user-iret-frame: | $(BUILD)
 test-x64-user-range: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/user_range.c kernel/tests/user_range_test.c -o $(BUILD)/x64_user_range_test
 	$(BUILD)/x64_user_range_test
+
+test-x64-user-process: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Ikernel/x86_64 \
+		kernel/x86_64/user_process.c kernel/x86_64/user_iret_frame.c \
+		kernel/tests/user_process_test.c -o $(BUILD)/x64_user_process_test
+	$(BUILD)/x64_user_process_test
 
 test-x64-keyboard: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/keyboard.c kernel/tests/keyboard_test.c -o $(BUILD)/x64_keyboard_test
