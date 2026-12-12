@@ -59,20 +59,39 @@ int starstruck_task_create(
     return 0;
 }
 
-int starstruck_task_schedule_next(
+static int task_id_excluded(
+    uint64_t task_id,
+    const uint64_t *excluded_task_ids,
+    size_t excluded_count)
+{
+    size_t i;
+    for (i = 0U; i < excluded_count; ++i) {
+        if (excluded_task_ids[i] == task_id)
+            return 1;
+    }
+    return 0;
+}
+
+int starstruck_task_schedule_next_excluding(
     struct starstruck_task_manager *manager,
+    const uint64_t *excluded_task_ids,
+    size_t excluded_count,
     uint64_t *task_id_out)
 {
     size_t step;
     if (manager == NULL || task_id_out == NULL ||
+        (excluded_count != 0U && excluded_task_ids == NULL) ||
+        excluded_count > STARSTRUCK_TASK_MAX_COUNT ||
         !starstruck_task_manager_validate(manager) ||
         manager->current_task_id != STARSTRUCK_TASK_INVALID_ID)
         return 0;
 
+    *task_id_out = STARSTRUCK_TASK_INVALID_ID;
     for (step = 1U; step <= manager->capacity; ++step) {
         size_t index = (manager->round_robin_cursor + step) % manager->capacity;
         struct starstruck_task *task = &manager->tasks[index];
-        if (task->state == STARSTRUCK_TASK_READY) {
+        if (task->state == STARSTRUCK_TASK_READY &&
+            !task_id_excluded(task->id, excluded_task_ids, excluded_count)) {
             task->state = STARSTRUCK_TASK_RUNNING;
             manager->current_task_id = task->id;
             manager->round_robin_cursor = index;
@@ -81,6 +100,14 @@ int starstruck_task_schedule_next(
         }
     }
     return 0;
+}
+
+int starstruck_task_schedule_next(
+    struct starstruck_task_manager *manager,
+    uint64_t *task_id_out)
+{
+    return starstruck_task_schedule_next_excluding(
+        manager, NULL, 0U, task_id_out);
 }
 
 static int transition_current(
