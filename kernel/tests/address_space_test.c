@@ -291,7 +291,7 @@ static void test_wx_sealing_and_read_only_copy(void)
     assert(!starstruck_address_space_user_range_accessible(
         &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, 1U,
         STARSTRUCK_VMM_USER_ACCESS_WRITE));
-    assert(starstruck_x64_identity_range_r_nx(
+    assert(starstruck_x64_identity_range_readable_nx(
         kernel_root, executable_page, STARSTRUCK_VMM_PAGE_SIZE));
     assert(!starstruck_x64_identity_range_rw_nx(
         kernel_root, executable_page, STARSTRUCK_VMM_PAGE_SIZE));
@@ -327,7 +327,7 @@ static void test_wx_sealing_and_read_only_copy(void)
     assert(!starstruck_address_space_user_range_accessible(
         &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE + STARSTRUCK_VMM_PAGE_SIZE,
         1U, STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
-    assert(starstruck_x64_identity_range_r_nx(
+    assert(starstruck_x64_identity_range_readable_nx(
         kernel_root, read_only_page, STARSTRUCK_VMM_PAGE_SIZE));
     assert(!starstruck_x64_identity_range_rw_nx(
         kernel_root, read_only_page, STARSTRUCK_VMM_PAGE_SIZE));
