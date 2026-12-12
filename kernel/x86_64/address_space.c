@@ -25,6 +25,23 @@ static int valid_user_page_address(uint64_t address)
         (address & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) == 0U;
 }
 
+static int valid_user_access(uint32_t access)
+{
+    return (access & ~(STARSTRUCK_VMM_USER_ACCESS_READ |
+                       STARSTRUCK_VMM_USER_ACCESS_WRITE |
+                       STARSTRUCK_VMM_USER_ACCESS_EXECUTE)) == 0U &&
+        (access & STARSTRUCK_VMM_USER_ACCESS_READ) != 0U &&
+        !((access & STARSTRUCK_VMM_USER_ACCESS_WRITE) != 0U &&
+          (access & STARSTRUCK_VMM_USER_ACCESS_EXECUTE) != 0U);
+}
+
+static int valid_kernel_access(uint32_t access)
+{
+    return (access & ~(STARSTRUCK_VMM_USER_ACCESS_READ |
+                       STARSTRUCK_VMM_USER_ACCESS_WRITE)) == 0U &&
+        (access & STARSTRUCK_VMM_USER_ACCESS_READ) != 0U;
+}
+
 static int ranges_overlap(
     uint64_t a_base,
     uint64_t a_size,
@@ -86,6 +103,10 @@ static int address_space_mapping_valid(
         (mapping->physical_address & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
         mapping->kernel_mapped > 1U || mapping->user_mapped > 1U ||
         (mapping->user_mapped != 0U && mapping->kernel_mapped == 0U) ||
+        !valid_user_access(mapping->user_access) ||
+        !valid_kernel_access(mapping->kernel_access) ||
+        ((mapping->user_access & STARSTRUCK_VMM_USER_ACCESS_EXECUTE) != 0U &&
+         (mapping->kernel_access & STARSTRUCK_VMM_USER_ACCESS_WRITE) != 0U) ||
         !starstruck_pmm_page_is_allocated(
             space->pmm, mapping->physical_address))
         return 0;
@@ -424,6 +445,10 @@ int starstruck_address_space_allocate_user_page(
     space->mappings[index].physical_address = physical;
     space->mappings[index].kernel_mapped = 1U;
     space->mappings[index].user_mapped = 0U;
+    space->mappings[index].user_access =
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE;
+    space->mappings[index].kernel_access =
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE;
 
     zero_bytes((volatile uint8_t *)(uintptr_t)physical,
         (size_t)STARSTRUCK_VMM_PAGE_SIZE);
@@ -455,6 +480,71 @@ int starstruck_address_space_unmap_user_page(
     }
     return 0;
 }
+
+
+int starstruck_address_space_seal_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint32_t access)
+{
+    size_t i;
+    struct starstruck_address_space_mapping *mapping;
+    uint32_t references, pins;
+    const uint32_t read_only = STARSTRUCK_VMM_USER_ACCESS_READ;
+    const uint32_t read_execute =
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE;
+    const uint32_t read_write =
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE;
+
+    if ((access != read_only && access != read_execute) ||
+        !starstruck_address_space_validate(space) ||
+        !valid_user_page_address(virtual_address))
+        return 0;
+
+    for (i = 0U; i < space->mapping_count; ++i) {
+        if (space->mappings[i].virtual_address != virtual_address)
+            continue;
+
+        mapping = &space->mappings[i];
+        if (mapping->kernel_mapped == 0U || mapping->user_mapped == 0U ||
+            mapping->user_access != read_write ||
+            mapping->kernel_access != read_write ||
+            !starstruck_pmm_frame_metadata_get(
+                space->pmm, mapping->physical_address, &references, &pins) ||
+            references != 2U || pins != 0U)
+            return 0;
+
+        /* First remove user write permission while the page remains NX. */
+        if (!starstruck_vmm_protect_user_page(
+                &space->vmm, space->pmm,
+                mapping->physical_address, virtual_address, read_only))
+            return 0;
+        mapping->user_access = read_only;
+
+        /* Then remove the supervisor writable alias before enabling execution. */
+        if (!starstruck_vmm_protect_page(
+                space->kernel_vmm, space->pmm,
+                mapping->physical_address, mapping->physical_address, read_only)) {
+            if (starstruck_vmm_protect_user_page(
+                    &space->vmm, space->pmm,
+                    mapping->physical_address, virtual_address, read_write))
+                mapping->user_access = read_write;
+            return 0;
+        }
+        mapping->kernel_access = read_only;
+
+        if (access == read_execute) {
+            if (!starstruck_vmm_protect_user_page(
+                    &space->vmm, space->pmm,
+                    mapping->physical_address, virtual_address, read_execute))
+                return 0;
+            mapping->user_access = read_execute;
+        }
+        return 1;
+    }
+    return 0;
+}
+
 
 int starstruck_address_space_user_range_accessible(
     struct starstruck_address_space *space,
@@ -568,7 +658,7 @@ static int copy_user_range(
             (uint64_t)page_index * STARSTRUCK_VMM_PAGE_SIZE;
         if (!mapping_record_matches(
                 space, page_address, pinned_pages[page_index]) ||
-            !starstruck_x64_identity_range_rw_nx(
+            !starstruck_x64_identity_range_r_nx(
                 space->kernel_vmm->root_table,
                 pinned_pages[page_index],
                 STARSTRUCK_VMM_PAGE_SIZE))
