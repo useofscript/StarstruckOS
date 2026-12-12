@@ -120,6 +120,34 @@ static int scheduler_apply_rsp0(
         scheduler->tss, context->stack_base, context->stack_size);
 }
 
+static int scheduler_stack_is_shared_kernel_range(
+    const struct starstruck_x64_task_context *context)
+{
+    uint64_t reservation_base, reservation_end;
+    uint64_t first_pml4, last_pml4;
+
+    if (context == NULL ||
+        context->stack_base < STARSTRUCK_VMM_PAGE_SIZE ||
+        context->stack_size == 0U ||
+        context->stack_base > UINT64_MAX - context->stack_size -
+            STARSTRUCK_VMM_PAGE_SIZE)
+        return 0;
+
+    reservation_base = context->stack_base - STARSTRUCK_VMM_PAGE_SIZE;
+    reservation_end = context->stack_base + context->stack_size +
+        STARSTRUCK_VMM_PAGE_SIZE;
+    if (reservation_base < STARSTRUCK_ADDRESS_SPACE_USER_LIMIT &&
+        STARSTRUCK_ADDRESS_SPACE_USER_BASE < reservation_end)
+        return 0;
+
+    first_pml4 = (reservation_base >> 39) & 0x1FFU;
+    last_pml4 = ((reservation_end - 1U) >> 39) & 0x1FFU;
+    if (first_pml4 != last_pml4 ||
+        (first_pml4 >= 224U && first_pml4 <= 255U))
+        return 0;
+    return 1;
+}
+
 static int scheduler_apply_context(
     struct starstruck_x64_scheduler *scheduler,
     const struct starstruck_x64_task_context *context,
@@ -127,15 +155,14 @@ static int scheduler_apply_context(
 {
     uint64_t target_root;
 
-    if (!scheduler_apply_rsp0(scheduler, context))
-        return 0;
     if (scheduler->cr3_switching_enabled == 0U)
-        return address_space == NULL;
+        return address_space == NULL && scheduler_apply_rsp0(scheduler, context);
     if (scheduler->kernel_vmm == NULL)
         return 0;
 
     if (address_space != NULL) {
-        if (address_space->kernel_vmm != scheduler->kernel_vmm ||
+        if (!scheduler_stack_is_shared_kernel_range(context) ||
+            address_space->kernel_vmm != scheduler->kernel_vmm ||
             address_space->pmm != scheduler->runtime->pmm ||
             !starstruck_address_space_validate(address_space))
             return 0;
@@ -144,7 +171,8 @@ static int scheduler_apply_context(
         target_root = scheduler->kernel_vmm->root_physical_address;
     }
 
-    if ((target_root & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U)
+    if ((target_root & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
+        !scheduler_apply_rsp0(scheduler, context))
         return 0;
     if (target_root != scheduler->active_cr3) {
         scheduler_load_cr3(target_root);
@@ -394,7 +422,9 @@ int starstruck_x64_scheduler_create_in_address_space(
         scheduler_trap();
 
     /* Stack allocation may add lower-level mappings under a shared kernel PML4 entry. */
-    if (!starstruck_address_space_validate(address_space) ||
+    if (!scheduler_stack_is_shared_kernel_range(
+            scheduler->tasks[index].context) ||
+        !starstruck_address_space_validate(address_space) ||
         !starstruck_address_space_retain(address_space)) {
         if (!starstruck_task_runtime_terminate(scheduler->runtime, task_id))
             scheduler_trap();
