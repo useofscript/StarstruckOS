@@ -2210,6 +2210,8 @@ static __attribute__((noreturn)) void start_desktop_session(
             &starstruck_task_runtime_state,
             info->kernel_stack_physical_base,
             info->kernel_stack_size) ||
+        !starstruck_x64_scheduler_configure_tss(
+            &starstruck_scheduler_state, &starstruck_tss) ||
         !starstruck_x64_scheduler_create(
             &starstruck_scheduler_state,
             desktop_event_task,
