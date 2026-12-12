@@ -26,7 +26,7 @@ static void setup_info(
     info->kernel_entry = 0x00200000ULL;
     info->memory_map_physical_address = 0x00300000ULL;
     info->memory_map_entry_size = sizeof(*map);
-    info->memory_map_entry_count = 4U;
+    info->memory_map_entry_count = 7U
     info->frame_metadata_physical_base = 0x00102000ULL;
     info->frame_metadata_size = 0x2000ULL;
     info->frame_metadata_capacity = 768U;
@@ -38,7 +38,7 @@ static void test_boot_metadata_range(void)
     struct starstruck_memory_map_entry map[4];
 
     setup_info(&info, map);
-    assert(starstruck_boot_metadata_validate(&info, map, 4U, 0x00400000ULL));
+    assert(starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
 
     info.frame_metadata_capacity = 3U;
     assert(!starstruck_boot_metadata_validate(&info, map, 4U, 0x00400000ULL));
