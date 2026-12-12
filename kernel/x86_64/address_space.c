@@ -43,15 +43,36 @@ static int ranges_overlap(
 
 static int kernel_vmm_valid(const struct starstruck_vmm *vmm)
 {
-    return vmm != NULL && vmm->root_table != NULL &&
-        vmm->table_pool != NULL &&
-        vmm->root_physical_address ==
-            (uint64_t)(uintptr_t)vmm->root_table &&
-        vmm->table_pool_physical_address ==
-            (uint64_t)(uintptr_t)vmm->table_pool &&
-        vmm->table_pool_page_count != 0U &&
-        vmm->table_pool_page_count <= STARSTRUCK_VMM_MAX_TABLE_PAGES &&
-        vmm->table_pool_pages_used <= vmm->table_pool_page_count;
+    uint64_t pool_bytes;
+
+    if (vmm == NULL || vmm->root_table == NULL || vmm->table_pool == NULL ||
+        vmm->root_physical_address == 0U ||
+        vmm->table_pool_physical_address == 0U ||
+        (vmm->root_physical_address &
+            (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
+        (vmm->table_pool_physical_address &
+            (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
+        vmm->root_physical_address !=
+            (uint64_t)(uintptr_t)vmm->root_table ||
+        vmm->table_pool_physical_address !=
+            (uint64_t)(uintptr_t)vmm->table_pool ||
+        vmm->table_pool_page_count == 0U ||
+        vmm->table_pool_page_count > STARSTRUCK_VMM_MAX_TABLE_PAGES ||
+        vmm->table_pool_pages_used > vmm->table_pool_page_count ||
+        vmm->root_physical_address >= STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT ||
+        vmm->table_pool_physical_address >=
+            STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT)
+        return 0;
+
+    pool_bytes = (uint64_t)vmm->table_pool_page_count *
+        STARSTRUCK_VMM_PAGE_SIZE;
+    return pool_bytes <= STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT -
+        vmm->table_pool_physical_address &&
+        STARSTRUCK_VMM_PAGE_SIZE <= STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT -
+        vmm->root_physical_address &&
+        !ranges_overlap(vmm->root_physical_address,
+            STARSTRUCK_VMM_PAGE_SIZE,
+            vmm->table_pool_physical_address, pool_bytes);
 }
 
 static int address_space_mapping_valid(
