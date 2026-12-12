@@ -66,7 +66,7 @@ The address-space API now provides `starstruck_address_space_copy_from_user` and
 - Release all pins and the temporary address-space reference on success and failure paths.
 - Address-space unmap and destroy refuse to remove owned mappings while transient frame pins remain.
 
-This removes the normal invalid-user-pointer fault path from these copies, provided the kernel identity mappings and metadata remain valid. It is still a single-CPU contract: PMM metadata updates are not SMP-locked, and there is no general kernel page-fault recovery. The wrappers currently return a boolean rather than a structured error code. They are not yet connected to a syscall ABI.
+This removes the normal invalid-user-pointer fault path from these copies, provided the kernel identity mappings and metadata remain valid. In freestanding builds, the current CR3 must be either the kernel root or the target address-space root so those supervisor identity mappings are actually present. It is still a single-CPU contract: PMM metadata updates are not SMP-locked, and there is no general kernel page-fault recovery. The wrappers currently return a boolean rather than a structured error code. They are not yet connected to a syscall ABI.
 
 A page-table permission check alone is not a substitute for this contract.
 
