@@ -408,6 +408,7 @@ int starstruck_x64_scheduler_create_in_address_space(
     if (scheduler == NULL || scheduler != active_scheduler ||
         scheduler->initialized == 0U ||
         scheduler->cr3_switching_enabled == 0U ||
+        scheduler->kernel_vmm == NULL ||
         address_space == NULL || entry == NULL ||
         address_space->vmm.root_physical_address ==
             scheduler->kernel_vmm->root_physical_address ||
