@@ -45,6 +45,13 @@ int starstruck_task_schedule_next(
     struct starstruck_task_manager *manager,
     uint64_t *task_id_out);
 
+/* Select the next READY task except IDs supplied by the caller. */
+int starstruck_task_schedule_next_excluding(
+    struct starstruck_task_manager *manager,
+    const uint64_t *excluded_task_ids,
+    size_t excluded_count,
+    uint64_t *task_id_out);
+
 /* Transition the current task to READY, BLOCKED, or ZOMBIE respectively. */
 int starstruck_task_yield_current(struct starstruck_task_manager *manager);
 int starstruck_task_block_current(struct starstruck_task_manager *manager);

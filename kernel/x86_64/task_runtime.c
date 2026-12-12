@@ -183,13 +183,31 @@ int starstruck_task_runtime_select_next(
     struct starstruck_task_runtime *runtime,
     uint64_t *task_id_out)
 {
+    uint64_t excluded[STARSTRUCK_TASK_RUNTIME_MAX_COUNT];
+    size_t excluded_count = 0U;
+    size_t i;
     size_t index;
-    if (!starstruck_task_runtime_validate(runtime) || task_id_out == NULL ||
-        !starstruck_task_schedule_next(&runtime->manager, task_id_out))
+
+    if (task_id_out == NULL)
         return 0;
+    *task_id_out = STARSTRUCK_TASK_INVALID_ID;
+    if (!starstruck_task_runtime_validate(runtime))
+        return 0;
+
+    for (i = 0U; i < runtime->manager.capacity; ++i) {
+        if (runtime->slots[i].execution_active != 0U)
+            excluded[excluded_count++] = runtime->manager.tasks[i].id;
+    }
+
+    if (!starstruck_task_schedule_next_excluding(
+            &runtime->manager, excluded, excluded_count, task_id_out))
+        return 0;
+
     index = task_slot_index(runtime, *task_id_out);
-    if (index >= runtime->manager.capacity)
+    if (index >= runtime->manager.capacity) {
+        /* A valid runtime must have a slot for every registered task. */
         return 0;
+    }
     runtime->slots[index].execution_active = 1U;
     return starstruck_task_runtime_validate(runtime);
 }
