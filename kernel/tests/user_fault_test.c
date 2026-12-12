@@ -40,6 +40,11 @@ int main(void)
     assert(starstruck_x64_user_fault_capture(&record, &frame, 42U, 0U));
 
     make_valid_frame(&frame);
+    frame.rflags |= (1ULL << 8) | (1ULL << 10) |
+        (1ULL << 16) | (1ULL << 18) | (1ULL << 21);
+    assert(starstruck_x64_user_fault_frame_valid(&frame));
+
+    make_valid_frame(&frame);
     frame.code_segment = 0x08U;
     assert(!starstruck_x64_user_fault_frame_valid(&frame));
     make_valid_frame(&frame);
@@ -62,6 +67,12 @@ int main(void)
     assert(!starstruck_x64_user_fault_frame_valid(&frame));
     make_valid_frame(&frame);
     frame.rflags |= 3ULL << 12;
+    assert(!starstruck_x64_user_fault_frame_valid(&frame));
+    make_valid_frame(&frame);
+    frame.rflags |= 1ULL << 3;
+    assert(!starstruck_x64_user_fault_frame_valid(&frame));
+    make_valid_frame(&frame);
+    frame.rflags |= 1ULL << 15;
     assert(!starstruck_x64_user_fault_frame_valid(&frame));
     make_valid_frame(&frame);
     frame.rflags |= 1ULL << 22;
