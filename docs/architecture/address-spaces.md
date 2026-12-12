@@ -48,7 +48,7 @@ Unmapping must follow the complementary order:
 2. Remove the leaf mapping and prevent new pins from being acquired for it.
 3. Invalidate the local TLB entry. With SMP, send TLB shootdowns to every CPU that may have used the address space and wait for acknowledgements.
 4. Release the mapping lock.
-5. Retire the physical frame only after outstanding pins and all required TLB invalidations have completed. The current VMM API serializes local map/unmap operations and performs local TLB invalidation, but does not yet provide per-address-space locks or SMP shootdown coordination.
+5. Retire the physical frame only after outstanding pins and all required TLB invalidations have completed. The address-space object now provides a per-root VMM lock and local TLB invalidation for its own map/unmap operations. It does not yet provide a unified pin-and-copy transaction or SMP shootdown coordination.
 
 The physical allocator stores two 32-bit counters per frame: mapping references and transient pins. VMM map/unmap operations maintain mapping references. `starstruck_vmm_pin_user_range` validates the complete range, pins each backing frame, and rolls back all earlier pins if a later pin fails. Double-unpin, underflow, overflow, freeing a pinned frame, and freeing a multiply mapped frame are rejected. These counters are not yet safe for concurrent PMM operations on multiple CPUs; the VMM mapping lock does not replace a dedicated PMM metadata lock.
 
