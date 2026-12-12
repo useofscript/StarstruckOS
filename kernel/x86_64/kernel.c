@@ -2139,6 +2139,37 @@ static uint64_t desktop_event_task(void *context)
     }
 }
 
+static uint64_t scheduler_stack_prewarm_task(void *argument)
+{
+    (void)argument;
+    return 0U;
+}
+
+static uint64_t scheduler_address_space_smoke_task(void *argument)
+{
+    struct starstruck_address_space *space =
+        (struct starstruck_address_space *)argument;
+    uint64_t current_cr3;
+    struct starstruck_x64_scheduler_task *current =
+        starstruck_scheduler_state.current;
+
+    __asm__ __volatile__("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    if (space != &starstruck_scheduler_smoke_space || current == NULL ||
+        current->context == NULL ||
+        (current_cr3 & 0x000FFFFFFFFFF000ULL) !=
+            space->vmm.root_physical_address ||
+        starstruck_scheduler_state.active_cr3 !=
+            space->vmm.root_physical_address ||
+        starstruck_tss.rsp0 !=
+            current->context->stack_base + current->context->stack_size ||
+        !starstruck_address_space_validate(space))
+        kernel_panic("address-space CR3 switch smoke test failed");
+
+    starstruck_scheduler_smoke_passed = 1U;
+    return 0U;
+}
+
+
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
 {
@@ -2324,36 +2355,6 @@ static __attribute__((noreturn)) void start_desktop_session(
             !starstruck_x64_scheduler_run(&starstruck_scheduler_state))
             kernel_panic("unable to wake cooperative desktop task");
     }
-}
-
-static uint64_t scheduler_stack_prewarm_task(void *argument)
-{
-    (void)argument;
-    return 0U;
-}
-
-static uint64_t scheduler_address_space_smoke_task(void *argument)
-{
-    struct starstruck_address_space *space =
-        (struct starstruck_address_space *)argument;
-    uint64_t current_cr3;
-    struct starstruck_x64_scheduler_task *current =
-        starstruck_scheduler_state.current;
-
-    __asm__ __volatile__("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
-    if (space != &starstruck_scheduler_smoke_space || current == NULL ||
-        current->context == NULL ||
-        (current_cr3 & 0x000FFFFFFFFFF000ULL) !=
-            space->vmm.root_physical_address ||
-        starstruck_scheduler_state.active_cr3 !=
-            space->vmm.root_physical_address ||
-        starstruck_tss.rsp0 !=
-            current->context->stack_base + current->context->stack_size ||
-        !starstruck_address_space_validate(space))
-        kernel_panic("address-space CR3 switch smoke test failed");
-
-    starstruck_scheduler_smoke_passed = 1U;
-    return 0U;
 }
 
 __attribute__((noreturn))
