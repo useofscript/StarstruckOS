@@ -77,6 +77,9 @@ static void test_create_map_and_destroy(void)
     assert(starstruck_pmm_frame_metadata_get(
         &pmm, first_page, &references, &pins));
     assert(references == 2U && pins == 0U);
+    assert(!starstruck_vmm_user_range_accessible(
+        &kernel_vmm, first_page, STARSTRUCK_VMM_PAGE_SIZE,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
 
     assert(!starstruck_address_space_allocate_user_page(
         &space, STARSTRUCK_ADDRESS_SPACE_USER_BASE, &duplicate));
@@ -140,6 +143,19 @@ static void test_reserved_user_window_and_pool_bounds(void)
     assert(!starstruck_address_space_create(&space, &kernel_vmm, &pmm, 16U));
     assert(pmm.free_pages == free_before);
     kernel_root[TEST_PML4_USER_FIRST] = 0U;
+
+    {
+        uint64_t shared_index =
+            ((uint64_t)(uintptr_t)test_physical_memory >> 39) & 0x1FFU;
+        uint64_t saved_entry = kernel_root[shared_index];
+        assert(shared_index < TEST_PML4_USER_FIRST);
+        assert(saved_entry != 0U && (saved_entry & PTE_USER) == 0U);
+        kernel_root[shared_index] = saved_entry | PTE_USER;
+        assert(!starstruck_address_space_create(
+            &space, &kernel_vmm, &pmm, 16U));
+        kernel_root[shared_index] = saved_entry;
+        assert(pmm.free_pages == free_before);
+    }
 
     assert(!starstruck_address_space_create(
         &space, &kernel_vmm, &pmm, STARSTRUCK_VMM_MAX_TABLE_PAGES + 1U));
