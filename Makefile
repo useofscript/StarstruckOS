@@ -348,7 +348,7 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h | $(BUILD)
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-compositor: | $(BUILD)
