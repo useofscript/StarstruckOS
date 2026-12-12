@@ -59,6 +59,20 @@ static void scheduler_load_cr3(uint64_t root_physical_address)
 #endif
 }
 
+static int scheduler_task_stack_is_inactive(
+    const struct starstruck_x64_scheduler *scheduler,
+    const struct starstruck_x64_scheduler_task *task)
+{
+    size_t i;
+    if (scheduler == NULL || task == NULL || task->context == NULL)
+        return 0;
+    for (i = 0U; i < STARSTRUCK_TASK_RUNTIME_MAX_COUNT; ++i) {
+        if (&scheduler->runtime->slots[i].context == task->context)
+            return scheduler->runtime->slots[i].execution_active == 0U;
+    }
+    return 0;
+}
+
 static size_t scheduler_task_index(
     const struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id)
@@ -564,6 +578,8 @@ int starstruck_x64_scheduler_reap(
     if (index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS)
         return 0;
     task = &scheduler->tasks[index];
+    if (!scheduler_task_stack_is_inactive(scheduler, task))
+        return 0;
     if (task->address_space != NULL) {
         if (scheduler->cr3_switching_enabled == 0U ||
             scheduler->active_cr3 != scheduler->kernel_vmm->root_physical_address)
