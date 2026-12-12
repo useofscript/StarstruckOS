@@ -201,6 +201,8 @@ static void test_contiguous_free_and_split(void)
     assert(run == 0x00B01000U);
     assert(last == 0x00B05000U);
     assert(pmm.allocated_pages == 6U);
+    assert(!starstruck_pmm_free_contiguous(&pmm, run + 1U, 4U));
+    assert(pmm.allocated_pages == 6U && pmm.free_pages == 6U);
 
     assert(starstruck_pmm_free_contiguous(&pmm, run, 4U));
     assert(pmm.allocated_pages == 2U && pmm.free_pages == 10U);
