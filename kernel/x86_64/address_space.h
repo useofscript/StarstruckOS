@@ -66,7 +66,8 @@ int starstruck_address_space_unmap_user_page(
     struct starstruck_address_space *space,
     uint64_t virtual_address);
 
-/* One-way seal from RW/NX to RO/NX or RX; the writable alias is removed first. */
+/* One-way seal from RW/NX to RO/NX or RX; the writable alias is removed first.
+ * A failed transition may leave the page more restrictive, but never W+X. */
 int starstruck_address_space_seal_user_page(
     struct starstruck_address_space *space,
     uint64_t virtual_address,
