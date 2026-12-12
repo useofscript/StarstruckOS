@@ -86,6 +86,10 @@ jobs:
         run: make test-x64-tss
       - name: Test x86-64 physical page allocator
         run: make test-x64-pmm
+      - name: Test x86-64 virtual memory mappings and permissions
+        run: make test-x64-vmm
+      - name: Test trusted user address-space ownership and teardown
+        run: make test-x64-address-space
       - name: Test x86-64 virtual address range allocator
         run: make test-x64-vrange
       - name: Test x86-64 kernel heap allocator
