@@ -27,6 +27,9 @@ struct starstruck_vmm {
     uint32_t table_pool_pages_used;
 };
 
+/* Validate root, table-pool bounds, and identity pointers. */
+int starstruck_vmm_validate(const struct starstruck_vmm *vmm);
+
 int starstruck_vmm_init(
     struct starstruck_vmm *vmm,
     uint64_t root_physical_address,
