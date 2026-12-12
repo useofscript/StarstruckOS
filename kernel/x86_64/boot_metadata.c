@@ -143,26 +143,26 @@ int starstruck_boot_metadata_validate(
 
     if (ranges_overlap(guard_base, stack_end,
             info->kernel_physical_base, kernel_end) ||
-        ranges_overlap(info->kernel_stack_physical_base, stack_end,
+        ranges_overlap(guard_base, stack_end,
             info->frame_metadata_physical_base, metadata_end) ||
-        ranges_overlap(info->kernel_stack_physical_base, stack_end,
+        ranges_overlap(guard_base, stack_end,
             info->memory_map_physical_address, map_end) ||
-        ranges_overlap(info->kernel_stack_physical_base, stack_end,
+        ranges_overlap(guard_base, stack_end,
             boot_info_physical_address, info_end) ||
         (framebuffer_end != 0U &&
-         ranges_overlap(info->kernel_stack_physical_base, stack_end,
+         ranges_overlap(guard_base, stack_end,
             info->framebuffer.physical_base, framebuffer_end)) ||
         (initrd_end != 0U &&
-         ranges_overlap(info->kernel_stack_physical_base, stack_end,
+         ranges_overlap(guard_base, stack_end,
             info->initrd_physical_base, initrd_end)) ||
         (command_line_end != 0U &&
-         ranges_overlap(info->kernel_stack_physical_base, stack_end,
+         ranges_overlap(guard_base, stack_end,
             info->command_line_physical_address, command_line_end)) ||
         (bootloader_name_end != 0U &&
-         ranges_overlap(info->kernel_stack_physical_base, stack_end,
+         ranges_overlap(guard_base, stack_end,
             info->bootloader_name_physical_address, bootloader_name_end)) ||
         (recovery_end != 0U &&
-         ranges_overlap(info->kernel_stack_physical_base, stack_end,
+         ranges_overlap(guard_base, stack_end,
             info->recovery_info_physical_address, recovery_end)))
         return 0;
 
