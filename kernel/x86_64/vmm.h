@@ -42,12 +42,20 @@ int starstruck_vmm_map_page(
     uint64_t physical_address,
     uint64_t virtual_address);
 
-/* Removes the exact supervisor RW/NX mapping installed by map_page. */
+/* Removes a supervisor RW/NX or RO/NX mapping installed by this VMM. */
 int starstruck_vmm_unmap_page(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address);
+
+/* Changes an existing supervisor identity mapping between RW/NX and RO/NX. */
+int starstruck_vmm_protect_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address,
+    uint32_t access);
 
 /* Maps a PMM-owned page for ring-3 access as user RW/NX. */
 int starstruck_vmm_map_user_page(
@@ -62,6 +70,14 @@ int starstruck_vmm_unmap_user_page(
     struct starstruck_pmm *pmm,
     uint64_t physical_address,
     uint64_t virtual_address);
+
+/* Changes an existing user page to RO/NX, RW/NX, or RX; W+X is rejected. */
+int starstruck_vmm_protect_user_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address,
+    uint32_t access);
 
 /*
  * Checks every page in a user range against the active VMM page-table tree.
