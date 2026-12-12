@@ -68,7 +68,7 @@ int starstruck_boot_metadata_validate(
 {
     uint64_t metadata_end, kernel_end, map_bytes, map_end, info_end;
     uint64_t framebuffer_end = 0U, initrd_end, command_line_end;
-    uint64_t stack_end, guard_end;
+    uint64_t stack_end, guard_base;
     uint64_t bootloader_name_end, recovery_end;
     uint64_t usable_frames = 0U;
     uint64_t cursor;
@@ -104,7 +104,7 @@ int starstruck_boot_metadata_validate(
         !checked_range(info->kernel_stack_physical_base,
             info->kernel_stack_size, &stack_end))
         return 0;
-    guard_end = info->kernel_stack_physical_base;
+    guard_base = info->kernel_stack_physical_base - BOOT_METADATA_PAGE_SIZE;
 
     if (info->kernel_physical_base == 0U ||
         (info->kernel_physical_base & (BOOT_METADATA_PAGE_SIZE - 1U)) != 0U ||
@@ -138,14 +138,10 @@ int starstruck_boot_metadata_validate(
             info->recovery_info_size, &recovery_end))
         return 0;
 
-    if (!reserved_range_covered(entries, entry_count,
-            info->kernel_stack_physical_base, stack_end) ||
-        !reserved_range_covered(entries, entry_count,
-            info->kernel_stack_physical_base - BOOT_METADATA_PAGE_SIZE,
-            guard_end))
+    if (!reserved_range_covered(entries, entry_count, guard_base, stack_end))
         return 0;
 
-    if (ranges_overlap(info->kernel_stack_physical_base, stack_end,
+    if (ranges_overlap(guard_base, stack_end,
             info->kernel_physical_base, kernel_end) ||
         ranges_overlap(info->kernel_stack_physical_base, stack_end,
             info->frame_metadata_physical_base, metadata_end) ||
