@@ -63,6 +63,12 @@ The current context-switch assembly does not save SIMD/FPU state, change CR3, ch
 7. No-runnable-task path enters idle and wakes correctly.
 8. Verify guard pages remain unmapped after repeated create/yield/exit/reap cycles.
 
+## Implemented scheduler core
+
+The first scheduler core now owns the bootstrap context and task-runtime transitions. It supports task creation, cooperative yield, blocking/waking, returning to the bootstrap context when no task is runnable, and deferred reaping from the bootstrap context. A single global scheduler instance is enforced because the implementation is single-CPU and uses one active scheduler pointer. The bootstrap context serves as the idle context; there is no separate idle task. The scheduler remains a standalone, host-tested component and is not yet activated by the kernel boot path.
+
+A task's first-entry trampoline acknowledges the previous stack switch before calling the task entry. A resumed task acknowledges the outgoing task after its saved context resumes. Task exit transitions to ZOMBIE and switches away permanently. If a validated context switch unexpectedly fails after a lifecycle transition, the scheduler traps rather than continuing with inconsistent execution ownership.
+
 ## Explicitly out of scope
 
 - Timer-driven preemption, SMP, user-mode tasks, process address spaces, syscall entry, signals, priorities, real-time scheduling, and FPU context switching.
@@ -73,7 +79,7 @@ The current context-switch assembly does not save SIMD/FPU state, change CR3, ch
 
 1. ~~Add an execution-aware READY candidate selector that excludes stacks still active on the CPU.~~ Implemented in the task manager/runtime; integration still requires a real scheduler and idle context.
 2. ~~Add a validated bootstrap context using actual kernel stack bounds.~~ Implemented using the v4 boot handoff and the live kernel RSP check; the descriptor is initialized separately from task slots.
-3. Implement a scheduler-owned switch routine with rollback-safe state transitions.
-4. Add an idle context and deferred zombie-reap queue.
-5. Add deterministic host tests for scheduler state transitions and emulator tests for real assembly switches.
-6. Only after those pass, connect the scheduler to a real x86-64 kernel entry path.
+3. ~~Implement a scheduler-owned switch routine and bootstrap fallback.~~ Implemented as a standalone cooperative scheduler core; kernel activation remains pending.
+4. ~~Add a bootstrap idle path and deferred zombie reaping.~~ The validated bootstrap context is used as the idle path, and zombie reaping is restricted to that context.
+5. ~~Add deterministic host tests for scheduler state transitions and real assembly switches.~~ Host tests cover task-to-task switching, yield, block/wake, bootstrap return, and reaping.
+6. Connect the scheduler to the kernel boot path only after a dedicated integration milestone defines interrupt-state, lock, and event-loop ownership.
