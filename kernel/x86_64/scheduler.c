@@ -4,6 +4,8 @@
 
 static struct starstruck_x64_scheduler *active_scheduler;
 
+static void scheduler_trap(void) __attribute__((noreturn));
+
 static void scheduler_trap(void)
 {
     __builtin_trap();
