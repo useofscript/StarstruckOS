@@ -172,6 +172,13 @@ static void test_create_map_and_destroy(void)
             assert(second_bytes[i] == replacement[i + 4U]);
         }
     }
+    assert(starstruck_pmm_frame_metadata_get(
+        &pmm, first_page, &references, &pins));
+    assert(pins == 0U);
+    assert(starstruck_pmm_frame_metadata_get(
+        &pmm, second_page, &references, &pins));
+    assert(pins == 0U);
+    assert(space.reference_count == 1U);
     assert(!starstruck_address_space_copy_from_user(
         &space, copied, STARSTRUCK_ADDRESS_SPACE_USER_BASE - 1U, 1U));
     assert(!starstruck_address_space_copy_to_user(
