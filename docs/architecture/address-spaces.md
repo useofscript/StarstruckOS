@@ -23,7 +23,7 @@ Do not pass raw CR3 values supplied by user mode into page-table walkers. A walk
 
 - The initial user window is fixed at `0x700000000000` through `0x7FFFFFFFFFFF`. Addresses outside it are rejected by the address-space API.
 - PML4 slots 224 through 255 must be empty in the kernel root before an address space is created. Those slots are private to that address space.
-- All other PML4 entries are copied from the kernel root and must remain identical and supervisor-only at the top level. The address-space validator rejects shared-root divergence or a user bit in a shared PML4 entry. New kernel PML4 slots must be propagated to every address space before use; the current implementation instead fails validation if the roots diverge.
+- All other PML4 entries are copied from the kernel root and must remain equivalent and supervisor-only at the top level. The validator ignores only the hardware-maintained accessed bit; it rejects any other shared-root divergence or a user bit in a shared PML4 entry. New kernel PML4 slots must be propagated to every address space before use; the current implementation instead fails validation if the roots diverge.
 - User data pages are read/write and non-executable. Executable user code mappings are not implemented yet. Never create writable-executable user mappings.
 - User page-table pages remain private to their owning address space; shared kernel page tables are never freed by address-space teardown.
 - Reject unsupported page sizes and paging modes explicitly. The initial implementation uses four-level paging and 4 KiB user pages; huge pages and LA57 require separate validated support.
