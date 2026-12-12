@@ -2,7 +2,7 @@
 
 ## Status
 
-The repository contains a bounded task lifecycle registry, resource-owning task runtime, guarded PMM-backed kernel stacks, and a cooperative x86-64 context-switch primitive. These pieces are connected to the UEFI kernel through a single foreground desktop event task. The bootstrap context remains the idle/wakeup context; the desktop task blocks when its input queues are empty, and the bootstrap wakes it after keyboard or pointer input arrives. This is the first runtime scheduler integration, not general-purpose desktop multitasking. The legacy BIOS kernel remains a separate 32-bit demonstration.
+The repository contains a bounded task lifecycle registry, resource-owning task runtime, guarded PMM-backed kernel stacks, and a cooperative x86-64 context-switch primitive. These pieces are connected to the UEFI kernel through a single foreground desktop event task. The bootstrap context remains the idle/wakeup context; the desktop task blocks when its input queues are empty, and the bootstrap wakes it after keyboard or pointer input arrives. This is the first runtime scheduler integration, not general-purpose desktop multitasking. The legacy BIOS kernel remains a separate 32-bit demonstration. The scheduler also updates the TSS RSP0 to the destination task stack before each switch and restores the validated bootstrap stack on return.
 
 ## Required execution model
 
@@ -39,6 +39,17 @@ The runtime selector now passes all execution-active task IDs to the lifecycle m
 - **Exit:** transition to ZOMBIE and never resume the task. Switch to another task or idle context, acknowledge the outgoing stack from the destination context, then enqueue or perform deferred reaping.
 - **Bootstrap return:** the bootstrap context may resume after a task yields. It is not a task slot and is never reaped by task-runtime APIs.
 
+## Privilege-transition stack
+
+The scheduler can bind a TSS and update RSP0 to the stack of the context it is about to enter. The UEFI kernel configures this after scheduler initialization:
+
+- The bootstrap context uses the validated boot stack top.
+- Before switching to a task, the scheduler sets RSP0 to that task's guarded kernel-stack top.
+- Before returning to bootstrap, it restores RSP0 to the bootstrap stack top.
+- Host tests verify the TSS value on initial task entry, task-to-task yield/resume, block/wake, task exit, and bootstrap return.
+
+This is preparation for ring-3 transitions, not user-mode support. The IDT gates remain DPL0, no syscall vector is exposed, and all current tasks execute in ring 0. A future user-entry trampoline must abandon its ordinary C call frames and enter ring 3 with a clean kernel stack; otherwise a later privilege transition could overwrite the suspended launch frames. CR3 switching is also not implemented.
+
 ## Context state and ABI
 
 The existing assembly switch preserves the SysV x86-64 callee-saved general-purpose registers and continuation RSP/RIP. Before production use, the scheduler must also establish:
@@ -50,7 +61,7 @@ The existing assembly switch preserves the SysV x86-64 callee-saved general-purp
 - A guard against switching while holding allocator or VMM locks.
 - A defined idle context and behavior when no READY task exists.
 
-The current context-switch assembly does not save SIMD/FPU state, change CR3, change privilege level, or provide preemption. The kernel build currently disables SSE/MMX for the freestanding x86-64 objects; retain that restriction until state management is implemented.
+The current context-switch assembly does not save SIMD/FPU state, change CR3, change privilege level, or provide preemption. The scheduler now updates TSS RSP0 for each kernel stack, but does not yet launch ring-3 code or dispatch syscalls. The kernel build currently disables SSE/MMX for the freestanding x86-64 objects; retain that restriction until state management is implemented.
 
 ## Required tests before scheduler integration
 
@@ -71,7 +82,7 @@ A task's first-entry trampoline acknowledges the previous stack switch before ca
 
 ## Explicitly out of scope
 
-- Timer-driven preemption, SMP, user-mode tasks, process address spaces, syscall entry, signals, priorities, real-time scheduling, and FPU context switching.
+- Timer-driven preemption, SMP, user-mode tasks, CR3 switching, syscall entry, signals, priorities, real-time scheduling, and FPU context switching.
 - Multiple concurrent desktop services, background jobs, and general-purpose task scheduling.
 - Claiming the graphical desktop is bootable.
 
