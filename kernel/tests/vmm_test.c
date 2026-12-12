@@ -42,6 +42,7 @@ static void test_alloc_zero_unmap_and_free(void)
     initial_free = pmm.free_pages;
     assert(starstruck_vmm_init(&vmm, (uint64_t)(uintptr_t)root, root,
         (uint64_t)(uintptr_t)tables, tables, STARSTRUCK_VMM_MAX_TABLE_PAGES));
+    assert(starstruck_vmm_validate(&vmm));
 
     assert(starstruck_vmm_alloc_zeroed_page(&vmm, &pmm, &page));
     assert(page == (uint64_t)(uintptr_t)physical);
