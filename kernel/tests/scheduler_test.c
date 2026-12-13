@@ -117,6 +117,8 @@ static uint64_t task_user_process(void *argument)
     assert(argument == &test_user_process);
     assert(scheduler.current != NULL);
     assert(scheduler.current->user_process == &test_user_process);
+    assert(starstruck_x64_user_process_matches_snapshot(
+        &test_user_process, &scheduler.current->user_process_snapshot));
     assert(test_user_process.task_bound == 1U);
     assert(test_user_process.scheduler == &scheduler);
     assert(scheduler.current_task_id == test_user_process.scheduler_task_id);
