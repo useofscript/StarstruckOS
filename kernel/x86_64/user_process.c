@@ -106,6 +106,7 @@ int starstruck_x64_user_process_bind_task(
     uint64_t task_id)
 {
     if (process == NULL || scheduler == NULL ||
+        task_id == 0U ||
         task_id == STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID ||
         !starstruck_x64_user_process_validate(process) ||
         process->task_bound != 0U)
@@ -140,7 +141,9 @@ int starstruck_x64_user_process_destroy(
     struct starstruck_address_space *address_space;
 
     if (process == NULL || process->initialized != 1U ||
-        process->task_bound != 0U || process->address_space == NULL)
+        process->task_bound != 0U || process->scheduler != NULL ||
+        process->scheduler_task_id != STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID ||
+        process->address_space == NULL)
         return 0;
 
     address_space = process->address_space;
