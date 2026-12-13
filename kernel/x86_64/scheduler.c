@@ -587,6 +587,37 @@ int starstruck_x64_scheduler_create_user_process(
     if (index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS)
         scheduler_trap();
 
+    {
+        struct starstruck_x64_task_context *context =
+            scheduler->tasks[index].context;
+        uint64_t stack_end;
+        if (context == NULL ||
+            context->stack_size <= STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE ||
+            context->stack_size - STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE <
+                STARSTRUCK_X64_TASK_CONTEXT_STACK_MINIMUM ||
+            context->stack_size > UINT64_MAX - context->stack_base) {
+            if (!starstruck_task_runtime_terminate(scheduler->runtime, task_id))
+                scheduler_trap();
+            if (starstruck_x64_scheduler_reap(scheduler, task_id))
+                *task_id_out = STARSTRUCK_TASK_INVALID_ID;
+            else
+                *task_id_out = task_id;
+            return 0;
+        }
+        stack_end = context->stack_base + context->stack_size;
+        context->rsp = stack_end -
+            STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE - 8U;
+        if (!starstruck_x64_task_context_valid(context)) {
+            if (!starstruck_task_runtime_terminate(scheduler->runtime, task_id))
+                scheduler_trap();
+            if (starstruck_x64_scheduler_reap(scheduler, task_id))
+                *task_id_out = STARSTRUCK_TASK_INVALID_ID;
+            else
+                *task_id_out = task_id;
+            return 0;
+        }
+    }
+
     if (!starstruck_x64_user_process_bind_task(process, scheduler, task_id)) {
         if (!starstruck_task_runtime_terminate(scheduler->runtime, task_id))
             scheduler_trap();
