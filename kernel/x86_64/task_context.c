@@ -69,7 +69,7 @@ int starstruck_x64_task_context_prepare_current(
     size_t i;
 
     if (context == NULL || !xstate_configuration_valid() ||
-        !stack_range_valid(stack_base, stack_size)
+        !stack_range_valid(stack_base, stack_size))
         return 0;
     words = (uint64_t *)(void *)context;
     for (i = 0U; i < sizeof(*context) / sizeof(*words); ++i)
