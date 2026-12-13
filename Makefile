@@ -499,8 +499,8 @@ $(BUILD)/kernel64-xstate.o: kernel/x86_64/xstate.c kernel/x86_64/xstate.h | $(BU
 $(BUILD)/kernel64-user-iret-frame.o: kernel/x86_64/user_iret_frame.c kernel/x86_64/user_iret_frame.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/kernel64-user-process.o: kernel/x86_64/user_process.c kernel/x86_64/user_process.h kernel/x86_64/address_space.h kernel/x86_64/user_iret_frame.h | $(BUILD)
-	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
+$(BUILD)/kernel64-user-process.o: kernel/x86_64/user_process.c kernel/x86_64/user_process.h kernel/x86_64/address_space.h kernel/x86_64/user_iret_frame.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
 $(BUILD)/kernel64-task-context.o: kernel/x86_64/task_context.c kernel/x86_64/task_context.h kernel/x86_64/xstate.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
