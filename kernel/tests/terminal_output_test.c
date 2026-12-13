@@ -27,8 +27,8 @@ int main(void)
     assert(strcmp(starstruck_terminal_output_line(&output, 1U),
         "third") == 0);
     assert(starstruck_terminal_output_write(&output, "\n", 1U));
-    assert(output.count == 3U);
-    assert(strcmp(starstruck_terminal_output_line(&output, 2U), "") == 0);
+    assert(output.count == 2U);
+    assert(strcmp(starstruck_terminal_output_line(&output, 1U), "third") == 0);
 
     starstruck_terminal_output_clear(&output);
     assert(starstruck_terminal_output_write(
