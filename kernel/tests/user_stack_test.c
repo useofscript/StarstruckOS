@@ -117,13 +117,14 @@ static void test_empty_vectors(void)
 
 static void test_rejects_invalid_inputs_without_changing_output(void)
 {
-    const char *const unterminated[] = {
-        "this string is deliberately longer than the configured per-string limit"
-    };
+    char oversized[STARSTRUCK_X64_USER_STACK_MAX_STRING_LENGTH + 1U];
+    const char *unterminated[1];
     const char *const one[] = {"ok"};
     uint64_t stack_pointer = 0xABCDEFU;
 
     reset_fixture();
+    memset(oversized, 'x', sizeof(oversized));
+    unterminated[0] = oversized;
     assert(!starstruck_x64_user_stack_build(
         &fake_space, TEST_STACK_TOP, one, 1U, NULL, 1U, &stack_pointer));
     assert(stack_pointer == 0xABCDEFU);
