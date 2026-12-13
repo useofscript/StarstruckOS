@@ -572,8 +572,7 @@ int starstruck_x64_scheduler_create_user_process(
         return 0;
     *task_id_out = STARSTRUCK_TASK_INVALID_ID;
     if (scheduler == NULL || process == NULL || kernel_entry == NULL ||
-        !starstruck_x64_user_process_validate(process) ||
-        process->task_bound != 0U)
+        !starstruck_x64_user_process_is_unbound(process))
         return 0;
 
     if (!starstruck_x64_scheduler_create_in_address_space(
