@@ -79,7 +79,7 @@ implemented and covered by host tests plus a UEFI smoke test:
    - Implemented baseline: eager FXSAVE/FXRSTOR fallback or XSAVE/XRSTOR for
      x87/SSE and optionally AVX, with CPUID validation and a bounded aligned
      per-task area.
-   - A paired CPL3 smoke now gives two user tasks inverse YMM0/YMM1 patterns, has them yield to each other, and verifies each task's AVX state after resumption. The UEFI test uses QEMU's `max` CPU model and requires the AVX isolation success marker. This validates cooperative task switching, not timer preemption. Before general AVX-capable applications, establish an interrupt/exception policy for handlers that might use SIMD.
+   - A paired CPL3 smoke now gives two user tasks inverse YMM0/YMM1 patterns, has them yield to each other, and verifies each task's AVX state after resumption. The UEFI test uses QEMU's `max` CPU model and requires the AVX isolation success marker. This validates cooperative task switching, not timer preemption. Kernel interrupt/exception handlers remain GPR-only under the compiler policy in `xstate-context.md`; any future handler that uses FP/SIMD must add explicit interrupt-context preservation and nested-event handling.
    - Do not enable AVX-512 or other XCR0 components until their layout and
      per-task storage are explicitly supported.
 
