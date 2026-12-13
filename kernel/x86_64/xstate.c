@@ -149,7 +149,7 @@ int starstruck_x64_xstate_initialize(void)
     supported = (uint64_t)eax | ((uint64_t)edx << 32);
     if ((supported & STARSTRUCK_X64_XCR0_LEGACY) !=
             STARSTRUCK_X64_XCR0_LEGACY ||
-        ecx < STARSTRUCK_XSAVE_MINIMUM_AREA_SIZE)
+        ecx < STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE)
         return 1;
 
     selected = STARSTRUCK_X64_XCR0_LEGACY;
@@ -158,9 +158,9 @@ int starstruck_x64_xstate_initialize(void)
         uint32_t component_size, component_offset;
         cpuid(0xDU, 2U, &component_size, &component_offset, &ecx, &edx);
         if (component_size >= 256U &&
-            component_offset >= STARSTRUCK_XSAVE_MINIMUM_AREA_SIZE &&
-            component_offset <= STARSTRUCK_XSTATE_MAX_AREA_SIZE &&
-            component_size <= STARSTRUCK_XSTATE_MAX_AREA_SIZE - component_offset)
+            component_offset >= STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE &&
+            component_offset <= STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE &&
+            component_size <= STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE - component_offset)
             selected |= STARSTRUCK_X64_XCR0_AVX;
     }
 
@@ -170,8 +170,8 @@ int starstruck_x64_xstate_initialize(void)
 
     cpuid(0xDU, 0U, &eax, &ebx, &ecx, &edx);
     area_size = ebx;
-    if (area_size < STARSTRUCK_XSAVE_MINIMUM_AREA_SIZE ||
-        area_size > STARSTRUCK_XSTATE_MAX_AREA_SIZE) {
+    if (area_size < STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE ||
+        area_size > STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE) {
         if (selected == (STARSTRUCK_X64_XCR0_LEGACY |
                          STARSTRUCK_X64_XCR0_AVX)) {
             selected = STARSTRUCK_X64_XCR0_LEGACY;
@@ -179,8 +179,8 @@ int starstruck_x64_xstate_initialize(void)
             cpuid(0xDU, 0U, &eax, &ebx, &ecx, &edx);
             area_size = ebx;
         }
-        if (area_size < STARSTRUCK_XSAVE_MINIMUM_AREA_SIZE ||
-            area_size > STARSTRUCK_XSTATE_MAX_AREA_SIZE)
+        if (area_size < STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE ||
+            area_size > STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE)
             return 1;
     }
 
