@@ -66,9 +66,15 @@ implemented and covered by host tests plus a UEFI smoke test:
    - `write` copies through the bounded address-space helper and uses an
      injected kernel output callback. Unknown calls and invalid arguments
      return negative errno values.
-   - Still required: a DPL3 IDT gate and assembly entry stub, plus a validated
-     `IRETQ` return path. Do not introduce `SYSRETQ` until its canonical-address
-     and RFLAGS constraints are separately implemented.
+   - Implemented groundwork: a tested descriptor builder emits a present DPL3
+     interrupt gate (`0xEE`) for a canonical handler and validates the IST index.
+     It leaves the destination unchanged on invalid input.
+   - Still required: install the gate only after an assembly entry stub and
+     kernel dispatch bridge are connected, then validate the normalized frame
+     and controlled `IRETQ` return path in UEFI/QEMU. The helper is not called
+     by the live IDT setup, so vector `0x80` remains DPL0/unavailable to CPL3.
+     Do not introduce `SYSRETQ` until its canonical-address and RFLAGS
+     constraints are separately implemented.
    - User pointers must be copied through bounded, pinned user-copy interfaces;
      never dereference a user-supplied pointer directly.
 
@@ -112,8 +118,9 @@ The first ABI should be deliberately small:
 | 2 | `yield` | Cooperatively yield and resume through the saved interrupt frame. |
 
 The syscall dispatcher is implemented as a host-testable C module independent
-of IDT setup. The architecture entry stub should only normalize/save the frame
-and call that dispatcher. Syscall-specific argument validation and user-memory
+of IDT setup. A pure IDT descriptor builder now covers the DPL3 gate encoding,
+but it is intentionally not installed. The architecture entry stub should
+only normalize/save the frame and call that dispatcher. Syscall-specific argument validation and user-memory
 copying belong in the dispatcher or narrowly scoped helpers, not in assembly.
 
 ## Current implementation boundary
