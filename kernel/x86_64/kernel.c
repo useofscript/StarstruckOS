@@ -83,6 +83,7 @@ extern const uint8_t starstruck_user_fault_smoke_start[];
 extern const uint8_t starstruck_user_fault_smoke_end[];
 extern const uint8_t starstruck_user_irq_smoke_start[];
 extern const uint8_t starstruck_user_irq_smoke_end[];
+extern const uint8_t starstruck_user_irq_smoke_exit[];
 
 static struct starstruck_pmm starstruck_physical_memory;
 static struct starstruck_vmm starstruck_virtual_memory;
@@ -2463,7 +2464,7 @@ static void run_user_fault_smoke(void)
     (STARSTRUCK_USER_IRQ_STACK_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE)
 
 void starstruck_irq_frame_report(
-    const struct starstruck_x64_interrupt_frame *frame)
+    struct starstruck_x64_interrupt_frame *frame)
 {
     if (starstruck_user_irq_test_active == 0U || frame == NULL ||
         frame->vector != 0x20U || !starstruck_x64_frame_from_user(frame))
@@ -2478,8 +2479,16 @@ void starstruck_irq_frame_report(
         frame->instruction_pointer <
             STARSTRUCK_USER_IRQ_CODE_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE &&
         frame->stack_pointer > STARSTRUCK_USER_IRQ_STACK_PAGE &&
-        frame->stack_pointer <= STARSTRUCK_USER_IRQ_STACK_TOP)
+        frame->stack_pointer <= STARSTRUCK_USER_IRQ_STACK_TOP) {
+        /*
+         * Redirect this one fixed test frame to its user-mode exit stub.
+         * IRETQ must still restore CPL3; the continuation then exits normally.
+         */
+        frame->instruction_pointer = STARSTRUCK_USER_IRQ_CODE_PAGE +
+            ((uintptr_t)starstruck_user_irq_smoke_exit -
+             (uintptr_t)starstruck_user_irq_smoke_start);
         starstruck_user_irq_frame_valid = 1U;
+    }
 }
 
 static void run_user_irq_return_smoke(void)
