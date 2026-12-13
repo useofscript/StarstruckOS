@@ -270,6 +270,13 @@ static void test_rejects_writable_executable_and_non_executable_entry(void)
         STARSTRUCK_X64_USER_ELF_ERROR_SEGMENT);
 
     make_image(image);
+    put32(image + 64U + 56U, 0x6474e551U);
+    put32(image + 64U + 56U + 4U, PF_R | PF_X);
+    assert(starstruck_x64_user_elf_validate(
+        image, sizeof(image), &plan) ==
+        STARSTRUCK_X64_USER_ELF_ERROR_SEGMENT);
+
+    make_image(image);
     put64(image + 24U, TEST_RW + 1U);
     assert(starstruck_x64_user_elf_validate(
         image, sizeof(image), &plan) ==
