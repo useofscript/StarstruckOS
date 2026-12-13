@@ -36,8 +36,15 @@ static void push_line(
     clear_line(line);
     for (i = 0U; i < length &&
             copied < STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U; ++i) {
-        if (text[i] != '\r')
-            line[copied++] = text[i];
+        if (text[i] != '\r') {
+            unsigned char value = (unsigned char)text[i];
+            /* Keep stored lines NUL-terminated and prevent control bytes from
+             * truncating or disrupting the framebuffer text renderer. */
+            if (value < 0x20U || value == 0x7FU)
+                line[copied++] = '?';
+            else
+                line[copied++] = text[i];
+        }
     }
     output->next = (uint8_t)(
         (output->next + 1U) % STARSTRUCK_TERMINAL_OUTPUT_LINES);
