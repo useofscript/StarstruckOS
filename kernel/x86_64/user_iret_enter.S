@@ -18,6 +18,13 @@ starstruck_x64_user_iret_enter:
     pushq 8(%rax)        /* CS */
     pushq 0(%rax)        /* RIP */
 
+    /* Load user data selectors before changing CPL. */
+    movw $0x23, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
+
     /* Start user code with a deterministic, zeroed general-register file. */
     xorq %rbx, %rbx
     xorq %rcx, %rcx
