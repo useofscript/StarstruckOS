@@ -11,9 +11,9 @@ struct starstruck_x64_scheduler;
 #define STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID UINT64_MAX
 
 /*
- * Kernel-owned launch metadata for a future ring-3 process.
- * It can be bound to a kernel scheduler task but does not enter ring 3 or execute IRETQ.
- * Callers must zero-initialize it before the first prepare operation.
+ * Kernel-owned launch metadata for a ring-3 process. Preparing or binding the
+ * descriptor does not enter ring 3; an explicit user_process_enter call is
+ * required. Callers must zero-initialize it before the first prepare operation.
  */
 struct starstruck_x64_user_process {
     struct starstruck_address_space *address_space;
@@ -46,9 +46,9 @@ int starstruck_x64_user_process_validate(
     const struct starstruck_x64_user_process *process);
 
 /*
- * Bind a prepared process to a scheduler-owned kernel task. The task executes
- * a kernel entry callback under the process address space; this does not enter
- * ring 3 or execute the initial IRETQ frame.
+ * Bind a prepared process to a scheduler-owned kernel task. Binding alone does
+ * not enter ring 3; the kernel entry callback must explicitly call
+ * user_process_enter when the launch path is ready.
  */
 int starstruck_x64_user_process_bind_task(
     struct starstruck_x64_user_process *process,
