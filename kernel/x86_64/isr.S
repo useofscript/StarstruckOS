@@ -107,6 +107,59 @@ starstruck_isr_common:
 .size starstruck_isr_common, .-starstruck_isr_common
 
 
+.global starstruck_syscall_stub
+.type starstruck_syscall_stub, @function
+starstruck_syscall_stub:
+    pushq $0
+    pushq $0x80
+    jmp starstruck_syscall_common
+.size starstruck_syscall_stub, .-starstruck_syscall_stub
+
+.global starstruck_syscall_common
+.type starstruck_syscall_common, @function
+starstruck_syscall_common:
+    cli
+    cld
+    /* The syscall ABI uses the same normalized 15-GPR frame as exceptions. */
+    pushq %rax
+    pushq %rcx
+    pushq %rdx
+    pushq %rbx
+    pushq %rbp
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq %rsp, %rdi
+    movq %rsp, %rbx
+    andq $-16, %rsp
+    call starstruck_syscall_report
+    movq %rbx, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rdi
+    popq %rsi
+    popq %rbp
+    popq %rbx
+    popq %rdx
+    popq %rcx
+    popq %rax
+    addq $16, %rsp
+    iretq
+.size starstruck_syscall_common, .-starstruck_syscall_common
+
 .macro STARSTRUCK_IRQ vector
 .global starstruck_irq_\vector
 .type starstruck_irq_\vector, @function
