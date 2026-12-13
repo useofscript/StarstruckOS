@@ -16,7 +16,7 @@
 #define CR4_OSXSAVE (1ULL << 18)
 
 uint32_t starstruck_x64_xstate_mode = STARSTRUCK_X64_XSTATE_FXSAVE;
-uint32_t starstruck_x64_xstate_area_size = STARSTRUCK_XSAVE_LEGACY_AREA_SIZE;
+uint32_t starstruck_x64_xstate_area_size = STARSTRUCK_X64_XSAVE_LEGACY_AREA_SIZE;
 uint64_t starstruck_x64_xstate_mask = STARSTRUCK_X64_XCR0_LEGACY;
 
 int starstruck_x64_xstate_parse_capabilities(
@@ -123,7 +123,7 @@ int starstruck_x64_xstate_initialize(void)
     uint32_t area_size;
 
     starstruck_x64_xstate_mode = STARSTRUCK_X64_XSTATE_FXSAVE;
-    starstruck_x64_xstate_area_size = STARSTRUCK_XSAVE_LEGACY_AREA_SIZE;
+    starstruck_x64_xstate_area_size = STARSTRUCK_X64_XSAVE_LEGACY_AREA_SIZE;
     starstruck_x64_xstate_mask = STARSTRUCK_X64_XCR0_LEGACY;
 
     cpuid(0U, 0U, &max_leaf, &ebx, &ecx, &edx);
