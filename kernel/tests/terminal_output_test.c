@@ -26,6 +26,15 @@ int main(void)
     assert(strcmp(starstruck_terminal_output_line(&output, 1U), "second") == 0);
     assert(strcmp(starstruck_terminal_output_line(&output, 2U), "") == 0);
     starstruck_terminal_output_clear(&output);
+    {
+        const char control_bytes[] = {'A', '\0', 'B', '\x1B', 'C', '\x7F'};
+        assert(starstruck_terminal_output_write(
+            &output, control_bytes, sizeof(control_bytes)));
+        assert(output.count == 1U);
+        assert(strcmp(starstruck_terminal_output_line(&output, 0U),
+            "A?B?C?") == 0);
+    }
+    starstruck_terminal_output_clear(&output);
 
     for (i = 0U; i < sizeof(long_line); ++i)
         long_line[i] = 'x';
