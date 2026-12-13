@@ -147,8 +147,12 @@ int starstruck_x64_user_process_destroy(
         return 0;
 
     address_space = process->address_space;
-    if (!starstruck_address_space_release(address_space))
+    if (address_space->reference_count == 1U) {
+        if (!starstruck_address_space_destroy(address_space))
+            return 0;
+    } else if (!starstruck_address_space_release(address_space)) {
         return 0;
+    }
 
     clear_process(process);
     return 1;
