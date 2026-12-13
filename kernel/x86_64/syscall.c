@@ -64,8 +64,7 @@ static int64_t syscall_write(
     uint64_t user_buffer,
     uint64_t length)
 {
-    uint8_t buffer[128];
-    uint64_t offset = 0U;
+    uint8_t buffer[STARSTRUCK_X64_SYSCALL_MAX_WRITE];
 
     if (descriptor != 1U && descriptor != 2U)
         return -STARSTRUCK_SYSCALL_EBADF;
@@ -80,18 +79,13 @@ static int64_t syscall_write(
         length > STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - user_buffer)
         return -STARSTRUCK_SYSCALL_EFAULT;
 
-    while (offset < length) {
-        size_t chunk = (size_t)(length - offset);
-        if (chunk > sizeof(buffer))
-            chunk = sizeof(buffer);
-        if (!starstruck_address_space_copy_from_user(
-                starstruck_x64_user_process_address_space(process), buffer, user_buffer + offset, chunk))
-            return -STARSTRUCK_SYSCALL_EFAULT;
-        if (!context->write(context->write_context,
-                (const char *)buffer, chunk))
-            return offset == 0U ? -STARSTRUCK_SYSCALL_EIO : (int64_t)offset;
-        offset += chunk;
-    }
+    if (!starstruck_address_space_copy_from_user(
+            starstruck_x64_user_process_address_space(process),
+            buffer, user_buffer, (size_t)length))
+        return -STARSTRUCK_SYSCALL_EFAULT;
+    if (!context->write(context->write_context,
+            (const char *)buffer, (size_t)length))
+        return -STARSTRUCK_SYSCALL_EIO;
 
     return (int64_t)length;
 }
