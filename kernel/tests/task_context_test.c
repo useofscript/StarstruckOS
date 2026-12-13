@@ -86,7 +86,7 @@ static uint32_t avx_worker_stage;
 
 static void ymm15_set(const uint64_t value[4])
 {
-    __asm__ __volatile__("vmovdqu (%0), %%ymm15" : : "r"(value) : "ymm15");
+    __asm__ __volatile__("vmovdqu (%0), %%ymm15" : : "r"(value) : "memory");
 }
 
 static void ymm15_get(uint64_t value[4])
