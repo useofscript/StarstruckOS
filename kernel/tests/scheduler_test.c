@@ -166,12 +166,14 @@ static uint64_t task_user_process(void *argument)
         assert(starstruck_x64_syscall_dispatch(&syscall_context, &frame));
         assert((int64_t)frame.rax == -9);
 
+        frame.rax = STARSTRUCK_X64_SYSCALL_WRITE;
         frame.rdi = 1U;
         frame.rsi = 0x1234U;
         frame.rdx = 1U;
         assert(starstruck_x64_syscall_dispatch(&syscall_context, &frame));
         assert((int64_t)frame.rax == -14);
 
+        frame.rax = STARSTRUCK_X64_SYSCALL_WRITE;
         frame.rsi = TEST_USER_STACK_PAGE + 16U;
         frame.rdx = STARSTRUCK_X64_SYSCALL_MAX_WRITE + 1U;
         assert(starstruck_x64_syscall_dispatch(&syscall_context, &frame));
