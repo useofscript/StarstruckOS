@@ -35,6 +35,8 @@
 #include "task_runtime.h"
 #include "scheduler.h"
 #include "address_space.h"
+#include "syscall.h"
+#include "user_process.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
@@ -73,6 +75,9 @@ static uint8_t starstruck_double_fault_stack[STARSTRUCK_IST_STACK_SIZE]
     __attribute__((aligned(4096), section(".bss")));
 
 extern void starstruck_ist_test_stub(void);
+extern void starstruck_syscall_stub(void);
+extern const uint8_t starstruck_user_smoke_start[];
+extern const uint8_t starstruck_user_smoke_end[];
 
 static struct starstruck_pmm starstruck_physical_memory;
 static struct starstruck_vmm starstruck_virtual_memory;
@@ -97,6 +102,11 @@ static struct starstruck_renderer2d starstruck_desktop_renderer;
 static struct starstruck_x64_task_context starstruck_bootstrap_context;
 static struct starstruck_task_runtime starstruck_task_runtime_state;
 static struct starstruck_x64_scheduler starstruck_scheduler_state;
+static struct starstruck_x64_syscall_context starstruck_syscall_context;
+static struct starstruck_address_space starstruck_user_smoke_space;
+static struct starstruck_x64_user_process starstruck_user_smoke_process;
+static uint64_t starstruck_user_smoke_task_id;
+static size_t starstruck_user_smoke_output_offset;
 static struct starstruck_x64_user_fault_record starstruck_last_user_fault;
 static struct starstruck_address_space starstruck_scheduler_smoke_space;
 static uint64_t starstruck_scheduler_prewarm_task_id;
@@ -382,6 +392,12 @@ static void idt_set_gate(size_t vector, uintptr_t handler, uint8_t ist_index)
     entry->reserved = 0U;
 }
 
+static void idt_set_gate_dpl3(size_t vector, uintptr_t handler, uint8_t ist_index)
+{
+    idt_set_gate(vector, handler, ist_index);
+    starstruck_idt[vector].type_attributes = 0xEEU;
+}
+
 static int install_tss(void)
 {
     struct starstruck_gdtr gdtr;
@@ -453,6 +469,7 @@ static void install_idt(void)
     /* Vector 8 is the real double-fault gate; 0x81 safely probes the same IST. */
     idt_set_gate(8U, (uintptr_t)starstruck_isr_stub_table[8], 1U);
     idt_set_gate(0x81U, (uintptr_t)&starstruck_ist_test_stub, 1U);
+    idt_set_gate_dpl3(0x80U, (uintptr_t)&starstruck_syscall_stub, 0U);
 
     idtr.limit = (uint16_t)(sizeof(starstruck_idt) - 1U);
     idtr.base = (uint64_t)(uintptr_t)&starstruck_idt[0];
