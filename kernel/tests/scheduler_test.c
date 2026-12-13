@@ -278,6 +278,15 @@ static void run_scheduler_test(void *unused)
                 &test_space, TEST_USER_STACK_PAGE,
                 STARSTRUCK_VMM_USER_ACCESS_READ));
         }
+        {
+            const uint8_t written = 0x5AU;
+            uint8_t read_back = 0U;
+            assert(starstruck_address_space_copy_to_user(
+                &test_space, TEST_USER_STACK_PAGE + 16U, &written, 1U));
+            assert(starstruck_address_space_copy_from_user(
+                &test_space, &read_back, TEST_USER_STACK_PAGE + 16U, 1U));
+            assert(read_back == written);
+        }
 
         stage = 0U;
         assert(starstruck_x64_scheduler_run(&scheduler));
