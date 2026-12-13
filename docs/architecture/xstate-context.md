@@ -36,12 +36,15 @@ the runtime processor-state policy is initialized.
 
 ## Safety boundaries
 
-- Kernel C is built without implicit SSE/MMX use; the context-switch assembly
-  owns the save and restore operations.
+- All kernel C is compiled with `-mno-sse -mno-mmx -mno-80387`; interrupt and
+  exception handlers therefore remain GPR-only and cannot implicitly touch
+  x87, MMX, or SIMD state. Context-switch assembly owns task extended-state
+  save and restore.
 - The fixed area is bounded at 4096 bytes. The selected XCR0 mask and CPUID
   enabled-area size are validated before task contexts can be created.
 - Only one bootstrap CPU initializes the policy. SMP requires per-CPU feature
   validation and compatible XCR0 configuration before it can be enabled.
-- Interrupt and exception entry still require a dedicated extended-state
-  preservation policy before handlers can safely use SIMD.
+- Interrupt/exception handlers must remain GPR-only. If a future handler needs
+  FP/SIMD, add explicit interrupt-context save/restore and a nested-event policy
+  before enabling it.
 - This does not enable ring-3 execution, syscalls, timer preemption, or SMP.
