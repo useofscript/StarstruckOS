@@ -1,5 +1,6 @@
 #include "scheduler.h"
 #include "address_space.h"
+#include "user_process.h"
 
 #include <stddef.h>
 
@@ -390,6 +391,7 @@ int starstruck_x64_scheduler_create(
     task->entry = entry;
     task->argument = argument;
     task->address_space = NULL;
+    task->user_process = NULL;
     task->occupied = 1U;
 
     if (!starstruck_task_runtime_create(
@@ -483,6 +485,50 @@ int starstruck_x64_scheduler_create_in_address_space(
     }
 
     scheduler->tasks[index].address_space = address_space;
+    *task_id_out = task_id;
+    return 1;
+}
+
+int starstruck_x64_scheduler_create_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_user_process *process,
+    starstruck_x64_task_entry kernel_entry,
+    void *argument,
+    uint64_t *task_id_out)
+{
+    size_t index;
+    uint64_t task_id = STARSTRUCK_TASK_INVALID_ID;
+
+    if (task_id_out == NULL)
+        return 0;
+    *task_id_out = STARSTRUCK_TASK_INVALID_ID;
+    if (scheduler == NULL || process == NULL || kernel_entry == NULL ||
+        !starstruck_x64_user_process_validate(process) ||
+        process->task_bound != 0U ||
+        process->scheduler_task_id != STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID)
+        return 0;
+
+    if (!starstruck_x64_scheduler_create_in_address_space(
+            scheduler, process->address_space, kernel_entry, argument, &task_id)) {
+        *task_id_out = task_id;
+        return 0;
+    }
+
+    index = scheduler_task_index(scheduler, task_id);
+    if (index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS)
+        scheduler_trap();
+
+    if (!starstruck_x64_user_process_bind_task(process, scheduler, task_id)) {
+        if (!starstruck_task_runtime_terminate(scheduler->runtime, task_id))
+            scheduler_trap();
+        if (starstruck_x64_scheduler_reap(scheduler, task_id))
+            *task_id_out = STARSTRUCK_TASK_INVALID_ID;
+        else
+            *task_id_out = task_id;
+        return 0;
+    }
+
+    scheduler->tasks[index].user_process = process;
     *task_id_out = task_id;
     return 1;
 }
@@ -607,6 +653,11 @@ int starstruck_x64_scheduler_reap(
     task = &scheduler->tasks[index];
     if (!scheduler_task_stack_is_inactive(scheduler, task))
         return 0;
+    if (task->user_process != NULL &&
+        (task->user_process->task_bound != 1U ||
+         task->user_process->scheduler != scheduler ||
+         task->user_process->scheduler_task_id != task_id))
+        return 0;
     if (task->address_space != NULL) {
         if (scheduler->cr3_switching_enabled == 0U ||
             scheduler->active_cr3 != scheduler->kernel_vmm->root_physical_address)
@@ -621,6 +672,10 @@ int starstruck_x64_scheduler_reap(
     }
     if (!starstruck_task_runtime_reap(scheduler->runtime, task_id))
         return 0;
+    if (task->user_process != NULL &&
+        !starstruck_x64_user_process_unbind_task(
+            task->user_process, scheduler, task_id))
+        scheduler_trap();
     for (index = 0U; index < sizeof(*task); ++index)
         ((uint8_t *)task)[index] = 0U;
     return 1;
