@@ -2404,6 +2404,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
         debug_write("STARSTRUCKOS: FXSAVE task-state fallback active; area bytes: ");
     debug_write_u64(starstruck_x64_xstate_area_size);
     debug_write("\r\n");
+    debug_write("STARSTRUCKOS: extended processor state initialized\r\n");
     install_idt();
     if (!validate_boot_information(info, &usable_pages, current_stack_pointer))
         kernel_panic("invalid boot-information, memory-map, or bootstrap stack");
