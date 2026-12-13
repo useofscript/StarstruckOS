@@ -138,6 +138,7 @@ int starstruck_x64_xstate_initialize(void)
     write_cr0(cr0);
 
     cr4 = read_cr4();
+    cr4 &= ~CR4_OSXSAVE;
     cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT;
     write_cr4(cr4);
 
