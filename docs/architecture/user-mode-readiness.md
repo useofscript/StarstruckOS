@@ -52,17 +52,18 @@ implemented and covered by host tests plus a UEFI smoke test:
    - Keep the task's TSS RSP0 pointed at its own guarded kernel stack.
 
 3. **A syscall ABI and controlled return path**
-   - Use a DPL3 interrupt gate for the initial syscall ABI (proposed vector
-     `0x80`) so entry uses the already-configured TSS RSP0 stack.
-   - Use `RAX` for the syscall number, `RDI, RSI, RDX, R10, R8, R9` for
-     arguments, and `RAX` for the result.
-   - Return to user mode only through the validated interrupt frame and
-     `IRETQ`; do not introduce `SYSRETQ` until its canonical-address and
-     RFLAGS constraints are separately implemented.
-   - Reject unknown syscall numbers and invalid user frames. Kernel-origin
-     exceptions remain fatal.
-   - User pointers must be copied through the bounded, pinned user-copy
-     interfaces; never dereference a user-supplied pointer directly.
+   - Implemented baseline: a host-testable C dispatcher for vector `0x80`
+     with `exit`, bounded `write`, and cooperative `yield`.
+   - The dispatcher validates CPL3 selectors, RFLAGS, current task identity,
+     process snapshot, active private CR3, executable RIP, and writable RSP.
+   - `write` copies through the bounded address-space helper and uses an
+     injected kernel output callback. Unknown calls and invalid arguments
+     return negative errno values.
+   - Still required: a DPL3 IDT gate and assembly entry stub, plus a validated
+     `IRETQ` return path. Do not introduce `SYSRETQ` until its canonical-address
+     and RFLAGS constraints are separately implemented.
+   - User pointers must be copied through bounded, pinned user-copy interfaces;
+     never dereference a user-supplied pointer directly.
 
 4. **Per-task extended processor state**
    - Implemented baseline: eager FXSAVE/FXRSTOR fallback or XSAVE/XRSTOR for
@@ -103,9 +104,9 @@ The first ABI should be deliberately small:
 | 1 | `write` | Copy a bounded user buffer into a kernel-owned buffer, then write only to an explicitly selected kernel output sink. |
 | 2 | `yield` | Cooperatively yield and resume through the saved interrupt frame. |
 
-The syscall dispatcher should be a host-testable C module independent of IDT
-setup. The architecture entry stub should only normalize/save the frame and
-call that dispatcher. Syscall-specific argument validation and user-memory
+The syscall dispatcher is implemented as a host-testable C module independent
+of IDT setup. The architecture entry stub should only normalize/save the frame
+and call that dispatcher. Syscall-specific argument validation and user-memory
 copying belong in the dispatcher or narrowly scoped helpers, not in assembly.
 
 ## Current implementation boundary

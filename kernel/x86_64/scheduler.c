@@ -301,6 +301,47 @@ static void scheduler_task_exit(uint64_t result)
     scheduler_terminate_current(0);
 }
 
+void starstruck_x64_scheduler_exit_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t status)
+{
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->current == NULL ||
+        scheduler->current->user_process == NULL ||
+        scheduler->current_task_id != scheduler->current->id ||
+        !scheduler_bound_user_process_valid(scheduler->current))
+        scheduler_trap();
+    scheduler->current->exit_status = status;
+    scheduler->current->exit_status_valid = 1U;
+    scheduler_terminate_current(1);
+}
+
+int starstruck_x64_scheduler_get_exit_status(
+    const struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id,
+    uint64_t *status_out)
+{
+    size_t index;
+    const struct starstruck_x64_scheduler_task *task;
+    const struct starstruck_task *runtime_task;
+
+    if (scheduler == NULL || status_out == NULL ||
+        scheduler != active_scheduler || scheduler->initialized == 0U ||
+        scheduler->current != NULL ||
+        scheduler->runtime->manager.current_task_id != STARSTRUCK_TASK_INVALID_ID)
+        return 0;
+    index = scheduler_task_index(scheduler, task_id);
+    if (index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS)
+        return 0;
+    task = &scheduler->tasks[index];
+    runtime_task = starstruck_task_find(&scheduler->runtime->manager, task_id);
+    if (task->occupied == 0U || task->exit_status_valid != 1U ||
+        runtime_task == NULL || runtime_task->state != STARSTRUCK_TASK_ZOMBIE)
+        return 0;
+    *status_out = task->exit_status;
+    return 1;
+}
+
 void starstruck_x64_scheduler_fault_current(
     struct starstruck_x64_scheduler *scheduler)
 {
@@ -418,6 +459,8 @@ int starstruck_x64_scheduler_create(
     task->argument = argument;
     task->address_space = NULL;
     task->user_process = NULL;
+    task->exit_status = 0U;
+    task->exit_status_valid = 0U;
     task->occupied = 1U;
 
     if (!starstruck_task_runtime_create(
