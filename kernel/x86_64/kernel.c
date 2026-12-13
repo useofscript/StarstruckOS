@@ -83,6 +83,10 @@ extern const uint8_t starstruck_user_fault_smoke_start[];
 extern const uint8_t starstruck_user_fault_smoke_end[];
 extern const uint8_t starstruck_user_irq_smoke_start[];
 extern const uint8_t starstruck_user_irq_smoke_end[];
+extern const uint8_t starstruck_user_xstate_a_start[];
+extern const uint8_t starstruck_user_xstate_a_end[];
+extern const uint8_t starstruck_user_xstate_b_start[];
+extern const uint8_t starstruck_user_xstate_b_end[];
 extern const uint8_t starstruck_user_irq_smoke_exit[];
 
 static struct starstruck_pmm starstruck_physical_memory;
@@ -116,6 +120,12 @@ static struct starstruck_x64_user_process starstruck_user_fault_process;
 static struct starstruck_address_space starstruck_user_irq_space;
 static struct starstruck_x64_user_process starstruck_user_irq_process;
 static uint64_t starstruck_user_irq_task_id;
+static struct starstruck_address_space starstruck_user_xstate_a_space;
+static struct starstruck_x64_user_process starstruck_user_xstate_a_process;
+static uint64_t starstruck_user_xstate_a_task_id;
+static struct starstruck_address_space starstruck_user_xstate_b_space;
+static struct starstruck_x64_user_process starstruck_user_xstate_b_process;
+static uint64_t starstruck_user_xstate_b_task_id;
 static volatile uint8_t starstruck_user_irq_test_active;
 static volatile uint8_t starstruck_user_irq_frame_valid;
 static volatile uint64_t starstruck_user_irq_frame_count;
@@ -2575,6 +2585,122 @@ static void run_user_irq_return_smoke(void)
     debug_write("STARSTRUCKOS: ring-3 hardware IRQ0 return and cleanup smoke passed\r\n");
 }
 
+
+#define STARSTRUCK_USER_XSTATE_CODE_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x8000ULL)
+#define STARSTRUCK_USER_XSTATE_STACK_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x9000ULL)
+#define STARSTRUCK_USER_XSTATE_STACK_TOP \
+    (STARSTRUCK_USER_XSTATE_STACK_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE)
+
+static void run_user_xstate_smoke(void)
+{
+    uint64_t code_a_physical = 0U;
+    uint64_t stack_a_physical = 0U;
+    uint64_t code_b_physical = 0U;
+    uint64_t stack_b_physical = 0U;
+    uint64_t status_a = UINT64_MAX;
+    uint64_t status_b = UINT64_MAX;
+    size_t code_a_size = (size_t)(
+        (uintptr_t)starstruck_user_xstate_a_end -
+        (uintptr_t)starstruck_user_xstate_a_start);
+    size_t code_b_size = (size_t)(
+        (uintptr_t)starstruck_user_xstate_b_end -
+        (uintptr_t)starstruck_user_xstate_b_start);
+
+    if (starstruck_x64_xstate_mode != STARSTRUCK_X64_XSTATE_XSAVE ||
+        (starstruck_x64_xstate_mask & STARSTRUCK_X64_XCR0_AVX) == 0U) {
+        debug_write("STARSTRUCKOS: user-mode AVX state isolation smoke skipped; AVX unavailable\r\n");
+        return;
+    }
+
+    if (code_a_size == 0U || code_a_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        code_b_size == 0U || code_b_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        !starstruck_address_space_create(
+            &starstruck_user_xstate_a_space,
+            &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
+        !starstruck_address_space_create(
+            &starstruck_user_xstate_b_space,
+            &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_user_xstate_a_space,
+            STARSTRUCK_USER_XSTATE_CODE_PAGE, &code_a_physical) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_user_xstate_a_space,
+            STARSTRUCK_USER_XSTATE_STACK_PAGE, &stack_a_physical) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_user_xstate_b_space,
+            STARSTRUCK_USER_XSTATE_CODE_PAGE, &code_b_physical) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_user_xstate_b_space,
+            STARSTRUCK_USER_XSTATE_STACK_PAGE, &stack_b_physical) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_user_xstate_a_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
+            starstruck_user_xstate_a_start, code_a_size) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_user_xstate_b_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
+            starstruck_user_xstate_b_start, code_b_size) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_user_xstate_a_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_user_xstate_b_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_x64_user_process_prepare(
+            &starstruck_user_xstate_a_process, &starstruck_user_xstate_a_space,
+            STARSTRUCK_USER_XSTATE_CODE_PAGE, STARSTRUCK_USER_XSTATE_STACK_TOP,
+            0x202U) ||
+        !starstruck_x64_user_process_prepare(
+            &starstruck_user_xstate_b_process, &starstruck_user_xstate_b_space,
+            STARSTRUCK_USER_XSTATE_CODE_PAGE, STARSTRUCK_USER_XSTATE_STACK_TOP,
+            0x202U) ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state, &starstruck_user_xstate_a_process,
+            user_smoke_entry, &starstruck_user_xstate_a_process,
+            &starstruck_user_xstate_a_task_id) ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state, &starstruck_user_xstate_b_process,
+            user_smoke_entry, &starstruck_user_xstate_b_process,
+            &starstruck_user_xstate_b_task_id))
+        kernel_panic("unable to prepare paired user-mode AVX isolation tasks");
+    if (code_a_physical == 0U || stack_a_physical == 0U ||
+        code_b_physical == 0U || stack_b_physical == 0U)
+        kernel_panic("user-mode AVX smoke pages lack physical backing");
+
+    pic_set_masks(0xFFU, 0xFFU);
+    __asm__ __volatile__("cli" : : : "memory");
+    if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
+        !starstruck_x64_scheduler_get_exit_status(
+            &starstruck_scheduler_state, starstruck_user_xstate_a_task_id,
+            &status_a) ||
+        !starstruck_x64_scheduler_get_exit_status(
+            &starstruck_scheduler_state, starstruck_user_xstate_b_task_id,
+            &status_b) ||
+        status_a != 0xA1U || status_b != 0xB1U ||
+        starstruck_scheduler_state.current != NULL ||
+        starstruck_scheduler_state.active_cr3 !=
+            starstruck_virtual_memory.root_physical_address ||
+        !starstruck_x64_scheduler_reap(
+            &starstruck_scheduler_state, starstruck_user_xstate_a_task_id) ||
+        !starstruck_x64_scheduler_reap(
+            &starstruck_scheduler_state, starstruck_user_xstate_b_task_id) ||
+        !starstruck_x64_user_process_destroy(&starstruck_user_xstate_a_process) ||
+        !starstruck_x64_user_process_destroy(&starstruck_user_xstate_b_process) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_user_xstate_a_space, STARSTRUCK_USER_XSTATE_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_user_xstate_a_space, STARSTRUCK_USER_XSTATE_CODE_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_user_xstate_b_space, STARSTRUCK_USER_XSTATE_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_user_xstate_b_space, STARSTRUCK_USER_XSTATE_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_user_xstate_a_space) ||
+        !starstruck_address_space_destroy(&starstruck_user_xstate_b_space))
+        kernel_panic("user-mode AVX state isolation or cleanup smoke failed");
+
+    debug_write("STARSTRUCKOS: user-mode AVX task-state isolation smoke passed\r\n");
+}
+
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
 {
@@ -2708,6 +2834,7 @@ static __attribute__((noreturn)) void start_desktop_session(
     run_user_mode_smoke();
     run_user_fault_smoke();
     run_user_irq_return_smoke();
+    run_user_xstate_smoke();
 
     if (!starstruck_x64_scheduler_create(
             &starstruck_scheduler_state,
