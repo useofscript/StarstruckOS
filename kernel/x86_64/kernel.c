@@ -31,6 +31,7 @@
 #include "framebuffer.h"
 #include "renderer2d.h"
 #include "task_context.h"
+#include "xstate.h"
 #include "task_runtime.h"
 #include "scheduler.h"
 #include "address_space.h"
@@ -2397,6 +2398,12 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
 
     if (!install_tss())
         kernel_panic("unable to install x86-64 TSS");
+    if (starstruck_x64_xstate_mode == STARSTRUCK_X64_XSTATE_XSAVE)
+        debug_write("STARSTRUCKOS: XSAVE task-state management active; area bytes: ");
+    else
+        debug_write("STARSTRUCKOS: FXSAVE task-state fallback active; area bytes: ");
+    debug_write_u64(starstruck_x64_xstate_area_size);
+    debug_write("\r\n");
     install_idt();
     if (!validate_boot_information(info, &usable_pages, current_stack_pointer))
         kernel_panic("invalid boot-information, memory-map, or bootstrap stack");
