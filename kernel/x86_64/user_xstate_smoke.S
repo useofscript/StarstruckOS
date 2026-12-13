@@ -4,26 +4,25 @@
 /*
  * Task A keeps YMM0 = all ones and YMM1 = zero across a cooperative syscall
  * yield. Task B uses the inverse values. Both verify their own registers after
- * the scheduler has run the other CPL3 task.
+ * the scheduler has run the other CPL3 task. Only AVX1 instructions are used.
  */
 .global starstruck_user_xstate_a_start
 .global starstruck_user_xstate_a_end
 .type starstruck_user_xstate_a_start, @object
 starstruck_user_xstate_a_start:
-    vpcmpeqd %ymm0, %ymm0, %ymm0
-    vpxor %ymm1, %ymm1, %ymm1
+    vxorps %ymm1, %ymm1, %ymm1
+    vcmpps $0, %ymm1, %ymm1, %ymm0
 
     movl $2, %eax
     int $0x80
 
-    vpcmpeqd %ymm2, %ymm2, %ymm2
-    vpxor %ymm3, %ymm3, %ymm3
-    vpcmpeqd %ymm0, %ymm2, %ymm4
-    vptest %ymm4, %ymm2
-    jnc .Lxstate_a_failed
-    vpcmpeqd %ymm1, %ymm3, %ymm5
-    vptest %ymm5, %ymm2
-    jnc .Lxstate_a_failed
+    vxorps %ymm2, %ymm2, %ymm2
+    vcmpps $0, %ymm2, %ymm2, %ymm3
+    vxorps %ymm3, %ymm0, %ymm4
+    vtestps %ymm4, %ymm4
+    jnz .Lxstate_a_failed
+    vtestps %ymm1, %ymm1
+    jnz .Lxstate_a_failed
 
     vzeroupper
     movl $0, %eax
@@ -45,20 +44,20 @@ starstruck_user_xstate_a_end:
 .global starstruck_user_xstate_b_end
 .type starstruck_user_xstate_b_start, @object
 starstruck_user_xstate_b_start:
-    vpxor %ymm0, %ymm0, %ymm0
-    vpcmpeqd %ymm1, %ymm1, %ymm1
+    vxorps %ymm0, %ymm0, %ymm0
+    vcmpps $0, %ymm0, %ymm0, %ymm1
 
     movl $2, %eax
     int $0x80
 
-    vpxor %ymm2, %ymm2, %ymm2
-    vpcmpeqd %ymm3, %ymm3, %ymm3
-    vpcmpeqd %ymm4, %ymm0, %ymm2
-    vptest %ymm4, %ymm3
-    jnc .Lxstate_b_failed
-    vpcmpeqd %ymm5, %ymm1, %ymm3
-    vptest %ymm5, %ymm3
-    jnc .Lxstate_b_failed
+    vxorps %ymm2, %ymm2, %ymm2
+    vcmpps $0, %ymm2, %ymm2, %ymm3
+    vxorps %ymm0, %ymm2, %ymm4
+    vtestps %ymm4, %ymm4
+    jnz .Lxstate_b_failed
+    vxorps %ymm1, %ymm3, %ymm5
+    vtestps %ymm5, %ymm5
+    jnz .Lxstate_b_failed
 
     vzeroupper
     movl $0, %eax
