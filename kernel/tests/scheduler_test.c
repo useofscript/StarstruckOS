@@ -56,7 +56,9 @@ static uint64_t task_stack_top(uint64_t task_id)
         if (scheduler.tasks[i].occupied != 0U &&
             scheduler.tasks[i].id == task_id) {
             return scheduler.tasks[i].context->stack_base +
-                scheduler.tasks[i].context->stack_size;
+                scheduler.tasks[i].context->stack_size -
+                (scheduler.tasks[i].address_space != NULL
+                    ? STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE : 0U);
         }
     }
     assert(0 && "scheduler task stack not found");
