@@ -5,6 +5,7 @@
 
 #define STARSTRUCK_X64_TASK_CONTEXT_STACK_MINIMUM 4096ULL
 #define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
+#define STARSTRUCK_X64_FXSAVE_AREA_SIZE 512U
 
 typedef uint64_t (*starstruck_x64_task_entry)(void *argument);
 typedef void (*starstruck_x64_task_exit)(uint64_t result);
@@ -16,11 +17,11 @@ enum starstruck_x64_task_context_flags {
 };
 
 /*
- * Cooperative SysV AMD64 context. The assembly switch preserves the
- * callee-saved registers, RSP, and continuation RIP. It does not switch
- * address spaces, change privilege level, or provide preemption.
+ * Cooperative SysV AMD64 context. The switch preserves callee-saved integer
+ * registers and the complete legacy x87/MMX/SSE state with FXSAVE64.
+ * The context and its 512-byte save area are 16-byte aligned.
  */
-struct starstruck_x64_task_context {
+struct __attribute__((aligned(16))) starstruck_x64_task_context {
     uint64_t rsp;
     uint64_t rip;
     uint64_t rbx;
@@ -32,6 +33,8 @@ struct starstruck_x64_task_context {
     uint64_t stack_base;
     uint64_t stack_size;
     uint64_t flags;
+    uint8_t fxsave_area[STARSTRUCK_X64_FXSAVE_AREA_SIZE]
+        __attribute__((aligned(16)));
 };
 
 int starstruck_x64_task_context_prepare_current(
@@ -51,9 +54,8 @@ int starstruck_x64_task_context_valid(
     const struct starstruck_x64_task_context *context);
 
 /*
- * Save the currently executing context and transfer to a prepared context.
- * The caller must provide the exact bounds of the currently active stack.
- * Returns in the original caller only when that context is switched back to.
+ * Save the current integer and FXSAVE state and transfer to a prepared
+ * context. The caller must provide the exact bounds of the active stack.
  */
 int starstruck_x64_task_context_switch(
     struct starstruck_x64_task_context *current,

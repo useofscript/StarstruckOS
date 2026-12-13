@@ -10,17 +10,33 @@ static uint8_t worker_stack[16U * 1024U] __attribute__((aligned(4096)));
 static volatile uint32_t worker_stage;
 static volatile uint64_t worker_result;
 
+static void xmm15_set(uint32_t value)
+{
+    __asm__ __volatile__("movd %0, %%xmm15" : : "r"(value) : "xmm15");
+}
+
+static uint32_t xmm15_get(void)
+{
+    uint32_t value;
+    __asm__ __volatile__("movd %%xmm15, %0" : "=r"(value));
+    return value;
+}
+
 static uint64_t worker_entry(void *argument)
 {
     assert(argument == (void *)(uintptr_t)0x1234U);
+    assert(xmm15_get() == 0U);
+    xmm15_set(0x22222222U);
     worker_stage = 1U;
     assert(starstruck_x64_task_context_switch(&worker_context, &main_context));
+    assert(xmm15_get() == 0x22222222U);
     worker_stage = 2U;
     return 0xA55A1234ULL;
 }
 
 static void worker_exit(uint64_t result)
 {
+    assert(xmm15_get() == 0x22222222U);
     worker_result = result;
     assert(starstruck_x64_task_context_switch(&worker_context, &main_context));
     __builtin_trap();
@@ -41,17 +57,24 @@ static void test_cooperative_switch_and_resume(void)
         (void *)(uintptr_t)0x1234U,
         worker_exit));
     assert(starstruck_x64_task_context_valid(&worker_context));
+    assert(((uintptr_t)main_context.fxsave_area & 0xFU) == 0U);
+    assert(((uintptr_t)worker_context.fxsave_area & 0xFU) == 0U);
+    assert(*(const uint16_t *)(const void *)worker_context.fxsave_area == 0x037FU);
+    assert(*(const uint32_t *)(const void *)(worker_context.fxsave_area + 24U) == 0x1F80U);
 
     worker_stage = 0U;
     worker_result = 0U;
+    xmm15_set(0x11111111U);
     assert(starstruck_x64_task_context_switch(&main_context, &worker_context));
     assert(worker_stage == 1U);
     assert(worker_result == 0U);
+    assert(xmm15_get() == 0x11111111U);
     assert(starstruck_x64_task_context_valid(&worker_context));
 
     assert(starstruck_x64_task_context_switch(&main_context, &worker_context));
     assert(worker_stage == 2U);
     assert(worker_result == 0xA55A1234ULL);
+    assert(xmm15_get() == 0x11111111U);
     assert(starstruck_x64_task_context_valid(&main_context));
     assert(starstruck_x64_task_context_valid(&worker_context));
 }
@@ -81,6 +104,6 @@ int main(void)
 {
     test_cooperative_switch_and_resume();
     test_reject_invalid_contexts();
-    puts("cooperative x86-64 task context tests passed.");
+    puts("cooperative x86-64 task context and FXSAVE isolation tests passed.");
     return 0;
 }
