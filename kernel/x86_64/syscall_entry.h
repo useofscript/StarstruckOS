@@ -4,9 +4,11 @@
 #include "syscall.h"
 
 /*
- * Install the immutable dispatcher context used by the assembly entry stub.
- * The context and everything it references must outlive all syscall entries.
- * Configuration is one-shot; an existing context cannot be replaced.
+ * Copy the dispatcher context's pointer values into private one-time storage.
+ * The caller's context object may then go out of scope or be modified. The
+ * scheduler, write callback, and write_context target must still outlive every
+ * syscall entry. Configure before enabling the DPL3 gate; configuration is
+ * one-shot and cannot be replaced.
  */
 int starstruck_x64_syscall_entry_configure(
     struct starstruck_x64_syscall_context *context);
