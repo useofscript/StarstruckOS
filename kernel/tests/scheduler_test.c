@@ -137,6 +137,16 @@ static uint64_t task_user_process(void *argument)
     assert(starstruck_x64_user_process_matches_snapshot(
         &test_user_process, &scheduler.current->user_process_snapshot));
     assert(test_user_process.task_bound == 1U);
+    assert(tss.rsp0 == task_stack_top(scheduler.current_task_id));
+    assert(starstruck_x64_user_process_can_enter(
+        &scheduler, &test_user_process));
+    {
+        uint64_t saved_rsp0 = tss.rsp0;
+        tss.rsp0 += 16U;
+        assert(!starstruck_x64_user_process_can_enter(
+            &scheduler, &test_user_process));
+        tss.rsp0 = saved_rsp0;
+    }
     assert(test_user_process.scheduler == &scheduler);
     assert(scheduler.current_task_id == test_user_process.scheduler_task_id);
     assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
