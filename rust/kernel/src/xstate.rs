@@ -53,9 +53,7 @@ pub const fn parse_capabilities(
     }
 
     let supported = (leafd0_eax as u64) | ((leafd0_edx as u64) << 32);
-    if supported & XCR0_X87 == 0
-        || leafd0_ecx < XSAVE_MINIMUM_AREA_SIZE
-        || leafd0_ebx > leafd0_ecx
+    if supported & XCR0_X87 == 0 || leafd0_ecx < XSAVE_MINIMUM_AREA_SIZE || leafd0_ebx > leafd0_ecx
     {
         return None;
     }
