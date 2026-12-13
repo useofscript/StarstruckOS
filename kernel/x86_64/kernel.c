@@ -2273,7 +2273,7 @@ static void run_user_mode_smoke(void)
         (uintptr_t)starstruck_user_smoke_end -
         (uintptr_t)starstruck_user_smoke_start);
     static const char expected[] =
-        "STARSTRUCKOS: ring3 syscall smoke passed\\r\\n";
+        "STARSTRUCKOS: ring3 syscall smoke passed\r\n";
 
     if (code_size == 0U || code_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
         !starstruck_address_space_create(
@@ -2342,7 +2342,7 @@ static void run_user_mode_smoke(void)
         starstruck_user_smoke_output_offset != sizeof(expected) - 1U)
         kernel_panic("ring-3 syscall, yield, exit, or cleanup smoke failed");
 
-    debug_write("STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed\\r\\n");
+    debug_write("STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed\r\n");
 }
 
 static __attribute__((noreturn)) void start_desktop_session(
