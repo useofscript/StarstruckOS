@@ -176,6 +176,23 @@ static inline void port_out8(uint16_t port, uint8_t value)
     __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
 }
 
+static int syscall_debug_write(void *context, const char *bytes, size_t length)
+{
+    static const char expected[] = "STARSTRUCKOS: ring3 syscall smoke passed\\r\\n";
+    size_t i;
+    if (context != NULL || (bytes == NULL && length != 0U))
+        return 0;
+    for (i = 0U; i < length; ++i) {
+        port_out8(0xE9U, (uint8_t)bytes[i]);
+        if (starstruck_user_smoke_output_offset < sizeof(expected) - 1U &&
+            bytes[i] == expected[starstruck_user_smoke_output_offset])
+            ++starstruck_user_smoke_output_offset;
+        else
+            starstruck_user_smoke_output_offset = SIZE_MAX;
+    }
+    return 1;
+}
+
 static int ps2_read_status(void *context, uint8_t *value)
 {
     (void)context;
@@ -538,6 +555,19 @@ int starstruck_exception_report(
     debug_write("STARSTRUCKOS: halted after exception\r\n");
     kernel_halt();
 }
+void starstruck_syscall_report(
+    struct starstruck_x64_interrupt_frame *frame)
+{
+    if (frame == NULL)
+        kernel_panic("null syscall frame");
+    if (!starstruck_x64_syscall_dispatch(&starstruck_syscall_context, frame)) {
+        if (starstruck_scheduler_state.current != NULL &&
+            starstruck_scheduler_state.current->user_process != NULL)
+            starstruck_x64_scheduler_fault_current(&starstruck_scheduler_state);
+        kernel_panic("syscall rejected outside a bound user process");
+    }
+}
+
 void starstruck_ist_test_report(uint64_t entry_stack_pointer)
 {
     uint64_t stack_base = (uint64_t)(uintptr_t)&starstruck_double_fault_stack[0];
