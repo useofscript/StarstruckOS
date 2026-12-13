@@ -1,20 +1,19 @@
 .section .rodata
 .balign 16
 .global starstruck_user_irq_smoke_start
+.global starstruck_user_irq_smoke_exit
 .global starstruck_user_irq_smoke_end
 .type starstruck_user_irq_smoke_start, @object
 starstruck_user_irq_smoke_start:
-    /*
-     * Keep executing in CPL3 with IF set long enough for the 100 Hz PIT
-     * interrupt to arrive. The IRQ handler records the hardware frame and
-     * returns through IRETQ to this loop.
-     */
-    movl $100000000, %ecx
 .Luser_irq_wait:
     pause
-    loop .Luser_irq_wait
+    jmp .Luser_irq_wait
 
-    /* exit(0xA6) after the interrupt-return window. */
+/*
+ * The kernel's fixed IRQ smoke validator redirects the saved user RIP here.
+ * Reaching this code proves the hardware interrupt returned through IRETQ.
+ */
+starstruck_user_irq_smoke_exit:
     movl $0, %eax
     movl $0xA6, %edi
     int $0x80
