@@ -9,14 +9,3 @@ name = "starstruck-kernel"
 path = "src/main.rs"
 test = false
 bench = false
-
-[profile.dev]
-panic = "abort"
-opt-level = 1
-
-[profile.release]
-panic = "abort"
-opt-level = 2
-lto = "thin"
-codegen-units = 1
-strip = false
