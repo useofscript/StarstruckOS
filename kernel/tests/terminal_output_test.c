@@ -31,9 +31,10 @@ int main(void)
         long_line[i] = 'x';
     assert(starstruck_terminal_output_write(
         &output, long_line, sizeof(long_line)));
-    assert(strlen(starstruck_terminal_output_line(&output, 3U)) ==
+    assert(output.count == 2U);
+    assert(strlen(starstruck_terminal_output_line(&output, 0U)) ==
         STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U);
-    assert(strlen(starstruck_terminal_output_line(&output, 4U)) == 13U);
+    assert(strlen(starstruck_terminal_output_line(&output, 1U)) == 13U);
 
     starstruck_terminal_output_clear(&output);
     assert(output.count == 0U);
