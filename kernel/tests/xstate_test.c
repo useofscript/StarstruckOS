@@ -44,8 +44,9 @@ static void test_unsupported_and_inconsistent_reports(void)
         XSAVE, 0U, 576U, 832U, 0U, &caps));
     assert(!starstruck_x64_xstate_parse_capabilities(
         XSAVE, 0x3U, 832U, 576U, 0U, &caps));
-    assert(!starstruck_x64_xstate_parse_capabilities(
+    assert(starstruck_x64_xstate_parse_capabilities(
         XSAVE, 0x1U, 576U, 832U, 0U, &caps));
+    assert(!starstruck_x64_xstate_supports_x87_sse(&caps));
     assert(!starstruck_x64_xstate_parse_capabilities(
         XSAVE, 0x3U, 576U, 575U, 0U, &caps));
 }
