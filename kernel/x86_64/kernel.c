@@ -448,7 +448,7 @@ static int install_tss(void)
     /*
      * Selectors: kernel CS=0x08, kernel DS=0x10, user CS=0x1B,
      * user DS/SS=0x23, and the 64-bit TSS descriptor at selector 0x28.
-     * User descriptors are present DPL3 segments; no ring-3 entry is enabled here.
+     * Only the controlled vector-0x80 boot smoke enters through these selectors.
      */
     starstruck_gdt[0] = 0U;
     starstruck_gdt[1] = 0x00AF9A000000FFFFULL;
