@@ -61,6 +61,16 @@ int starstruck_x64_user_process_unbind_task(
     struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id);
 
+/* Validate the complete scheduler, CR3, TSS, and process launch contract. */
+int starstruck_x64_user_process_can_enter(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_user_process *process);
+
+/* Perform the non-returning CPL0-to-CPL3 IRETQ transition. */
+void starstruck_x64_user_process_enter(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_user_process *process) __attribute__((noreturn));
+
 /* Release the retained address-space reference and clear the descriptor. */
 int starstruck_x64_user_process_destroy(
     struct starstruck_x64_user_process *process);
