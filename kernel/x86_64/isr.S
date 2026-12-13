@@ -78,10 +78,27 @@ starstruck_isr_common:
     /* Pass the complete normalized frame; CS identifies its origin. */
     movq %rsp, %rdi
     movq %rsp, %rbx
+    /* Run kernel C handlers with kernel data selectors, not user selectors. */
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     andq $-16, %rsp
     call starstruck_exception_report
     testl %eax, %eax
     jz .Lexception_halt
+    testb $3, 144(%rbx)
+    jz .Lexception_kernel_segments
+    movw $0x23, %ax
+    jmp .Lexception_segments_ready
+.Lexception_kernel_segments:
+    movw $0x10, %ax
+.Lexception_segments_ready:
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     movq %rbx, %rsp
     popq %r15
     popq %r14
@@ -106,6 +123,70 @@ starstruck_isr_common:
     jmp .Lexception_halt
 .size starstruck_isr_common, .-starstruck_isr_common
 
+
+.global starstruck_syscall_stub
+.type starstruck_syscall_stub, @function
+starstruck_syscall_stub:
+    pushq $0
+    pushq $0x80
+    jmp starstruck_syscall_common
+.size starstruck_syscall_stub, .-starstruck_syscall_stub
+
+.global starstruck_syscall_common
+.type starstruck_syscall_common, @function
+starstruck_syscall_common:
+    cli
+    cld
+    /* The syscall ABI uses the same normalized 15-GPR frame as exceptions. */
+    pushq %rax
+    pushq %rcx
+    pushq %rdx
+    pushq %rbx
+    pushq %rbp
+    pushq %rsi
+    pushq %rdi
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq %rsp, %rdi
+    movq %rsp, %rbx
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
+    andq $-16, %rsp
+    call starstruck_syscall_report
+    /* Syscall frames are accepted only from CPL3, so restore user selectors. */
+    movw $0x23, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
+    movq %rbx, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rdi
+    popq %rsi
+    popq %rbp
+    popq %rbx
+    popq %rdx
+    popq %rcx
+    popq %rax
+    addq $16, %rsp
+    iretq
+.size starstruck_syscall_common, .-starstruck_syscall_common
 
 .macro STARSTRUCK_IRQ vector
 .global starstruck_irq_\vector
@@ -155,8 +236,24 @@ starstruck_irq_common:
     pushq %r15
     movq 120(%rsp), %rdi
     movq %rsp, %rbx
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     andq $-16, %rsp
     call starstruck_irq_dispatch
+    testb $3, 144(%rbx)
+    jz .Lirq_kernel_segments
+    movw $0x23, %ax
+    jmp .Lirq_segments_ready
+.Lirq_kernel_segments:
+    movw $0x10, %ax
+.Lirq_segments_ready:
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     movq %rbx, %rsp
     popq %r15
     popq %r14
