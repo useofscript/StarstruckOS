@@ -408,6 +408,51 @@ static void run_scheduler_test(void *unused)
         assert(test_space.reference_count == 2U);
         assert(starstruck_x64_user_process_destroy(&test_user_process));
         assert(test_space.reference_count == 1U);
+
+        /*
+         * The convenience scheduler API installs the real ring-3 entry
+         * trampoline. Terminate before dispatch so this host test verifies
+         * binding/reaping without attempting a privileged IRETQ transition.
+         */
+        {
+            struct starstruck_x64_user_process scheduled_process = {0};
+            uint64_t scheduled_task_id = STARSTRUCK_TASK_INVALID_ID;
+
+            assert(starstruck_x64_user_process_prepare(
+                &scheduled_process, &test_space,
+                TEST_USER_CODE_ENTRY, TEST_USER_STACK_TOP, 0x202U));
+            assert(starstruck_x64_user_process_schedule(
+                &scheduler, &scheduled_process, &scheduled_task_id));
+            assert(scheduled_task_id != STARSTRUCK_TASK_INVALID_ID);
+            assert(starstruck_x64_user_process_is_bound_to(
+                &scheduled_process, &scheduler, scheduled_task_id));
+            {
+                size_t task_index;
+                int found_entry = 0;
+                for (task_index = 0U;
+                     task_index < STARSTRUCK_X64_SCHEDULER_MAX_TASKS;
+                     ++task_index) {
+                    if (scheduler.tasks[task_index].occupied != 0U &&
+                        scheduler.tasks[task_index].id == scheduled_task_id) {
+                        found_entry =
+                            scheduler.tasks[task_index].entry != NULL &&
+                            scheduler.tasks[task_index].argument ==
+                                &scheduled_process;
+                        break;
+                    }
+                }
+                assert(found_entry);
+            }
+            assert(starstruck_task_runtime_terminate(
+                &runtime, scheduled_task_id));
+            assert(starstruck_x64_scheduler_reap(
+                &scheduler, scheduled_task_id));
+            assert(starstruck_x64_user_process_is_unbound(
+                &scheduled_process));
+            assert(starstruck_x64_user_process_destroy(
+                &scheduled_process));
+        }
+
         assert(starstruck_address_space_unmap_user_page(
             &test_space, TEST_USER_STACK_PAGE));
         assert(starstruck_address_space_unmap_user_page(
