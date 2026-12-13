@@ -5,7 +5,7 @@
  * int 0x80 arrives from CPL3 with the hardware frame:
  * RIP, CS, RFLAGS, old RSP, old SS. Normalize it to the C frame ABI by
  * adding vector/error-code slots, then save every general-purpose register.
- * The IDT gate remains disabled until the complete user-return path is tested.
+ * The gate is installed only for the controlled boot-time ring-3 smoke test.
  */
 .global starstruck_x64_syscall_entry
 .type starstruck_x64_syscall_entry, @function
