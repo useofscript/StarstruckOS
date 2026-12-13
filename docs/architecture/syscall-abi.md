@@ -1,0 +1,49 @@
+# Initial x86-64 user syscall ABI
+
+## Register contract
+
+The initial ABI uses a future DPL3 interrupt gate at vector `0x80`.
+Arguments follow the Linux-style x86-64 register convention:
+
+| Register | Meaning |
+|---|---|
+| RAX | Syscall number |
+| RDI | Argument 1 |
+| RSI | Argument 2 |
+| RDX | Argument 3 |
+| R10 | Argument 4 |
+| R8 | Argument 5 |
+| R9 | Argument 6 |
+| RAX on return | Result; negative values are negated errno values |
+
+Initial calls:
+
+| Number | Name | Arguments | Result |
+|---:|---|---|---|
+| 0 | `exit` | status in RDI | Does not return |
+| 1 | `write` | fd in RDI, user buffer in RSI, byte count in RDX | Bytes written or negative errno |
+| 2 | `yield` | none | 0 on resume |
+
+The initial `write` implementation accepts descriptors 1 and 2, limits each
+request to 4096 bytes, copies through the address-space's bounded pinned-page
+copy helper, and passes kernel-owned chunks to a supplied output callback.
+It never dereferences a user virtual address directly.
+
+## Dispatch validation
+
+The dispatcher accepts only a normalized vector-`0x80` frame with no error
+code and a valid CPL3 return frame. It verifies the current scheduler task,
+bound process descriptor snapshot, private CR3, executable user RIP, and
+writable user stack before dispatching. User pointers are copied only through
+the address-space API.
+
+Unknown calls return `-ENOSYS`; invalid descriptors return `-EBADF`;
+invalid ranges return `-EFAULT`; oversized writes return `-EINVAL`.
+
+## Current integration boundary
+
+The dispatcher is compiled into the kernel and host-tested through synthetic
+user-origin frames. The IDT vector is not yet configured as a DPL3 gate, and
+the IRETQ privilege-transition trampoline is not yet wired to process tasks.
+No production path enters ring 3. Do not expose vector `0x80` until the
+privilege-transition, exception-return, and UEFI ring-3 smoke tests are ready.
