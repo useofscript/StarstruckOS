@@ -301,6 +301,21 @@ static void scheduler_task_exit(uint64_t result)
     scheduler_terminate_current(0);
 }
 
+void starstruck_x64_scheduler_exit_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t status)
+{
+    (void)status;
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->current == NULL ||
+        scheduler->current->user_process == NULL ||
+        scheduler->current_task_id != scheduler->current->id ||
+        !scheduler_bound_user_process_valid(scheduler->current))
+        scheduler_trap();
+    scheduler_terminate_current(1);
+}
+
+
 void starstruck_x64_scheduler_fault_current(
     struct starstruck_x64_scheduler *scheduler)
 {
