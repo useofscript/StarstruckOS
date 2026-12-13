@@ -79,6 +79,136 @@ static void test_cooperative_switch_and_resume(void)
     assert(starstruck_x64_task_context_valid(&worker_context));
 }
 
+ 
+static uint64_t main_ymm15[4];
+static uint64_t worker_ymm15[4];
+static uint32_t avx_worker_stage;
+
+static void ymm15_set(const uint64_t value[4])
+{
+    __asm__ __volatile__("vmovdqu (%0), %%ymm15" : : "r"(value) : "ymm15");
+}
+
+static void ymm15_get(uint64_t value[4])
+{
+    __asm__ __volatile__("vmovdqu %%ymm15, (%0)" : : "r"(value) : "memory");
+}
+
+static int host_xsave_avx_available(uint32_t *area_size)
+{
+    uint32_t eax, ebx, ecx, edx;
+    uint32_t max_leaf;
+    uint32_t low, high;
+    uint64_t xcr0, supported;
+
+    __asm__ __volatile__("cpuid"
+        : "=a"(max_leaf), "=b"(ebx), "=c"(ecx), "=d"(edx)
+        : "a"(0U), "c"(0U));
+    if (max_leaf < 0xDU)
+        return 0;
+    __asm__ __volatile__("cpuid"
+        : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+        : "a"(1U), "c"(0U));
+    if ((ecx & ((1U << 26) | (1U << 27) | (1U << 28))) !=
+        ((1U << 26) | (1U << 27) | (1U << 28)))
+        return 0;
+    __asm__ __volatile__("xgetbv"
+        : "=a"(low), "=d"(high)
+        : "c"(0U));
+    xcr0 = (uint64_t)low | ((uint64_t)high << 32);
+    if ((xcr0 & 7U) != 7U)
+        return 0;
+    __asm__ __volatile__("cpuid"
+        : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+        : "a"(0xDU), "c"(0U));
+    supported = (uint64_t)eax | ((uint64_t)edx << 32);
+    if ((supported & 7U) != 7U ||
+        ebx < STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE ||
+        ebx > STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE)
+        return 0;
+    *area_size = ebx;
+    return 1;
+}
+
+static uint64_t avx_worker_entry(void *argument)
+{
+    uint64_t actual[4] = {0U, 0U, 0U, 0U};
+    assert(argument == (void *)(uintptr_t)0x5678U);
+    ymm15_get(actual);
+    assert(actual[0] == 0U && actual[1] == 0U &&
+           actual[2] == 0U && actual[3] == 0U);
+    ymm15_set(worker_ymm15);
+    avx_worker_stage = 1U;
+    assert(starstruck_x64_task_context_switch(&worker_context, &main_context));
+    ymm15_get(actual);
+    assert(actual[0] == worker_ymm15[0] && actual[1] == worker_ymm15[1] &&
+           actual[2] == worker_ymm15[2] && actual[3] == worker_ymm15[3]);
+    avx_worker_stage = 2U;
+    return 0xA55A5678ULL;
+}
+
+static void avx_worker_exit(uint64_t result)
+{
+    uint64_t actual[4];
+    ymm15_get(actual);
+    assert(actual[0] == worker_ymm15[0] && actual[1] == worker_ymm15[1] &&
+           actual[2] == worker_ymm15[2] && actual[3] == worker_ymm15[3]);
+    worker_result = result;
+    assert(starstruck_x64_task_context_switch(&worker_context, &main_context));
+    __builtin_trap();
+}
+
+static void test_avx_state_if_supported(void)
+{
+    uint32_t area_size;
+    uint64_t stack_marker = (uint64_t)(uintptr_t)&area_size;
+    uint64_t stack_base = (stack_marker & ~0xFFFULL) - 0x100000ULL;
+    uint64_t actual[4];
+
+    if (!host_xsave_avx_available(&area_size))
+        return;
+
+    starstruck_x64_xstate_mode = STARSTRUCK_X64_XSTATE_XSAVE;
+    starstruck_x64_xstate_mask = STARSTRUCK_X64_XCR0_LEGACY |
+        STARSTRUCK_X64_XCR0_AVX;
+    starstruck_x64_xstate_area_size = area_size;
+
+    main_ymm15[0] = 0x1111111122222222ULL;
+    main_ymm15[1] = 0x3333333344444444ULL;
+    main_ymm15[2] = 0x5555555566666666ULL;
+    main_ymm15[3] = 0x7777777788888888ULL;
+    worker_ymm15[0] = 0xA1A2A3A4A5A6A7A8ULL;
+    worker_ymm15[1] = 0xB1B2B3B4B5B6B7B8ULL;
+    worker_ymm15[2] = 0xC1C2C3C4C5C6C7C8ULL;
+    worker_ymm15[3] = 0xD1D2D3D4D5D6D7D8ULL;
+
+    assert(starstruck_x64_task_context_prepare_current(
+        &main_context, stack_base, 0x200000U));
+    assert(starstruck_x64_task_context_initialize(
+        &worker_context, (uint64_t)(uintptr_t)worker_stack,
+        sizeof(worker_stack), avx_worker_entry,
+        (void *)(uintptr_t)0x5678U, avx_worker_exit));
+
+    avx_worker_stage = 0U;
+    worker_result = 0U;
+    ymm15_set(main_ymm15);
+    assert(starstruck_x64_task_context_switch(&main_context, &worker_context));
+    assert(avx_worker_stage == 1U);
+    ymm15_get(actual);
+    assert(actual[0] == main_ymm15[0] && actual[1] == main_ymm15[1] &&
+           actual[2] == main_ymm15[2] && actual[3] == main_ymm15[3]);
+
+    assert(starstruck_x64_task_context_switch(&main_context, &worker_context));
+    assert(avx_worker_stage == 2U && worker_result == 0xA55A5678ULL);
+    ymm15_get(actual);
+    assert(actual[0] == main_ymm15[0] && actual[1] == main_ymm15[1] &&
+           actual[2] == main_ymm15[2] && actual[3] == main_ymm15[3]);
+
+    starstruck_x64_xstate_mode = STARSTRUCK_X64_XSTATE_FXSAVE;
+    starstruck_x64_xstate_mask = STARSTRUCK_X64_XCR0_LEGACY;
+    starstruck_x64_xstate_area_size = STARSTRUCK_X64_XSAVE_LEGACY_AREA_SIZE;
+}
+
 static void test_reject_invalid_contexts(void)
 {
     struct starstruck_x64_task_context invalid = {0};
@@ -104,6 +234,7 @@ int main(void)
 {
     test_cooperative_switch_and_resume();
     test_reject_invalid_contexts();
+    test_avx_state_if_supported();
     puts("cooperative x86-64 task context and extended-state isolation tests passed.");
     return 0;
 }
