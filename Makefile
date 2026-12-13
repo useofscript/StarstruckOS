@@ -206,6 +206,13 @@ test-x64-syscall-entry: | $(BUILD)
 	grep -q "starstruck_x64_syscall_entry" $(BUILD)/x64_syscall_entry.dis
 	grep -q "iretq" $(BUILD)/x64_syscall_entry.dis
 	grep -q "starstruck_x64_syscall_entry_dispatch" $(BUILD)/x64_syscall_entry.dis
+ 
+test-x64-syscall-dispatch: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
+		kernel/x86_64/syscall.c kernel/tests/syscall_dispatch_test.c \
+		-o $(BUILD)/x64_syscall_dispatch_test
+	$(BUILD)/x64_syscall_dispatch_test
+
 
 test-x64-interrupts: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/interrupts.c kernel/tests/interrupts_test.c -o $(BUILD)/x64_interrupts_test
