@@ -148,14 +148,23 @@ static int scheduler_select_task(
 
 static int scheduler_apply_rsp0(
     const struct starstruck_x64_scheduler *scheduler,
-    const struct starstruck_x64_task_context *context)
+    const struct starstruck_x64_task_context *context,
+    int reserve_user_interrupt_stack)
 {
+    uint64_t stack_size;
+
     if (scheduler->tss_configured == 0U)
         return 1;
     if (scheduler->tss == NULL || context == NULL)
         return 0;
+    stack_size = context->stack_size;
+    if (reserve_user_interrupt_stack != 0) {
+        if (stack_size <= STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE)
+            return 0;
+        stack_size -= STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE;
+    }
     return starstruck_tss_configure_rsp0(
-        scheduler->tss, context->stack_base, context->stack_size);
+        scheduler->tss, context->stack_base, stack_size);
 }
 
 static int scheduler_stack_is_shared_kernel_range(
@@ -195,7 +204,7 @@ static int scheduler_apply_context(
     uint64_t target_root;
 
     if (scheduler->cr3_switching_enabled == 0U)
-        return address_space == NULL && scheduler_apply_rsp0(scheduler, context);
+        return address_space == NULL && scheduler_apply_rsp0(scheduler, context, 0);
     if (scheduler->kernel_vmm == NULL)
         return 0;
 
@@ -213,7 +222,7 @@ static int scheduler_apply_context(
     }
 
     if ((target_root & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
-        !scheduler_apply_rsp0(scheduler, context))
+        !scheduler_apply_rsp0(scheduler, context, address_space != NULL))
         return 0;
     if (target_root != scheduler->active_cr3) {
         scheduler_load_cr3(target_root);
