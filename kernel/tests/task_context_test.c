@@ -122,11 +122,16 @@ static int host_xsave_avx_available(uint32_t *area_size)
         : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
         : "a"(0xDU), "c"(0U));
     supported = (uint64_t)eax | ((uint64_t)edx << 32);
-    if ((supported & 7U) != 7U ||
-        ebx < STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE ||
-        ebx > STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE)
+    if ((supported & 7U) != 7U)
         return 0;
-    *area_size = ebx;
+    __asm__ __volatile__("cpuid"
+        : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+        : "a"(0xDU), "c"(2U));
+    if (eax < 256U || ebx < STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE ||
+        ebx > STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE ||
+        eax > STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE - ebx)
+        return 0;
+    *area_size = ebx + eax;
     return 1;
 }
 
