@@ -1,6 +1,7 @@
 #ifndef STARSTRUCK_X86_64_USER_PROCESS_H
 #define STARSTRUCK_X86_64_USER_PROCESS_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "address_space.h"
@@ -36,6 +37,23 @@ int starstruck_x64_user_process_prepare(
     struct starstruck_address_space *address_space,
     uint64_t entry,
     uint64_t stack_pointer,
+    uint64_t requested_rflags);
+
+/*
+ * Build argv/envp on an already-mapped writable user stack, then prepare the
+ * process descriptor. The stack region must be discarded/cleared by the caller
+ * if this operation fails after stack construction has begun. This prepares
+ * launch metadata only; it does not bind a task or enter ring 3.
+ */
+int starstruck_x64_user_process_prepare_with_args(
+    struct starstruck_x64_user_process *process,
+    struct starstruck_address_space *address_space,
+    uint64_t entry,
+    uint64_t stack_top,
+    const char *const argv[],
+    size_t argc,
+    const char *const envp[],
+    size_t envc,
     uint64_t requested_rflags);
 
 /* Revalidate launch mappings and the immutable privilege-transition frame. */
