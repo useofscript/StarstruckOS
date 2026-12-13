@@ -57,10 +57,10 @@ static void test_cooperative_switch_and_resume(void)
         (void *)(uintptr_t)0x1234U,
         worker_exit));
     assert(starstruck_x64_task_context_valid(&worker_context));
-    assert(((uintptr_t)main_context.fxsave_area & 0xFU) == 0U);
-    assert(((uintptr_t)worker_context.fxsave_area & 0xFU) == 0U);
-    assert(*(const uint16_t *)(const void *)worker_context.fxsave_area == 0x037FU);
-    assert(*(const uint32_t *)(const void *)(worker_context.fxsave_area + 24U) == 0x1F80U);
+    assert(((uintptr_t)main_context.xstate_area & 0x3FU) == 0U);
+    assert(((uintptr_t)worker_context.xstate_area & 0x3FU) == 0U);
+    assert(*(const uint16_t *)(const void *)worker_context.xstate_area == 0x037FU);
+    assert(*(const uint32_t *)(const void *)(worker_context.xstate_area + 24U) == 0x1F80U);
 
     worker_stage = 0U;
     worker_result = 0U;
@@ -104,6 +104,6 @@ int main(void)
 {
     test_cooperative_switch_and_resume();
     test_reject_invalid_contexts();
-    puts("cooperative x86-64 task context and FXSAVE isolation tests passed.");
+    puts("cooperative x86-64 task context and extended-state isolation tests passed.");
     return 0;
 }
