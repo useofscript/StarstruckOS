@@ -569,7 +569,7 @@ $(BUILD)/kernel64-user-process-launch.o: kernel/x86_64/user_process_launch.c ker
 $(BUILD)/kernel64-user-stack.o: kernel/x86_64/user_stack.c kernel/x86_64/user_stack.h kernel/x86_64/address_space.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/kernel64-user-elf.o: kernel/x86_64/user_elf.c kernel/x86_64/user_elf.h kernel/x86_64/address_space.h | $(BUILD)
+$(BUILD)/kernel64-user-elf.o: kernel/x86_64/user_elf.c kernel/x86_64/user_elf.h kernel/x86_64/address_space.h kernel/x86_64/user_process.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
 $(BUILD)/kernel64-user-entry.o: kernel/x86_64/user_entry.c kernel/x86_64/user_process.h kernel/x86_64/scheduler.h kernel/x86_64/address_space.h kernel/x86_64/task_context.h kernel/x86_64/tss.h kernel/x86_64/user_iret_frame.h | $(BUILD)
