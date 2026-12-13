@@ -37,6 +37,7 @@
 #include "address_space.h"
 #include "syscall.h"
 #include "syscall_gate.h"
+#include "syscall_entry.h"
 #include "user_process.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
@@ -76,7 +77,7 @@ static uint8_t starstruck_double_fault_stack[STARSTRUCK_IST_STACK_SIZE]
     __attribute__((aligned(4096), section(".bss")));
 
 extern void starstruck_ist_test_stub(void);
-extern void starstruck_syscall_stub(void);
+extern void starstruck_x64_syscall_entry(void);
 extern const uint8_t starstruck_user_smoke_start[];
 extern const uint8_t starstruck_user_smoke_end[];
 
@@ -573,19 +574,6 @@ int starstruck_exception_report(
     debug_write("STARSTRUCKOS: halted after exception\r\n");
     kernel_halt();
 }
-void starstruck_syscall_report(
-    struct starstruck_x64_interrupt_frame *frame)
-{
-    if (frame == NULL)
-        kernel_panic("null syscall frame");
-    if (!starstruck_x64_syscall_dispatch(&starstruck_syscall_context, frame)) {
-        if (starstruck_scheduler_state.current != NULL &&
-            starstruck_scheduler_state.current->user_process != NULL)
-            starstruck_x64_scheduler_fault_current(&starstruck_scheduler_state);
-        kernel_panic("syscall rejected outside a bound user process");
-    }
-}
-
 void starstruck_ist_test_report(uint64_t entry_stack_pointer)
 {
     uint64_t stack_base = (uint64_t)(uintptr_t)&starstruck_double_fault_stack[0];
@@ -2327,6 +2315,8 @@ static void run_user_mode_smoke(void)
     starstruck_syscall_context.write = syscall_debug_write;
     starstruck_syscall_context.write_context = NULL;
     starstruck_user_smoke_output_offset = 0U;
+    if (!starstruck_x64_syscall_entry_configure(&starstruck_syscall_context))
+        kernel_panic("unable to configure syscall entry");
 
     if (!starstruck_x64_scheduler_create_user_process(
             &starstruck_scheduler_state,
