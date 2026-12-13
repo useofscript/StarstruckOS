@@ -157,6 +157,7 @@ int starstruck_x64_user_process_can_enter(
             process, &task->user_process_snapshot) ||
         !starstruck_x64_user_process_validate(process) ||
         task->context == NULL ||
+        !starstruck_x64_task_context_valid(task->context) ||
         task->context->stack_size <=
             STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE ||
         task->context->stack_size -
