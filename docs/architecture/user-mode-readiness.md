@@ -94,14 +94,21 @@ implemented and covered by host tests plus a UEFI smoke test:
      address space before acting on a user frame.
    - Ensure asynchronous IRQ handlers cannot accidentally resume a faulted
      task or reclaim its active stack.
+   - A boot-time user `#PF` smoke now verifies the recorded task ID, vector,
+     CR2 address, user RIP/RSP, selector state, not-present user-read error
+     bits, kernel-CR3 restoration, and deferred task/address-space reclamation.
+     A separate user IRQ-return smoke is still required.
 
 6. **Broader user-mode validation**
    - Implemented boot smoke: map a dedicated user code page RX and stack page
      RW/NX; enter CPL3; invoke `write`, `yield`, and `exit`; verify exit
      status, task reaping, address-space cleanup, and continued boot into the
      desktop startup path.
-   - Still required: a separate user page-fault/exception smoke, a user IRQ
-     return smoke, and an actual user-mode SIMD/AVX isolation test.
+   - Implemented separately: an intentional user read from an unmapped address
+     verifies `#PF` capture, task termination, switch-off acknowledgement,
+     resource reclamation, and continued boot.
+   - Still required: a user IRQ-return smoke and an actual user-mode SIMD/AVX
+     isolation test.
 
 ## Proposed syscall contract
 
