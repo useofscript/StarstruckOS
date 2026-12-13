@@ -202,7 +202,7 @@ test-x64-syscall-entry: | $(BUILD)
 		-o $(BUILD)/x64_syscall_entry_test
 	$(BUILD)/x64_syscall_entry_test
 	as --64 kernel/x86_64/syscall_entry.S -o $(BUILD)/x64_syscall_entry.o
-	objdump -d $(BUILD)/x64_syscall_entry.o > $(BUILD)/x64_syscall_entry.dis
+	objdump -dr $(BUILD)/x64_syscall_entry.o > $(BUILD)/x64_syscall_entry.dis
 	grep -q "starstruck_x64_syscall_entry" $(BUILD)/x64_syscall_entry.dis
 	grep -q "iretq" $(BUILD)/x64_syscall_entry.dis
 	grep -q "starstruck_x64_syscall_entry_dispatch" $(BUILD)/x64_syscall_entry.dis
