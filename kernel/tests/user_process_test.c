@@ -14,7 +14,8 @@ int starstruck_address_space_validate(
     const struct starstruck_address_space *space)
 {
     return space == &fake_space && space->initialized == 1U &&
-        space->reference_count != 0U;
+        space->reference_count != 0U &&
+        space->execution_bindings <= space->reference_count;
 }
 
 int starstruck_address_space_user_range_accessible(
@@ -48,7 +49,8 @@ int starstruck_address_space_retain(struct starstruck_address_space *space)
 int starstruck_address_space_release(struct starstruck_address_space *space)
 {
     if (!starstruck_address_space_validate(space) ||
-        space->reference_count <= 1U)
+        space->reference_count <= 1U ||
+        space->reference_count <= space->execution_bindings)
         return 0;
     --space->reference_count;
     return 1;
@@ -57,10 +59,28 @@ int starstruck_address_space_release(struct starstruck_address_space *space)
 int starstruck_address_space_destroy(struct starstruck_address_space *space)
 {
     if (!starstruck_address_space_validate(space) ||
-        space->reference_count != 1U)
+        space->reference_count != 1U || space->execution_bindings != 0U)
         return 0;
     space->reference_count = 0U;
     space->initialized = 0U;
+    return 1;
+}
+
+int starstruck_address_space_bind_execution(struct starstruck_address_space *space)
+{
+    if (!starstruck_address_space_validate(space) ||
+        space->execution_bindings >= space->reference_count)
+        return 0;
+    ++space->execution_bindings;
+    return 1;
+}
+
+int starstruck_address_space_unbind_execution(struct starstruck_address_space *space)
+{
+    if (!starstruck_address_space_validate(space) ||
+        space->execution_bindings == 0U)
+        return 0;
+    --space->execution_bindings;
     return 1;
 }
 
@@ -68,6 +88,7 @@ static void reset_space(void)
 {
     fake_space.initialized = 1U;
     fake_space.reference_count = 1U;
+    fake_space.execution_bindings = 0U;
     entry_executable = 1;
     stack_writable = 1;
 }
@@ -97,12 +118,14 @@ static void test_prepare_and_destroy(void)
             (struct starstruck_x64_scheduler *)(uintptr_t)0x1000U;
         assert(starstruck_x64_user_process_bind_task(&process, fake_scheduler, 42U));
         assert(process.task_bound == 1U);
+        assert(fake_space.execution_bindings == 1U);
         assert(starstruck_x64_user_process_validate(&process));
         assert(!starstruck_x64_user_process_destroy(&process));
         assert(!starstruck_x64_user_process_unbind_task(
             &process, fake_scheduler, 43U));
         assert(starstruck_x64_user_process_unbind_task(
             &process, fake_scheduler, 42U));
+        assert(fake_space.execution_bindings == 0U);
         assert(starstruck_x64_user_process_validate(&process));
     }
     assert(!starstruck_x64_user_process_prepare(
