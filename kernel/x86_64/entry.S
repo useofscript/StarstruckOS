@@ -14,23 +14,11 @@ _start:
     jmp .Lentry_write
 
 .Lentry_xstate:
-    /* x86-64 requires FXSAVE/SSE; verify CPUID before enabling OS support. */
+    /* Configure FXSAVE or validated XSAVE before any task context exists. */
     movq %rdi, %r12
-    movl $1, %eax
-    cpuid
-    btl $24, %edx
-    jnc .Lentry_xstate_failure
-    btl $25, %edx
-    jnc .Lentry_xstate_failure
-
-    /* Enable x87 FPU and OS-managed FXSAVE/SSE state; XSAVE remains disabled. */
-    movq %cr0, %rax
-    andq $-13, %rax
-    orq $0x22, %rax
-    movq %rax, %cr0
-    movq %cr4, %rax
-    orq $0x600, %rax
-    movq %rax, %cr4
+    call starstruck_x64_xstate_initialize
+    testl %eax, %eax
+    jz .Lentry_xstate_failure
 
     movq %r12, %rdi
     call starstruck_kernel_main
@@ -58,6 +46,6 @@ _start:
 .Lentry_message:
     .asciz "STARSTRUCKOS: x86_64 entry reached\r\n"
 .Lxstate_failure_message:
-    .asciz "STARSTRUCKOS: CPU lacks required FXSAVE/SSE support\r\n"
+    .asciz "STARSTRUCKOS: CPU lacks required x87/SSE state support\r\n"
 
 .section .note.GNU-stack,"",@progbits
