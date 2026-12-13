@@ -1,5 +1,6 @@
 #include "scheduler.h"
 #include "address_space.h"
+#include "user_process.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -8,6 +9,10 @@
 
 #define TEST_PAGE_SIZE 4096U
 #define TEST_ARENA_PAGES 64U
+#define TEST_USER_CODE_PAGE 0x0000700000001000ULL
+#define TEST_USER_CODE_ENTRY (TEST_USER_CODE_PAGE + 0x100U)
+#define TEST_USER_STACK_PAGE 0x0000700000004000ULL
+#define TEST_USER_STACK_TOP (TEST_USER_STACK_PAGE + TEST_PAGE_SIZE)
 
 extern void starstruck_test_call_on_stack(
     uint64_t stack_top,
@@ -22,6 +27,7 @@ static struct starstruck_pmm pmm;
 static struct starstruck_vmm vmm;
 static struct starstruck_vrange_allocator ranges;
 static struct starstruck_address_space test_space;
+static struct starstruck_x64_user_process test_user_process;
 static uint64_t free_before_space;
 static struct starstruck_memory_map_entry map;
 static struct starstruck_pmm_reservation reservation;
@@ -104,6 +110,19 @@ static uint64_t task_block(void *argument)
     assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
     stage = 6U;
     return *task_id;
+}
+
+static uint64_t task_user_process(void *argument)
+{
+    assert(argument == &test_user_process);
+    assert(scheduler.current != NULL);
+    assert(scheduler.current->user_process == &test_user_process);
+    assert(test_user_process.task_bound == 1U);
+    assert(test_user_process.scheduler == &scheduler);
+    assert(scheduler.current_task_id == test_user_process.scheduler_task_id);
+    assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
+    stage = 8U;
+    return 0xC0DEU;
 }
 
 static void initialize_runtime(void)
@@ -212,6 +231,54 @@ static void run_scheduler_test(void *unused)
         assert(test_space.reference_count == 1U);
         assert(pmm.free_pages == initial_free);
         assert(ranges.allocated_pages == 0U);
+    }
+
+    /* A prepared process is bound to a scheduler-owned task, then unbound on reap. */
+    {
+        uint64_t code_physical = 0U;
+        uint64_t stack_physical = 0U;
+        uint64_t user_task_id = 0U;
+
+        assert(starstruck_address_space_allocate_user_page(
+            &test_space, TEST_USER_CODE_PAGE, &code_physical));
+        assert(starstruck_address_space_seal_user_page(
+            &test_space, TEST_USER_CODE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ |
+                STARSTRUCK_VMM_USER_ACCESS_EXECUTE));
+        assert(starstruck_address_space_allocate_user_page(
+            &test_space, TEST_USER_STACK_PAGE, &stack_physical));
+        assert(starstruck_x64_user_process_prepare(
+            &test_user_process, &test_space,
+            TEST_USER_CODE_ENTRY, TEST_USER_STACK_TOP, 0x202U));
+        assert(starstruck_x64_user_process_validate(&test_user_process));
+        assert(test_space.reference_count == 2U);
+        assert(starstruck_x64_scheduler_create_user_process(
+            &scheduler, &test_user_process,
+            task_user_process, &test_user_process, &user_task_id));
+        assert(test_user_process.task_bound == 1U);
+        assert(test_user_process.scheduler_task_id == user_task_id);
+        assert(test_space.reference_count == 3U);
+        assert(!starstruck_x64_user_process_destroy(&test_user_process));
+
+        stage = 0U;
+        assert(starstruck_x64_scheduler_run(&scheduler));
+        assert(stage == 8U);
+        assert(starstruck_task_find(&runtime.manager, user_task_id)->state ==
+            STARSTRUCK_TASK_ZOMBIE);
+        assert(starstruck_x64_scheduler_reap(&scheduler, user_task_id));
+        assert(test_user_process.task_bound == 0U);
+        assert(test_user_process.scheduler == NULL);
+        assert(test_user_process.scheduler_task_id ==
+            STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID);
+        assert(starstruck_x64_user_process_validate(&test_user_process));
+        assert(test_space.reference_count == 2U);
+        assert(starstruck_x64_user_process_destroy(&test_user_process));
+        assert(test_space.reference_count == 1U);
+        assert(starstruck_address_space_unmap_user_page(
+            &test_space, TEST_USER_STACK_PAGE));
+        assert(starstruck_address_space_unmap_user_page(
+            &test_space, TEST_USER_CODE_PAGE));
+        assert(pmm.free_pages == initial_free);
     }
 
     assert(test_space.reference_count == 1U);
