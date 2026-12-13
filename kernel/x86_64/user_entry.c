@@ -75,3 +75,30 @@ void starstruck_x64_user_process_enter(
     starstruck_x64_user_iret_enter(&process->initial_frame);
     __builtin_trap();
 }
+
+
+/*
+ * Scheduler trampoline for a prepared user process. The scheduler has already
+ * bound the descriptor and activated its address space before this callback
+ * runs; the explicit entry check then performs the CPL0-to-CPL3 IRETQ.
+ */
+static uint64_t user_process_scheduler_entry(void *argument)
+{
+    struct starstruck_x64_user_process *process =
+        (struct starstruck_x64_user_process *)argument;
+
+    if (process == NULL || process->scheduler == NULL)
+        __builtin_trap();
+
+    starstruck_x64_user_process_enter(process->scheduler, process);
+}
+
+int starstruck_x64_user_process_schedule(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_user_process *process,
+    uint64_t *task_id_out)
+{
+    return starstruck_x64_scheduler_create_user_process(
+        scheduler, process, user_process_scheduler_entry,
+        process, task_id_out);
+}
