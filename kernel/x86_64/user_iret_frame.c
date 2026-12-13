@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 
+_Static_assert(STARSTRUCK_X64_USER_DATA_SELECTOR == 0x23U, "assembly user data selector changed");
 _Static_assert(offsetof(struct starstruck_x64_user_iret_frame, instruction_pointer) == 0U, "IRETQ RIP offset changed");
 _Static_assert(offsetof(struct starstruck_x64_user_iret_frame, code_segment) == 8U, "IRETQ CS offset changed");
 _Static_assert(offsetof(struct starstruck_x64_user_iret_frame, rflags) == 16U, "IRETQ RFLAGS offset changed");
