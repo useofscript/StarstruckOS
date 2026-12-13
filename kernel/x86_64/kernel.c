@@ -178,7 +178,7 @@ static inline void port_out8(uint16_t port, uint8_t value)
 
 static int syscall_debug_write(void *context, const char *bytes, size_t length)
 {
-    static const char expected[] = "STARSTRUCKOS: ring3 syscall smoke passed\\r\\n";
+    static const char expected[] = "STARSTRUCKOS: ring3 syscall smoke passed\r\n";
     size_t i;
     if (context != NULL || (bytes == NULL && length != 0U))
         return 0;
