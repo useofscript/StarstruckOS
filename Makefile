@@ -245,9 +245,9 @@ test-x64-user-process: | $(BUILD)
 	$(BUILD)/x64_user_process_test
 
 test-x64-user-process-launch: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Ikernel/x86_64 \\
-		kernel/x86_64/user_process.c kernel/x86_64/user_process_launch.c \\
-		kernel/x86_64/user_stack.c kernel/x86_64/user_iret_frame.c \\
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Ikernel/x86_64 \
+		kernel/x86_64/user_process.c kernel/x86_64/user_process_launch.c \
+		kernel/x86_64/user_stack.c kernel/x86_64/user_iret_frame.c \
 		kernel/tests/user_process_launch_test.c -o $(BUILD)/x64_user_process_launch_test
 	$(BUILD)/x64_user_process_launch_test
 
