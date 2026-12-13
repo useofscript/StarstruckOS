@@ -2563,7 +2563,7 @@ static void run_user_irq_return_smoke(void)
         !starstruck_address_space_destroy(&starstruck_user_irq_space))
         kernel_panic("ring-3 IRQ frame validation, IRETQ return, or cleanup failed");
 
-    debug_write("STARSTRUCKOS: ring-3 hardware IRQ0 return and cleanup smoke passed\\r\\n");
+    debug_write("STARSTRUCKOS: ring-3 hardware IRQ0 return and cleanup smoke passed\r\n");
 }
 
 static __attribute__((noreturn)) void start_desktop_session(
