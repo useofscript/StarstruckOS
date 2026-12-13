@@ -3,6 +3,9 @@
 .globl starstruck_x64_task_context_switch_asm
 .type starstruck_x64_task_context_switch_asm, @function
 starstruck_x64_task_context_switch_asm:
+    /* Preserve the outgoing task's complete legacy x87/MMX/SSE register file. */
+    fxsave64 96(%rdi)
+
     /* Save the caller's post-return RSP and continuation address. */
     leaq 8(%rsp), %rax
     movq %rax, 0(%rdi)
@@ -16,7 +19,8 @@ starstruck_x64_task_context_switch_asm:
     movq %r15, 56(%rdi)
     movq $5, 80(%rdi) /* PREPARED | SAVED */
 
-    /* Restore the destination's callee-saved state and continue there. */
+    /* Restore the destination's extended and integer state before resuming. */
+    fxrstor64 96(%rsi)
     movq 16(%rsi), %rbx
     movq 24(%rsi), %rbp
     movq 32(%rsi), %r12
@@ -31,7 +35,6 @@ starstruck_x64_task_context_switch_asm:
 .globl starstruck_x64_task_start
 .type starstruck_x64_task_start, @function
 starstruck_x64_task_start:
-    /* Entry RSP is 8 mod 16; align before calling the task entry. */
     subq $8, %rsp
     movq %r13, %rdi
     call *%r12
