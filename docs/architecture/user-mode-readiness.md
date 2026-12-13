@@ -4,18 +4,20 @@
 
 StarstruckOS has validated user address spaces, user-page permission checks,
 W^X sealing, bounded user-memory copy helpers, sanitized IRETQ frame builders,
-user-process launch descriptors, per-task CR3/TSS RSP0 switching, validated
-user-fault records, and a scheduler handoff that permanently terminates a
-faulted task in a private address space.
+user-process launch descriptors, scheduler-owned process/task bindings,
+per-task CR3/TSS RSP0 switching, XSAVE/FXSAVE-backed x87/SSE/AVX task state,
+validated user-fault records, and a scheduler handoff that permanently
+terminates a faulted task in a private address space.
 
 The live exception path now captures a validated CPL3 fault and hands the
 faulting task to the scheduler. The task is switched off before its kernel
 stack or address space can be reclaimed.
 
-These pieces do **not** constitute a runnable user process. The scheduler's
-task trampoline still invokes a kernel C entry point. No production path
-constructs a runnable user task or executes the user IRETQ frame. Ring-3
-execution remains disabled.
+These pieces do **not** constitute a runnable user process. The scheduler can now bind a validated process descriptor to a kernel task,
+retain the private address space, and release the binding only after the task
+has switched off and been reaped. The scheduler's task trampoline still invokes
+a kernel C entry point. No production path executes the user IRETQ frame.
+Ring-3 execution remains disabled.
 
 ## Preconditions before enabling CPL3
 
@@ -23,12 +25,16 @@ The kernel must not enable user execution until all of the following are
 implemented and covered by host tests plus a UEFI smoke test:
 
 1. **Owned process/task binding**
-   - A scheduler task must own one immutable user-process descriptor.
-   - The descriptor's address-space reference, task's address-space reference,
-     kernel stack, and any user-frame allocations must have explicit ownership.
-   - Reaping must release each reference exactly once and only after the task
-     is switched off.
-   - Failure at any construction stage must roll back all acquired resources.
+   - Implemented baseline: a scheduler task records its bound user-process
+     descriptor, and the descriptor records the scheduler/task identity.
+   - The process cannot be destroyed through its lifecycle API while bound.
+     The process and scheduler each hold an explicit address-space reference.
+   - Scheduler reaping releases the task's address-space reference and kernel
+     stack only after switch-off acknowledgement, then clears the process
+     binding. Construction failures must continue to roll back every resource.
+   - Before CPL3, make the launch descriptor immutable while bound and define
+     how user mappings and initial-frame storage are pinned or frozen against
+     concurrent mutation.
 
 2. **A dedicated privilege-transition trampoline**
    - Validate the descriptor and active private CR3 immediately before entry.
@@ -51,14 +57,13 @@ implemented and covered by host tests plus a UEFI smoke test:
      interfaces; never dereference a user-supplied pointer directly.
 
 4. **Per-task extended processor state**
-   - Save and restore FPU/SSE state across every task switch that can occur
-     while a user task is suspended in a syscall.
-   - Detect and validate CPU XSAVE/OSXSAVE support and the enabled XCR0 mask,
-     or use a rigorously sized FXSAVE/FXRSTOR fallback.
-   - Initialize each task's state and prevent one task from observing another
-     task's register contents.
-   - Do not permit user mode while the scheduler only preserves the current
-     integer callee-saved context.
+   - Implemented baseline: eager FXSAVE/FXRSTOR fallback or XSAVE/XRSTOR for
+     x87/SSE and optionally AVX, with CPUID validation and a bounded aligned
+     per-task area.
+   - Before CPL3, extend tests to exercise the actual UEFI-enabled AVX path and
+     establish an interrupt/exception policy for handlers that might use SIMD.
+   - Do not enable AVX-512 or other XCR0 components until their layout and
+     per-task storage are explicitly supported.
 
 5. **Fault and interrupt containment**
    - Keep user exceptions on the task's TSS RSP0 stack and route validated
