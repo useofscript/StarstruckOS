@@ -12,7 +12,7 @@
 
 See the [cooperative scheduler contract](docs/architecture/cooperative-scheduler.md), which defines the safety requirements for connecting the existing task/context primitives. This is an implementation plan, not a claim that multitasking is active.\n\nSee the [privacy architecture](docs/architecture/privacy.md), [performance engineering policy](docs/architecture/performance.md), and [hardware management and Fyxa optimization policy](docs/architecture/hardware-management.md).\n\nAdministrative access is designed around a default-deny privileged broker and a familiar `sudo` client; package distribution will use a native pacman-style `spm` workflow rather than importing DNF/RPM. See the [privilege management architecture](docs/architecture/privilege-management.md) and [package management architecture](docs/architecture/package-management.md). These are target designs, not yet implemented features.
 
-## Bootloader and recovery architecture
+See the [Rust-first implementation and low-memory performance policy](docs/architecture/rust-first-performance.md) for language boundaries, migration sequencing, RAM targets, and evidence required for performance claims.\n\n## Bootloader and recovery architecture
 
 StarstruckOS is developing a first-party modular bootloader. The target architecture uses a native x86-64 UEFI entry path, a shared boot core, a versioned kernel handoff ABI, validated ELF64 kernel loading, and a separately maintained legacy BIOS compatibility path.
 
