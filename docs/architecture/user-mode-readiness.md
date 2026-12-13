@@ -45,30 +45,28 @@ implemented and covered by host tests plus a UEFI smoke test:
      referenced by the initial frame or future execution metadata.
 
 2. **A dedicated privilege-transition trampoline**
-   - Implemented baseline: a non-returning assembly `IRETQ` trampoline consumes
-     the validated five-slot frame, loads user DS/ES/FS/GS selectors, clears
-     FS/GS base MSRs, and starts with zeroed general-purpose registers.
+   - Implemented and exercised by the boot smoke: a non-returning assembly
+     `IRETQ` trampoline consumes the validated five-slot frame, loads user
+     DS/ES/FS/GS selectors, clears FS/GS base MSRs, and starts with zeroed
+     general-purpose registers.
    - A C preflight validates the process snapshot, private CR3, task context,
      execution binding, and TSS RSP0 immediately before entry.
    - User-task execution begins below a reserved 8 KiB top-of-stack region;
      TSS RSP0 points to that reserved region for privilege-changing interrupts.
-     This keeps user interrupt/syscall frames away from the suspended entry
-     stack.
-   - Still required: wire the trampoline to a real user task only after the
-     DPL3 syscall gate and UEFI ring-3 smoke path are ready. No current boot
-     path invokes the trampoline.
+     This keeps syscall frames away from the suspended entry stack.
 
 3. **A syscall ABI and controlled return path**
-   - Implemented baseline: a host-testable C dispatcher for vector `0x80`
-     with `exit`, bounded `write`, and cooperative `yield`.
+   - Implemented and exercised: the DPL3 vector-`0x80` gate, normalized
+     assembly entry stub, and C dispatcher for `exit`, bounded `write`, and
+     cooperative `yield`.
    - The dispatcher validates CPL3 selectors, RFLAGS, current task identity,
      process snapshot, active private CR3, executable RIP, and writable RSP.
-   - `write` copies through the bounded address-space helper and uses an
-     injected kernel output callback. Unknown calls and invalid arguments
-     return negative errno values.
-   - Still required: a DPL3 IDT gate and assembly entry stub, plus a validated
-     `IRETQ` return path. Do not introduce `SYSRETQ` until its canonical-address
-     and RFLAGS constraints are separately implemented.
+   - `write` copies through the bounded address-space helper and uses a kernel
+     debug-output callback. Unknown calls and invalid arguments return
+     negative errno values.
+   - Syscall returns use the validated `IRETQ` frame. `SYSRETQ` remains
+     disabled until its canonical-address and RFLAGS constraints are separately
+     implemented.
    - User pointers must be copied through bounded, pinned user-copy interfaces;
      never dereference a user-supplied pointer directly.
 
