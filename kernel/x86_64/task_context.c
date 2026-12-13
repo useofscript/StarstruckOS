@@ -61,7 +61,7 @@ int starstruck_x64_task_context_prepare_current(
         words[i] = 0U;
     context->stack_base = stack_base;
     context->stack_size = stack_size;
-    initialize_fxsave_area(context->xstate_area);
+    initialize_xstate_area(context->xstate_area);
     context->flags = STARSTRUCK_X64_TASK_CONTEXT_PREPARED;
     return 1;
 }
@@ -116,7 +116,7 @@ int starstruck_x64_task_context_valid(
 
     if (context == NULL ||
         ((uintptr_t)context & 0x3FULL) != 0U ||
-        ((uintptr_t)context->fxsave_area & 0xFULL) != 0U ||
+        ((uintptr_t)context->xstate_area & 0x3FULL) != 0U ||
         !stack_range_valid(context->stack_base, context->stack_size) ||
         context->stack_size > UINT64_MAX - context->stack_base ||
         context->rip < 0x1000ULL ||
@@ -150,7 +150,7 @@ int starstruck_x64_task_context_switch(
                             STARSTRUCK_X64_TASK_CONTEXT_INITIAL) &&
          current->flags != (STARSTRUCK_X64_TASK_CONTEXT_PREPARED |
                             STARSTRUCK_X64_TASK_CONTEXT_SAVED)) ||
-        ((uintptr_t)current & 0xFULL) != 0U ||
+        ((uintptr_t)current & 0x3FULL) != 0U ||
         !stack_range_valid(current->stack_base, current->stack_size) ||
         current->stack_size > UINT64_MAX - current->stack_base ||
         !starstruck_x64_task_context_valid(next))
