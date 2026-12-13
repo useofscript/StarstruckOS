@@ -496,8 +496,8 @@ $(BUILD)/kernel64-task-manager.o: kernel/x86_64/task_manager.c kernel/x86_64/tas
 $(BUILD)/kernel64-xstate.o: kernel/x86_64/xstate.c kernel/x86_64/xstate.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_XSTATE_FREESTANDING -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/kernel64-user-iret-frame.o: kernel/x86_64/user_iret_frame.c kernel/x86_64/user_iret_frame.h | $(BUILD)
-	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
+$(BUILD)/kernel64-user-iret-frame.o: kernel/x86_64/user_iret_frame.c kernel/x86_64/user_iret_frame.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
 $(BUILD)/kernel64-user-process.o: kernel/x86_64/user_process.c kernel/x86_64/user_process.h kernel/x86_64/address_space.h kernel/x86_64/user_iret_frame.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
