@@ -258,7 +258,7 @@ test-x64-user-stack:  | $(BUILD)
 	$(BUILD)/x64_user_stack_test
 
 test-x64-user-elf: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
 		kernel/x86_64/user_elf.c kernel/tests/user_elf_test.c \
 		-o $(BUILD)/x64_user_elf_test
 	$(BUILD)/x64_user_elf_test
