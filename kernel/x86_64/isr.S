@@ -78,10 +78,27 @@ starstruck_isr_common:
     /* Pass the complete normalized frame; CS identifies its origin. */
     movq %rsp, %rdi
     movq %rsp, %rbx
+    /* Run kernel C handlers with kernel data selectors, not user selectors. */
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     andq $-16, %rsp
     call starstruck_exception_report
     testl %eax, %eax
     jz .Lexception_halt
+    testb $3, 144(%rbx)
+    jz .Lexception_kernel_segments
+    movw $0x23, %ax
+    jmp .Lexception_segments_ready
+.Lexception_kernel_segments:
+    movw $0x10, %ax
+.Lexception_segments_ready:
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     movq %rbx, %rsp
     popq %r15
     popq %r14
@@ -138,8 +155,19 @@ starstruck_syscall_common:
     pushq %r15
     movq %rsp, %rdi
     movq %rsp, %rbx
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     andq $-16, %rsp
     call starstruck_syscall_report
+    /* Syscall frames are accepted only from CPL3, so restore user selectors. */
+    movw $0x23, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     movq %rbx, %rsp
     popq %r15
     popq %r14
@@ -208,8 +236,24 @@ starstruck_irq_common:
     pushq %r15
     movq 120(%rsp), %rdi
     movq %rsp, %rbx
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     andq $-16, %rsp
     call starstruck_irq_dispatch
+    testb $3, 144(%rbx)
+    jz .Lirq_kernel_segments
+    movw $0x23, %ax
+    jmp .Lirq_segments_ready
+.Lirq_kernel_segments:
+    movw $0x10, %ax
+.Lirq_segments_ready:
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     movq %rbx, %rsp
     popq %r15
     popq %r14
