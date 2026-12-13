@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "user_elf.h"
+#include "user_process.h"
 
 #define IMAGE_SIZE 1024U
 #define PAGE_SIZE 4096U
