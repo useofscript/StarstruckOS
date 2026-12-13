@@ -81,6 +81,9 @@ extern const uint8_t starstruck_user_smoke_start[];
 extern const uint8_t starstruck_user_smoke_end[];
 extern const uint8_t starstruck_user_fault_smoke_start[];
 extern const uint8_t starstruck_user_fault_smoke_end[];
+extern const uint8_t starstruck_user_irq_smoke_start[];
+extern const uint8_t starstruck_user_irq_smoke_end[];
+extern const uint8_t starstruck_user_irq_smoke_exit[];
 
 static struct starstruck_pmm starstruck_physical_memory;
 static struct starstruck_vmm starstruck_virtual_memory;
@@ -110,6 +113,12 @@ static struct starstruck_address_space starstruck_user_smoke_space;
 static struct starstruck_x64_user_process starstruck_user_smoke_process;
 static struct starstruck_address_space starstruck_user_fault_space;
 static struct starstruck_x64_user_process starstruck_user_fault_process;
+static struct starstruck_address_space starstruck_user_irq_space;
+static struct starstruck_x64_user_process starstruck_user_irq_process;
+static uint64_t starstruck_user_irq_task_id;
+static volatile uint8_t starstruck_user_irq_test_active;
+static volatile uint8_t starstruck_user_irq_frame_valid;
+static volatile uint64_t starstruck_user_irq_frame_count;
 static uint64_t starstruck_user_fault_task_id;
 static uint64_t starstruck_user_smoke_task_id;
 static size_t starstruck_user_smoke_output_offset;
@@ -2446,6 +2455,126 @@ static void run_user_fault_smoke(void)
     debug_write("STARSTRUCKOS: ring-3 user page-fault containment smoke passed\r\n");
 }
 
+
+#define STARSTRUCK_USER_IRQ_CODE_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x6000ULL)
+#define STARSTRUCK_USER_IRQ_STACK_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x7000ULL)
+#define STARSTRUCK_USER_IRQ_STACK_TOP \
+    (STARSTRUCK_USER_IRQ_STACK_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE)
+
+void starstruck_irq_frame_report(
+    struct starstruck_x64_interrupt_frame *frame)
+{
+    if (starstruck_user_irq_test_active == 0U || frame == NULL ||
+        frame->vector != 0x20U || !starstruck_x64_frame_from_user(frame))
+        return;
+
+    ++starstruck_user_irq_frame_count;
+    if (frame->error_code == 0U &&
+        frame->code_segment == STARSTRUCK_X64_USER_CODE_SELECTOR &&
+        frame->stack_segment == STARSTRUCK_X64_USER_DATA_SELECTOR &&
+        (frame->rflags & 0x200U) != 0U &&
+        frame->instruction_pointer >= STARSTRUCK_USER_IRQ_CODE_PAGE &&
+        frame->instruction_pointer <
+            STARSTRUCK_USER_IRQ_CODE_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE &&
+        frame->stack_pointer > STARSTRUCK_USER_IRQ_STACK_PAGE &&
+        frame->stack_pointer <= STARSTRUCK_USER_IRQ_STACK_TOP) {
+        /*
+         * Redirect this one fixed test frame to its user-mode exit stub.
+         * IRETQ must still restore CPL3; the continuation then exits normally.
+         */
+        frame->instruction_pointer = STARSTRUCK_USER_IRQ_CODE_PAGE +
+            ((uintptr_t)starstruck_user_irq_smoke_exit -
+             (uintptr_t)starstruck_user_irq_smoke_start);
+        starstruck_user_irq_frame_valid = 1U;
+    }
+}
+
+static void run_user_irq_return_smoke(void)
+{
+    uint64_t code_physical = 0U;
+    uint64_t stack_physical = 0U;
+    uint64_t exit_status = UINT64_MAX;
+    uint64_t ticks_before;
+    size_t code_size = (size_t)(
+        (uintptr_t)starstruck_user_irq_smoke_end -
+        (uintptr_t)starstruck_user_irq_smoke_start);
+
+    if (code_size == 0U || code_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        !starstruck_address_space_create(
+            &starstruck_user_irq_space,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            16U) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_user_irq_space,
+            STARSTRUCK_USER_IRQ_CODE_PAGE, &code_physical) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_user_irq_space,
+            STARSTRUCK_USER_IRQ_STACK_PAGE, &stack_physical) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_user_irq_space,
+            STARSTRUCK_USER_IRQ_CODE_PAGE,
+            starstruck_user_irq_smoke_start, code_size) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_user_irq_space,
+            STARSTRUCK_USER_IRQ_CODE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ |
+                STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_x64_user_process_prepare(
+            &starstruck_user_irq_process,
+            &starstruck_user_irq_space,
+            STARSTRUCK_USER_IRQ_CODE_PAGE,
+            STARSTRUCK_USER_IRQ_STACK_TOP,
+            0x202U) ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state,
+            &starstruck_user_irq_process,
+            user_smoke_entry,
+            &starstruck_user_irq_process,
+            &starstruck_user_irq_task_id))
+        kernel_panic("unable to prepare ring-3 IRQ-return smoke process");
+    if (code_physical == 0U || stack_physical == 0U)
+        kernel_panic("ring-3 IRQ smoke pages lack physical backing");
+
+    starstruck_user_irq_frame_valid = 0U;
+    starstruck_user_irq_frame_count = 0U;
+    starstruck_user_irq_test_active = 1U;
+    ticks_before = starstruck_timer_ticks;
+    /* Only IRQ0 is enabled; the existing 100 Hz PIT is already configured. */
+    pic_set_masks(0xFEU, 0xFFU);
+    __asm__ __volatile__("cli" : : : "memory");
+
+    if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
+        !starstruck_x64_scheduler_get_exit_status(
+            &starstruck_scheduler_state,
+            starstruck_user_irq_task_id, &exit_status) ||
+        exit_status != 0xA6U)
+        kernel_panic("ring-3 IRQ-return smoke process did not exit cleanly");
+
+    __asm__ __volatile__("cli" : : : "memory");
+    starstruck_user_irq_test_active = 0U;
+    pic_set_masks(0xFFU, 0xFFU);
+    if (starstruck_user_irq_frame_count == 0U ||
+        starstruck_user_irq_frame_valid == 0U ||
+        starstruck_timer_ticks <= ticks_before ||
+        starstruck_scheduler_state.current != NULL ||
+        starstruck_scheduler_state.active_cr3 !=
+            starstruck_virtual_memory.root_physical_address ||
+        !starstruck_x64_scheduler_reap(
+            &starstruck_scheduler_state, starstruck_user_irq_task_id) ||
+        !starstruck_x64_user_process_destroy(&starstruck_user_irq_process) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_user_irq_space, STARSTRUCK_USER_IRQ_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_user_irq_space, STARSTRUCK_USER_IRQ_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_user_irq_space))
+        kernel_panic("ring-3 IRQ frame validation, IRETQ return, or cleanup failed");
+
+    debug_write("STARSTRUCKOS: ring-3 hardware IRQ0 return and cleanup smoke passed\r\n");
+}
+
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
 {
@@ -2578,6 +2707,7 @@ static __attribute__((noreturn)) void start_desktop_session(
     debug_write("STARSTRUCKOS: scheduler CR3 and TSS smoke test passed\r\n");
     run_user_mode_smoke();
     run_user_fault_smoke();
+    run_user_irq_return_smoke();
 
     if (!starstruck_x64_scheduler_create(
             &starstruck_scheduler_state,

@@ -179,6 +179,8 @@ starstruck_irq_common:
     movw %ax, %gs
     andq $-16, %rsp
     call starstruck_irq_dispatch
+    movq %rbx, %rdi
+    call starstruck_irq_frame_report
     testb $3, 144(%rbx)
     jz .Lirq_kernel_segments
     movw $0x23, %ax
