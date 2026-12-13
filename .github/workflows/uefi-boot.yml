@@ -42,6 +42,8 @@ jobs:
         run: make test-x64-user-stack
       - name: Test x86-64 user ELF loader
         run: make test-x64-user-elf
+      - name: Test transactional ELF process launch
+        run: make test-x64-user-process-elf-launch
       - name: Test x86-64 user process launch arguments
         run: make test-x64-user-process-launch
       - name: Test bounded UEFI configuration parser
