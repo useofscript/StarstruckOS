@@ -9,6 +9,7 @@
 
 struct starstruck_x64_scheduler;
 struct starstruck_address_space;
+struct starstruck_x64_user_process;
 
 #define STARSTRUCK_X64_SCHEDULER_MAX_TASKS STARSTRUCK_TASK_RUNTIME_MAX_COUNT
 
@@ -18,6 +19,7 @@ struct starstruck_x64_scheduler_task {
     void *argument;
     struct starstruck_x64_task_context *context;
     struct starstruck_address_space *address_space;
+    struct starstruck_x64_user_process *user_process;
     uint64_t id;
     uint8_t occupied;
 };
@@ -69,6 +71,18 @@ int starstruck_x64_scheduler_create_in_address_space(
     struct starstruck_x64_scheduler *scheduler,
     struct starstruck_address_space *address_space,
     starstruck_x64_task_entry entry,
+    void *argument,
+    uint64_t *task_id_out);
+
+/*
+ * Bind a validated user-process descriptor to a scheduler-owned kernel task.
+ * The task runs its supplied kernel entry under the process address space;
+ * this is not yet a ring-3 launch and does not execute IRETQ.
+ */
+int starstruck_x64_scheduler_create_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_user_process *process,
+    starstruck_x64_task_entry kernel_entry,
     void *argument,
     uint64_t *task_id_out);
 

@@ -6,9 +6,13 @@
 #include "address_space.h"
 #include "user_iret_frame.h"
 
+struct starstruck_x64_scheduler;
+
+#define STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID UINT64_MAX
+
 /*
  * Kernel-owned launch metadata for a future ring-3 process.
- * This object does not schedule the process or execute IRETQ.
+ * It can be bound to a kernel scheduler task but does not enter ring 3 or execute IRETQ.
  * Callers must zero-initialize it before the first prepare operation.
  */
 struct starstruck_x64_user_process {
@@ -16,6 +20,9 @@ struct starstruck_x64_user_process {
     struct starstruck_x64_user_iret_frame initial_frame;
     uint64_t entry;
     uint64_t stack_pointer;
+    struct starstruck_x64_scheduler *scheduler;
+    uint64_t scheduler_task_id;
+    uint8_t task_bound;
     uint8_t initialized;
 };
 
@@ -34,6 +41,22 @@ int starstruck_x64_user_process_prepare(
 /* Revalidate launch mappings and the immutable privilege-transition frame. */
 int starstruck_x64_user_process_validate(
     const struct starstruck_x64_user_process *process);
+
+/*
+ * Bind a prepared process to a scheduler-owned kernel task. The task executes
+ * a kernel entry callback under the process address space; this does not enter
+ * ring 3 or execute the initial IRETQ frame.
+ */
+int starstruck_x64_user_process_bind_task(
+    struct starstruck_x64_user_process *process,
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id);
+
+/* Clear a task binding after the scheduler has safely reaped that task. */
+int starstruck_x64_user_process_unbind_task(
+    struct starstruck_x64_user_process *process,
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id);
 
 /* Release the retained address-space reference and clear the descriptor. */
 int starstruck_x64_user_process_destroy(
