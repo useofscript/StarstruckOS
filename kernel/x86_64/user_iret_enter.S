@@ -7,7 +7,7 @@ starstruck_x64_user_iret_enter:
     /*
      * The caller has validated the descriptor, private CR3, and TSS.RSP0.
      * Build the architectural five-slot IRETQ frame on the task's execution
-     * stack. User interrupts use the separate lower TSS.RSP0 stack region.
+     * stack. User interrupts use the reserved top TSS.RSP0 stack region.
      */
     cli
     cld
