@@ -18,12 +18,12 @@ starstruck_user_xstate_a_start:
 
     vpcmpeqd %ymm2, %ymm2, %ymm2
     vpxor %ymm3, %ymm3, %ymm3
-    vpcmpeqd %ymm4, %ymm0, %ymm2
-    vptest %ymm4, %ymm4
-    jz .Lxstate_a_failed
-    vpcmpeqd %ymm5, %ymm1, %ymm3
-    vptest %ymm5, %ymm5
-    jz .Lxstate_a_failed
+    vpcmpeqd %ymm0, %ymm2, %ymm4
+    vptest %ymm4, %ymm2
+    jnc .Lxstate_a_failed
+    vpcmpeqd %ymm1, %ymm3, %ymm5
+    vptest %ymm5, %ymm2
+    jnc .Lxstate_a_failed
 
     vzeroupper
     movl $0, %eax
@@ -54,11 +54,11 @@ starstruck_user_xstate_b_start:
     vpxor %ymm2, %ymm2, %ymm2
     vpcmpeqd %ymm3, %ymm3, %ymm3
     vpcmpeqd %ymm4, %ymm0, %ymm2
-    vptest %ymm4, %ymm4
-    jz .Lxstate_b_failed
+    vptest %ymm4, %ymm3
+    jnc .Lxstate_b_failed
     vpcmpeqd %ymm5, %ymm1, %ymm3
-    vptest %ymm5, %ymm5
-    jz .Lxstate_b_failed
+    vptest %ymm5, %ymm3
+    jnc .Lxstate_b_failed
 
     vzeroupper
     movl $0, %eax
