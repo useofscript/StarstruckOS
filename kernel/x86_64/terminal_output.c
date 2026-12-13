@@ -60,6 +60,11 @@ int starstruck_terminal_output_write(
         return 1;
 
     while (i < length) {
+        /* Ignore carriage returns so CRLF and lone CR do not become glyphs. */
+        if (text[i] == '\r') {
+            ++i;
+            continue;
+        }
         if (text[i] == '\n') {
             push_line(output, text + start, i - start);
             ++i;
