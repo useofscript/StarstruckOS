@@ -10,6 +10,14 @@
 struct starstruck_x64_scheduler;
 
 #define STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID UINT64_MAX
+#define STARSTRUCK_X64_USER_STACK_PAGE_COUNT 2U
+#define STARSTRUCK_X64_USER_STACK_BYTES \
+    ((uint64_t)STARSTRUCK_X64_USER_STACK_PAGE_COUNT * STARSTRUCK_VMM_PAGE_SIZE)
+#define STARSTRUCK_X64_USER_STACK_TOP STARSTRUCK_ADDRESS_SPACE_USER_LIMIT
+#define STARSTRUCK_X64_USER_STACK_BASE \
+    (STARSTRUCK_X64_USER_STACK_TOP - STARSTRUCK_X64_USER_STACK_BYTES)
+#define STARSTRUCK_X64_USER_STACK_GUARD \
+    (STARSTRUCK_X64_USER_STACK_BASE - STARSTRUCK_VMM_PAGE_SIZE)
 
 /*
  * Kernel-owned launch metadata for a ring-3 process. Preparing or binding the
@@ -21,6 +29,10 @@ struct starstruck_x64_user_process {
     struct starstruck_x64_user_iret_frame initial_frame;
     uint64_t entry;
     uint64_t stack_pointer;
+    uint64_t owned_stack_base;
+    uint64_t owned_stack_top;
+    uint32_t owned_stack_page_count;
+    uint8_t owns_stack;
     struct starstruck_x64_scheduler *scheduler;
     uint64_t scheduler_task_id;
     uint8_t task_bound;
@@ -50,6 +62,22 @@ int starstruck_x64_user_process_prepare_with_args(
     struct starstruck_address_space *address_space,
     uint64_t entry,
     uint64_t stack_top,
+    const char *const argv[],
+    size_t argc,
+    const char *const envp[],
+    size_t envc,
+    uint64_t requested_rflags);
+
+/*
+ * Allocate a two-page process-owned user stack at the top of the user window.
+ * The immediately lower page remains unmapped as a stack-overflow guard.
+ * Allocation is rolled back if argument construction or process preparation
+ * fails. The process releases these pages when it is destroyed.
+ */
+int starstruck_x64_user_process_prepare_with_allocated_stack(
+    struct starstruck_x64_user_process *process,
+    struct starstruck_address_space *address_space,
+    uint64_t entry,
     const char *const argv[],
     size_t argc,
     const char *const envp[],
