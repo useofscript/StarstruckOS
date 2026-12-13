@@ -148,7 +148,9 @@ int starstruck_x64_task_context_switch(
                             STARSTRUCK_X64_TASK_CONTEXT_INITIAL) &&
          current->flags != (STARSTRUCK_X64_TASK_CONTEXT_PREPARED |
                             STARSTRUCK_X64_TASK_CONTEXT_SAVED)) ||
-        !starstruck_x64_task_context_valid(current) ||
+        ((uintptr_t)current & 0xFULL) != 0U ||
+        !stack_range_valid(current->stack_base, current->stack_size) ||
+        current->stack_size > UINT64_MAX - current->stack_base ||
         !starstruck_x64_task_context_valid(next))
         return 0;
 
