@@ -656,7 +656,9 @@ int starstruck_x64_scheduler_reap(
     if (task->user_process != NULL &&
         (task->user_process->task_bound != 1U ||
          task->user_process->scheduler != scheduler ||
-         task->user_process->scheduler_task_id != task_id))
+         task->user_process->scheduler_task_id != task_id ||
+         (task->address_space != NULL &&
+          task->user_process->address_space != task->address_space)))
         return 0;
     if (task->address_space != NULL) {
         if (scheduler->cr3_switching_enabled == 0U ||
