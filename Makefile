@@ -506,7 +506,7 @@ $(BUILD)/kernel64-user-iret-enter.o: kernel/x86_64/user_iret_enter.S | $(BUILD)
 $(BUILD)/kernel64-user-process.o: kernel/x86_64/user_process.c kernel/x86_64/user_process.h kernel/x86_64/address_space.h kernel/x86_64/user_iret_frame.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/kernel64-user-entry.o: kernel/x86_64/user_entry.c kernel/x86_64/user_process.h kernel/x86_64/scheduler.h kernel/x86_64/address_space.h | $(BUILD)
+$(BUILD)/kernel64-user-entry.o: kernel/x86_64/user_entry.c kernel/x86_64/user_process.h kernel/x86_64/scheduler.h kernel/x86_64/address_space.h kernel/x86_64/task_context.h kernel/x86_64/tss.h kernel/x86_64/user_iret_frame.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
 
