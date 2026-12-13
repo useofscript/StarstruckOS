@@ -1,4 +1,5 @@
 #include "user_elf.h"
+#include "user_process.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -138,6 +139,10 @@ int starstruck_x64_user_elf_validate(
         if (page_end <= page_base)
             return STARSTRUCK_X64_USER_ELF_ERROR_BOUNDS;
         page_count = (page_end - page_base) / STARSTRUCK_VMM_PAGE_SIZE;
+        /* Keep the fixed process stack and its guard page exclusively reserved. */
+        if (page_base < STARSTRUCK_X64_USER_STACK_TOP &&
+            STARSTRUCK_X64_USER_STACK_GUARD < page_end)
+            return STARSTRUCK_X64_USER_ELF_ERROR_BOUNDS;
         if (page_count > STARSTRUCK_X64_USER_ELF_MAX_PAGES - total_pages ||
             memory_size > STARSTRUCK_X64_USER_ELF_MAX_MEMORY_SIZE - total_memory)
             return STARSTRUCK_X64_USER_ELF_ERROR_LIMIT;
