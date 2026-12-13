@@ -38,6 +38,8 @@ jobs:
           sudo apt-get install -y gnu-efi gcc nasm make qemu-system-x86 ovmf dosfstools mtools
       - name: Test x86-64 syscall dispatcher write contract
         run: make test-x64-syscall-dispatch
+      - name: Test x86-64 initial user stack builder
+        run: make test-x64-user-stack
       - name: Test bounded UEFI configuration parser
         run: make test-uefi-config
       - name: Test ELF64 kernel loader
