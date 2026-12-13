@@ -111,8 +111,10 @@ int starstruck_terminal_output_write(
             size_t column = output->line_active != 0U ?
                 output->current_length : 0U;
             size_t spaces = 4U - (column % 4U);
-            while (spaces-- > 0U)
+            while (spaces > 0U) {
                 append_character(output, ' ');
+                --spaces;
+            }
         } else if (value < 0x20U || value == 0x7FU) {
             append_character(output, '?');
         } else {
