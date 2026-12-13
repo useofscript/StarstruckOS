@@ -18,6 +18,14 @@ int main(void)
     assert(strcmp(starstruck_terminal_output_line(&output, 2U), "three") == 0);
     assert(starstruck_terminal_output_line(&output, 3U) == 0);
 
+    starstruck_terminal_output_clear(&output);
+    assert(starstruck_terminal_output_write(
+        &output, "first\r\nsecond\r\n", 15U));
+    assert(output.count == 2U);
+    assert(strcmp(starstruck_terminal_output_line(&output, 0U), "first") == 0);
+    assert(strcmp(starstruck_terminal_output_line(&output, 1U), "second") == 0);
+    starstruck_terminal_output_clear(&output);
+
     for (i = 0U; i < sizeof(long_line); ++i)
         long_line[i] = 'x';
     assert(starstruck_terminal_output_write(
