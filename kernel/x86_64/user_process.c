@@ -63,6 +63,10 @@ int starstruck_x64_user_process_prepare(
     process->initial_frame = frame;
     process->entry = entry;
     process->stack_pointer = stack_pointer;
+    process->owned_stack_base = 0U;
+    process->owned_stack_top = 0U;
+    process->owned_stack_page_count = 0U;
+    process->owns_stack = 0U;
     process->scheduler = NULL;
     process->scheduler_task_id = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
     process->task_bound = 0U;
@@ -78,6 +82,10 @@ int starstruck_x64_user_process_matches_snapshot(
         process->address_space != snapshot->address_space ||
         process->entry != snapshot->entry ||
         process->stack_pointer != snapshot->stack_pointer ||
+        process->owned_stack_base != snapshot->owned_stack_base ||
+        process->owned_stack_top != snapshot->owned_stack_top ||
+        process->owned_stack_page_count != snapshot->owned_stack_page_count ||
+        process->owns_stack != snapshot->owns_stack ||
         process->scheduler != snapshot->scheduler ||
         process->scheduler_task_id != snapshot->scheduler_task_id ||
         process->task_bound != snapshot->task_bound ||
@@ -108,6 +116,28 @@ int starstruck_x64_user_process_validate(
         (process->task_bound == 1U &&
          (process->scheduler == NULL ||
           process->scheduler_task_id == STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID)) ||
+        process->owns_stack > 1U ||
+        (process->owns_stack == 0U &&
+         (process->owned_stack_base != 0U ||
+          process->owned_stack_top != 0U ||
+          process->owned_stack_page_count != 0U)) ||
+        (process->owns_stack == 1U &&
+         (process->owned_stack_base != STARSTRUCK_X64_USER_STACK_BASE ||
+          process->owned_stack_top != STARSTRUCK_X64_USER_STACK_TOP ||
+          process->owned_stack_page_count != STARSTRUCK_X64_USER_STACK_PAGE_COUNT ||
+          process->stack_pointer < process->owned_stack_base ||
+          process->stack_pointer >= process->owned_stack_top ||
+          !starstruck_address_space_user_range_accessible(
+              process->address_space,
+              process->owned_stack_base,
+              (size_t)STARSTRUCK_X64_USER_STACK_BYTES,
+              STARSTRUCK_VMM_USER_ACCESS_READ |
+                  STARSTRUCK_VMM_USER_ACCESS_WRITE) ||
+          starstruck_address_space_user_range_accessible(
+              process->address_space,
+              STARSTRUCK_X64_USER_STACK_GUARD,
+              1U,
+              STARSTRUCK_VMM_USER_ACCESS_READ))) ||
         !launch_mappings_valid(
             process->address_space, process->entry, process->stack_pointer) ||
         !starstruck_x64_build_user_iret_frame(
@@ -206,10 +236,47 @@ int starstruck_x64_user_process_destroy(
 
     address_space = process->address_space;
     if (address_space->reference_count == 1U) {
+        /* Destroying the final address-space reference reclaims every mapping. */
         if (!starstruck_address_space_destroy(address_space))
             return 0;
-    } else if (!starstruck_address_space_release(address_space)) {
-        return 0;
+    } else {
+        size_t i;
+        if (address_space->execution_bindings != 0U)
+            return 0;
+        if (process->owns_stack == 1U) {
+            /* Preflight every owned frame before changing the mapping set. */
+            for (i = 0U; i < process->owned_stack_page_count; ++i) {
+                uint64_t address = process->owned_stack_base +
+                    (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE;
+                size_t j;
+                int found = 0;
+                for (j = 0U; j < address_space->mapping_count; ++j) {
+                    const struct starstruck_address_space_mapping *mapping =
+                        &address_space->mappings[j];
+                    uint32_t references, pins;
+                    if (mapping->virtual_address != address)
+                        continue;
+                    if (!starstruck_pmm_frame_metadata_get(
+                            address_space->pmm, mapping->physical_address,
+                            &references, &pins) ||
+                        references != 2U || pins != 0U)
+                        return 0;
+                    found = 1;
+                    break;
+                }
+                if (!found)
+                    return 0;
+            }
+            for (i = process->owned_stack_page_count; i > 0U; --i) {
+                uint64_t address = process->owned_stack_base +
+                    (uint64_t)(i - 1U) * STARSTRUCK_VMM_PAGE_SIZE;
+                if (!starstruck_address_space_unmap_user_page(
+                        address_space, address))
+                    return 0;
+            }
+        }
+        if (!starstruck_address_space_release(address_space))
+            return 0;
     }
 
     clear_process(process);
