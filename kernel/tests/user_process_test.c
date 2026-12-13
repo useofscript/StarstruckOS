@@ -102,6 +102,10 @@ static void test_prepare_and_destroy(void)
         &process, &fake_space, TEST_ENTRY, TEST_STACK, 0x202U));
     assert(fake_space.reference_count == 2U);
     assert(process.initialized == 1U);
+    assert(starstruck_x64_user_process_address_space(&process) == &fake_space);
+    assert(starstruck_x64_user_process_is_unbound(&process));
+    assert(!starstruck_x64_user_process_is_bound_to(
+        &process, (struct starstruck_x64_scheduler *)(uintptr_t)0x1000U, 42U));
     assert(process.task_bound == 0U);
     assert(process.scheduler == NULL);
     assert(process.scheduler_task_id == STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID);

@@ -125,6 +125,37 @@ int starstruck_x64_user_process_validate(
     return 1;
 }
 
+struct starstruck_address_space *starstruck_x64_user_process_address_space(
+    const struct starstruck_x64_user_process *process)
+{
+    if (!starstruck_x64_user_process_validate(process))
+        return NULL;
+    return process->address_space;
+}
+
+int starstruck_x64_user_process_is_bound_to(
+    const struct starstruck_x64_user_process *process,
+    const struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id)
+{
+    return scheduler != NULL &&
+        task_id != STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID &&
+        starstruck_x64_user_process_validate(process) &&
+        process->task_bound == 1U &&
+        process->scheduler == scheduler &&
+        process->scheduler_task_id == task_id;
+}
+
+int starstruck_x64_user_process_is_unbound(
+    const struct starstruck_x64_user_process *process)
+{
+    return starstruck_x64_user_process_validate(process) &&
+        process->task_bound == 0U &&
+        process->scheduler == NULL &&
+        process->scheduler_task_id ==
+            STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
+}
+
 int starstruck_x64_user_process_bind_task(
     struct starstruck_x64_user_process *process,
     struct starstruck_x64_scheduler *scheduler,
