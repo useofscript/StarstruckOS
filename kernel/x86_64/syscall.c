@@ -27,9 +27,10 @@ static int syscall_current_process_valid(
         scheduler->current_task_id == 0U ||
         scheduler->current_task_id != task->id ||
         task->user_process == NULL || task->address_space == NULL ||
-        task->user_process->scheduler != scheduler ||
-        task->user_process->scheduler_task_id != task->id ||
-        task->user_process->address_space != task->address_space ||
+        !starstruck_x64_user_process_is_bound_to(
+            task->user_process, scheduler, task->id) ||
+        starstruck_x64_user_process_address_space(task->user_process) !=
+            task->address_space ||
         !starstruck_x64_user_process_matches_snapshot(
             task->user_process, &task->user_process_snapshot) ||
         !starstruck_x64_user_process_validate(task->user_process) ||
@@ -43,12 +44,12 @@ static int syscall_current_process_valid(
 
     process = task->user_process;
     if (!starstruck_address_space_user_range_accessible(
-            process->address_space, frame->instruction_pointer, 1U,
+            starstruck_x64_user_process_address_space(process), frame->instruction_pointer, 1U,
             STARSTRUCK_VMM_USER_ACCESS_READ |
                 STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
         frame->stack_pointer == STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
         !starstruck_address_space_user_range_accessible(
-            process->address_space, frame->stack_pointer - 1U, 1U,
+            starstruck_x64_user_process_address_space(process), frame->stack_pointer - 1U, 1U,
             STARSTRUCK_VMM_USER_ACCESS_READ |
                 STARSTRUCK_VMM_USER_ACCESS_WRITE))
         return 0;
@@ -84,7 +85,7 @@ static int64_t syscall_write(
         if (chunk > sizeof(buffer))
             chunk = sizeof(buffer);
         if (!starstruck_address_space_copy_from_user(
-                process->address_space, buffer, user_buffer + offset, chunk))
+                starstruck_x64_user_process_address_space(process), buffer, user_buffer + offset, chunk))
             return -STARSTRUCK_SYSCALL_EFAULT;
         if (!context->write(context->write_context,
                 (const char *)buffer, chunk))
