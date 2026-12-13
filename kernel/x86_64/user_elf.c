@@ -272,3 +272,46 @@ rollback:
     }
     return STARSTRUCK_X64_USER_ELF_ERROR_MEMORY;
 }
+
+
+int starstruck_x64_user_elf_unload(
+    struct starstruck_address_space *address_space,
+    const void *image,
+    size_t image_size)
+{
+    struct starstruck_x64_user_elf_plan plan;
+    uint64_t page_addresses[STARSTRUCK_X64_USER_ELF_MAX_PAGES];
+    uint64_t page_count = 0U;
+    uint32_t segment_index;
+    int result;
+
+    if (address_space == NULL ||
+        !starstruck_address_space_validate(address_space) ||
+        address_space->execution_bindings != 0U)
+        return STARSTRUCK_X64_USER_ELF_ERROR_ARGUMENT;
+
+    result = starstruck_x64_user_elf_validate(image, image_size, &plan);
+    if (result != STARSTRUCK_X64_USER_ELF_OK)
+        return result;
+
+    for (segment_index = 0U;
+         segment_index < plan.segment_count;
+         ++segment_index) {
+        const struct starstruck_x64_user_elf_segment *segment =
+            &plan.segments[segment_index];
+        uint64_t page_index;
+        for (page_index = 0U; page_index < segment->page_count; ++page_index) {
+            if (page_count >= STARSTRUCK_X64_USER_ELF_MAX_PAGES)
+                return STARSTRUCK_X64_USER_ELF_ERROR_LIMIT;
+            page_addresses[page_count++] = segment->page_base +
+                page_index * STARSTRUCK_VMM_PAGE_SIZE;
+        }
+    }
+
+    if (page_count != plan.total_page_count ||
+        !starstruck_address_space_unmap_user_pages(
+            address_space, page_addresses, (size_t)page_count))
+        return STARSTRUCK_X64_USER_ELF_ERROR_MEMORY;
+
+    return STARSTRUCK_X64_USER_ELF_OK;
+}
