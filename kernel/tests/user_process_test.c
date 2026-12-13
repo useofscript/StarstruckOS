@@ -114,11 +114,26 @@ static void test_prepare_and_destroy(void)
     assert((process.initial_frame.rflags & 0x200U) != 0U);
     assert(starstruck_x64_user_process_validate(&process));
     {
+        struct starstruck_x64_user_process snapshot = process;
+        assert(starstruck_x64_user_process_matches_snapshot(&process, &snapshot));
+        snapshot.entry++;
+        assert(!starstruck_x64_user_process_matches_snapshot(&process, &snapshot));
+        snapshot = process;
+        snapshot.initial_frame.rflags ^= 0x100U;
+        assert(!starstruck_x64_user_process_matches_snapshot(&process, &snapshot));
+    }
+    {
         struct starstruck_x64_scheduler *fake_scheduler =
             (struct starstruck_x64_scheduler *)(uintptr_t)0x1000U;
         assert(starstruck_x64_user_process_bind_task(&process, fake_scheduler, 42U));
         assert(process.task_bound == 1U);
         assert(fake_space.execution_bindings == 1U);
+        {
+            struct starstruck_x64_user_process snapshot = process;
+            assert(starstruck_x64_user_process_matches_snapshot(&process, &snapshot));
+            snapshot.scheduler_task_id++;
+            assert(!starstruck_x64_user_process_matches_snapshot(&process, &snapshot));
+        }
         assert(starstruck_x64_user_process_validate(&process));
         assert(!starstruck_x64_user_process_destroy(&process));
         assert(!starstruck_x64_user_process_unbind_task(

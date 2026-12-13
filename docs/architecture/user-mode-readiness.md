@@ -36,9 +36,13 @@ implemented and covered by host tests plus a UEFI smoke test:
      unmap, seal, and destroy operations while a process is scheduler-bound.
      Bounded copy-from-user/copy-to-user operations remain available without
      changing mapping topology.
-   - The descriptor remains a kernel-owned mutable structure; before CPL3,
-     prevent external mutation of its launch fields and define pinning for all
-     user pages referenced by the initial frame or future execution metadata.
+   - The scheduler now retains a launch-descriptor snapshot and compares it
+     with the live descriptor, then revalidates mappings, before each task
+     dispatch/resume. A mismatch fails closed.
+   - The descriptor is still a public kernel structure, so this detects rather
+     than prevents arbitrary kernel writes. Before CPL3, move launch fields
+     behind an opaque lifecycle API and define pinning for all user pages
+     referenced by the initial frame or future execution metadata.
 
 2. **A dedicated privilege-transition trampoline**
    - Validate the descriptor and active private CR3 immediately before entry.

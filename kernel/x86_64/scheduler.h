@@ -6,10 +6,10 @@
 
 #include "task_runtime.h"
 #include "tss.h"
+#include "user_process.h"
 
 struct starstruck_x64_scheduler;
 struct starstruck_address_space;
-struct starstruck_x64_user_process;
 
 #define STARSTRUCK_X64_SCHEDULER_MAX_TASKS STARSTRUCK_TASK_RUNTIME_MAX_COUNT
 
@@ -20,6 +20,7 @@ struct starstruck_x64_scheduler_task {
     struct starstruck_x64_task_context *context;
     struct starstruck_address_space *address_space;
     struct starstruck_x64_user_process *user_process;
+    struct starstruck_x64_user_process user_process_snapshot;
     uint64_t id;
     uint8_t occupied;
 };

@@ -74,6 +74,26 @@ static int scheduler_task_stack_is_inactive(
     return 0;
 }
 
+static void scheduler_copy_user_process_snapshot(
+    struct starstruck_x64_user_process *destination,
+    const struct starstruck_x64_user_process *source)
+{
+    size_t i;
+    volatile uint8_t *to = (volatile uint8_t *)destination;
+    const volatile uint8_t *from = (const volatile uint8_t *)source;
+    for (i = 0U; i < sizeof(*destination); ++i)
+        to[i] = from[i];
+}
+
+static int scheduler_bound_user_process_valid(
+    const struct starstruck_x64_scheduler_task *task)
+{
+    return task != NULL && task->user_process != NULL &&
+        starstruck_x64_user_process_matches_snapshot(
+            task->user_process, &task->user_process_snapshot) &&
+        starstruck_x64_user_process_validate(task->user_process);
+}
+
 static size_t scheduler_task_index(
     const struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id)
@@ -118,6 +138,9 @@ static int scheduler_select_task(
         scheduler_trap();
     *task_out = &scheduler->tasks[index];
     if ((*task_out)->context != context)
+        scheduler_trap();
+    if ((*task_out)->user_process != NULL &&
+        !scheduler_bound_user_process_valid(*task_out))
         scheduler_trap();
     *context_out = (*task_out)->context;
     return 1;
@@ -209,6 +232,9 @@ static uint64_t scheduler_task_entry(void *argument)
         scheduler_trap();
     scheduler = task->scheduler;
     if (scheduler != active_scheduler || scheduler->initialized == 0U)
+        scheduler_trap();
+    if (task->user_process != NULL &&
+        !scheduler_bound_user_process_valid(task))
         scheduler_trap();
     scheduler->current = task;
     scheduler->current_task_id = task->id;
@@ -529,6 +555,8 @@ int starstruck_x64_scheduler_create_user_process(
     }
 
     scheduler->tasks[index].user_process = process;
+    scheduler_copy_user_process_snapshot(
+        &scheduler->tasks[index].user_process_snapshot, process);
     *task_id_out = task_id;
     return 1;
 }

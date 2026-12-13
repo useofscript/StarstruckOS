@@ -70,6 +70,31 @@ int starstruck_x64_user_process_prepare(
     return 1;
 }
 
+int starstruck_x64_user_process_matches_snapshot(
+    const struct starstruck_x64_user_process *process,
+    const struct starstruck_x64_user_process *snapshot)
+{
+    if (process == NULL || snapshot == NULL ||
+        process->address_space != snapshot->address_space ||
+        process->entry != snapshot->entry ||
+        process->stack_pointer != snapshot->stack_pointer ||
+        process->scheduler != snapshot->scheduler ||
+        process->scheduler_task_id != snapshot->scheduler_task_id ||
+        process->task_bound != snapshot->task_bound ||
+        process->initialized != snapshot->initialized ||
+        process->initial_frame.instruction_pointer !=
+            snapshot->initial_frame.instruction_pointer ||
+        process->initial_frame.code_segment !=
+            snapshot->initial_frame.code_segment ||
+        process->initial_frame.rflags != snapshot->initial_frame.rflags ||
+        process->initial_frame.stack_pointer !=
+            snapshot->initial_frame.stack_pointer ||
+        process->initial_frame.stack_segment !=
+            snapshot->initial_frame.stack_segment)
+        return 0;
+    return 1;
+}
+
 int starstruck_x64_user_process_validate(
     const struct starstruck_x64_user_process *process)
 {
