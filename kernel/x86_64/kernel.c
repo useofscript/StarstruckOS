@@ -2467,6 +2467,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         kernel_panic("unable to validate scheduler address-space switching");
 
     debug_write("STARSTRUCKOS: scheduler CR3 and TSS smoke test passed\r\n");
+    run_user_mode_smoke();
 
     if (!starstruck_x64_scheduler_create(
             &starstruck_scheduler_state,
