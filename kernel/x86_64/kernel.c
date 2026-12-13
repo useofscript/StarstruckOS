@@ -483,8 +483,8 @@ int starstruck_exception_report(
 
     /*
      * Only the intentional kernel breakpoint probe may resume. User-origin
-     * exceptions, including #BP, fail closed until process fault termination
-     * and containment are implemented.
+     * exceptions are recorded and handed to the scheduler for permanent task
+     * termination; kernel-origin exceptions remain fatal.
      */
     if (starstruck_x64_exception_classify(frame) ==
         STARSTRUCK_X64_EXCEPTION_RESUME_KERNEL_BREAKPOINT)
@@ -505,9 +505,18 @@ int starstruck_exception_report(
         debug_write(" fault-address=");
         debug_write_hex_u64(starstruck_last_user_fault.fault_address);
         debug_write("\r\n");
-        debug_write("STARSTRUCKOS: user exception requires process fault containment; halting until termination support exists\r\n");
+        /*
+         * The exception arrived through this task's TSS RSP0 stack. The
+         * scheduler marks it faulted and switches away; reclamation remains
+         * deferred until another context acknowledges that the stack is
+         * inactive. The scheduler rejects tasks without a validated private
+         * address space or the expected active CR3.
+         */
+        debug_write("STARSTRUCKOS: handing faulted user task to scheduler\r\n");
+        starstruck_x64_scheduler_fault_current(&starstruck_scheduler_state);
     }
 
+    /* Kernel-origin exceptions remain fatal except for the breakpoint above. */
     debug_write("STARSTRUCKOS: halted after exception\r\n");
     kernel_halt();
 }
