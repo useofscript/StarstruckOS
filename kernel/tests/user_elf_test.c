@@ -293,6 +293,13 @@ static void test_rejects_page_overlap_and_out_of_range_segments(void)
     assert(starstruck_x64_user_elf_validate(
         image, sizeof(image), &plan) ==
         STARSTRUCK_X64_USER_ELF_ERROR_BOUNDS);
+
+    make_image(image);
+    put64(image + 24U, STARSTRUCK_X64_USER_STACK_BASE + 4U);
+    put64(image + 64U + 16U, STARSTRUCK_X64_USER_STACK_BASE);
+    assert(starstruck_x64_user_elf_validate(
+        image, sizeof(image), &plan) ==
+        STARSTRUCK_X64_USER_ELF_ERROR_BOUNDS);
 }
 
 static void test_rolls_back_all_pages_on_allocation_copy_and_seal_failure(void)
