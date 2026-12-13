@@ -105,8 +105,13 @@ int starstruck_x64_user_elf_validate(
         uint64_t end_address, page_end, page_base, page_count;
         uint32_t prior;
 
-        if (type == PT_NULL || type == PT_NOTE || type == PT_GNU_STACK)
+        if (type == PT_NULL || type == PT_NOTE)
             continue;
+        if (type == PT_GNU_STACK) {
+            if ((flags & PF_X) != 0U)
+                return STARSTRUCK_X64_USER_ELF_ERROR_SEGMENT;
+            continue;
+        }
         if (type != PT_LOAD)
             return STARSTRUCK_X64_USER_ELF_ERROR_SEGMENT;
         if (plan->segment_count >= STARSTRUCK_X64_USER_ELF_MAX_SEGMENTS)
