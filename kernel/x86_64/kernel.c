@@ -2302,6 +2302,8 @@ static void run_user_mode_smoke(void)
             STARSTRUCK_USER_SMOKE_STACK_TOP,
             0x202U))
         kernel_panic("unable to prepare ring-3 syscall smoke process");
+    if (code_physical == 0U || stack_physical == 0U)
+        kernel_panic("ring-3 smoke pages have invalid physical backing");
 
     starstruck_syscall_context.scheduler = &starstruck_scheduler_state;
     starstruck_syscall_context.write = syscall_debug_write;
