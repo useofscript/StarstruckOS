@@ -1,6 +1,7 @@
 #include "scheduler.h"
 #include "address_space.h"
 #include "user_process.h"
+#include "syscall.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -28,6 +29,9 @@ static struct starstruck_vmm vmm;
 static struct starstruck_vrange_allocator ranges;
 static struct starstruck_address_space test_space;
 static struct starstruck_x64_user_process test_user_process;
+static struct starstruck_x64_syscall_context syscall_context;
+static char syscall_output[16];
+static size_t syscall_output_length;
 static uint64_t free_before_space;
 static struct starstruck_memory_map_entry map;
 static struct starstruck_pmm_reservation reservation;
@@ -112,6 +116,17 @@ static uint64_t task_block(void *argument)
     return *task_id;
 }
 
+static int syscall_test_write(void *context, const char *bytes, size_t length)
+{
+    size_t i;
+    if (context != NULL || length > sizeof(syscall_output) - syscall_output_length)
+        return 0;
+    for (i = 0U; i < length; ++i)
+        syscall_output[syscall_output_length + i] = bytes[i];
+    syscall_output_length += length;
+    return 1;
+}
+
 static uint64_t task_user_process(void *argument)
 {
     assert(argument == &test_user_process);
@@ -123,8 +138,42 @@ static uint64_t task_user_process(void *argument)
     assert(test_user_process.scheduler == &scheduler);
     assert(scheduler.current_task_id == test_user_process.scheduler_task_id);
     assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
-    stage = 8U;
-    return 0xC0DEU;
+    {
+        struct starstruck_x64_interrupt_frame frame = {0};
+        frame.vector = STARSTRUCK_X64_SYSCALL_VECTOR;
+        frame.instruction_pointer = TEST_USER_CODE_ENTRY;
+        frame.code_segment = STARSTRUCK_X64_USER_CODE_SELECTOR;
+        frame.rflags = 0x202U;
+        frame.stack_pointer = TEST_USER_STACK_TOP;
+        frame.stack_segment = STARSTRUCK_X64_USER_DATA_SELECTOR;
+
+        frame.rax = STARSTRUCK_X64_SYSCALL_WRITE;
+        frame.rdi = 1U;
+        frame.rsi = TEST_USER_STACK_PAGE + 16U;
+        frame.rdx = 5U;
+        assert(starstruck_x64_syscall_dispatch(&syscall_context, &frame));
+        assert((int64_t)frame.rax == 5);
+        assert(syscall_output_length == 5U);
+
+        frame.code_segment = 0x08U;
+        assert(!starstruck_x64_syscall_dispatch(&syscall_context, &frame));
+        frame.code_segment = STARSTRUCK_X64_USER_CODE_SELECTOR;
+
+        frame.rax = 99U;
+        assert(starstruck_x64_syscall_dispatch(&syscall_context, &frame));
+        assert((int64_t)frame.rax == -38);
+
+        stage = 8U;
+        frame.rax = STARSTRUCK_X64_SYSCALL_YIELD;
+        assert(starstruck_x64_syscall_dispatch(&syscall_context, &frame));
+        assert(frame.rax == 0U);
+        stage = 9U;
+
+        frame.rax = STARSTRUCK_X64_SYSCALL_EXIT;
+        frame.rdi = 0xC0DEU;
+        (void)starstruck_x64_syscall_dispatch(&syscall_context, &frame);
+    }
+    __builtin_trap();
 }
 
 static void initialize_runtime(void)
@@ -290,9 +339,27 @@ static void run_scheduler_test(void *unused)
             assert(read_back == written);
         }
 
+        syscall_context.scheduler = &scheduler;
+        syscall_context.write = syscall_test_write;
+        syscall_context.write_context = NULL;
+        syscall_output_length = 0U;
+        {
+            static const char message[] = "hello";
+            assert(starstruck_address_space_copy_to_user(
+                &test_space, TEST_USER_STACK_PAGE + 16U,
+                message, sizeof(message) - 1U));
+        }
+
         stage = 0U;
         assert(starstruck_x64_scheduler_run(&scheduler));
         assert(stage == 8U);
+        assert(test_user_process.task_bound == 1U);
+        assert(starstruck_x64_scheduler_run(&scheduler));
+        assert(stage == 9U);
+        assert(syscall_output_length == 5U);
+        assert(syscall_output[0] == 'h' && syscall_output[1] == 'e' &&
+               syscall_output[2] == 'l' && syscall_output[3] == 'l' &&
+               syscall_output[4] == 'o');
         assert(starstruck_task_find(&runtime.manager, user_task_id)->state ==
             STARSTRUCK_TASK_ZOMBIE);
         assert(starstruck_x64_scheduler_reap(&scheduler, user_task_id));
