@@ -35,6 +35,7 @@
 #include "task_runtime.h"
 #include "scheduler.h"
 #include "address_space.h"
+#include "syscall_entry.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
@@ -97,6 +98,7 @@ static struct starstruck_renderer2d starstruck_desktop_renderer;
 static struct starstruck_x64_task_context starstruck_bootstrap_context;
 static struct starstruck_task_runtime starstruck_task_runtime_state;
 static struct starstruck_x64_scheduler starstruck_scheduler_state;
+static struct starstruck_x64_syscall_context starstruck_syscall_context;
 static struct starstruck_x64_user_fault_record starstruck_last_user_fault;
 static struct starstruck_address_space starstruck_scheduler_smoke_space;
 static uint64_t starstruck_scheduler_prewarm_task_id;
@@ -329,6 +331,18 @@ static void debug_write(const char *text)
         __asm__ __volatile__("outb %0, %1" : : "a"(*text), "Nd"(0xE9));
         ++text;
     }
+}
+
+static int syscall_debug_write(void *context, const char *bytes, size_t length)
+{
+    size_t i;
+    (void)context;
+
+    if (bytes == NULL && length != 0U)
+        return 0;
+    for (i = 0U; i < length; ++i)
+        __asm__ __volatile__("outb %0, %1" : : "a"(bytes[i]), "Nd"(0xE9));
+    return 1;
 }
 
 static void debug_write_hex_u64(uint64_t value)
@@ -2284,6 +2298,14 @@ static __attribute__((noreturn)) void start_desktop_session(
         !starstruck_x64_scheduler_configure_kernel_vmm(
             &starstruck_scheduler_state, &starstruck_virtual_memory))
         kernel_panic("unable to initialize cooperative desktop scheduler");
+
+    /* Keep the dispatcher context ready, but do not install the DPL3 IDT gate. */
+    starstruck_syscall_context.scheduler = &starstruck_scheduler_state;
+    starstruck_syscall_context.write = syscall_debug_write;
+    starstruck_syscall_context.write_context = NULL;
+    if (!starstruck_x64_syscall_entry_configure(&starstruck_syscall_context))
+        kernel_panic("unable to configure syscall dispatcher context");
+    debug_write("STARSTRUCKOS: syscall dispatcher context configured; DPL3 gate remains disabled\\r\\n");
 
     /* Establish the shared kernel-stack PML4 slot before cloning address spaces. */
     if (!starstruck_x64_scheduler_create(
