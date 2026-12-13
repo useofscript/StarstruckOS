@@ -33,4 +33,8 @@ int starstruck_x64_syscall_dispatch(
     struct starstruck_x64_syscall_context *context,
     struct starstruck_x64_interrupt_frame *frame);
 
+/* Kernel-side bridge called by the assembly vector-0x80 entry stub. */
+void starstruck_syscall_report(
+    struct starstruck_x64_interrupt_frame *frame);
+
 #endif
