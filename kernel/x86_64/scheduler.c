@@ -217,23 +217,32 @@ static uint64_t scheduler_task_entry(void *argument)
     return task->entry(task->argument);
 }
 
-static void scheduler_task_exit(uint64_t result)
+static void scheduler_terminate_current(int require_private_address_space)
     __attribute__((noreturn));
 
-static void scheduler_task_exit(uint64_t result)
+static void scheduler_terminate_current(int require_private_address_space)
 {
     struct starstruck_x64_scheduler *scheduler = active_scheduler;
     struct starstruck_x64_scheduler_task *outgoing;
     struct starstruck_x64_scheduler_task *next_task = NULL;
     struct starstruck_x64_task_context *next_context = NULL;
-    (void)result;
 
     if (scheduler == NULL || scheduler->initialized == 0U ||
         scheduler->current == NULL ||
         scheduler->current_task_id != scheduler->current->id)
         scheduler_trap();
-    (void)scheduler_irq_save_disable();
+
     outgoing = scheduler->current;
+    if (require_private_address_space != 0 &&
+        (outgoing->address_space == NULL ||
+         scheduler->cr3_switching_enabled == 0U ||
+         scheduler->kernel_vmm == NULL ||
+         scheduler->active_cr3 !=
+             outgoing->address_space->vmm.root_physical_address ||
+         !starstruck_address_space_validate(outgoing->address_space)))
+        scheduler_trap();
+
+    (void)scheduler_irq_save_disable();
     if (!starstruck_task_runtime_terminate_current(scheduler->runtime))
         scheduler_trap();
 
@@ -251,8 +260,26 @@ static void scheduler_task_exit(uint64_t result)
                 outgoing->context, &scheduler->bootstrap_context))
             scheduler_trap();
     }
-    /* A ZOMBIE task must never resume after its exit callback. */
+
+    /* A terminated task must never resume after its stack is switched off. */
     scheduler_trap();
+}
+
+static void scheduler_task_exit(uint64_t result)
+    __attribute__((noreturn));
+
+static void scheduler_task_exit(uint64_t result)
+{
+    (void)result;
+    scheduler_terminate_current(0);
+}
+
+void starstruck_x64_scheduler_fault_current(
+    struct starstruck_x64_scheduler *scheduler)
+{
+    if (scheduler != active_scheduler)
+        scheduler_trap();
+    scheduler_terminate_current(1);
 }
 
 int starstruck_x64_scheduler_init(

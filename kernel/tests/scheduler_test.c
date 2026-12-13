@@ -83,6 +83,16 @@ static uint64_t task_b(void *argument)
     return 0xB00BU;
 }
 
+static uint64_t task_fault(void *argument)
+{
+    uint64_t *task_id = (uint64_t *)argument;
+    assert(task_id != NULL && *task_id != 0U);
+    assert(scheduler.current_task_id == *task_id);
+    assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
+    stage = 7U;
+    starstruck_x64_scheduler_fault_current(&scheduler);
+}
+
 static uint64_t task_block(void *argument)
 {
     uint64_t *task_id = (uint64_t *)argument;
@@ -184,6 +194,26 @@ static void run_scheduler_test(void *unused)
     assert(pmm.free_pages == initial_free);
     assert(ranges.allocated_pages == 0U);
     assert(starstruck_task_runtime_validate(&runtime));
+
+    /* A faulted private-address-space task is switched off before it is reaped. */
+    {
+        uint64_t faulted = 0U;
+        assert(starstruck_x64_scheduler_create_in_address_space(
+            &scheduler, &test_space, task_fault, &faulted, &faulted));
+        stage = 0U;
+        assert(starstruck_x64_scheduler_run(&scheduler));
+        assert(stage == 7U);
+        assert(starstruck_task_find(&runtime.manager, faulted)->state ==
+            STARSTRUCK_TASK_ZOMBIE);
+        assert(scheduler.active_cr3 == vmm.root_physical_address);
+        assert(tss.rsp0 ==
+            (uint64_t)(uintptr_t)(bootstrap_stack + sizeof(bootstrap_stack)));
+        assert(starstruck_x64_scheduler_reap(&scheduler, faulted));
+        assert(test_space.reference_count == 1U);
+        assert(pmm.free_pages == initial_free);
+        assert(ranges.allocated_pages == 0U);
+    }
+
     assert(test_space.reference_count == 1U);
     assert(starstruck_address_space_destroy(&test_space));
     assert(pmm.free_pages == free_before_space);
