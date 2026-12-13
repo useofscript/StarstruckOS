@@ -94,6 +94,11 @@ int starstruck_x64_scheduler_run(
 /* Valid only from a currently running scheduler task. */
 int starstruck_x64_scheduler_yield_current(
     struct starstruck_x64_scheduler *scheduler);
+
+/* Exit a currently running, validated private-address-space user process. */
+void starstruck_x64_scheduler_exit_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t status) __attribute__((noreturn));
 int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler);
 int starstruck_x64_scheduler_wake(
