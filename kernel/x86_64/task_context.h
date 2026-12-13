@@ -20,8 +20,8 @@ enum starstruck_x64_task_context_flags {
 
 /*
  * Cooperative SysV AMD64 context. The switch preserves callee-saved integer
- * registers and the complete legacy x87/MMX/SSE state with FXSAVE64.
- * The context and its 512-byte save area are 16-byte aligned.
+ * registers and the configured x87/SSE/AVX state with FXSAVE64 or XSAVE64.
+ * The context and its 4096-byte state area are 64-byte aligned.
  */
 struct __attribute__((aligned(64))) starstruck_x64_task_context {
     uint64_t rsp;
