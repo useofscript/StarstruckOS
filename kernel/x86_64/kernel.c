@@ -344,7 +344,7 @@ static void debug_write(const char *text)
 
 static int syscall_debug_write(void *context, const char *bytes, size_t length)
 {
-    static const char expected[] = "STARSTRUCKOS: ring3 syscall smoke passed\\r\\n";
+    static const char expected[] = "STARSTRUCKOS: ring3 syscall smoke passed\r\n";
     size_t i;
 
     if (context != NULL || (bytes == NULL && length != 0U))
@@ -2481,6 +2481,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         kernel_panic("unable to validate scheduler address-space switching");
 
     debug_write("STARSTRUCKOS: scheduler CR3 and TSS smoke test passed\r\n");
+    run_user_mode_smoke();
 
     if (!starstruck_x64_scheduler_create(
             &starstruck_scheduler_state,
