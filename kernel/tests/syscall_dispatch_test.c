@@ -21,6 +21,8 @@ static uint8_t test_user_bytes[STARSTRUCK_X64_SYSCALL_MAX_WRITE];
 static char captured_bytes[STARSTRUCK_X64_SYSCALL_MAX_WRITE];
 static size_t captured_length;
 static unsigned int write_calls;
+static unsigned int yield_calls;
+static int yield_should_fail;
 static int copy_should_fail;
 static int write_should_fail;
 
@@ -98,7 +100,8 @@ int starstruck_x64_user_process_validate(
 int starstruck_x64_scheduler_yield_current(
     struct starstruck_x64_scheduler *scheduler)
 {
-    return scheduler == &test_scheduler;
+    ++yield_calls;
+    return scheduler == &test_scheduler && !yield_should_fail;
 }
 
 void starstruck_x64_scheduler_exit_user_process(
@@ -156,6 +159,8 @@ static void reset_fixture(void)
         test_user_bytes[i] = (uint8_t)(i & 0xFFU);
     captured_length = 0U;
     write_calls = 0U;
+    yield_calls = 0U;
+    yield_should_fail = 0;
     copy_should_fail = 0;
     write_should_fail = 0;
 }
@@ -260,6 +265,28 @@ static void test_rejects_kernel_origin_frame_without_mutation(void)
     assert(write_calls == 0U);
 }
 
+static void test_yield_success_and_scheduler_failure(void)
+{
+    struct starstruck_x64_syscall_context context = {
+        &test_scheduler, capture_write, &captured_length
+    };
+    struct starstruck_x64_interrupt_frame frame;
+    reset_fixture();
+
+    reset_frame(&frame);
+    frame.rax = STARSTRUCK_X64_SYSCALL_YIELD;
+    assert(starstruck_x64_syscall_dispatch(&context, &frame));
+    assert(frame.rax == 0U);
+    assert(yield_calls == 1U);
+
+    yield_should_fail = 1;
+    reset_frame(&frame);
+    frame.rax = STARSTRUCK_X64_SYSCALL_YIELD;
+    assert(starstruck_x64_syscall_dispatch(&context, &frame));
+    assert((int64_t)frame.rax == -22);
+    assert(yield_calls == 2U);
+}
+
 static void test_unknown_syscall_returns_enosys(void)
 {
     struct starstruck_x64_syscall_context context = {
@@ -281,6 +308,7 @@ int main(void)
     test_rejects_bad_user_memory_and_copy_failure();
     test_reports_output_failure_and_zero_length();
     test_rejects_kernel_origin_frame_without_mutation();
+    test_yield_success_and_scheduler_failure();
     test_unknown_syscall_returns_enosys();
     return 0;
 }
