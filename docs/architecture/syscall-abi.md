@@ -24,7 +24,9 @@ Initial calls:
 | 1 | `write` | fd in RDI, user buffer in RSI, byte count in RDX | Bytes written or negative errno |
 | 2 | `yield` | none | 0 on resume |
 
-The initial `write` implementation accepts descriptors 1 and 2, limits each
+The initial `exit` implementation records the supplied status in the scheduler task
+until the bootstrap context reaps it; parent wait/notification semantics are not
+yet implemented. The initial `write` implementation accepts descriptors 1 and 2, limits each
 request to 4096 bytes, copies through the address-space's bounded pinned-page
 copy helper, and passes kernel-owned chunks to a supplied output callback.
 It never dereferences a user virtual address directly.
