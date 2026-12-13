@@ -36,6 +36,8 @@
 #include "scheduler.h"
 #include "address_space.h"
 #include "syscall_entry.h"
+#include "syscall_gate.h"
+#include "user_process.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
@@ -101,6 +103,9 @@ static struct starstruck_x64_scheduler starstruck_scheduler_state;
 static struct starstruck_x64_syscall_context starstruck_syscall_context;
 static struct starstruck_x64_user_fault_record starstruck_last_user_fault;
 static struct starstruck_address_space starstruck_scheduler_smoke_space;
+static struct starstruck_address_space starstruck_ring3_smoke_space;
+static struct starstruck_x64_user_process starstruck_ring3_smoke_process;
+static uint64_t starstruck_ring3_smoke_task_id;
 static uint64_t starstruck_scheduler_prewarm_task_id;
 static uint64_t starstruck_scheduler_smoke_task_id;
 static volatile uint8_t starstruck_scheduler_smoke_passed;
@@ -149,6 +154,7 @@ static volatile struct starstruck_idt_entry starstruck_idt[STARSTRUCK_IDT_ENTRIE
     };
 
 extern void starstruck_isr_default(void);
+extern void starstruck_x64_syscall_entry(void);
 extern void (*starstruck_isr_stub_table[32])(void);
 extern void (*starstruck_irq_stub_table[16])(void);
 
@@ -471,6 +477,25 @@ static void install_idt(void)
     idtr.limit = (uint16_t)(sizeof(starstruck_idt) - 1U);
     idtr.base = (uint64_t)(uintptr_t)&starstruck_idt[0];
     __asm__ __volatile__("lidt %0" : : "m"(idtr) : "memory");
+}
+
+static void install_syscall_gate(void)
+{
+    struct starstruck_x64_idt_gate gate;
+    volatile struct starstruck_idt_entry *entry =
+        &starstruck_idt[STARSTRUCK_X64_SYSCALL_VECTOR];
+
+    if (!starstruck_x64_build_syscall_gate(
+            &gate, (uint64_t)(uintptr_t)&starstruck_x64_syscall_entry, 0U))
+        kernel_panic("unable to construct DPL3 syscall gate");
+
+    entry->offset_low = gate.offset_low;
+    entry->selector = gate.selector;
+    entry->ist = gate.ist;
+    entry->type_attributes = gate.type_attributes;
+    entry->offset_middle = gate.offset_middle;
+    entry->offset_high = gate.offset_high;
+    entry->reserved = gate.reserved;
 }
 
 int starstruck_exception_report(
@@ -2216,6 +2241,83 @@ static uint64_t scheduler_address_space_smoke_task(void *argument)
 }
 
 
+
+static uint64_t ring3_syscall_smoke_entry(void *argument)
+{
+    struct starstruck_x64_user_process *process =
+        (struct starstruck_x64_user_process *)argument;
+    starstruck_x64_user_process_enter(
+        &starstruck_scheduler_state, process);
+}
+
+static void run_ring3_syscall_smoke_test(void)
+{
+    static const uint8_t program[] = {
+        0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, /* mov eax, SYS_exit */
+        0xBFU, 0x2AU, 0x00U, 0x00U, 0x00U, /* mov edi, 42 */
+        0xCDU, 0x80U,                     /* int 0x80 */
+        0x0FU, 0x0BU                      /* ud2 if exit unexpectedly returns */
+    };
+    const uint64_t code_address =
+        STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x1000U;
+    const uint64_t stack_address =
+        STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x4000U;
+    uint64_t code_physical = 0U;
+    uint64_t stack_physical = 0U;
+    uint64_t status = UINT64_MAX;
+    size_t i;
+
+    if (!starstruck_address_space_create(
+            &starstruck_ring3_smoke_space,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            16U) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_ring3_smoke_space, code_address, &code_physical) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_ring3_smoke_space, stack_address, &stack_physical))
+        kernel_panic("unable to allocate ring-3 smoke-test address space");
+
+    for (i = 0U; i < sizeof(program); ++i)
+        ((volatile uint8_t *)(uintptr_t)code_physical)[i] = program[i];
+
+    if (!starstruck_address_space_seal_user_page(
+            &starstruck_ring3_smoke_space,
+            code_address,
+            STARSTRUCK_VMM_USER_ACCESS_READ |
+                STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_x64_user_process_prepare(
+            &starstruck_ring3_smoke_process,
+            &starstruck_ring3_smoke_space,
+            code_address,
+            stack_address + STARSTRUCK_VMM_PAGE_SIZE,
+            0x202U) ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state,
+            &starstruck_ring3_smoke_process,
+            ring3_syscall_smoke_entry,
+            &starstruck_ring3_smoke_process,
+            &starstruck_ring3_smoke_task_id))
+        kernel_panic("unable to prepare ring-3 syscall smoke test");
+
+    install_syscall_gate();
+    if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
+        !starstruck_x64_scheduler_get_exit_status(
+            &starstruck_scheduler_state,
+            starstruck_ring3_smoke_task_id,
+            &status) ||
+        status != 42U ||
+        !starstruck_x64_scheduler_reap(
+            &starstruck_scheduler_state,
+            starstruck_ring3_smoke_task_id) ||
+        !starstruck_x64_user_process_destroy(
+            &starstruck_ring3_smoke_process) ||
+        !starstruck_address_space_destroy(&starstruck_ring3_smoke_space))
+        kernel_panic("ring-3 IRETQ/syscall/exit smoke test failed");
+
+    debug_write("STARSTRUCKOS: ring-3 IRETQ, int 0x80, and exit smoke test passed\r\n");
+}
+
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
 {
@@ -2343,6 +2445,8 @@ static __attribute__((noreturn)) void start_desktop_session(
         kernel_panic("unable to validate scheduler address-space switching");
 
     debug_write("STARSTRUCKOS: scheduler CR3 and TSS smoke test passed\r\n");
+
+    run_ring3_syscall_smoke_test();
 
     if (!starstruck_x64_scheduler_create(
             &starstruck_scheduler_state,
