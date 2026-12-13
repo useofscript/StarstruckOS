@@ -2324,9 +2324,6 @@ static void run_user_mode_smoke(void)
     size_t code_size = (size_t)(
         (uintptr_t)starstruck_user_smoke_end -
         (uintptr_t)starstruck_user_smoke_start);
-    static const char expected[] =
-        "STARSTRUCKOS: ring3 syscall smoke passed\r\n";
-
     if (code_size == 0U || code_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
         !starstruck_address_space_create(
             &starstruck_user_smoke_space,
