@@ -2358,6 +2358,9 @@ static __attribute__((noreturn)) void start_desktop_session(
     if (info == NULL)
         kernel_panic("missing boot information for desktop scheduler");
 
+    __asm__ __volatile__("cli" : : : "memory");
+    pic_set_masks(0xFFU, 0xFFU);
+
     starstruck_terminal_output_init(&starstruck_terminal_output_state);
     if (!starstruck_vfs_init(&starstruck_vfs_state))
         kernel_panic("unable to initialize in-memory VFS");
