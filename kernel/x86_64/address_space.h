@@ -26,6 +26,7 @@ struct starstruck_address_space {
     uint64_t allocation_base;
     uint32_t table_pool_page_count;
     uint32_t reference_count;
+    uint32_t execution_bindings;
     uint32_t mapping_count;
     uint8_t initialized;
     struct starstruck_address_space_mapping
@@ -50,6 +51,13 @@ int starstruck_address_space_validate(
 
 int starstruck_address_space_retain(struct starstruck_address_space *space);
 int starstruck_address_space_release(struct starstruck_address_space *space);
+
+/*
+ * Freeze user mapping topology while a prepared process is scheduler-bound.
+ * User-memory copies remain available; allocate/unmap/seal/destroy are blocked.
+ */
+int starstruck_address_space_bind_execution(struct starstruck_address_space *space);
+int starstruck_address_space_unbind_execution(struct starstruck_address_space *space);
 
 /*
  * Allocate a zeroed PMM frame, keep a supervisor identity mapping for kernel
