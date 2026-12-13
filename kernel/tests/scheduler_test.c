@@ -382,6 +382,12 @@ static void run_scheduler_test(void *unused)
                syscall_output[4] == 'o');
         assert(starstruck_task_find(&runtime.manager, user_task_id)->state ==
             STARSTRUCK_TASK_ZOMBIE);
+        {
+            uint64_t exit_status = 0U;
+            assert(starstruck_x64_scheduler_get_exit_status(
+                &scheduler, user_task_id, &exit_status));
+            assert(exit_status == 0xC0DEU);
+        }
         assert(starstruck_x64_scheduler_reap(&scheduler, user_task_id));
         assert(test_user_process.task_bound == 0U);
         assert(test_space.execution_bindings == 0U);
