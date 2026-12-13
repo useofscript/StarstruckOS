@@ -25,6 +25,16 @@ starstruck_x64_user_iret_enter:
     movw %ax, %fs
     movw %ax, %gs
 
+    /* Do not expose any kernel FS/GS base to the initial user context. */
+    xorl %eax, %eax
+    xorl %edx, %edx
+    movl $0xC0000100, %ecx
+    wrmsr
+    movl $0xC0000101, %ecx
+    wrmsr
+    movl $0xC0000102, %ecx
+    wrmsr
+
     /* Start user code with a deterministic, zeroed general-register file. */
     xorq %rbx, %rbx
     xorq %rcx, %rcx
