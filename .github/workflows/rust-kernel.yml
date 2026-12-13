@@ -29,6 +29,12 @@ jobs:
       - name: Check formatting
         run: cargo +1.100.1 fmt --manifest-path rust/Cargo.toml --all -- --check
 
+      - name: Install host test target
+        run: rustup target add --toolchain 1.100.1 x86_64-unknown-linux-gnu
+
+      - name: Test pure Rust kernel capability logic
+        run: cargo +1.100.1 test --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu
+
       - name: Run Clippy for freestanding x86-64
         run: cargo +1.100.1 clippy --manifest-path rust/Cargo.toml --locked --target x86_64-unknown-none --release -- -D warnings
 
