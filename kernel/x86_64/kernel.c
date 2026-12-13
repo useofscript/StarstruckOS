@@ -2252,11 +2252,24 @@ static uint64_t ring3_syscall_smoke_entry(void *argument)
 
 static void run_ring3_syscall_smoke_test(void)
 {
-    static const uint8_t program[] = {
+    static const uint8_t program[0x46] = {
+        0xB8U, 0x01U, 0x00U, 0x00U, 0x00U, /* mov eax, SYS_write */
+        0xBFU, 0x01U, 0x00U, 0x00U, 0x00U, /* mov edi, stdout */
+        0x48U, 0xBEU, 0x40U, 0x10U, 0x00U, 0x00U,
+        0x00U, 0x70U, 0x00U, 0x00U,       /* mov rsi, code + 0x40 */
+        0xBAU, 0x06U, 0x00U, 0x00U, 0x00U, /* mov edx, 6 */
+        0xCDU, 0x80U,                     /* int 0x80: SYS_write */
+        0x48U, 0x83U, 0xF8U, 0x06U,       /* cmp rax, 6 */
+        0x75U, 0x0CU,                     /* jne failed_write */
         0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, /* mov eax, SYS_exit */
         0xBFU, 0x2AU, 0x00U, 0x00U, 0x00U, /* mov edi, 42 */
         0xCDU, 0x80U,                     /* int 0x80 */
-        0x0FU, 0x0BU                      /* ud2 if exit unexpectedly returns */
+        0xB8U, 0x00U, 0x00U, 0x00U, 0x00U, /* failed_write: mov eax, SYS_exit */
+        0xBFU, 0x63U, 0x00U, 0x00U, 0x00U, /* mov edi, 99 */
+        0xCDU, 0x80U,                     /* int 0x80 */
+        0x0FU, 0x0BU,                    /* ud2 if exit unexpectedly returns */
+        [0x40] = 'R', [0x41] = 'I', [0x42] = 'N',
+        [0x43] = 'G', [0x44] = '3', [0x45] = '\n'
     };
     const uint64_t code_address =
         STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x1000U;
