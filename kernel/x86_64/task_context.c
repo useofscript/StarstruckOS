@@ -13,9 +13,9 @@ _Static_assert(offsetof(struct starstruck_x64_task_context, r15) == 56U, "contex
 _Static_assert(offsetof(struct starstruck_x64_task_context, stack_base) == 64U, "context stack base offset changed");
 _Static_assert(offsetof(struct starstruck_x64_task_context, stack_size) == 72U, "context stack size offset changed");
 _Static_assert(offsetof(struct starstruck_x64_task_context, flags) == 80U, "context flags offset changed");
-_Static_assert(offsetof(struct starstruck_x64_task_context, fxsave_area) == 96U, "FXSAVE area offset changed");
-_Static_assert(sizeof(struct starstruck_x64_task_context) == 608U, "context size changed");
-_Static_assert(_Alignof(struct starstruck_x64_task_context) >= 16U, "context alignment is insufficient");
+_Static_assert(offsetof(struct starstruck_x64_task_context, xstate_area) == 128U, "XSAVE area offset changed");
+_Static_assert(sizeof(struct starstruck_x64_task_context) == 4224U, "context size changed");
+_Static_assert(_Alignof(struct starstruck_x64_task_context) >= 64U, "context alignment is insufficient");
 
 extern void starstruck_x64_task_context_switch_asm(
     struct starstruck_x64_task_context *current,
@@ -33,15 +33,31 @@ static int stack_range_valid(uint64_t base, uint64_t size)
         size <= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT - base;
 }
 
-static void initialize_fxsave_area(uint8_t *area)
+static int xstate_configuration_valid(void)
+{
+    if (starstruck_x64_xstate_mode == STARSTRUCK_X64_XSTATE_FXSAVE)
+        return starstruck_x64_xstate_area_size ==
+            STARSTRUCK_X64_XSAVE_LEGACY_AREA_SIZE;
+    if (starstruck_x64_xstate_mode == STARSTRUCK_X64_XSTATE_XSAVE)
+        return (starstruck_x64_xstate_mask == STARSTRUCK_X64_XCR0_LEGACY ||
+                starstruck_x64_xstate_mask ==
+                    (STARSTRUCK_X64_XCR0_LEGACY | STARSTRUCK_X64_XCR0_AVX)) &&
+            starstruck_x64_xstate_area_size >= STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE &&
+            starstruck_x64_xstate_area_size <= STARSTRUCK_X64_TASK_XSTATE_AREA_SIZE;
+    return 0;
+}
+
+static void initialize_xstate_area(uint8_t *area)
 {
     uint16_t *control_word = (uint16_t *)(void *)area;
     uint32_t *mxcsr = (uint32_t *)(void *)(area + 24U);
 
-    /* x87 default control word, default MXCSR, and architectural mask. */
-    control_word[0] = 0x037FU;
-    mxcsr[0] = 0x00001F80U;
-    mxcsr[1] = 0x0000FFBFU;
+    /* XRSTOR initializes absent components; FXSAVE needs explicit defaults. */
+    if (starstruck_x64_xstate_mode == STARSTRUCK_X64_XSTATE_FXSAVE) {
+        control_word[0] = 0x037FU;
+        mxcsr[0] = 0x00001F80U;
+        mxcsr[1] = 0x0000FFBFU;
+    }
 }
 
 int starstruck_x64_task_context_prepare_current(
@@ -52,14 +68,16 @@ int starstruck_x64_task_context_prepare_current(
     uint64_t *words;
     size_t i;
 
-    if (context == NULL || !stack_range_valid(stack_base, stack_size))
+    if (context == NULL || !xstate_configuration_valid() ||
+        ((uintptr_t)context & 0x3FULL) != 0U ||
+        !stack_range_valid(stack_base, stack_size))
         return 0;
     words = (uint64_t *)(void *)context;
     for (i = 0U; i < sizeof(*context) / sizeof(*words); ++i)
         words[i] = 0U;
     context->stack_base = stack_base;
     context->stack_size = stack_size;
-    initialize_fxsave_area(context->fxsave_area);
+    initialize_xstate_area(context->xstate_area);
     context->flags = STARSTRUCK_X64_TASK_CONTEXT_PREPARED;
     return 1;
 }
@@ -112,9 +130,9 @@ int starstruck_x64_task_context_valid(
     uint64_t stack_end;
     uint64_t expected_flags;
 
-    if (context == NULL ||
-        ((uintptr_t)context & 0xFULL) != 0U ||
-        ((uintptr_t)context->fxsave_area & 0xFULL) != 0U ||
+    if (context == NULL || !xstate_configuration_valid() ||
+        ((uintptr_t)context & 0x3FULL) != 0U ||
+        ((uintptr_t)context->xstate_area & 0x3FULL) != 0U ||
         !stack_range_valid(context->stack_base, context->stack_size) ||
         context->stack_size > UINT64_MAX - context->stack_base ||
         context->rip < 0x1000ULL ||
@@ -148,7 +166,7 @@ int starstruck_x64_task_context_switch(
                             STARSTRUCK_X64_TASK_CONTEXT_INITIAL) &&
          current->flags != (STARSTRUCK_X64_TASK_CONTEXT_PREPARED |
                             STARSTRUCK_X64_TASK_CONTEXT_SAVED)) ||
-        ((uintptr_t)current & 0xFULL) != 0U ||
+        ((uintptr_t)current & 0x3FULL) != 0U ||
         !stack_range_valid(current->stack_base, current->stack_size) ||
         current->stack_size > UINT64_MAX - current->stack_base ||
         !starstruck_x64_task_context_valid(next))

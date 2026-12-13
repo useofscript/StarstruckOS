@@ -250,13 +250,13 @@ test-x64-xstate: | $(BUILD)
 
 test-x64-task-context: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -m64 -mno-red-zone -Ikernel/x86_64 \
-		kernel/x86_64/task_context.c kernel/x86_64/task_context_switch.S \
+		kernel/x86_64/xstate.c kernel/x86_64/task_context.c kernel/x86_64/task_context_switch.S \
 		kernel/tests/task_context_test.c -o $(BUILD)/x64_task_context_test
 	$(BUILD)/x64_task_context_test
 
 test-x64-task-runtime: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -m64 -mno-red-zone -Ikernel/x86_64 -Iboot/include \
-		kernel/x86_64/task_manager.c kernel/x86_64/task_context.c \
+		kernel/x86_64/task_manager.c kernel/x86_64/xstate.c kernel/x86_64/task_context.c \
 		kernel/x86_64/task_context_switch.S kernel/x86_64/task_runtime.c \
 		kernel/x86_64/kernel_stack_backing.c kernel/x86_64/kernel_stack.c \
 		kernel/x86_64/virtual_range.c kernel/x86_64/pmm.c kernel/x86_64/vmm.c \
@@ -268,7 +268,7 @@ test-x64-task-runtime: | $(BUILD)
 test-x64-scheduler: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -m64 -mno-red-zone -Ikernel/x86_64 -Iboot/include \
 		kernel/x86_64/scheduler.c kernel/x86_64/task_runtime.c \
-		kernel/x86_64/tss.c kernel/x86_64/task_manager.c kernel/x86_64/task_context.c \
+		kernel/x86_64/tss.c kernel/x86_64/task_manager.c kernel/x86_64/xstate.c kernel/x86_64/task_context.c \
 		kernel/x86_64/address_space.c kernel/x86_64/boot_page_tables.c \
 		kernel/x86_64/task_context_switch.S kernel/x86_64/kernel_stack_backing.c \
 		kernel/x86_64/kernel_stack.c kernel/x86_64/virtual_range.c \
@@ -388,7 +388,7 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h | $(BUILD)
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-compositor: | $(BUILD)
@@ -492,7 +492,10 @@ $(BUILD)/kernel64-kernel-stack-backing.o: kernel/x86_64/kernel_stack_backing.c k
 $(BUILD)/kernel64-task-manager.o: kernel/x86_64/task_manager.c kernel/x86_64/task_manager.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/kernel64-task-context.o: kernel/x86_64/task_context.c kernel/x86_64/task_context.h | $(BUILD)
+$(BUILD)/kernel64-xstate.o: kernel/x86_64/xstate.c kernel/x86_64/xstate.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_XSTATE_FREESTANDING -Ikernel/x86_64 -c $< -o $@
+
+$(BUILD)/kernel64-task-context.o: kernel/x86_64/task_context.c kernel/x86_64/task_context.h kernel/x86_64/xstate.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
 $(BUILD)/kernel64-task-context-switch.o: kernel/x86_64/task_context_switch.S | $(BUILD)
@@ -504,8 +507,8 @@ $(BUILD)/kernel64-task-runtime.o: kernel/x86_64/task_runtime.c kernel/x86_64/tas
 $(BUILD)/kernel64-scheduler.o: kernel/x86_64/scheduler.c kernel/x86_64/scheduler.h kernel/x86_64/task_runtime.h kernel/x86_64/tss.h kernel/x86_64/address_space.h kernel/x86_64/vmm.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_SCHEDULER_FREESTANDING -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o kernel/x86_64/linker.ld
-	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -551,6 +554,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: ExitBootServices succeeded" $(BUILD)/uefi-debug.log || { echo "ExitBootServices did not succeed"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: boot menu timeout; default entry selected"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: x86_64 entry reached" $(BUILD)/uefi-debug.log || { echo "Kernel entry marker missing"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: extended processor state initialized" $(BUILD)/uefi-debug.log || { echo "Missing extended processor state initialization marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: bootstrap stack validated; context prepared" $(BUILD)/uefi-debug.log || { echo "Missing bootstrap stack context marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: boot-info v4, frame metadata, and bootstrap stack validated" $(BUILD)/uefi-debug.log || { echo "Missing kernel boot-info v4 and bootstrap stack validation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: physical allocator invariants and allocate/free test passed" $(BUILD)/uefi-debug.log || { echo "Missing PMM runtime test marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
