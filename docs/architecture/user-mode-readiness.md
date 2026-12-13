@@ -32,9 +32,13 @@ implemented and covered by host tests plus a UEFI smoke test:
    - Scheduler reaping releases the task's address-space reference and kernel
      stack only after switch-off acknowledgement, then clears the process
      binding. Construction failures must continue to roll back every resource.
-   - Before CPL3, make the launch descriptor immutable while bound and define
-     how user mappings and initial-frame storage are pinned or frozen against
-     concurrent mutation.
+   - Implemented baseline: address-space execution bindings freeze allocate,
+     unmap, seal, and destroy operations while a process is scheduler-bound.
+     Bounded copy-from-user/copy-to-user operations remain available without
+     changing mapping topology.
+   - The descriptor remains a kernel-owned mutable structure; before CPL3,
+     prevent external mutation of its launch fields and define pinning for all
+     user pages referenced by the initial frame or future execution metadata.
 
 2. **A dedicated privilege-transition trampoline**
    - Validate the descriptor and active private CR3 immediately before entry.
