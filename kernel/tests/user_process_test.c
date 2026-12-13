@@ -54,6 +54,16 @@ int starstruck_address_space_release(struct starstruck_address_space *space)
     return 1;
 }
 
+int starstruck_address_space_destroy(struct starstruck_address_space *space)
+{
+    if (!starstruck_address_space_validate(space) ||
+        space->reference_count != 1U)
+        return 0;
+    space->reference_count = 0U;
+    space->initialized = 0U;
+    return 1;
+}
+
 static void reset_space(void)
 {
     fake_space.initialized = 1U;
@@ -143,10 +153,26 @@ static void test_revalidation_detects_mapping_loss(void)
     assert(starstruck_x64_user_process_destroy(&process));
 }
 
+static void test_destroy_releases_final_reference(void)
+{
+    struct starstruck_x64_user_process process = {0};
+
+    reset_space();
+    assert(starstruck_x64_user_process_prepare(
+        &process, &fake_space, TEST_ENTRY, TEST_STACK, 0x202U));
+    assert(fake_space.reference_count == 2U);
+    assert(starstruck_address_space_release(&fake_space));
+    assert(fake_space.reference_count == 1U);
+    assert(starstruck_x64_user_process_destroy(&process));
+    assert(fake_space.initialized == 0U);
+    assert(process.initialized == 0U);
+}
+
 int main(void)
 {
     test_prepare_and_destroy();
     test_reject_invalid_entry_and_stack();
     test_revalidation_detects_mapping_loss();
+    test_destroy_releases_final_reference();
     return 0;
 }
