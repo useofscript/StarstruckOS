@@ -3,8 +3,17 @@
 .globl starstruck_x64_task_context_switch_asm
 .type starstruck_x64_task_context_switch_asm, @function
 starstruck_x64_task_context_switch_asm:
-    /* Preserve the outgoing task's complete legacy x87/MMX/SSE register file. */
-    fxsave64 96(%rdi)
+    /* Save the outgoing task's selected x87/SSE/AVX state. */
+    cmpl $0, starstruck_x64_xstate_mode(%rip)
+    jne .Lsave_xstate
+    fxsave64 128(%rdi)
+    jmp .Lsave_done
+.Lsave_xstate:
+    movq starstruck_x64_xstate_mask(%rip), %rax
+    movq %rax, %rdx
+    shrq $32, %rdx
+    xsave64 128(%rdi)
+.Lsave_done:
 
     /* Save the caller's post-return RSP and continuation address. */
     leaq 8(%rsp), %rax
@@ -19,8 +28,17 @@ starstruck_x64_task_context_switch_asm:
     movq %r15, 56(%rdi)
     movq $5, 80(%rdi) /* PREPARED | SAVED */
 
-    /* Restore the destination's extended and integer state before resuming. */
-    fxrstor64 96(%rsi)
+    /* Restore the destination's selected extended state before resuming. */
+    cmpl $0, starstruck_x64_xstate_mode(%rip)
+    jne .Lrestore_xstate
+    fxrstor64 128(%rsi)
+    jmp .Lrestore_done
+.Lrestore_xstate:
+    movq starstruck_x64_xstate_mask(%rip), %rax
+    movq %rax, %rdx
+    shrq $32, %rdx
+    xrstor64 128(%rsi)
+.Lrestore_done:
     movq 16(%rsi), %rbx
     movq 24(%rsi), %rbp
     movq 32(%rsi), %r12
