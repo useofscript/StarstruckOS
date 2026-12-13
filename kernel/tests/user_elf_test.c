@@ -155,6 +155,37 @@ int starstruck_address_space_unmap_user_page(
     return 0;
 }
 
+int starstruck_address_space_unmap_user_pages(
+    struct starstruck_address_space *space,
+    const uint64_t virtual_addresses[],
+    size_t requested_count)
+{
+    size_t i, j;
+    if (space != &fake_space || virtual_addresses == NULL ||
+        requested_count == 0U || requested_count > page_count ||
+        space->execution_bindings != 0U)
+        return 0;
+    for (i = 0U; i < requested_count; ++i) {
+        int found = 0;
+        for (j = 0U; j < page_count; ++j) {
+            if (page_addresses[j] == virtual_addresses[i])
+                found = 1;
+        }
+        if (!found)
+            return 0;
+        for (j = 0U; j < i; ++j) {
+            if (virtual_addresses[j] == virtual_addresses[i])
+                return 0;
+        }
+    }
+    for (i = requested_count; i > 0U; --i) {
+        if (!starstruck_address_space_unmap_user_page(
+                space, virtual_addresses[i - 1U]))
+            return 0;
+    }
+    return 1;
+}
+
 static void reset_fixture(void)
 {
     memset(&fake_space, 0, sizeof(fake_space));
@@ -258,6 +289,53 @@ static void test_validates_and_loads_rx_and_rw_segments(void)
     assert(page_memory[rw][4] == 0U);
 }
 
+static void test_unloads_only_the_image_pages(void)
+{
+    uint8_t image[IMAGE_SIZE];
+    uint64_t entry = 0U;
+    uint64_t unrelated_physical = 0U;
+    const uint64_t unrelated_page = TEST_RW + PAGE_SIZE;
+
+    reset_fixture();
+    make_image(image);
+    assert(starstruck_address_space_allocate_user_page(
+        &fake_space, unrelated_page, &unrelated_physical));
+    assert(starstruck_x64_user_elf_load(
+        &fake_space, image, sizeof(image), &entry) ==
+        STARSTRUCK_X64_USER_ELF_OK);
+    assert(page_count == 3U);
+    assert(starstruck_x64_user_elf_unload(
+        &fake_space, image, sizeof(image)) ==
+        STARSTRUCK_X64_USER_ELF_OK);
+    assert(page_count == 1U);
+    assert(find_page(unrelated_page) >= 0);
+    assert(find_page(TEST_RX) < 0);
+    assert(find_page(TEST_RW) < 0);
+}
+
+static void test_unload_rejects_bound_or_invalid_image_without_mutation(void)
+{
+    uint8_t image[IMAGE_SIZE];
+    uint64_t entry = 0U;
+
+    reset_fixture();
+    make_image(image);
+    assert(starstruck_x64_user_elf_load(
+        &fake_space, image, sizeof(image), &entry) ==
+        STARSTRUCK_X64_USER_ELF_OK);
+    fake_space.execution_bindings = 1U;
+    assert(starstruck_x64_user_elf_unload(
+        &fake_space, image, sizeof(image)) ==
+        STARSTRUCK_X64_USER_ELF_ERROR_ARGUMENT);
+    assert(page_count == 2U);
+    fake_space.execution_bindings = 0U;
+    image[0] = 0U;
+    assert(starstruck_x64_user_elf_unload(
+        &fake_space, image, sizeof(image)) ==
+        STARSTRUCK_X64_USER_ELF_ERROR_FORMAT);
+    assert(page_count == 2U);
+}
+
 static void test_rejects_writable_executable_and_non_executable_entry(void)
 {
     uint8_t image[IMAGE_SIZE];
@@ -343,6 +421,8 @@ static void test_rolls_back_all_pages_on_allocation_copy_and_seal_failure(void)
 int main(void)
 {
     test_validates_and_loads_rx_and_rw_segments();
+    test_unloads_only_the_image_pages();
+    test_unload_rejects_bound_or_invalid_image_without_mutation();
     test_rejects_writable_executable_and_non_executable_entry();
     test_rejects_page_overlap_and_out_of_range_segments();
     test_rolls_back_all_pages_on_allocation_copy_and_seal_failure();
