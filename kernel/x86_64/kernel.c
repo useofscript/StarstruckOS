@@ -36,6 +36,7 @@
 #include "scheduler.h"
 #include "address_space.h"
 #include "syscall.h"
+#include "syscall_gate.h"
 #include "user_process.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
@@ -409,10 +410,25 @@ static void idt_set_gate(size_t vector, uintptr_t handler, uint8_t ist_index)
     entry->reserved = 0U;
 }
 
-static void idt_set_gate_dpl3(size_t vector, uintptr_t handler, uint8_t ist_index)
+static int idt_set_gate_dpl3(size_t vector, uintptr_t handler, uint8_t ist_index)
 {
-    idt_set_gate(vector, handler, ist_index);
-    starstruck_idt[vector].type_attributes = 0xEEU;
+    struct starstruck_x64_idt_gate gate;
+    volatile struct starstruck_idt_entry *entry;
+
+    if (vector >= STARSTRUCK_IDT_ENTRIES ||
+        !starstruck_x64_build_syscall_gate(
+            &gate, (uint64_t)handler, ist_index))
+        return 0;
+
+    entry = &starstruck_idt[vector];
+    entry->offset_low = gate.offset_low;
+    entry->selector = gate.selector;
+    entry->ist = gate.ist;
+    entry->type_attributes = gate.type_attributes;
+    entry->offset_middle = gate.offset_middle;
+    entry->offset_high = gate.offset_high;
+    entry->reserved = gate.reserved;
+    return 1;
 }
 
 static int install_tss(void)
@@ -486,7 +502,9 @@ static void install_idt(void)
     /* Vector 8 is the real double-fault gate; 0x81 safely probes the same IST. */
     idt_set_gate(8U, (uintptr_t)starstruck_isr_stub_table[8], 1U);
     idt_set_gate(0x81U, (uintptr_t)&starstruck_ist_test_stub, 1U);
-    idt_set_gate_dpl3(0x80U, (uintptr_t)&starstruck_syscall_stub, 0U);
+    if (!idt_set_gate_dpl3(
+            0x80U, (uintptr_t)&starstruck_syscall_stub, 0U))
+        kernel_panic("unable to construct DPL3 syscall gate");
 
     idtr.limit = (uint16_t)(sizeof(starstruck_idt) - 1U);
     idtr.base = (uint64_t)(uintptr_t)&starstruck_idt[0];
