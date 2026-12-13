@@ -1,0 +1,5 @@
+[target.x86_64-unknown-none]
+rustflags = [
+    "-C", "no-redzone=yes",
+    "-C", "relocation-model=static",
+]
