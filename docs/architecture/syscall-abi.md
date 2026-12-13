@@ -2,7 +2,7 @@
 
 ## Register contract
 
-The initial ABI uses a future DPL3 interrupt gate at vector `0x80`.
+The initial ABI uses a DPL3 interrupt gate at vector `0x80`.
 Arguments follow the Linux-style x86-64 register convention:
 
 | Register | Meaning |
@@ -44,8 +44,13 @@ invalid ranges return `-EFAULT`; oversized writes return `-EINVAL`.
 
 ## Current integration boundary
 
-The dispatcher is compiled into the kernel and host-tested through synthetic
-user-origin frames. The IDT vector is not yet configured as a DPL3 gate, and
-the IRETQ privilege-transition trampoline is not yet wired to process tasks.
-No production path enters ring 3. Do not expose vector `0x80` until the
-privilege-transition, exception-return, and UEFI ring-3 smoke tests are ready.
+The vector-`0x80` DPL3 gate, assembly entry stub, C dispatcher, and IRETQ
+transition are connected in a controlled UEFI boot smoke test. The test runs
+a small user program that writes a message, yields to the bootstrap context,
+resumes, exits with a status code, and is then reaped. The UEFI test checks the
+user-written output and the kernel's post-cleanup success marker.
+
+This is not yet a general user-program loader or application environment.
+There is no parent wait API, filesystem-backed executable loader, process
+creation service, timer preemption, or SMP scheduling. `SYSRETQ` remains
+unused; syscall returns use the validated `IRETQ` frame.
