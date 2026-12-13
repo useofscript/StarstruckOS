@@ -56,6 +56,28 @@ int starstruck_address_space_release(struct starstruck_address_space *space)
     return 1;
 }
 
+int starstruck_pmm_frame_metadata_get(
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint32_t *references_out,
+    uint32_t *pins_out)
+{
+    (void)pmm;
+    (void)physical_address;
+    (void)references_out;
+    (void)pins_out;
+    return 0;
+}
+
+int starstruck_address_space_unmap_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address)
+{
+    (void)space;
+    (void)virtual_address;
+    return 0;
+}
+
 int starstruck_address_space_destroy(struct starstruck_address_space *space)
 {
     if (!starstruck_address_space_validate(space) ||

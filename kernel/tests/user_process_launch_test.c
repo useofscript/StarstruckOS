@@ -8,12 +8,18 @@
 #define TEST_STACK_BASE 0x0000700000002000ULL
 #define TEST_STACK_TOP 0x0000700000004000ULL
 #define TEST_STACK_BYTES (TEST_STACK_TOP - TEST_STACK_BASE)
+#define OWNED_STACK_BASE STARSTRUCK_X64_USER_STACK_BASE
+#define OWNED_STACK_TOP STARSTRUCK_X64_USER_STACK_TOP
+#define OWNED_STACK_PAGES STARSTRUCK_X64_USER_STACK_PAGE_COUNT
 
 static struct starstruck_address_space fake_space;
 static uint8_t user_memory[TEST_STACK_BYTES];
 static int entry_executable = 1;
 static int stack_writable = 1;
 static int copy_should_fail;
+static uint32_t owned_page_mask;
+static uint32_t allocation_calls;
+static uint32_t fail_allocation_call;
 
 int starstruck_address_space_validate(
     const struct starstruck_address_space *space)
@@ -23,26 +29,60 @@ int starstruck_address_space_validate(
         space->execution_bindings <= space->reference_count;
 }
 
+static int user_memory_offset(uint64_t address, size_t length, size_t *offset_out)
+{
+    if (address >= TEST_STACK_BASE && address <= TEST_STACK_TOP &&
+        length <= TEST_STACK_TOP - address) {
+        *offset_out = (size_t)(address - TEST_STACK_BASE);
+        return 1;
+    }
+    if (address >= OWNED_STACK_BASE && address <= OWNED_STACK_TOP &&
+        length <= OWNED_STACK_TOP - address) {
+        *offset_out = (size_t)(address - OWNED_STACK_BASE);
+        return 1;
+    }
+    return 0;
+}
+
 int starstruck_address_space_user_range_accessible(
     struct starstruck_address_space *space,
     uint64_t address,
     size_t length,
     uint32_t access)
 {
+    size_t offset;
+    size_t first_page, last_page;
+    uint32_t page_mask = 0U;
     if (space != &fake_space)
         return 0;
     if (address == TEST_ENTRY && length == 1U)
         return entry_executable &&
             access == (STARSTRUCK_VMM_USER_ACCESS_READ |
                        STARSTRUCK_VMM_USER_ACCESS_EXECUTE);
-    if (address < TEST_STACK_BASE || address >= TEST_STACK_TOP ||
-        length > TEST_STACK_TOP - address)
+    if (!user_memory_offset(address, length, &offset))
         return 0;
-    if (access == (STARSTRUCK_VMM_USER_ACCESS_READ |
-                   STARSTRUCK_VMM_USER_ACCESS_WRITE) ||
-        access == STARSTRUCK_VMM_USER_ACCESS_WRITE)
-        return stack_writable;
-    return 0;
+    (void)offset;
+    if (address >= TEST_STACK_BASE && address < TEST_STACK_TOP)
+        return stack_writable &&
+            (access == (STARSTRUCK_VMM_USER_ACCESS_READ |
+                        STARSTRUCK_VMM_USER_ACCESS_WRITE) ||
+             access == STARSTRUCK_VMM_USER_ACCESS_WRITE);
+    if (address < OWNED_STACK_BASE || address >= OWNED_STACK_TOP ||
+        (access != (STARSTRUCK_VMM_USER_ACCESS_READ |
+                    STARSTRUCK_VMM_USER_ACCESS_WRITE) &&
+         access != STARSTRUCK_VMM_USER_ACCESS_WRITE &&
+         access != STARSTRUCK_VMM_USER_ACCESS_READ))
+        return 0;
+    if (length == 0U)
+        return 1;
+    first_page = (size_t)(address - OWNED_STACK_BASE) /
+        (size_t)STARSTRUCK_VMM_PAGE_SIZE;
+    last_page = (size_t)(address + length - 1U - OWNED_STACK_BASE) /
+        (size_t)STARSTRUCK_VMM_PAGE_SIZE;
+    for (; first_page <= last_page; ++first_page)
+        page_mask |= 1U << first_page;
+    return (owned_page_mask & page_mask) == page_mask &&
+        (access == STARSTRUCK_VMM_USER_ACCESS_READ || stack_writable);
 }
 
 int starstruck_address_space_copy_to_user(
@@ -51,12 +91,82 @@ int starstruck_address_space_copy_to_user(
     const void *source,
     size_t length)
 {
+    size_t offset;
     if (copy_should_fail || source == NULL ||
+        !user_memory_offset(destination, length, &offset) ||
         !starstruck_address_space_user_range_accessible(
             space, destination, length, STARSTRUCK_VMM_USER_ACCESS_WRITE))
         return 0;
-    memcpy(user_memory + (size_t)(destination - TEST_STACK_BASE),
-        source, length);
+    memcpy(user_memory + offset, source, length);
+    return 1;
+}
+
+int starstruck_address_space_allocate_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint64_t *physical_address_out)
+{
+    uint32_t index;
+    if (space != &fake_space || physical_address_out == NULL)
+        return 0;
+    *physical_address_out = 0U;
+    if (fail_allocation_call != 0U &&
+        allocation_calls + 1U == fail_allocation_call) {
+        ++allocation_calls;
+        return 0;
+    }
+    ++allocation_calls;
+    if (virtual_address < OWNED_STACK_BASE ||
+        virtual_address >= OWNED_STACK_TOP ||
+        ((virtual_address - OWNED_STACK_BASE) % STARSTRUCK_VMM_PAGE_SIZE) != 0U)
+        return 0;
+    index = (uint32_t)((virtual_address - OWNED_STACK_BASE) /
+        STARSTRUCK_VMM_PAGE_SIZE);
+    if (index >= OWNED_STACK_PAGES || (owned_page_mask & (1U << index)) != 0U)
+        return 0;
+    owned_page_mask |= 1U << index;
+    *physical_address_out = 0x100000U + (uint64_t)index * STARSTRUCK_VMM_PAGE_SIZE;
+    space->mappings[index].virtual_address = virtual_address;
+    space->mappings[index].physical_address = *physical_address_out;
+    space->mappings[index].kernel_mapped = 1U;
+    space->mappings[index].user_mapped = 1U;
+    space->mapping_count = OWNED_STACK_PAGES;
+    return 1;
+}
+
+int starstruck_pmm_frame_metadata_get(
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint32_t *references_out,
+    uint32_t *pins_out)
+{
+    (void)pmm;
+    if (references_out == NULL || pins_out == NULL ||
+        physical_address < 0x100000U ||
+        physical_address >= 0x100000U +
+            (uint64_t)OWNED_STACK_PAGES * STARSTRUCK_VMM_PAGE_SIZE)
+        return 0;
+    *references_out = 2U;
+    *pins_out = 0U;
+    return 1;
+}
+
+int starstruck_address_space_unmap_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address)
+{
+    uint32_t index;
+    if (space != &fake_space || virtual_address < OWNED_STACK_BASE ||
+        virtual_address >= OWNED_STACK_TOP)
+        return 0;
+    index = (uint32_t)((virtual_address - OWNED_STACK_BASE) /
+        STARSTRUCK_VMM_PAGE_SIZE);
+    if (index >= OWNED_STACK_PAGES || (owned_page_mask & (1U << index)) == 0U)
+        return 0;
+    owned_page_mask &= ~(1U << index);
+    memset(&space->mappings[index], 0, sizeof(space->mappings[index]));
+    if (owned_page_mask == 0U)
+        space->mapping_count = 0U;
     return 1;
 }
 
@@ -116,23 +226,26 @@ static void reset_fixture(void)
     entry_executable = 1;
     stack_writable = 1;
     copy_should_fail = 0;
+    owned_page_mask = 0U;
+    allocation_calls = 0U;
+    fail_allocation_call = 0U;
+    fake_space.pmm = (struct starstruck_pmm *)(uintptr_t)0x1000U;
 }
 
 static uint64_t read_word(uint64_t address)
 {
     uint64_t value;
-    assert(address >= TEST_STACK_BASE);
-    assert(address <= TEST_STACK_TOP - sizeof(value));
-    memcpy(&value, user_memory + (size_t)(address - TEST_STACK_BASE),
-        sizeof(value));
+    size_t offset;
+    assert(user_memory_offset(address, sizeof(value), &offset));
+    memcpy(&value, user_memory + offset, sizeof(value));
     return value;
 }
 
 static const char *read_string(uint64_t address)
 {
-    assert(address >= TEST_STACK_BASE && address < TEST_STACK_TOP);
-    return (const char *)(user_memory +
-        (size_t)(address - TEST_STACK_BASE));
+    size_t offset;
+    assert(user_memory_offset(address, 1U, &offset));
+    return (const char *)(user_memory + offset);
 }
 
 static void test_prepares_process_with_arguments_and_environment(void)
@@ -228,11 +341,85 @@ static void test_rejects_copy_failure_without_binding_process(void)
     assert(fake_space.reference_count == 1U);
 }
 
+static void test_allocates_guarded_stack_and_releases_it(void)
+{
+    const char *const argv[] = {"owned-stack", "--guarded"};
+    struct starstruck_x64_user_process process = {0};
+
+    reset_fixture();
+    assert(starstruck_x64_user_process_prepare_with_allocated_stack(
+        &process, &fake_space, TEST_ENTRY, argv, 2U, NULL, 0U, 0x202U));
+    assert(process.owns_stack == 1U);
+    assert(process.owned_stack_base == OWNED_STACK_BASE);
+    assert(process.owned_stack_top == OWNED_STACK_TOP);
+    assert(process.owned_stack_page_count == OWNED_STACK_PAGES);
+    assert(process.stack_pointer >= OWNED_STACK_BASE);
+    assert(process.stack_pointer < OWNED_STACK_TOP);
+    assert(owned_page_mask == 3U);
+    assert(!starstruck_address_space_user_range_accessible(
+        &fake_space, STARSTRUCK_X64_USER_STACK_GUARD, 1U,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(starstruck_x64_user_process_validate(&process));
+    {
+        struct starstruck_x64_user_process snapshot = process;
+        snapshot.owned_stack_base += STARSTRUCK_VMM_PAGE_SIZE;
+        assert(!starstruck_x64_user_process_matches_snapshot(&process, &snapshot));
+    }
+    {
+        struct starstruck_x64_scheduler *scheduler =
+            (struct starstruck_x64_scheduler *)(uintptr_t)0x2000U;
+        assert(starstruck_x64_user_process_bind_task(&process, scheduler, 7U));
+        assert(!starstruck_x64_user_process_destroy(&process));
+        assert(owned_page_mask == 3U);
+        assert(starstruck_x64_user_process_unbind_task(&process, scheduler, 7U));
+    }
+    assert(read_word(process.stack_pointer) == 2U);
+    assert(strcmp(read_string(read_word(process.stack_pointer + 8U)),
+        "owned-stack") == 0);
+    assert(starstruck_x64_user_process_destroy(&process));
+    assert(owned_page_mask == 0U);
+    assert(fake_space.mapping_count == 0U);
+    assert(fake_space.reference_count == 1U);
+}
+
+static void test_rolls_back_partial_stack_allocation(void)
+{
+    const char *const argv[] = {"app"};
+    struct starstruck_x64_user_process process = {0};
+
+    reset_fixture();
+    fail_allocation_call = 2U;
+    assert(!starstruck_x64_user_process_prepare_with_allocated_stack(
+        &process, &fake_space, TEST_ENTRY, argv, 1U, NULL, 0U, 0x202U));
+    assert(process.initialized == 0U);
+    assert(owned_page_mask == 0U);
+    assert(fake_space.mapping_count == 0U);
+    assert(fake_space.reference_count == 1U);
+}
+
+static void test_rolls_back_stack_when_argument_copy_fails(void)
+{
+    const char *const argv[] = {"app"};
+    struct starstruck_x64_user_process process = {0};
+
+    reset_fixture();
+    copy_should_fail = 1;
+    assert(!starstruck_x64_user_process_prepare_with_allocated_stack(
+        &process, &fake_space, TEST_ENTRY, argv, 1U, NULL, 0U, 0x202U));
+    assert(process.initialized == 0U);
+    assert(owned_page_mask == 0U);
+    assert(fake_space.mapping_count == 0U);
+    assert(fake_space.reference_count == 1U);
+}
+
 int main(void)
 {
     test_prepares_process_with_arguments_and_environment();
     test_empty_arguments_and_environment();
     test_rejects_invalid_entry_or_stack_without_preparing();
     test_rejects_copy_failure_without_binding_process();
+    test_allocates_guarded_stack_and_releases_it();
+    test_rolls_back_partial_stack_allocation();
+    test_rolls_back_stack_when_argument_copy_fails();
     return 0;
 }
