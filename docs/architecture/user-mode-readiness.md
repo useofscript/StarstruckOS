@@ -79,7 +79,7 @@ implemented and covered by host tests plus a UEFI smoke test:
    - Implemented baseline: eager FXSAVE/FXRSTOR fallback or XSAVE/XRSTOR for
      x87/SSE and optionally AVX, with CPUID validation and a bounded aligned
      per-task area.
-   - Before CPL3, extend tests to exercise the actual UEFI-enabled AVX path and
+   - Before AVX-capable user applications are supported, extend tests to exercise the actual UEFI-enabled AVX path and
      establish an interrupt/exception policy for handlers that might use SIMD.
    - Do not enable AVX-512 or other XCR0 components until their layout and
      per-task storage are explicitly supported.
