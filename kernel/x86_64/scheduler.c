@@ -433,6 +433,8 @@ int starstruck_x64_scheduler_create(
     task->argument = argument;
     task->address_space = NULL;
     task->user_process = NULL;
+    task->exit_status = 0U;
+    task->exit_status_valid = 0U;
     task->occupied = 1U;
 
     if (!starstruck_task_runtime_create(
