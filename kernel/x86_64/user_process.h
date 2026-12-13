@@ -39,6 +39,9 @@ int starstruck_x64_user_process_prepare(
     uint64_t requested_rflags);
 
 /* Revalidate launch mappings and the immutable privilege-transition frame. */
+int starstruck_x64_user_process_matches_snapshot(
+    const struct starstruck_x64_user_process *process,
+    const struct starstruck_x64_user_process *snapshot);
 int starstruck_x64_user_process_validate(
     const struct starstruck_x64_user_process *process);
 
