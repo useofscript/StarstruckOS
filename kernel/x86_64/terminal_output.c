@@ -32,12 +32,13 @@ static void push_line(
 {
     char *line = output->lines[output->next];
     size_t i;
-    size_t copy_length = length;
-    if (copy_length >= STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY)
-        copy_length = STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U;
+    size_t copied = 0U;
     clear_line(line);
-    for (i = 0U; i < copy_length; ++i)
-        line[i] = text[i];
+    for (i = 0U; i < length &&
+            copied < STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U; ++i) {
+        if (text[i] != '\r')
+            line[copied++] = text[i];
+    }
     output->next = (uint8_t)(
         (output->next + 1U) % STARSTRUCK_TERMINAL_OUTPUT_LINES);
     if (output->count < STARSTRUCK_TERMINAL_OUTPUT_LINES)
