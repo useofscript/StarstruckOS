@@ -33,6 +33,20 @@ static int stack_range_valid(uint64_t base, uint64_t size)
         size <= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT - base;
 }
 
+static int xstate_configuration_valid(void)
+{
+    if (starstruck_x64_xstate_mode == STARSTRUCK_X64_XSTATE_FXSAVE)
+        return starstruck_x64_xstate_area_size ==
+            STARSTRUCK_X64_XSAVE_LEGACY_AREA_SIZE;
+    if (starstruck_x64_xstate_mode == STARSTRUCK_X64_XSTATE_XSAVE)
+        return (starstruck_x64_xstate_mask == STARSTRUCK_X64_XCR0_LEGACY ||
+                starstruck_x64_xstate_mask ==
+                    (STARSTRUCK_X64_XCR0_LEGACY | STARSTRUCK_X64_XCR0_AVX)) &&
+            starstruck_x64_xstate_area_size >= STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE &&
+            starstruck_x64_xstate_area_size <= STARSTRUCK_X64_TASK_XSTATE_AREA_SIZE;
+    return 0;
+}
+
 static void initialize_xstate_area(uint8_t *area)
 {
     uint16_t *control_word = (uint16_t *)(void *)area;
@@ -114,7 +128,7 @@ int starstruck_x64_task_context_valid(
     uint64_t stack_end;
     uint64_t expected_flags;
 
-    if (context == NULL ||
+    if (context == NULL || !xstate_configuration_valid() ||
         ((uintptr_t)context & 0x3FULL) != 0U ||
         ((uintptr_t)context->xstate_area & 0x3FULL) != 0U ||
         !stack_range_valid(context->stack_base, context->stack_size) ||
