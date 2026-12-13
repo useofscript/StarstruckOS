@@ -44,6 +44,13 @@ int starstruck_x64_user_process_matches_snapshot(
     const struct starstruck_x64_user_process *snapshot);
 int starstruck_x64_user_process_validate(
     const struct starstruck_x64_user_process *process);
+/* Read-only accessors for scheduler and syscall subsystems. */
+struct starstruck_address_space *starstruck_x64_user_process_address_space(
+    const struct starstruck_x64_user_process *process);
+int starstruck_x64_user_process_is_bound_to(
+    const struct starstruck_x64_user_process *process,
+    const struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id);
 
 /*
  * Bind a prepared process to a scheduler-owned kernel task. Binding alone does
