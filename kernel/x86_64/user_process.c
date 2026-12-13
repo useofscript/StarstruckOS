@@ -133,6 +133,7 @@ int starstruck_x64_user_process_can_enter(
     struct starstruck_x64_scheduler_task *task;
     uint64_t stack_end;
     uint64_t expected_rsp0;
+    uint64_t current_rsp;
 
     if (scheduler == NULL || process == NULL ||
         scheduler->initialized == 0U ||
@@ -166,8 +167,11 @@ int starstruck_x64_user_process_can_enter(
         return 0;
 
     stack_end = task->context->stack_base + task->context->stack_size;
-    expected_rsp0 = stack_end - STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE;
-    if (scheduler->tss->rsp0 != expected_rsp0)
+    expected_rsp0 = stack_end;
+    __asm__ __volatile__("movq %%rsp, %0" : "=r"(current_rsp));
+    if (scheduler->tss->rsp0 != expected_rsp0 ||
+        current_rsp < task->context->stack_base ||
+        current_rsp >= stack_end - STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE)
         return 0;
 
     return 1;
