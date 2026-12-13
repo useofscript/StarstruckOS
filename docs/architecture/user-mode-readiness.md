@@ -45,11 +45,18 @@ implemented and covered by host tests plus a UEFI smoke test:
      referenced by the initial frame or future execution metadata.
 
 2. **A dedicated privilege-transition trampoline**
-   - Validate the descriptor and active private CR3 immediately before entry.
-   - Build the five-word IRETQ privilege frame on the task's kernel stack.
-   - Enter with the configured ring-3 code/data selectors and sanitized RFLAGS.
-   - Never return through the kernel task-start trampoline.
-   - Keep the task's TSS RSP0 pointed at its own guarded kernel stack.
+   - Implemented baseline: a non-returning assembly `IRETQ` trampoline consumes
+     the validated five-slot frame, loads user DS/ES/FS/GS selectors, clears
+     FS/GS base MSRs, and starts with zeroed general-purpose registers.
+   - A C preflight validates the process snapshot, private CR3, task context,
+     execution binding, and TSS RSP0 immediately before entry.
+   - User-task execution begins below a reserved 8 KiB top-of-stack region;
+     TSS RSP0 points to that reserved region for privilege-changing interrupts.
+     This keeps user interrupt/syscall frames away from the suspended entry
+     stack.
+   - Still required: wire the trampoline to a real user task only after the
+     DPL3 syscall gate and UEFI ring-3 smoke path are ready. No current boot
+     path invokes the trampoline.
 
 3. **A syscall ABI and controlled return path**
    - Implemented baseline: a host-testable C dispatcher for vector `0x80`
