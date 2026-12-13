@@ -1,5 +1,14 @@
 #include "user_iret_frame.h"
 
+#include <stddef.h>
+
+_Static_assert(offsetof(struct starstruck_x64_user_iret_frame, instruction_pointer) == 0U, "IRETQ RIP offset changed");
+_Static_assert(offsetof(struct starstruck_x64_user_iret_frame, code_segment) == 8U, "IRETQ CS offset changed");
+_Static_assert(offsetof(struct starstruck_x64_user_iret_frame, rflags) == 16U, "IRETQ RFLAGS offset changed");
+_Static_assert(offsetof(struct starstruck_x64_user_iret_frame, stack_pointer) == 24U, "IRETQ RSP offset changed");
+_Static_assert(offsetof(struct starstruck_x64_user_iret_frame, stack_segment) == 32U, "IRETQ SS offset changed");
+_Static_assert(sizeof(struct starstruck_x64_user_iret_frame) == 40U, "IRETQ frame size changed");
+
 int starstruck_x64_build_user_iret_frame(
     struct starstruck_x64_user_iret_frame *frame,
     uint64_t entry,

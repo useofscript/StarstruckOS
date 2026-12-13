@@ -12,6 +12,8 @@ struct starstruck_x64_scheduler;
 struct starstruck_address_space;
 
 #define STARSTRUCK_X64_SCHEDULER_MAX_TASKS STARSTRUCK_TASK_RUNTIME_MAX_COUNT
+/* Top 8 KiB is reserved for CPL3-to-CPL0 interrupt/syscall frames. */
+#define STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE 8192ULL
 
 struct starstruck_x64_scheduler_task {
     struct starstruck_x64_scheduler *scheduler;
