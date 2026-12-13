@@ -79,6 +79,8 @@ extern void starstruck_ist_test_stub(void);
 extern void starstruck_x64_syscall_entry(void);
 extern const uint8_t starstruck_user_smoke_start[];
 extern const uint8_t starstruck_user_smoke_end[];
+extern const uint8_t starstruck_user_fault_smoke_start[];
+extern const uint8_t starstruck_user_fault_smoke_end[];
 
 static struct starstruck_pmm starstruck_physical_memory;
 static struct starstruck_vmm starstruck_virtual_memory;
@@ -106,6 +108,9 @@ static struct starstruck_x64_scheduler starstruck_scheduler_state;
 static struct starstruck_x64_syscall_context starstruck_syscall_context;
 static struct starstruck_address_space starstruck_user_smoke_space;
 static struct starstruck_x64_user_process starstruck_user_smoke_process;
+static struct starstruck_address_space starstruck_user_fault_space;
+static struct starstruck_x64_user_process starstruck_user_fault_process;
+static uint64_t starstruck_user_fault_task_id;
 static uint64_t starstruck_user_smoke_task_id;
 static size_t starstruck_user_smoke_output_offset;
 static struct starstruck_x64_user_fault_record starstruck_last_user_fault;
@@ -2351,6 +2356,96 @@ static void run_user_mode_smoke(void)
     debug_write("STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed\r\n");
 }
 
+#define STARSTRUCK_USER_FAULT_CODE_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x4000ULL)
+#define STARSTRUCK_USER_FAULT_STACK_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x5000ULL)
+#define STARSTRUCK_USER_FAULT_STACK_TOP \
+    (STARSTRUCK_USER_FAULT_STACK_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE)
+#define STARSTRUCK_USER_FAULT_ADDRESS \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x9000ULL)
+
+static void run_user_fault_smoke(void)
+{
+    uint64_t code_physical = 0U;
+    uint64_t stack_physical = 0U;
+    size_t code_size = (size_t)(
+        (uintptr_t)starstruck_user_fault_smoke_end -
+        (uintptr_t)starstruck_user_fault_smoke_start);
+
+    starstruck_last_user_fault = (struct starstruck_x64_user_fault_record){0};
+    if (code_size == 0U || code_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        !starstruck_address_space_create(
+            &starstruck_user_fault_space,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            16U) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_user_fault_space,
+            STARSTRUCK_USER_FAULT_CODE_PAGE, &code_physical) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_user_fault_space,
+            STARSTRUCK_USER_FAULT_STACK_PAGE, &stack_physical) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_user_fault_space,
+            STARSTRUCK_USER_FAULT_CODE_PAGE,
+            starstruck_user_fault_smoke_start, code_size) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_user_fault_space,
+            STARSTRUCK_USER_FAULT_CODE_PAGE,
+            (STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE)) ||
+        !starstruck_x64_user_process_prepare(
+            &starstruck_user_fault_process,
+            &starstruck_user_fault_space,
+            STARSTRUCK_USER_FAULT_CODE_PAGE,
+            STARSTRUCK_USER_FAULT_STACK_TOP,
+            0x202U))
+        kernel_panic("unable to prepare ring-3 page-fault smoke process");
+    if (code_physical == 0U || stack_physical == 0U)
+        kernel_panic("ring-3 page-fault smoke pages lack physical backing");
+
+    if (!starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state,
+            &starstruck_user_fault_process,
+            user_smoke_entry,
+            &starstruck_user_fault_process,
+            &starstruck_user_fault_task_id))
+        kernel_panic("unable to create ring-3 page-fault smoke task");
+
+    pic_set_masks(0xFFU, 0xFFU);
+    __asm__ __volatile__("cli" : : : "memory");
+    if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
+        starstruck_scheduler_state.current != NULL ||
+        starstruck_scheduler_state.active_cr3 !=
+            starstruck_virtual_memory.root_physical_address ||
+        starstruck_last_user_fault.valid == 0U ||
+        starstruck_last_user_fault.task_id != starstruck_user_fault_task_id ||
+        starstruck_last_user_fault.vector != STARSTRUCK_X64_PAGE_FAULT_VECTOR ||
+        starstruck_last_user_fault.fault_address != STARSTRUCK_USER_FAULT_ADDRESS ||
+        (starstruck_last_user_fault.error_code & 0x7ULL) != 0x4ULL ||
+        starstruck_last_user_fault.instruction_pointer <
+            STARSTRUCK_USER_FAULT_CODE_PAGE ||
+        starstruck_last_user_fault.instruction_pointer >=
+            STARSTRUCK_USER_FAULT_CODE_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE ||
+        starstruck_last_user_fault.user_stack_pointer <=
+            STARSTRUCK_USER_FAULT_STACK_PAGE ||
+        starstruck_last_user_fault.user_stack_pointer >
+            STARSTRUCK_USER_FAULT_STACK_TOP ||
+        starstruck_last_user_fault.user_stack_segment !=
+            STARSTRUCK_X64_USER_DATA_SELECTOR ||
+        !starstruck_x64_scheduler_reap(
+            &starstruck_scheduler_state, starstruck_user_fault_task_id) ||
+        !starstruck_x64_user_process_destroy(&starstruck_user_fault_process) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_user_fault_space, STARSTRUCK_USER_FAULT_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_user_fault_space, STARSTRUCK_USER_FAULT_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_user_fault_space))
+        kernel_panic("ring-3 page-fault containment or cleanup smoke failed");
+
+    debug_write("STARSTRUCKOS: ring-3 user page-fault containment smoke passed\\r\\n");
+}
+
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
 {
@@ -2482,6 +2577,7 @@ static __attribute__((noreturn)) void start_desktop_session(
 
     debug_write("STARSTRUCKOS: scheduler CR3 and TSS smoke test passed\r\n");
     run_user_mode_smoke();
+    run_user_fault_smoke();
 
     if (!starstruck_x64_scheduler_create(
             &starstruck_scheduler_state,
