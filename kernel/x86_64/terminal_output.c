@@ -15,6 +15,8 @@ void starstruck_terminal_output_init(
         return;
     output->next = 0U;
     output->count = 0U;
+    output->current_length = 0U;
+    output->line_active = 0U;
     for (i = 0U; i < STARSTRUCK_TERMINAL_OUTPUT_LINES; ++i)
         clear_line(output->lines[i]);
 }
@@ -25,31 +27,58 @@ void starstruck_terminal_output_clear(
     starstruck_terminal_output_init(output);
 }
 
-static void push_line(
-    struct starstruck_terminal_output *output,
-    const char *text,
-    size_t length)
+static void begin_line(struct starstruck_terminal_output *output)
 {
-    char *line = output->lines[output->next];
-    size_t i;
-    size_t copied = 0U;
-    clear_line(line);
-    for (i = 0U; i < length &&
-            copied < STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U; ++i) {
-        if (text[i] != '\r') {
-            unsigned char value = (unsigned char)text[i];
-            /* Keep stored lines NUL-terminated and prevent control bytes from
-             * truncating or disrupting the framebuffer text renderer. */
-            if (value < 0x20U || value == 0x7FU)
-                line[copied++] = '?';
-            else
-                line[copied++] = text[i];
-        }
-    }
+    clear_line(output->lines[output->next]);
     output->next = (uint8_t)(
         (output->next + 1U) % STARSTRUCK_TERMINAL_OUTPUT_LINES);
     if (output->count < STARSTRUCK_TERMINAL_OUTPUT_LINES)
         ++output->count;
+    output->current_length = 0U;
+    output->line_active = 1U;
+}
+
+static char *current_line(struct starstruck_terminal_output *output)
+{
+    size_t slot = (output->next + STARSTRUCK_TERMINAL_OUTPUT_LINES - 1U) %
+        STARSTRUCK_TERMINAL_OUTPUT_LINES;
+    return output->lines[slot];
+}
+
+static void append_character(
+    struct starstruck_terminal_output *output,
+    char character)
+{
+    char *line;
+    if (output->line_active == 0U)
+        begin_line(output);
+    if (output->current_length >=
+            STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U) {
+        output->line_active = 0U;
+        output->current_length = 0U;
+        begin_line(output);
+    }
+    line = current_line(output);
+    line[output->current_length++] = character;
+    line[output->current_length] = '\0';
+}
+
+static void finish_line(struct starstruck_terminal_output *output)
+{
+    if (output->line_active == 0U)
+        begin_line(output);
+    output->line_active = 0U;
+    output->current_length = 0U;
+}
+
+static void erase_character(struct starstruck_terminal_output *output)
+{
+    char *line;
+    if (output->line_active == 0U || output->current_length == 0U)
+        return;
+    line = current_line(output);
+    --output->current_length;
+    line[output->current_length] = '\0';
 }
 
 int starstruck_terminal_output_write(
@@ -57,40 +86,41 @@ int starstruck_terminal_output_write(
     const char *text,
     size_t length)
 {
-    size_t start = 0U;
-    size_t i = 0U;
+    size_t i;
     if (output == 0 || (text == 0 && length != 0U) ||
         length > STARSTRUCK_TERMINAL_OUTPUT_MAX_WRITE ||
         output->next >= STARSTRUCK_TERMINAL_OUTPUT_LINES ||
-        output->count > STARSTRUCK_TERMINAL_OUTPUT_LINES)
+        output->count > STARSTRUCK_TERMINAL_OUTPUT_LINES ||
+        output->line_active > 1U ||
+        output->current_length >= STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY ||
+        (output->line_active != 0U && output->count == 0U) ||
+        (output->line_active == 0U && output->current_length != 0U))
         return 0;
     if (length == 0U)
         return 1;
 
-    while (i < length) {
-        /* Ignore carriage returns so CRLF and lone CR do not become glyphs. */
-        if (text[i] == '\r') {
-            ++i;
+    for (i = 0U; i < length; ++i) {
+        unsigned char value = (unsigned char)text[i];
+        if (value == (unsigned char)'\r')
             continue;
+        if (value == (unsigned char)'\n') {
+            finish_line(output);
+        } else if (value == (unsigned char)'\b') {
+            erase_character(output);
+        } else if (value == (unsigned char)'\t') {
+            size_t column = output->line_active != 0U ?
+                output->current_length : 0U;
+            size_t spaces = 4U - (column % 4U);
+            while (spaces > 0U) {
+                append_character(output, ' ');
+                --spaces;
+            }
+        } else if (value < 0x20U || value == 0x7FU) {
+            append_character(output, '?');
+        } else {
+            append_character(output, text[i]);
         }
-        if (text[i] == '\n') {
-            push_line(output, text + start, i - start);
-            ++i;
-            start = i;
-            continue;
-        }
-        if (i - start == STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U) {
-            push_line(
-                output, text + start,
-                STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY - 1U);
-            start = i;
-        }
-        ++i;
     }
-    if (start < length)
-        push_line(output, text + start, length - start);
-    else if (text[length - 1U] == '\n')
-        push_line(output, "", 0U);
     return 1;
 }
 
