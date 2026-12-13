@@ -245,7 +245,7 @@ test-x64-user-process: | $(BUILD)
 	$(BUILD)/x64_user_process_test
 
 test-x64-user-stack: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
 		kernel/x86_64/user_stack.c kernel/tests/user_stack_test.c \
 		-o $(BUILD)/x64_user_stack_test
 	$(BUILD)/x64_user_stack_test
