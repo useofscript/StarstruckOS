@@ -64,4 +64,15 @@ int starstruck_x64_user_elf_load(
     size_t image_size,
     uint64_t *entry_point_out);
 
+/*
+ * Unmap exactly the PT_LOAD pages described by a previously loaded image.
+ * The image must still be available and the address space must be unbound.
+ * Unrelated mappings are preserved; the complete page set is preflighted
+ * before teardown begins.
+ */
+int starstruck_x64_user_elf_unload(
+    struct starstruck_address_space *address_space,
+    const void *image,
+    size_t image_size);
+
 #endif

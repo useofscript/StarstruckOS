@@ -74,6 +74,16 @@ int starstruck_address_space_unmap_user_page(
     struct starstruck_address_space *space,
     uint64_t virtual_address);
 
+/*
+ * Preflight and remove a set of user pages as one cleanup operation. Every
+ * mapping must be present, unpinned, uniquely referenced by this address
+ * space, and execution must be unbound before any page is removed.
+ */
+int starstruck_address_space_unmap_user_pages(
+    struct starstruck_address_space *space,
+    const uint64_t virtual_addresses[],
+    size_t page_count);
+
 /* One-way seal from RW/NX to RO/NX or RX; the writable alias is removed first.
  * A failed transition may leave the page more restrictive, but never W+X. */
 int starstruck_address_space_seal_user_page(
