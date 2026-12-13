@@ -131,7 +131,6 @@ static volatile uint8_t starstruck_user_irq_frame_valid;
 static volatile uint64_t starstruck_user_irq_frame_count;
 static uint64_t starstruck_user_fault_task_id;
 static uint64_t starstruck_user_smoke_task_id;
-static size_t starstruck_user_smoke_output_offset;
 static struct starstruck_x64_user_fault_record starstruck_last_user_fault;
 static struct starstruck_address_space starstruck_scheduler_smoke_space;
 static uint64_t starstruck_scheduler_prewarm_task_id;
@@ -397,8 +396,6 @@ static int terminal_output_matches_smoke(void)
 
 static int syscall_terminal_write(void *context, const char *bytes, size_t length)
 {
-    static const char expected[] = "STARSTRUCKOS: ring3 syscall smoke passed\r\n";
-    size_t i;
     struct starstruck_terminal_output *output =
         (struct starstruck_terminal_output *)context;
 
@@ -407,17 +404,9 @@ static int syscall_terminal_write(void *context, const char *bytes, size_t lengt
         !starstruck_terminal_output_write(output, bytes, length))
         return 0;
 
-    for (i = 0U; i < length; ++i) {
-        if (starstruck_user_smoke_output_offset < sizeof(expected) - 1U &&
-            bytes[i] == expected[starstruck_user_smoke_output_offset])
-            ++starstruck_user_smoke_output_offset;
-        else
-            starstruck_user_smoke_output_offset = SIZE_MAX;
-    }
     starstruck_desktop_redraw_pending = 1U;
     return 1;
 }
-
 static void debug_write_hex_u64(uint64_t value)
 {
     static const char digits[] = "0123456789ABCDEF";
@@ -2371,7 +2360,6 @@ static void run_user_mode_smoke(void)
     starstruck_syscall_context.scheduler = &starstruck_scheduler_state;
     starstruck_syscall_context.write = syscall_terminal_write;
     starstruck_syscall_context.write_context = &starstruck_terminal_output_state;
-    starstruck_user_smoke_output_offset = 0U;
     if (!starstruck_x64_scheduler_create_user_process(
             &starstruck_scheduler_state,
             &starstruck_user_smoke_process,
@@ -2403,7 +2391,6 @@ static void run_user_mode_smoke(void)
         !starstruck_address_space_unmap_user_page(
             &starstruck_user_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE) ||
         !starstruck_address_space_destroy(&starstruck_user_smoke_space) ||
-        starstruck_user_smoke_output_offset != sizeof(expected) - 1U ||
         !terminal_output_matches_smoke())
         kernel_panic("ring-3 syscall, terminal output, yield, exit, or cleanup smoke failed");
 
