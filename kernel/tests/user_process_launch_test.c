@@ -61,6 +61,7 @@ int starstruck_address_space_user_range_accessible(
                        STARSTRUCK_VMM_USER_ACCESS_EXECUTE);
     if (!user_memory_offset(address, length, &offset))
         return 0;
+    (void)offset;
     if (address >= TEST_STACK_BASE && address < TEST_STACK_TOP)
         return stack_writable &&
             (access == (STARSTRUCK_VMM_USER_ACCESS_READ |
@@ -359,6 +360,19 @@ static void test_allocates_guarded_stack_and_releases_it(void)
         &fake_space, STARSTRUCK_X64_USER_STACK_GUARD, 1U,
         STARSTRUCK_VMM_USER_ACCESS_READ));
     assert(starstruck_x64_user_process_validate(&process));
+    {
+        struct starstruck_x64_user_process snapshot = process;
+        snapshot.owned_stack_base += STARSTRUCK_VMM_PAGE_SIZE;
+        assert(!starstruck_x64_user_process_matches_snapshot(&process, &snapshot));
+    }
+    {
+        struct starstruck_x64_scheduler *scheduler =
+            (struct starstruck_x64_scheduler *)(uintptr_t)0x2000U;
+        assert(starstruck_x64_user_process_bind_task(&process, scheduler, 7U));
+        assert(!starstruck_x64_user_process_destroy(&process));
+        assert(owned_page_mask == 3U);
+        assert(starstruck_x64_user_process_unbind_task(&process, scheduler, 7U));
+    }
     assert(read_word(process.stack_pointer) == 2U);
     assert(strcmp(read_string(read_word(process.stack_pointer + 8U)),
         "owned-stack") == 0);
