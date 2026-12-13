@@ -197,7 +197,7 @@ test-x64-syscall-gate: | $(BUILD)
 	$(BUILD)/x64_syscall_gate_test
 
 test-x64-syscall-entry: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
 		kernel/x86_64/syscall_entry.c kernel/tests/syscall_entry_test.c \
 		-o $(BUILD)/x64_syscall_entry_test
 	$(BUILD)/x64_syscall_entry_test
