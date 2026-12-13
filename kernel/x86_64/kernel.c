@@ -2305,7 +2305,7 @@ static __attribute__((noreturn)) void start_desktop_session(
     starstruck_syscall_context.write_context = NULL;
     if (!starstruck_x64_syscall_entry_configure(&starstruck_syscall_context))
         kernel_panic("unable to configure syscall dispatcher context");
-    debug_write("STARSTRUCKOS: syscall dispatcher context configured; DPL3 gate remains disabled\\r\\n");
+    debug_write("STARSTRUCKOS: syscall dispatcher context configured; DPL3 gate remains disabled\r\n");
 
     /* Establish the shared kernel-stack PML4 slot before cloning address spaces. */
     if (!starstruck_x64_scheduler_create(
