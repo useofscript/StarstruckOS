@@ -129,6 +129,7 @@ int starstruck_address_space_validate(
         space->table_pool_page_count == 0U ||
         space->table_pool_page_count > STARSTRUCK_VMM_MAX_TABLE_PAGES ||
         space->reference_count == 0U ||
+        space->execution_bindings > space->reference_count ||
         space->mapping_count > STARSTRUCK_ADDRESS_SPACE_MAX_MAPPINGS)
         return 0;
 
@@ -385,9 +386,29 @@ int starstruck_address_space_retain(struct starstruck_address_space *space)
 int starstruck_address_space_release(struct starstruck_address_space *space)
 {
     if (!starstruck_address_space_validate(space) ||
-        space->reference_count <= 1U)
+        space->reference_count <= 1U ||
+        space->reference_count <= space->execution_bindings)
         return 0;
     --space->reference_count;
+    return 1;
+}
+
+int starstruck_address_space_bind_execution(struct starstruck_address_space *space)
+{
+    if (!starstruck_address_space_validate(space) ||
+        space->execution_bindings == UINT32_MAX ||
+        space->execution_bindings >= space->reference_count)
+        return 0;
+    ++space->execution_bindings;
+    return 1;
+}
+
+int starstruck_address_space_unbind_execution(struct starstruck_address_space *space)
+{
+    if (!starstruck_address_space_validate(space) ||
+        space->execution_bindings == 0U)
+        return 0;
+    --space->execution_bindings;
     return 1;
 }
 
@@ -404,6 +425,7 @@ int starstruck_address_space_allocate_user_page(
     *physical_address_out = 0U;
 
     if (!starstruck_address_space_validate(space) ||
+        space->execution_bindings != 0U ||
         !valid_user_page_address(virtual_address) ||
         space->mapping_count >= STARSTRUCK_ADDRESS_SPACE_MAX_MAPPINGS)
         return 0;
@@ -471,6 +493,7 @@ int starstruck_address_space_unmap_user_page(
     size_t i;
 
     if (!starstruck_address_space_validate(space) ||
+        space->execution_bindings != 0U ||
         !valid_user_page_address(virtual_address))
         return 0;
 
@@ -498,6 +521,7 @@ int starstruck_address_space_seal_user_page(
 
     if ((access != read_only && access != read_execute) ||
         !starstruck_address_space_validate(space) ||
+        space->execution_bindings != 0U ||
         !valid_user_page_address(virtual_address))
         return 0;
 
@@ -767,6 +791,7 @@ int starstruck_address_space_destroy(struct starstruck_address_space *space)
 
     if (!starstruck_address_space_validate(space) ||
         space->reference_count != 1U ||
+        space->execution_bindings != 0U ||
         address_space_cr3_is_active(space))
         return 0;
 
