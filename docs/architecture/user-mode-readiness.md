@@ -97,7 +97,7 @@ implemented and covered by host tests plus a UEFI smoke test:
    - A boot-time user `#PF` smoke now verifies the recorded task ID, vector,
      CR2 address, user RIP/RSP, selector state, not-present user-read error
      bits, kernel-CR3 restoration, and deferred task/address-space reclamation.
-     A separate user IRQ-return smoke is still required.
+     A controlled user IRQ-return smoke now enables only PIT IRQ0 while a fixed CPL3 task runs with IF set. The IRQ common path validates the saved user frame, restores user selectors, and returns through IRETQ; the test verifies the task continues to its exit syscall and that the private address space is reclaimed.
 
 6. **Broader user-mode validation**
    - Implemented boot smoke: map a dedicated user code page RX and stack page
