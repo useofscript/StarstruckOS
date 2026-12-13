@@ -5,7 +5,7 @@
  * int 0x80 arrives from CPL3 with the hardware frame:
  * RIP, CS, RFLAGS, old RSP, old SS. Normalize it to the C frame ABI by
  * adding vector/error-code slots, then save every general-purpose register.
- * The IDT gate remains disabled until the complete user-return path is tested.
+ * The DPL3 gate is used only by the controlled UEFI ring-3 smoke process.
  */
 .global starstruck_x64_syscall_entry
 .type starstruck_x64_syscall_entry, @function
@@ -37,11 +37,23 @@ starstruck_x64_syscall_entry:
     /* The TSS RSP0 is 16-byte aligned; this frame preserves call alignment. */
     movq %rsp, %rbx
     movq %rsp, %rdi
+    /* C handlers must run with kernel data selectors. */
+    movw $0x10, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     andq $-16, %rsp
     call starstruck_x64_syscall_entry_dispatch
     testl %eax, %eax
     jz .Lsyscall_entry_halt
 
+    /* This entry is CPL3-only; restore the user data selectors before IRETQ. */
+    movw $0x23, %ax
+    movw %ax, %ds
+    movw %ax, %es
+    movw %ax, %fs
+    movw %ax, %gs
     movq %rbx, %rsp
     popq %r15
     popq %r14
