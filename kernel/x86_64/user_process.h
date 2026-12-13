@@ -12,7 +12,7 @@ struct starstruck_x64_scheduler;
 
 /*
  * Kernel-owned launch metadata for a future ring-3 process.
- * This object does not schedule the process or execute IRETQ.
+ * It can be bound to a kernel scheduler task but does not enter ring 3 or execute IRETQ.
  * Callers must zero-initialize it before the first prepare operation.
  */
 struct starstruck_x64_user_process {
