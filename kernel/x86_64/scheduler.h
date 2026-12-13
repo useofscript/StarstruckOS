@@ -85,6 +85,14 @@ int starstruck_x64_scheduler_wake(
     struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id);
 
+/*
+ * Permanently fault the currently executing task. This is restricted to a
+ * task with a validated private address space and never returns; the caller
+ * must be on that task's kernel stack (for example, after a CPL3 exception).
+ */
+void starstruck_x64_scheduler_fault_current(
+    struct starstruck_x64_scheduler *scheduler) __attribute__((noreturn));
+
 /* Reaping is restricted to the bootstrap context, after switch-off acknowledgement. */
 int starstruck_x64_scheduler_reap(
     struct starstruck_x64_scheduler *scheduler,
