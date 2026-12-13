@@ -366,21 +366,46 @@ static void debug_write(const char *text)
     }
 }
 
-static int syscall_debug_write(void *context, const char *bytes, size_t length)
+static int terminal_output_matches_smoke(void)
+{
+    static const char expected[] = "STARSTRUCKOS: ring3 syscall smoke passed";
+    const char *line;
+    size_t i;
+
+    if (starstruck_terminal_output_state.count == 0U)
+        return 0;
+    line = starstruck_terminal_output_line(
+        &starstruck_terminal_output_state,
+        (size_t)starstruck_terminal_output_state.count - 1U);
+    if (line == NULL)
+        return 0;
+    for (i = 0U; i < sizeof(expected); ++i) {
+        if (line[i] != expected[i])
+            return 0;
+    }
+    return 1;
+}
+
+static int syscall_terminal_write(void *context, const char *bytes, size_t length)
 {
     static const char expected[] = "STARSTRUCKOS: ring3 syscall smoke passed\r\n";
     size_t i;
+    struct starstruck_terminal_output *output =
+        (struct starstruck_terminal_output *)context;
 
-    if (context != NULL || (bytes == NULL && length != 0U))
+    if (output != &starstruck_terminal_output_state ||
+        (bytes == NULL && length != 0U) ||
+        !starstruck_terminal_output_write(output, bytes, length))
         return 0;
+
     for (i = 0U; i < length; ++i) {
-        __asm__ __volatile__("outb %0, %1" : : "a"(bytes[i]), "Nd"(0xE9));
         if (starstruck_user_smoke_output_offset < sizeof(expected) - 1U &&
             bytes[i] == expected[starstruck_user_smoke_output_offset])
             ++starstruck_user_smoke_output_offset;
         else
             starstruck_user_smoke_output_offset = SIZE_MAX;
     }
+    starstruck_desktop_redraw_pending = 1U;
     return 1;
 }
 
@@ -2335,8 +2360,8 @@ static void run_user_mode_smoke(void)
         kernel_panic("ring-3 smoke pages have invalid physical backing");
 
     starstruck_syscall_context.scheduler = &starstruck_scheduler_state;
-    starstruck_syscall_context.write = syscall_debug_write;
-    starstruck_syscall_context.write_context = NULL;
+    starstruck_syscall_context.write = syscall_terminal_write;
+    starstruck_syscall_context.write_context = &starstruck_terminal_output_state;
     starstruck_user_smoke_output_offset = 0U;
     if (!starstruck_x64_scheduler_create_user_process(
             &starstruck_scheduler_state,
@@ -2369,9 +2394,11 @@ static void run_user_mode_smoke(void)
         !starstruck_address_space_unmap_user_page(
             &starstruck_user_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE) ||
         !starstruck_address_space_destroy(&starstruck_user_smoke_space) ||
-        starstruck_user_smoke_output_offset != sizeof(expected) - 1U)
-        kernel_panic("ring-3 syscall, yield, exit, or cleanup smoke failed");
+        starstruck_user_smoke_output_offset != sizeof(expected) - 1U ||
+        !terminal_output_matches_smoke())
+        kernel_panic("ring-3 syscall, terminal output, yield, exit, or cleanup smoke failed");
 
+    debug_write("STARSTRUCKOS: ring3 syscall smoke passed\r\n");
     debug_write("STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed\r\n");
 }
 
@@ -2789,8 +2816,8 @@ static __attribute__((noreturn)) void start_desktop_session(
 
     /* Keep the dispatcher context ready, but do not install the DPL3 IDT gate. */
     starstruck_syscall_context.scheduler = &starstruck_scheduler_state;
-    starstruck_syscall_context.write = syscall_debug_write;
-    starstruck_syscall_context.write_context = NULL;
+    starstruck_syscall_context.write = syscall_terminal_write;
+    starstruck_syscall_context.write_context = &starstruck_terminal_output_state;
     if (!starstruck_x64_syscall_entry_configure(&starstruck_syscall_context))
         kernel_panic("unable to configure syscall dispatcher context");
     debug_write("STARSTRUCKOS: syscall dispatcher context configured; DPL3 gate reserved for the fixed ring-3 smoke\r\n");
