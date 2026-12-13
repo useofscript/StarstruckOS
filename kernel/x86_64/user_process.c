@@ -231,7 +231,8 @@ int starstruck_x64_user_process_destroy(
     if (process == NULL || process->initialized != 1U ||
         process->task_bound != 0U || process->scheduler != NULL ||
         process->scheduler_task_id != STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID ||
-        process->address_space == NULL)
+        process->address_space == NULL ||
+        !starstruck_x64_user_process_validate(process))
         return 0;
 
     address_space = process->address_space;
