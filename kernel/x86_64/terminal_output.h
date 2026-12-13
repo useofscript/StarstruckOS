@@ -13,6 +13,8 @@ struct starstruck_terminal_output {
         [STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY];
     uint8_t next;
     uint8_t count;
+    uint8_t current_length;
+    uint8_t line_active;
 };
 
 void starstruck_terminal_output_init(
