@@ -1,0 +1,5 @@
+version = 4
+
+[[package]]
+name = "starstruck-kernel"
+version = "0.1.0"
