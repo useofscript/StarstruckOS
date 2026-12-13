@@ -483,8 +483,8 @@ int starstruck_exception_report(
 
     /*
      * Only the intentional kernel breakpoint probe may resume. User-origin
-     * exceptions, including #BP, fail closed until process fault termination
-     * and containment are implemented.
+     * exceptions are recorded and handed to the scheduler for permanent task
+     * termination; kernel-origin exceptions remain fatal.
      */
     if (starstruck_x64_exception_classify(frame) ==
         STARSTRUCK_X64_EXCEPTION_RESUME_KERNEL_BREAKPOINT)
