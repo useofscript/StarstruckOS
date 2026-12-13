@@ -594,6 +594,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: IST1 synthetic probe passed" $(BUILD)/uefi-debug.log || { echo "Missing IST1 stack-switch test marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: persistent foreground input session started" $(BUILD)/uefi-debug.log || { echo "Missing persistent input-session marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: scheduler CR3 and TSS smoke test passed" $(BUILD)/uefi-debug.log || { echo "Missing private address-space CR3/TSS smoke marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: ring3 syscall smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user-mode syscall write output"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing ring-3 entry, yield, exit, or cleanup marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: desktop event task created with guarded stack" $(BUILD)/uefi-debug.log || { echo "Missing cooperative desktop task marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: cooperative desktop scheduler active" $(BUILD)/uefi-debug.log || { echo "Missing cooperative scheduler activation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@echo "QEMU/OVMF UEFI application smoke test passed."
