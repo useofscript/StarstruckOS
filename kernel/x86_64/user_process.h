@@ -121,6 +121,16 @@ int starstruck_x64_user_process_can_enter(
     struct starstruck_x64_scheduler *scheduler,
     struct starstruck_x64_user_process *process);
 
+/*
+ * Create a scheduler task whose entry trampoline performs the validated
+ * CPL0-to-CPL3 transition. The process descriptor must remain alive until the
+ * task is reaped. The transition occurs when the scheduler runs the task.
+ */
+int starstruck_x64_user_process_schedule(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_user_process *process,
+    uint64_t *task_id_out);
+
 /* Perform the non-returning CPL0-to-CPL3 IRETQ transition. */
 void starstruck_x64_user_process_enter(
     struct starstruck_x64_scheduler *scheduler,
