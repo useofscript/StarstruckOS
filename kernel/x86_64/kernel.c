@@ -2249,6 +2249,102 @@ static uint64_t scheduler_address_space_smoke_task(void *argument)
 }
 
 
+#define STARSTRUCK_USER_SMOKE_CODE_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x1000ULL)
+#define STARSTRUCK_USER_SMOKE_STACK_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x2000ULL)
+#define STARSTRUCK_USER_SMOKE_STACK_TOP \
+    (STARSTRUCK_USER_SMOKE_STACK_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE)
+
+static uint64_t user_smoke_entry(void *argument)
+{
+    starstruck_x64_user_process_enter(
+        &starstruck_scheduler_state,
+        (struct starstruck_x64_user_process *)argument);
+    __builtin_trap();
+}
+
+static void run_user_mode_smoke(void)
+{
+    uint64_t code_physical = 0U;
+    uint64_t stack_physical = 0U;
+    uint64_t exit_status = 0U;
+    size_t code_size = (size_t)(
+        (uintptr_t)starstruck_user_smoke_end -
+        (uintptr_t)starstruck_user_smoke_start);
+    static const char expected[] =
+        "STARSTRUCKOS: ring3 syscall smoke passed\\r\\n";
+
+    if (code_size == 0U || code_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        !starstruck_address_space_create(
+            &starstruck_user_smoke_space,
+            &starstruck_virtual_memory,
+            &starstruck_physical_memory,
+            16U) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_user_smoke_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE, &code_physical) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_user_smoke_space,
+            STARSTRUCK_USER_SMOKE_STACK_PAGE, &stack_physical) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_user_smoke_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            starstruck_user_smoke_start, code_size) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_user_smoke_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ_EXECUTE) ||
+        !starstruck_x64_user_process_prepare(
+            &starstruck_user_smoke_process,
+            &starstruck_user_smoke_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            STARSTRUCK_USER_SMOKE_STACK_TOP,
+            0x202U))
+        kernel_panic("unable to prepare ring-3 syscall smoke process");
+
+    starstruck_syscall_context.scheduler = &starstruck_scheduler_state;
+    starstruck_syscall_context.write = syscall_debug_write;
+    starstruck_syscall_context.write_context = NULL;
+    starstruck_user_smoke_output_offset = 0U;
+
+    if (!starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state,
+            &starstruck_user_smoke_process,
+            user_smoke_entry,
+            &starstruck_user_smoke_process,
+            &starstruck_user_smoke_task_id))
+        kernel_panic("unable to create ring-3 syscall smoke task");
+
+    /* Keep all hardware IRQs masked; the smoke process uses software INT 0x80. */
+    pic_set_masks(0xFFU, 0xFFU);
+    __asm__ __volatile__("cli" : : : "memory");
+
+    if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
+        starstruck_x64_scheduler_get_exit_status(
+            &starstruck_scheduler_state,
+            starstruck_user_smoke_task_id, &exit_status))
+        kernel_panic("ring-3 process failed to yield cooperatively");
+
+    if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
+        !starstruck_x64_scheduler_get_exit_status(
+            &starstruck_scheduler_state,
+            starstruck_user_smoke_task_id, &exit_status) ||
+        exit_status != 0x5AU ||
+        !starstruck_x64_scheduler_reap(
+            &starstruck_scheduler_state, starstruck_user_smoke_task_id) ||
+        !starstruck_x64_user_process_destroy(&starstruck_user_smoke_process) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_user_smoke_space, STARSTRUCK_USER_SMOKE_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_user_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_user_smoke_space) ||
+        starstruck_user_smoke_output_offset != sizeof(expected) - 1U)
+        kernel_panic("ring-3 syscall, yield, exit, or cleanup smoke failed");
+
+    debug_write("STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed\\r\\n");
+}
+
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
 {
