@@ -2443,7 +2443,7 @@ static void run_user_fault_smoke(void)
         !starstruck_address_space_destroy(&starstruck_user_fault_space))
         kernel_panic("ring-3 page-fault containment or cleanup smoke failed");
 
-    debug_write("STARSTRUCKOS: ring-3 user page-fault containment smoke passed\\r\\n");
+    debug_write("STARSTRUCKOS: ring-3 user page-fault containment smoke passed\r\n");
 }
 
 static __attribute__((noreturn)) void start_desktop_session(
