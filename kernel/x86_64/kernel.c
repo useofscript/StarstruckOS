@@ -372,11 +372,20 @@ static int terminal_output_matches_smoke(void)
     const char *line;
     size_t i;
 
+    size_t index;
+
     if (starstruck_terminal_output_state.count == 0U)
         return 0;
+    index = (size_t)starstruck_terminal_output_state.count - 1U;
     line = starstruck_terminal_output_line(
-        &starstruck_terminal_output_state,
-        (size_t)starstruck_terminal_output_state.count - 1U);
+        &starstruck_terminal_output_state, index);
+    if (line == NULL)
+        return 0;
+    if (line[0] == '\0' && index != 0U) {
+        --index;
+        line = starstruck_terminal_output_line(
+            &starstruck_terminal_output_state, index);
+    }
     if (line == NULL)
         return 0;
     for (i = 0U; i < sizeof(expected); ++i) {
