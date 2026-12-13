@@ -265,7 +265,28 @@ static void run_scheduler_test(void *unused)
             assert(duplicate_id == STARSTRUCK_TASK_INVALID_ID);
         }
         assert(test_space.reference_count == 3U);
+        assert(test_space.execution_bindings == 1U);
         assert(!starstruck_x64_user_process_destroy(&test_user_process));
+        {
+            uint64_t blocked_page = 0U;
+            assert(!starstruck_address_space_allocate_user_page(
+                &test_space, 0x0000700000006000ULL, &blocked_page));
+            assert(blocked_page == 0U);
+            assert(!starstruck_address_space_unmap_user_page(
+                &test_space, TEST_USER_CODE_PAGE));
+            assert(!starstruck_address_space_seal_user_page(
+                &test_space, TEST_USER_STACK_PAGE,
+                STARSTRUCK_VMM_USER_ACCESS_READ));
+        }
+        {
+            const uint8_t written = 0x5AU;
+            uint8_t read_back = 0U;
+            assert(starstruck_address_space_copy_to_user(
+                &test_space, TEST_USER_STACK_PAGE + 16U, &written, 1U));
+            assert(starstruck_address_space_copy_from_user(
+                &test_space, &read_back, TEST_USER_STACK_PAGE + 16U, 1U));
+            assert(read_back == written);
+        }
 
         stage = 0U;
         assert(starstruck_x64_scheduler_run(&scheduler));
@@ -274,6 +295,7 @@ static void run_scheduler_test(void *unused)
             STARSTRUCK_TASK_ZOMBIE);
         assert(starstruck_x64_scheduler_reap(&scheduler, user_task_id));
         assert(test_user_process.task_bound == 0U);
+        assert(test_space.execution_bindings == 0U);
         assert(test_user_process.scheduler == NULL);
         assert(test_user_process.scheduler_task_id ==
             STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID);
