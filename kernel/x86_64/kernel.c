@@ -2294,7 +2294,7 @@ static void run_user_mode_smoke(void)
         !starstruck_address_space_seal_user_page(
             &starstruck_user_smoke_space,
             STARSTRUCK_USER_SMOKE_CODE_PAGE,
-            STARSTRUCK_VMM_USER_ACCESS_READ_EXECUTE) ||
+            (STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE)) ||
         !starstruck_x64_user_process_prepare(
             &starstruck_user_smoke_process,
             &starstruck_user_smoke_space,
