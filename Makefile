@@ -12,7 +12,7 @@ CFLAGS := -m32 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
 KERNEL64_CFLAGS := -m64 -std=c11 -O2 -Wall -Wextra -Werror -ffreestanding \
                    -fno-pie -fno-pic -fno-stack-protector -fno-stack-check \
                    -fno-asynchronous-unwind-tables -fno-unwind-tables \
-                   -mno-red-zone -mno-sse -mno-mmx
+                   -mno-red-zone -mno-sse -mno-mmx -mno-80387
 
 UEFI_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding \
                -fpic -fshort-wchar -mno-red-zone -maccumulate-outgoing-args \
