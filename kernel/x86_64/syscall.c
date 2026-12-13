@@ -72,8 +72,9 @@ static int64_t syscall_write(
         return -STARSTRUCK_SYSCALL_EINVAL;
     if (length == 0U)
         return 0;
-    if (context->write == NULL ||
-        user_buffer < STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
+    if (context->write == NULL)
+        return -STARSTRUCK_SYSCALL_EIO;
+    if (user_buffer < STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
         user_buffer >= STARSTRUCK_ADDRESS_SPACE_USER_LIMIT ||
         length > STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - user_buffer)
         return -STARSTRUCK_SYSCALL_EFAULT;
@@ -87,7 +88,7 @@ static int64_t syscall_write(
             return -STARSTRUCK_SYSCALL_EFAULT;
         if (!context->write(context->write_context,
                 (const char *)buffer, chunk))
-            return -STARSTRUCK_SYSCALL_EIO;
+            return offset == 0U ? -STARSTRUCK_SYSCALL_EIO : (int64_t)offset;
         offset += chunk;
     }
 
