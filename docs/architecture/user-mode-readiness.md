@@ -13,13 +13,18 @@ The live exception path now captures a validated CPL3 fault and hands the
 faulting task to the scheduler. The task is switched off before its kernel
 stack or address space can be reclaimed.
 
-These pieces do **not** constitute a runnable user process. The scheduler can now bind a validated process descriptor to a kernel task,
-retain the private address space, and release the binding only after the task
-has switched off and been reaped. The scheduler's task trampoline still invokes
-a kernel C entry point. No production path executes the user IRETQ frame.
-Ring-3 execution remains disabled.
+A controlled boot-time user process now exercises the initial CPL3 path. The
+kernel creates a private address space with an RX code page and RW stack,
+enters through the validated IRETQ trampoline, performs `write` and
+`yield`, resumes, exits with a status code, and is reaped before desktop
+startup continues. The UEFI boot test verifies the user-written output and
+the post-cleanup success marker.
 
-## Preconditions before enabling CPL3
+This is a fixed self-test, not a general executable loader or application
+environment. User-mode support remains limited to the initial syscall ABI and
+the controlled boot smoke process.
+
+## Remaining work before general user applications
 
 The kernel must not enable user execution until all of the following are
 implemented and covered by host tests plus a UEFI smoke test:
@@ -90,14 +95,13 @@ implemented and covered by host tests plus a UEFI smoke test:
    - Ensure asynchronous IRQ handlers cannot accidentally resume a faulted
      task or reclaim its active stack.
 
-6. **A minimal user-mode smoke test**
-   - Map a dedicated user code page RX and stack page RW/NX; keep W^X enforced.
-   - Start a tiny ring-3 test program that invokes a harmless syscall, verifies
-     the return value, then deliberately faults in a separate test phase.
-   - Verify syscall return to CPL3, user-fault capture, task termination,
-     switch-off acknowledgement, kernel CR3/TSS restoration, and complete
-     resource reclamation.
-   - Keep the desktop task alive throughout the test.
+6. **Broader user-mode validation**
+   - Implemented boot smoke: map a dedicated user code page RX and stack page
+     RW/NX; enter CPL3; invoke `write`, `yield`, and `exit`; verify exit
+     status, task reaping, address-space cleanup, and continued boot into the
+     desktop startup path.
+   - Still required: a separate user page-fault/exception smoke, a user IRQ
+     return smoke, and an actual user-mode SIMD/AVX isolation test.
 
 ## Proposed syscall contract
 
@@ -109,18 +113,20 @@ The first ABI should be deliberately small:
 | 1 | `write` | Copy a bounded user buffer into a kernel-owned buffer, then write only to an explicitly selected kernel output sink. |
 | 2 | `yield` | Cooperatively yield and resume through the saved interrupt frame. |
 
-The syscall dispatcher is implemented as a host-testable C module independent
-of IDT setup. The architecture entry stub should only normalize/save the frame
-and call that dispatcher. Syscall-specific argument validation and user-memory
-copying belong in the dispatcher or narrowly scoped helpers, not in assembly.
+The syscall dispatcher remains a host-testable C module, and the live
+vector-`0x80` entry stub normalizes/saves the frame before calling it.
+Syscall-specific argument validation and user-memory copying belong in the
+dispatcher or narrowly scoped helpers, not in assembly.
 
 ## Current implementation boundary
 
-Until the prerequisites above are met:
+The fixed ring-3 boot smoke is enabled and tested. Outside that self-test:
 
-- Do not set DPL3 on any IDT gate.
-- Do not add a user-entry IRETQ to the live boot path.
-- Do not create user tasks from desktop startup.
-- Keep the existing kernel-only desktop scheduler and fault-termination
-  infrastructure operational.
-- Treat user-process descriptors as validated launch metadata only.
+- Do not add other DPL3 IDT gates or expose additional syscall numbers.
+- Do not add general user application launch or filesystem-backed executable
+  loading until process ownership, resource limits, and fault handling are
+  complete.
+- Keep timer preemption and SMP disabled.
+- Do not introduce `SYSRETQ` without separate canonical-address and RFLAGS
+  validation.
+- Keep the existing kernel-only desktop scheduler operational.
