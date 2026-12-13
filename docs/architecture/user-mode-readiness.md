@@ -13,13 +13,18 @@ The live exception path now captures a validated CPL3 fault and hands the
 faulting task to the scheduler. The task is switched off before its kernel
 stack or address space can be reclaimed.
 
-These pieces do **not** constitute a runnable user process. The scheduler can now bind a validated process descriptor to a kernel task,
-retain the private address space, and release the binding only after the task
-has switched off and been reaped. The scheduler's task trampoline still invokes
-a kernel C entry point. No production path executes the user IRETQ frame.
-Ring-3 execution remains disabled.
+A controlled boot-time user process now exercises the initial CPL3 path. The
+kernel creates a private address space with an RX code page and RW stack,
+enters through the validated IRETQ trampoline, performs `write` and
+`yield`, resumes, exits with a status code, and is reaped before desktop
+startup continues. The UEFI boot test verifies the user-written output and
+the post-cleanup success marker.
 
-## Preconditions before enabling CPL3
+This is a fixed self-test, not a general executable loader or application
+environment. User-mode support remains limited to the initial syscall ABI and
+the controlled boot smoke process.
+
+## Remaining work before general user applications
 
 The kernel must not enable user execution until all of the following are
 implemented and covered by host tests plus a UEFI smoke test:
@@ -45,36 +50,28 @@ implemented and covered by host tests plus a UEFI smoke test:
      referenced by the initial frame or future execution metadata.
 
 2. **A dedicated privilege-transition trampoline**
-   - Implemented baseline: a non-returning assembly `IRETQ` trampoline consumes
-     the validated five-slot frame, loads user DS/ES/FS/GS selectors, clears
-     FS/GS base MSRs, and starts with zeroed general-purpose registers.
+   - Implemented and exercised by the boot smoke: a non-returning assembly
+     `IRETQ` trampoline consumes the validated five-slot frame, loads user
+     DS/ES/FS/GS selectors, clears FS/GS base MSRs, and starts with zeroed
+     general-purpose registers.
    - A C preflight validates the process snapshot, private CR3, task context,
      execution binding, and TSS RSP0 immediately before entry.
    - User-task execution begins below a reserved 8 KiB top-of-stack region;
      TSS RSP0 points to that reserved region for privilege-changing interrupts.
-     This keeps user interrupt/syscall frames away from the suspended entry
-     stack.
-   - Still required: wire the trampoline to a real user task only after the
-     DPL3 syscall gate and UEFI ring-3 smoke path are ready. No current boot
-     path invokes the trampoline.
+     This keeps syscall frames away from the suspended entry stack.
 
 3. **A syscall ABI and controlled return path**
-   - Implemented baseline: a host-testable C dispatcher for vector `0x80`
-     with `exit`, bounded `write`, and cooperative `yield`.
+   - Implemented and exercised: the DPL3 vector-`0x80` gate, normalized
+     assembly entry stub, and C dispatcher for `exit`, bounded `write`, and
+     cooperative `yield`.
    - The dispatcher validates CPL3 selectors, RFLAGS, current task identity,
      process snapshot, active private CR3, executable RIP, and writable RSP.
-   - `write` copies through the bounded address-space helper and uses an
-     injected kernel output callback. Unknown calls and invalid arguments
-     return negative errno values.
-   - Implemented groundwork: a tested descriptor builder emits a present DPL3
-     interrupt gate (`0xEE`) for a canonical handler and validates the IST index.
-     It leaves the destination unchanged on invalid input.
-   - Still required: install the gate only after an assembly entry stub and
-     kernel dispatch bridge are connected, then validate the normalized frame
-     and controlled `IRETQ` return path in UEFI/QEMU. The helper is not called
-     by the live IDT setup, so vector `0x80` remains DPL0/unavailable to CPL3.
-     Do not introduce `SYSRETQ` until its canonical-address and RFLAGS
-     constraints are separately implemented.
+   - `write` copies through the bounded address-space helper and uses a kernel
+     debug-output callback. Unknown calls and invalid arguments return
+     negative errno values.
+   - Syscall returns use the validated `IRETQ` frame. `SYSRETQ` remains
+     disabled until its canonical-address and RFLAGS constraints are separately
+     implemented.
    - User pointers must be copied through bounded, pinned user-copy interfaces;
      never dereference a user-supplied pointer directly.
 
@@ -82,7 +79,7 @@ implemented and covered by host tests plus a UEFI smoke test:
    - Implemented baseline: eager FXSAVE/FXRSTOR fallback or XSAVE/XRSTOR for
      x87/SSE and optionally AVX, with CPUID validation and a bounded aligned
      per-task area.
-   - Before CPL3, extend tests to exercise the actual UEFI-enabled AVX path and
+   - Before AVX-capable user applications are supported, extend tests to exercise the actual UEFI-enabled AVX path and
      establish an interrupt/exception policy for handlers that might use SIMD.
    - Do not enable AVX-512 or other XCR0 components until their layout and
      per-task storage are explicitly supported.
@@ -98,14 +95,13 @@ implemented and covered by host tests plus a UEFI smoke test:
    - Ensure asynchronous IRQ handlers cannot accidentally resume a faulted
      task or reclaim its active stack.
 
-6. **A minimal user-mode smoke test**
-   - Map a dedicated user code page RX and stack page RW/NX; keep W^X enforced.
-   - Start a tiny ring-3 test program that invokes a harmless syscall, verifies
-     the return value, then deliberately faults in a separate test phase.
-   - Verify syscall return to CPL3, user-fault capture, task termination,
-     switch-off acknowledgement, kernel CR3/TSS restoration, and complete
-     resource reclamation.
-   - Keep the desktop task alive throughout the test.
+6. **Broader user-mode validation**
+   - Implemented boot smoke: map a dedicated user code page RX and stack page
+     RW/NX; enter CPL3; invoke `write`, `yield`, and `exit`; verify exit
+     status, task reaping, address-space cleanup, and continued boot into the
+     desktop startup path.
+   - Still required: a separate user page-fault/exception smoke, a user IRQ
+     return smoke, and an actual user-mode SIMD/AVX isolation test.
 
 ## Proposed syscall contract
 
@@ -117,19 +113,20 @@ The first ABI should be deliberately small:
 | 1 | `write` | Copy a bounded user buffer into a kernel-owned buffer, then write only to an explicitly selected kernel output sink. |
 | 2 | `yield` | Cooperatively yield and resume through the saved interrupt frame. |
 
-The syscall dispatcher is implemented as a host-testable C module independent
-of IDT setup. A pure IDT descriptor builder now covers the DPL3 gate encoding,
-but it is intentionally not installed. The architecture entry stub should
-only normalize/save the frame and call that dispatcher. Syscall-specific argument validation and user-memory
-copying belong in the dispatcher or narrowly scoped helpers, not in assembly.
+The syscall dispatcher remains a host-testable C module, and the live
+vector-`0x80` entry stub normalizes/saves the frame before calling it.
+Syscall-specific argument validation and user-memory copying belong in the
+dispatcher or narrowly scoped helpers, not in assembly.
 
 ## Current implementation boundary
 
-Until the prerequisites above are met:
+The fixed ring-3 boot smoke is enabled and tested. Outside that self-test:
 
-- Do not set DPL3 on any IDT gate.
-- Do not add a user-entry IRETQ to the live boot path.
-- Do not create user tasks from desktop startup.
-- Keep the existing kernel-only desktop scheduler and fault-termination
-  infrastructure operational.
-- Treat user-process descriptors as validated launch metadata only.
+- Do not add other DPL3 IDT gates or expose additional syscall numbers.
+- Do not add general user application launch or filesystem-backed executable
+  loading until process ownership, resource limits, and fault handling are
+  complete.
+- Keep timer preemption and SMP disabled.
+- Do not introduce `SYSRETQ` without separate canonical-address and RFLAGS
+  validation.
+- Keep the existing kernel-only desktop scheduler operational.
