@@ -505,6 +505,79 @@ int starstruck_address_space_unmap_user_page(
 }
 
 
+int starstruck_address_space_unmap_user_pages(
+    struct starstruck_address_space *space,
+    const uint64_t virtual_addresses[],
+    size_t page_count)
+{
+    size_t i, j;
+
+    if (!starstruck_address_space_validate(space) ||
+        space->execution_bindings != 0U ||
+        virtual_addresses == NULL || page_count == 0U ||
+        page_count > space->mapping_count)
+        return 0;
+
+    /*
+     * Preflight the complete set before mutation. This prevents a known pin,
+     * alias, duplicate, or missing mapping from causing partial teardown.
+     */
+    for (i = 0U; i < page_count; ++i) {
+        size_t mapping_index;
+        const struct starstruck_address_space_mapping *mapping = NULL;
+        uint32_t references, pins;
+        uint32_t expected_references;
+
+        if (!valid_user_page_address(virtual_addresses[i]))
+            return 0;
+        for (j = 0U; j < i; ++j) {
+            if (virtual_addresses[j] == virtual_addresses[i])
+                return 0;
+        }
+        for (mapping_index = 0U;
+             mapping_index < space->mapping_count;
+             ++mapping_index) {
+            if (space->mappings[mapping_index].virtual_address ==
+                virtual_addresses[i]) {
+                mapping = &space->mappings[mapping_index];
+                break;
+            }
+        }
+        if (mapping == NULL || mapping->kernel_mapped == 0U ||
+            mapping->user_mapped == 0U)
+            return 0;
+
+        expected_references = (uint32_t)mapping->kernel_mapped +
+            (uint32_t)mapping->user_mapped;
+        if (!starstruck_pmm_frame_metadata_get(
+                space->pmm, mapping->physical_address,
+                &references, &pins) ||
+            references != expected_references || pins != 0U)
+            return 0;
+    }
+
+    /*
+     * Reverse order keeps the teardown deterministic. Under the documented
+     * single-CPU serialization contract, the preflighted mappings cannot be
+     * concurrently pinned or rebound between validation and cleanup.
+     */
+    for (i = page_count; i > 0U; --i) {
+        size_t mapping_index;
+        for (mapping_index = 0U;
+             mapping_index < space->mapping_count;
+             ++mapping_index) {
+            if (space->mappings[mapping_index].virtual_address ==
+                virtual_addresses[i - 1U])
+                break;
+        }
+        if (mapping_index >= space->mapping_count ||
+            !cleanup_mapping(space, mapping_index))
+            return 0;
+    }
+    return 1;
+}
+
+
 int starstruck_address_space_seal_user_page(
     struct starstruck_address_space *space,
     uint64_t virtual_address,
