@@ -504,7 +504,7 @@ static void install_idt(void)
     idt_set_gate(8U, (uintptr_t)starstruck_isr_stub_table[8], 1U);
     idt_set_gate(0x81U, (uintptr_t)&starstruck_ist_test_stub, 1U);
     if (!idt_set_gate_dpl3(
-            0x80U, (uintptr_t)&starstruck_syscall_stub, 0U))
+            0x80U, (uintptr_t)&starstruck_x64_syscall_entry, 0U))
         kernel_panic("unable to construct DPL3 syscall gate");
 
     idtr.limit = (uint16_t)(sizeof(starstruck_idt) - 1U);
