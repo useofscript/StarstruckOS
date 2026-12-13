@@ -257,6 +257,13 @@ static void run_scheduler_test(void *unused)
             task_user_process, &test_user_process, &user_task_id));
         assert(test_user_process.task_bound == 1U);
         assert(test_user_process.scheduler_task_id == user_task_id);
+        {
+            uint64_t duplicate_id = STARSTRUCK_TASK_INVALID_ID;
+            assert(!starstruck_x64_scheduler_create_user_process(
+                &scheduler, &test_user_process,
+                task_user_process, &test_user_process, &duplicate_id));
+            assert(duplicate_id == STARSTRUCK_TASK_INVALID_ID);
+        }
         assert(test_space.reference_count == 3U);
         assert(!starstruck_x64_user_process_destroy(&test_user_process));
 
