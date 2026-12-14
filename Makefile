@@ -719,6 +719,33 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
+	cp $(BUILD)/OVMF_VARS.fd $(BUILD)/OVMF_VARS_REFUSAL.fd; \
+	truncate -s 0 $(BUILD)/virtio-blk-refusal-signed.img $(BUILD)/virtio-blk-refusal-plain.img; \
+	truncate -s 1M $(BUILD)/virtio-blk-refusal-signed.img $(BUILD)/virtio-blk-refusal-plain.img; \
+	printf 'STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK' | dd of=$(BUILD)/virtio-blk-refusal-signed.img conv=notrunc status=none; \
+	printf 'NOT A STARSTRUCK SCRATCH DISK' | dd of=$(BUILD)/virtio-blk-refusal-plain.img conv=notrunc status=none; \
+	set +e; timeout 15s qemu-system-x86_64 -cpu max -machine q35 -m 256 \
+		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
+		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS_REFUSAL.fd \
+		-drive format=raw,file=$(BUILD)/uefi-esp.img \
+		-drive if=none,id=vblk0,format=raw,readonly=on,file=$(BUILD)/virtio-blk-refusal-signed.img \
+		-device virtio-blk-pci,drive=vblk0,disable-legacy=on \
+		-drive if=none,id=vblk1,format=raw,file=$(BUILD)/virtio-blk-refusal-plain.img \
+		-device virtio-blk-pci,drive=vblk1,disable-legacy=on \
+		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-refusal-debug.log \
+		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
+	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-refusal-debug.log; echo "QEMU virtio-blk refusal run exited unexpectedly: $$result"; exit 1; fi
+	@grep -q "STARSTRUCKOS: read-only PCI scan complete; functions: [0-9]*; virtio: 2; virtio-blk: 2; rejected: 0" $(BUILD)/uefi-refusal-debug.log || { echo "Unexpected PCI scan summary in refusal run"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk scratch write failed; status 3; detail 14" $(BUILD)/uefi-refusal-debug.log || { echo "Signed read-only disk was not refused as read-only"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 2048; not a scratch disk; left untouched; device reset" $(BUILD)/uefi-refusal-debug.log || { echo "Unsigned disk was not left untouched"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
+	@! grep -q "scratch sector 1 written" $(BUILD)/uefi-refusal-debug.log || { echo "A write succeeded in the refusal run"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
+	@test "$$(head -c 43 $(BUILD)/virtio-blk-refusal-signed.img)" = "STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK" || { echo "signed read-only image changed"; exit 1; }
+	@test "$$(head -c 29 $(BUILD)/virtio-blk-refusal-plain.img)" = "NOT A STARSTRUCK SCRATCH DISK" || { echo "unsigned image changed"; exit 1; }
+	@test "$$(dd if=$(BUILD)/virtio-blk-refusal-signed.img bs=512 skip=1 count=1 status=none | tr -d '\000' | wc -c)" -eq 0 || { echo "signed read-only image sector 1 changed"; exit 1; }
+	@test "$$(dd if=$(BUILD)/virtio-blk-refusal-plain.img bs=512 skip=1 count=1 status=none | tr -d '\000' | wc -c)" -eq 0 || { echo "unsigned image sector 1 changed"; exit 1; }
+	@echo "QEMU virtio-blk write refusal test passed."
+	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
+	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
 	printf 'version=1\ndefault=normal\ntimeout=0\n' > $(BUILD)/keyboard-test.conf; \
 	mcopy -o -i $(BUILD)/uefi-esp.img $(BUILD)/keyboard-test.conf ::/EFI/STARSTRUCK/starstruck.conf; \
 	cp $(BUILD)/OVMF_VARS.fd $(BUILD)/OVMF_VARS_KEYBOARD.fd; \
