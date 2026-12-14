@@ -578,20 +578,39 @@ impl Crc32 {
     }
 }
 
-/// A validated partition exposed as its own read-only block device.
+/// A validated partition exposed as its own block device.
 ///
 /// Block numbers are relative to the start of the partition. Every request is
 /// checked against the partition's size by the block layer and then again
-/// against the parent device's size when it is forwarded.
+/// against the parent device's size when it is forwarded. A view made with
+/// [`Self::new`] refuses writes and flushes; only [`Self::new_writable`]
+/// forwards them, so a caller has to ask for write access by name.
 pub struct PartitionDevice<'d, D: BlockDevice + ?Sized> {
     device: &'d mut D,
     first_lba: u64,
     block_count: u64,
+    writable: bool,
 }
 
 impl<'d, D: BlockDevice + ?Sized> PartitionDevice<'d, D> {
-    /// Wrap `partition` of `device`. The partition must fit inside the device.
+    /// Wrap `partition` of `device` read-only. The partition must fit inside
+    /// the device.
     pub fn new(device: &'d mut D, partition: &Partition) -> Result<Self, PartitionError> {
+        Self::wrap(device, partition, false)
+    }
+
+    /// Wrap `partition` of `device` with writes and flushes forwarded to the
+    /// parent, still confined to the partition's blocks. Whether the parent
+    /// itself accepts writes is up to the parent.
+    pub fn new_writable(device: &'d mut D, partition: &Partition) -> Result<Self, PartitionError> {
+        Self::wrap(device, partition, true)
+    }
+
+    fn wrap(
+        device: &'d mut D,
+        partition: &Partition,
+        writable: bool,
+    ) -> Result<Self, PartitionError> {
         if device.block_size_bytes() as usize != SECTOR_SIZE {
             return Err(PartitionError::UnsupportedBlockSize);
         }
@@ -602,7 +621,13 @@ impl<'d, D: BlockDevice + ?Sized> PartitionDevice<'d, D> {
             device,
             first_lba: partition.first_lba,
             block_count: partition.block_count,
+            writable,
         })
+    }
+
+    /// Give back the parent device, for example to wrap it again read-only.
+    pub fn into_parent(self) -> &'d mut D {
+        self.device
     }
 
     /// First block of the partition on the parent device.
@@ -628,10 +653,22 @@ impl<D: BlockDevice + ?Sized> BlockDevice for PartitionDevice<'_, D> {
         self.device.read_blocks(lba, range.block_count(), buffer)
     }
 
-    fn write_blocks_impl(&mut self, _range: BlockRange, _buffer: &[u8]) -> Result<(), BlockError> {
-        // Partitions are exposed read-only until the write path has flush
-        // semantics and crash-consistency tests.
-        Err(BlockError::ReadOnly)
+    fn write_blocks_impl(&mut self, range: BlockRange, buffer: &[u8]) -> Result<(), BlockError> {
+        if !self.writable {
+            return Err(BlockError::ReadOnly);
+        }
+        let lba = self
+            .first_lba
+            .checked_add(range.lba())
+            .ok_or(BlockError::ArithmeticOverflow)?;
+        self.device.write_blocks(lba, range.block_count(), buffer)
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        if !self.writable {
+            return Err(BlockError::ReadOnly);
+        }
+        self.device.flush()
     }
 }
 
@@ -643,11 +680,16 @@ pub(crate) mod tests {
     use std::vec;
     use std::vec::Vec;
 
-    /// Memory-backed device that counts reads and refuses all writes.
+    /// Memory-backed device that counts reads. It panics on any write or
+    /// flush unless [`Disk::allow_writes`] was called, so discovery tests
+    /// prove they never write.
     pub(crate) struct Disk {
         pub(crate) bytes: Vec<u8>,
         reads: usize,
         block_size: u32,
+        writes_allowed: bool,
+        pub(crate) writes: usize,
+        pub(crate) flushes: usize,
     }
 
     impl Disk {
@@ -656,7 +698,14 @@ pub(crate) mod tests {
                 bytes: vec![0; blocks * SECTOR_SIZE],
                 reads: 0,
                 block_size: SECTOR_SIZE as u32,
+                writes_allowed: false,
+                writes: 0,
+                flushes: 0,
             }
+        }
+
+        pub(crate) fn allow_writes(&mut self) {
+            self.writes_allowed = true;
         }
 
         pub(crate) fn sector_mut(&mut self, lba: usize) -> &mut [u8] {
@@ -684,8 +733,22 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        fn write_blocks_impl(&mut self, _: BlockRange, _: &[u8]) -> Result<(), BlockError> {
-            panic!("partition discovery must never write");
+        fn write_blocks_impl(
+            &mut self,
+            range: BlockRange,
+            buffer: &[u8],
+        ) -> Result<(), BlockError> {
+            assert!(self.writes_allowed, "partition discovery must never write");
+            self.writes += 1;
+            let start = range.byte_offset();
+            self.bytes[start..start + range.byte_len()].copy_from_slice(buffer);
+            Ok(())
+        }
+
+        fn flush(&mut self) -> Result<(), BlockError> {
+            assert!(self.writes_allowed, "partition discovery must never flush");
+            self.flushes += 1;
+            Ok(())
         }
     }
 
@@ -1286,6 +1349,40 @@ pub(crate) mod tests {
             slice.write_blocks(0, 1, &two[..SECTOR_SIZE]),
             Err(BlockError::ReadOnly)
         );
+        assert_eq!(slice.flush(), Err(BlockError::ReadOnly));
+    }
+
+    #[test]
+    fn writable_partition_device_writes_only_inside_the_partition() {
+        let mut disk = Gpt::new(2048).entry(0, 100, 109).build();
+        disk.allow_writes();
+        let before = disk.bytes.clone();
+        let partition = read_partition_table(&mut disk).unwrap().partitions()[0];
+
+        let mut slice = PartitionDevice::new_writable(&mut disk, &partition).unwrap();
+        let data = [0x5Au8; 2 * SECTOR_SIZE];
+        slice.write_blocks(8, 2, &data).unwrap();
+        slice.flush().unwrap();
+        // Past the end, and overflowing: refused before reaching the disk.
+        assert_eq!(slice.write_blocks(9, 2, &data), Err(BlockError::OutOfRange));
+        assert_eq!(
+            slice.write_blocks(u64::MAX, 1, &data[..SECTOR_SIZE]),
+            Err(BlockError::ArithmeticOverflow)
+        );
+        let mut back = [0u8; 2 * SECTOR_SIZE];
+        slice.read_blocks(8, 2, &mut back).unwrap();
+        assert_eq!(back, data);
+        assert_eq!((disk.writes, disk.flushes), (1, 1));
+
+        // Only blocks 108 and 109 of the disk changed.
+        for lba in 0..2048 {
+            let range = lba * SECTOR_SIZE..(lba + 1) * SECTOR_SIZE;
+            if lba == 108 || lba == 109 {
+                assert!(disk.bytes[range].iter().all(|&byte| byte == 0x5A));
+            } else {
+                assert_eq!(disk.bytes[range.clone()], before[range], "block {lba}");
+            }
+        }
     }
 
     #[test]
