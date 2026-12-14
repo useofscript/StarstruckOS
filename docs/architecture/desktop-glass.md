@@ -119,8 +119,11 @@ does not exist yet.
 
 ## 3. How the renderer draws it cheaply
 
-All drawing today is software rendering into the GOP framebuffer
-(`renderer2d.c`), integer-only (the kernel builds with `-mno-sse`).
+All drawing today is software rendering (`renderer2d.c`), integer-only (the
+kernel builds with `-mno-sse`). The desktop draws each frame into a back
+buffer in RAM and then copies it to the GOP framebuffer in one pass
+(`starstruck_renderer2d_present_rows`), so blur and blending read cached RAM
+and the user never sees a half-drawn frame.
 
 ### 3.1 Blur (`starstruck_renderer2d_frost`)
 
@@ -152,14 +155,20 @@ redraw the desktop already does.
 - Cost: icon width x 9 rows per icon, plus one small blur across the icon
   row. Cheap enough to keep on every tier.
 
-### 3.3 Planned: making blur nearly free
+### 3.3 Making blur nearly free
 
-The current desktop repaints the whole screen on each change. The next steps,
-in order:
+The desktop still repaints the whole screen on each change. The steps, in
+order:
 
-1. **Back buffer.** Draw into an ordinary RAM buffer and copy changed rows to
-   the framebuffer. Framebuffer memory is slow to read, and the blur and
-   reflection both read pixels.
+1. **Back buffer (done).** The desktop draws into an ordinary RAM buffer and
+   copies the finished rows to the framebuffer. Framebuffer memory is slow to
+   read, and the blur and reflection both read pixels. The buffer is one
+   screen's worth of RAM (width x height x 4 bytes, rounded up to pages:
+   about 4 MiB at 1280 x 800, 8 MiB at 1920 x 1080), mapped at a fixed kernel
+   window (`0x610000000000`, at most 16 MiB). If it cannot be allocated or
+   mapped, the kernel logs that it was skipped and draws straight to the
+   screen as before. Today every redraw copies the whole frame; damage
+   tracking (step 3) will copy only the rows that changed.
 2. **Cached wallpaper blur.** The wallpaper only changes when the user picks a
    new one or the screen size changes. Blur it once at quarter resolution
    (one pixel per 2 x 2 block), keep that copy, and let glass surfaces sample
@@ -192,7 +201,8 @@ Each item is one small pull request with host tests, in this order:
 
 1. Done: blur and reflection primitives, glass taskbar with mirrored icons;
    then the drawn night wallpaper and the taskbar's sheen and rim light.
-2. Back buffer for the desktop renderer, with row-level copies to the screen.
+2. Done: back buffer for the desktop renderer, with row-level copies to the
+   screen.
 3. Cached quarter-resolution wallpaper blur and sampling from it.
 4. Done (first pass): glass window frames. A slim 28 px blurred title bar,
    a 4 px glass frame, and Windows-style caption buttons in the usual order
@@ -215,8 +225,9 @@ Each item is one small pull request with host tests, in this order:
 - No GPU acceleration exists yet; "Full glass" is a future tier.
 - Blur is a box blur, not a Gaussian. Two box passes would look softer and
   can be added if it is worth the cost.
-- Today the frost reads from the framebuffer itself. Until the back buffer
-  lands, this is slower on real hardware than in host tests.
+- The frost and reflections read from the RAM back buffer, not the
+  framebuffer, except on the fallback path when the back buffer could not be
+  set up.
 - Performance numbers above are pixel counts, not measured timings. Measure
   on real hardware before quoting frame times.
 - The drawn wallpaper blends very roughly half of the screen's pixels (the

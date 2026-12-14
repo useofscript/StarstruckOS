@@ -56,6 +56,17 @@ void starstruck_renderer2d_gradient(
 void starstruck_renderer2d_text(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, const char *text, uint32_t rgb, uint32_t scale);
+/*
+ * Back buffer support (docs/architecture/desktop-glass.md 3.3): draw a frame
+ * into a renderer backed by ordinary RAM, then copy the finished rows to the
+ * screen in one pass. Both renderers must describe the same screen (size,
+ * scanline length and pixel format). Rows past the bottom are ignored.
+ * Returns 0 when the two do not match.
+ */
+int starstruck_renderer2d_present_rows(
+    struct starstruck_renderer2d *screen,
+    const struct starstruck_renderer2d *back,
+    uint32_t top, uint32_t rows);
 void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer);
 void starstruck_renderer2d_desktop_background(
     struct starstruck_renderer2d *renderer);

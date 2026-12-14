@@ -85,3 +85,4 @@ What to do:
 | Date | Change | Reason |
 |---|---|---|
 | 2026-12-14 | Initial budgets | Baseline measured as above |
+| 2026-12-14 | Kernel RAM 5,632 → 9,728 KiB | The desktop now draws each frame into a RAM back buffer and copies it to the screen in one go, so the screen no longer flickers and blending stops reading slow video memory. The buffer is one screen of pixels: 4,000 KiB at the reference machine's 1280x800 (measured kernel RAM went from about 5,168 to 9,168 KiB). The new budget keeps the same ~0.5 MiB headroom. Boot time is unchanged within noise (kernel 891 ms). See `desktop-glass.md` section 3.3. |

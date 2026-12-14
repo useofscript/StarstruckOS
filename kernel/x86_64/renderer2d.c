@@ -93,6 +93,41 @@ int starstruck_renderer2d_init(
     return 1;
 }
 
+int starstruck_renderer2d_present_rows(
+    struct starstruck_renderer2d *screen,
+    const struct starstruck_renderer2d *back,
+    uint32_t top, uint32_t rows)
+{
+    const struct starstruck_framebuffer_info *a, *b;
+    uint64_t stride, limit;
+    uint32_t y, x, end;
+
+    if (screen == NULL || back == NULL || screen->pixels == NULL ||
+        back->pixels == NULL || screen->info == NULL || back->info == NULL)
+        return 0;
+    a = screen->info;
+    b = back->info;
+    if (a->width != b->width || a->height != b->height ||
+        a->pixels_per_scanline != b->pixels_per_scanline ||
+        a->pixel_format != b->pixel_format)
+        return 0;
+    if (top >= a->height || rows == 0U)
+        return 1;
+    end = rows > a->height - top ? a->height : top + rows;
+    stride = a->pixels_per_scanline;
+    limit = screen->mapped_bytes < back->mapped_bytes ?
+        screen->mapped_bytes : back->mapped_bytes;
+    limit /= sizeof(uint32_t);
+    for (y = top; y < end; ++y) {
+        uint64_t row = (uint64_t)y * stride;
+        if (row + a->width > limit)
+            return 0;
+        for (x = 0U; x < a->width; ++x)
+            screen->pixels[row + x] = back->pixels[row + x];
+    }
+    return 1;
+}
+
 void starstruck_renderer2d_pixel(
     struct starstruck_renderer2d *renderer, int32_t x, int32_t y, uint32_t rgb)
 {
