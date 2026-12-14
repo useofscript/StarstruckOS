@@ -3,9 +3,7 @@
 //! This adapter performs no CPU instructions or privileged state changes.
 //! Callers supply validated CPUID facts and the observed save-area sizes.
 
-use crate::xstate::{
-    select_configuration, XstateCapabilities, XstateMode, XstateSelectionInput,
-};
+use crate::xstate::{XstateCapabilities, XstateMode, XstateSelectionInput, select_configuration};
 
 pub const FLAG_FXSR_SUPPORTED: u32 = 1 << 0;
 pub const FLAG_SSE_SUPPORTED: u32 = 1 << 1;
