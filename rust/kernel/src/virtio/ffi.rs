@@ -21,6 +21,8 @@ use super::pci::{
     classify_device, decode_bar, parse_virtio_capabilities,
 };
 use crate::storage::block::BlockDevice;
+use crate::storage::fat::{FatFileSystem, FatType};
+use crate::storage::fs::{FileSystem, FsError, NodeKind};
 use crate::storage::partition::{
     PartitionDevice, PartitionError, PartitionTable, TableKind, check_gpt_backup,
     read_partition_table,
@@ -249,6 +251,17 @@ pub const BLK_VERIFY_MISMATCH: u32 = 6;
 /// Partition scan only: the disk has no acceptable partition table. The
 /// detail code says why (see `partition_error_code`).
 pub const BLK_PARTITION_INVALID: u32 = 7;
+/// FAT read only: a FAT volume was found but is damaged or uses a feature the
+/// reader does not support. The detail code says why (see `fs_error_code`).
+pub const BLK_FS_INVALID: u32 = 8;
+/// FAT read only: no partition holds a FAT volume (detail 0), or the volume
+/// has no file at the path (detail is an `fs_error_code`).
+pub const BLK_FS_NOT_FOUND: u32 = 9;
+
+/// Longest path, in bytes, that a FAT read accepts from the caller.
+pub const FAT_READ_MAX_PATH: usize = 256;
+/// Number of bytes from the start of the file that a FAT read copies out.
+pub const FAT_READ_PREFIX_LEN: usize = 64;
 
 /// Partition scan result: table kinds.
 pub const PARTITION_KIND_MBR: u32 = 1;
@@ -283,6 +296,36 @@ pub struct VirtioBlkPartitionScanFfi {
     pub gpt_backup: u32,
     /// For `GPT_BACKUP_PROBLEM`, a `partition_error_code`; otherwise 0.
     pub gpt_backup_detail: u32,
+}
+
+/// What a read-only FAT file read found.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VirtioBlkFatReadFfi {
+    /// Slot of the partition holding the volume in its table (0-based).
+    pub partition_index: u32,
+    /// 12, 16 or 32.
+    pub fat_type: u32,
+    /// Size of the file in bytes, from its directory entry.
+    pub file_size: u64,
+    /// Bytes copied into `data` (at most `FAT_READ_PREFIX_LEN`).
+    pub bytes_read: u32,
+    pub reserved: u32,
+    /// Start of the file.
+    pub data: [u8; FAT_READ_PREFIX_LEN],
+}
+
+impl Default for VirtioBlkFatReadFfi {
+    fn default() -> Self {
+        Self {
+            partition_index: 0,
+            fat_type: 0,
+            file_size: 0,
+            bytes_read: 0,
+            reserved: 0,
+            data: [0; FAT_READ_PREFIX_LEN],
+        }
+    }
 }
 
 const DMA_PAGE_SIZE: usize = 4096;
@@ -339,6 +382,31 @@ const fn partition_error_code(error: PartitionError) -> u32 {
     }
 }
 
+/// Detail code for `BLK_FS_INVALID` and `BLK_FS_NOT_FOUND`.
+const fn fs_error_code(error: FsError) -> u32 {
+    match error {
+        FsError::Io(_) => 1,
+        FsError::NotThisFormat => 2,
+        FsError::Unsupported => 3,
+        FsError::Corrupt => 4,
+        FsError::NotFound => 5,
+        FsError::NotADirectory => 6,
+        FsError::NotAFile => 7,
+        FsError::InvalidPath => 8,
+        FsError::PathTooDeep => 9,
+    }
+}
+
+/// Map a filesystem error that is not an I/O failure to `(status, detail)`.
+const fn fs_failure(error: FsError) -> (u32, u32) {
+    let status = match error {
+        FsError::NotFound | FsError::NotADirectory | FsError::NotAFile => BLK_FS_NOT_FOUND,
+        FsError::InvalidPath | FsError::PathTooDeep => BLK_READ_BAD_ARGUMENT,
+        _ => BLK_FS_INVALID,
+    };
+    (status, fs_error_code(error))
+}
+
 fn summarize_partitions(table: &PartitionTable) -> VirtioBlkPartitionScanFfi {
     let mut scan = VirtioBlkPartitionScanFfi {
         kind: match table.kind() {
@@ -392,6 +460,62 @@ fn scan_partitions<D: BlockDevice>(
             .copy_from_slice(&block[..PARTITION_PREFIX_LEN]);
     }
     Ok(scan)
+}
+
+/// Find the first partition holding a FAT volume and copy the start of the
+/// file at `path` out of it. Reads only. A partition that is not FAT (or
+/// uses a FAT variant the reader does not support, such as exFAT) is
+/// skipped; a FAT volume that is damaged stops the search, because guessing
+/// past a corrupt volume would hide the problem.
+fn read_fat_file<D: BlockDevice>(
+    disk: &mut D,
+    path: &[u8],
+    io_detail: impl Fn(&D) -> u32,
+) -> Result<VirtioBlkFatReadFfi, (u32, u32)> {
+    let table = match read_partition_table(disk) {
+        Ok(table) => table,
+        Err(PartitionError::Io(_)) => return Err((BLK_READ_REQUEST_FAILED, io_detail(disk))),
+        Err(error) => return Err((BLK_PARTITION_INVALID, partition_error_code(error))),
+    };
+    for partition in table.partitions() {
+        // The filesystem borrows `disk`; keep it inside this block so the
+        // I/O detail can be read from `disk` afterwards.
+        let outcome = (|| {
+            let device = PartitionDevice::new(&mut *disk, partition)
+                .map_err(|error| Err((BLK_PARTITION_INVALID, partition_error_code(error))))?;
+            let mut fs = match FatFileSystem::mount(device) {
+                Ok(fs) => fs,
+                Err(FsError::NotThisFormat | FsError::Unsupported) => return Ok(None),
+                Err(error) => return Err(Ok(error)),
+            };
+            let mut result = VirtioBlkFatReadFfi {
+                partition_index: partition.table_index,
+                fat_type: match fs.fat_type() {
+                    FatType::Fat12 => 12,
+                    FatType::Fat16 => 16,
+                    FatType::Fat32 => 32,
+                },
+                ..VirtioBlkFatReadFfi::default()
+            };
+            let node = fs.lookup(path).map_err(Ok)?;
+            if node.kind != NodeKind::File {
+                return Err(Ok(FsError::NotAFile));
+            }
+            let read = fs.read(&node, 0, &mut result.data).map_err(Ok)?;
+            result.file_size = node.size;
+            // At most `FAT_READ_PREFIX_LEN`, so this always fits.
+            result.bytes_read = read as u32;
+            Ok(Some(result))
+        })();
+        match outcome {
+            Ok(Some(result)) => return Ok(result),
+            Ok(None) => continue,
+            Err(Ok(FsError::Io(_))) => return Err((BLK_READ_REQUEST_FAILED, io_detail(disk))),
+            Err(Ok(error)) => return Err(fs_failure(error)),
+            Err(Err(failure)) => return Err(failure),
+        }
+    }
+    Err((BLK_FS_NOT_FOUND, 0))
 }
 
 fn dma_region(page: &VirtioDmaPageFfi) -> Option<DmaRegion> {
@@ -650,6 +774,63 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_partition_scan(
         let scan = scan_partitions(&mut disk, detail)?;
         // SAFETY: caller guarantees `scan_out` is writable.
         unsafe { scan_out.write(scan) };
+        Ok(())
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        blk_session(
+            mmio,
+            queue_page,
+            request_page,
+            capacity_out,
+            detail_out,
+            work,
+        )
+    }
+}
+
+/// Find the first FAT partition on a virtio-blk disk and read the start of
+/// the file at `path` (bytes, `/`-separated, case-insensitive), then reset
+/// the device. Reads only: this never writes to the disk.
+///
+/// # Safety
+/// As for [`starstruck_rust_virtio_blk_read_sector`]; `path` must point to
+/// `path_len` readable bytes, and `result_out` must be null or point to a
+/// writable [`VirtioBlkFatReadFfi`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_virtio_blk_fat_read(
+    mmio: *const VirtioBlkMmioFfi,
+    queue_page: *const VirtioDmaPageFfi,
+    request_page: *const VirtioDmaPageFfi,
+    path: *const u8,
+    path_len: usize,
+    result_out: *mut VirtioBlkFatReadFfi,
+    capacity_out: *mut u64,
+    detail_out: *mut u32,
+) -> u32 {
+    if result_out.is_null() || path.is_null() || path_len == 0 || path_len > FAT_READ_MAX_PATH {
+        if !detail_out.is_null() {
+            // SAFETY: caller guarantees a non-null `detail_out` is writable.
+            unsafe { detail_out.write(0) };
+        }
+        return BLK_READ_BAD_ARGUMENT;
+    }
+    // Copy the path first so nothing below reads caller memory again.
+    let mut path_copy = [0u8; FAT_READ_MAX_PATH];
+    // SAFETY: checked non-null; the caller guarantees `path_len` readable
+    // bytes, and `path_len` fits the local buffer.
+    path_copy[..path_len].copy_from_slice(unsafe { core::slice::from_raw_parts(path, path_len) });
+    let path = &path_copy[..path_len];
+    let work = |device: &mut VirtioBlk<'_, MmioBlkTransport>, request_mem: DmaRegion| {
+        // SAFETY: the request page meets the driver's requirements.
+        let mut disk = unsafe { VirtioBlockDevice::new(device, request_mem) }
+            .map_err(|error| (BLK_READ_REQUEST_FAILED, blk_error_code(error)))?;
+        let detail = |disk: &VirtioBlockDevice<'_, '_, MmioBlkTransport>| {
+            disk.last_error().map_or(DETAIL_BLOCK_LAYER, blk_error_code)
+        };
+        let result = read_fat_file(&mut disk, path, detail)?;
+        // SAFETY: caller guarantees `result_out` is writable.
+        unsafe { result_out.write(result) };
         Ok(())
     };
     // SAFETY: forwarded from the caller.
@@ -941,6 +1122,115 @@ mod tests {
             (scan.gpt_backup, scan.gpt_backup_detail),
             (GPT_BACKUP_PROBLEM, 19)
         );
+    }
+
+    /// A GPT disk whose second partition holds a FAT12 volume with
+    /// `/STARSTRUCK/HELLO.TXT`, as the QEMU boot test builds it.
+    fn fat_disk() -> crate::storage::partition::tests::Disk {
+        use crate::storage::fat::tests::Image;
+        use crate::storage::partition::tests::Gpt;
+
+        let mut image = Image::new(FatType::Fat12);
+        let root = image.root();
+        image.add_dir(root, b"STARST~1   ", Some("STARSTRUCK"), &[2]);
+        let text: std::vec::Vec<u8> = (0..100u8).collect();
+        image.add_file(2, b"HELLO   TXT", None, &[3], &text);
+        image.add_dir(2, b"EMPTY      ", None, &[4]);
+        let volume = image.into_bytes();
+
+        let mut disk = Gpt::new(4200)
+            .entry(0, 34, 1000)
+            .entry(1, 1100, 1100 + 2047)
+            .build();
+        disk.sector_mut(34)[..6].copy_from_slice(b"MARKER");
+        let start = 1100 * SECTOR_SIZE;
+        disk.bytes[start..start + volume.len()].copy_from_slice(&volume);
+        disk
+    }
+
+    #[test]
+    fn fat_read_finds_a_file_on_a_later_partition() {
+        let mut disk = fat_disk();
+        let result = read_fat_file(&mut disk, b"/starstruck/hello.txt", |_| 0).unwrap();
+        assert_eq!((result.partition_index, result.fat_type), (1, 12));
+        assert_eq!((result.file_size, result.bytes_read), (100, 64));
+        let expected: std::vec::Vec<u8> = (0..64u8).collect();
+        assert_eq!(&result.data[..], &expected[..]);
+    }
+
+    #[test]
+    fn fat_read_reports_missing_files_and_bad_volumes() {
+        let mut disk = fat_disk();
+        assert_eq!(
+            read_fat_file(&mut disk, b"/STARSTRUCK/NOPE.TXT", |_| 0),
+            Err((BLK_FS_NOT_FOUND, 5))
+        );
+        assert_eq!(
+            read_fat_file(&mut disk, b"/STARSTRUCK/EMPTY", |_| 0),
+            Err((BLK_FS_NOT_FOUND, 7))
+        );
+        assert_eq!(
+            read_fat_file(&mut disk, b"/STARSTRUCK/HELLO.TXT/X", |_| 0),
+            Err((BLK_FS_NOT_FOUND, 6))
+        );
+        assert_eq!(
+            read_fat_file(&mut disk, b"/../HELLO.TXT", |_| 0),
+            Err((BLK_READ_BAD_ARGUMENT, 8))
+        );
+
+        // A damaged boot sector stops the search instead of being skipped.
+        disk.sector_mut(1100)[13] = 3;
+        assert_eq!(
+            read_fat_file(&mut disk, b"/STARSTRUCK/HELLO.TXT", |_| 0),
+            Err((BLK_FS_INVALID, 4))
+        );
+
+        // With no FAT volume at all, nothing is found.
+        disk.sector_mut(1100).fill(0);
+        assert_eq!(
+            read_fat_file(&mut disk, b"/STARSTRUCK/HELLO.TXT", |_| 0),
+            Err((BLK_FS_NOT_FOUND, 0))
+        );
+    }
+
+    #[test]
+    fn fat_read_rejects_bad_arguments() {
+        let page = VirtioDmaPageFfi {
+            virt: 0x1000,
+            phys: 0x1000,
+        };
+        let mut result = VirtioBlkFatReadFfi::default();
+        let long = [b'a'; FAT_READ_MAX_PATH + 1];
+        let cases: [(*const u8, usize, bool); 4] = [
+            (ptr::null(), 4, true),
+            (b"/A".as_ptr(), 0, true),
+            (long.as_ptr(), long.len(), true),
+            (b"/A".as_ptr(), 2, false),
+        ];
+        for (path, len, with_result) in cases {
+            let mut detail = 99u32;
+            let out = if with_result {
+                &mut result as *mut VirtioBlkFatReadFfi
+            } else {
+                ptr::null_mut()
+            };
+            // SAFETY: every pointer is valid or null; nothing is dereferenced
+            // before the arguments are rejected.
+            let status = unsafe {
+                starstruck_rust_virtio_blk_fat_read(
+                    ptr::null(),
+                    &page,
+                    &page,
+                    path,
+                    len,
+                    out,
+                    ptr::null_mut(),
+                    &mut detail,
+                )
+            };
+            assert_eq!((status, detail), (BLK_READ_BAD_ARGUMENT, 0));
+        }
+        assert_eq!(result, VirtioBlkFatReadFfi::default());
     }
 
     #[test]

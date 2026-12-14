@@ -3102,10 +3102,15 @@ static const char virtio_blk_writable_signature[] =
 /* The scratch write check writes here; sector 0 keeps the signature. */
 #define VIRTIO_BLK_SCRATCH_TEST_SECTOR 1U
 
+/* `make test-uefi` puts this file on a FAT12 volume in the read-only disk's second partition. */
+static const char virtio_blk_fat_path[] = "/STARSTRUCK/HELLO.TXT";
+static const char virtio_blk_fat_marker[] = "STARSTRUCK FAT FILE MARKER";
+
 enum virtio_blk_operation {
     VIRTIO_BLK_READ_SECTOR0,
     VIRTIO_BLK_SCRATCH_WRITE_CHECK,
     VIRTIO_BLK_PARTITION_SCAN,
+    VIRTIO_BLK_FAT_READ,
 };
 
 /*
@@ -3121,6 +3126,7 @@ static int run_virtio_blk_operation(
     enum virtio_blk_operation operation,
     uint8_t *sector,
     struct starstruck_virtio_blk_partition_scan *scan,
+    struct starstruck_virtio_blk_fat_read *fat_read,
     uint64_t *capacity,
     uint32_t *detail,
     uint32_t *status)
@@ -3179,6 +3185,10 @@ static int run_virtio_blk_operation(
     else if (operation == VIRTIO_BLK_PARTITION_SCAN)
         *status = starstruck_rust_virtio_blk_partition_scan(
             &mmio, &queue_page, &request_page, scan, capacity, detail);
+    else if (operation == VIRTIO_BLK_FAT_READ)
+        *status = starstruck_rust_virtio_blk_fat_read(&mmio, &queue_page, &request_page,
+            (const uint8_t *)virtio_blk_fat_path, sizeof(virtio_blk_fat_path) - 1U, fat_read,
+            capacity, detail);
     else
         *status = starstruck_rust_virtio_blk_read_sector(
             &mmio, &queue_page, &request_page, 0U, sector, capacity, detail);
@@ -3250,7 +3260,7 @@ static void scan_virtio_blk_partitions(
         scan.first_block_prefix[i] = 0U;
     scan.gpt_backup = STARSTRUCK_GPT_BACKUP_NOT_CHECKED;
     scan.gpt_backup_detail = 0U;
-    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_PARTITION_SCAN, 0, &scan,
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_PARTITION_SCAN, 0, &scan, 0,
             &capacity, &detail, &status))
         return;
     if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
@@ -3281,6 +3291,51 @@ static void scan_virtio_blk_partitions(
 }
 
 /*
+ * Finds the FAT volume on the read-only scratch disk through the Rust block,
+ * partition and FAT layers and reads the start of a known file. Reads only.
+ */
+static void read_virtio_blk_fat_file(
+    const struct virtio_probe_function *function,
+    const struct starstruck_virtio_probe_result *layout)
+{
+    struct starstruck_virtio_blk_fat_read result;
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+    size_t i;
+
+    result.partition_index = 0U;
+    result.fat_type = 0U;
+    result.file_size = 0U;
+    result.bytes_read = 0U;
+    result.reserved = 0U;
+    for (i = 0U; i < STARSTRUCK_FAT_READ_PREFIX_LEN; ++i)
+        result.data[i] = 0U;
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_FAT_READ, 0, 0, &result,
+            &capacity, &detail, &status))
+        return;
+    if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure("FAT read", status, detail);
+        return;
+    }
+    debug_write("STARSTRUCKOS: virtio-blk FAT");
+    debug_write_u64(result.fat_type);
+    debug_write(" volume on partition ");
+    debug_write_u64((uint64_t)result.partition_index + 1U);
+    debug_write("; read ");
+    debug_write(virtio_blk_fat_path);
+    debug_write(": ");
+    debug_write_u64(result.file_size);
+    debug_write(" bytes");
+    debug_write(result.bytes_read >= sizeof(virtio_blk_fat_marker) - 1U &&
+                    sector_starts_with(result.data, virtio_blk_fat_marker,
+                        sizeof(virtio_blk_fat_marker) - 1U)
+            ? "; file marker verified"
+            : "; file marker missing");
+    debug_write("; device reset\r\n");
+}
+
+/*
  * Reads sector 0 of one virtio-blk device, then resets it. If, and only if,
  * sector 0 carries the writable scratch signature, a second session writes a
  * test pattern to sector 1 and reads it back (Rust re-checks the signature
@@ -3299,7 +3354,7 @@ static void exercise_virtio_blk_device(
 
     for (i = 0U; i < sizeof(sector); ++i)
         sector[i] = 0U;
-    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_READ_SECTOR0, sector, 0,
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_READ_SECTOR0, sector, 0, 0,
             &capacity, &detail, &status))
         return;
     if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
@@ -3312,6 +3367,7 @@ static void exercise_virtio_blk_device(
             sector, virtio_blk_scratch_signature, sizeof(virtio_blk_scratch_signature) - 1U)) {
         debug_write("; scratch signature verified; device reset\r\n");
         scan_virtio_blk_partitions(function, layout);
+        read_virtio_blk_fat_file(function, layout);
         return;
     }
     if (!sector_starts_with(
@@ -3321,7 +3377,7 @@ static void exercise_virtio_blk_device(
     }
     debug_write("; writable scratch signature verified; device reset\r\n");
 
-    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_SCRATCH_WRITE_CHECK, 0, 0,
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_SCRATCH_WRITE_CHECK, 0, 0, 0,
             &capacity, &detail, &status))
         return;
     if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {

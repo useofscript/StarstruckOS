@@ -653,9 +653,13 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	mcopy -i $(BUILD)/uefi-esp.img $(BUILD)/uefi-test-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
 	rm -f $(BUILD)/virtio-blk-scratch.img; \
 	truncate -s 1M $(BUILD)/virtio-blk-scratch.img; \
-	printf 'label: gpt\nfirst-lba: 34\nstart=34, size=1000, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-scratch"\nstart=1100, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n' | sfdisk -q $(BUILD)/virtio-blk-scratch.img; \
+	printf 'label: gpt\nfirst-lba: 34\nstart=34, size=1000, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-scratch"\nstart=1100, size=914, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-fat"\n' | sfdisk -q $(BUILD)/virtio-blk-scratch.img; \
 	printf 'STARSTRUCK VIRTIO-BLK SCRATCH DISK' | dd of=$(BUILD)/virtio-blk-scratch.img conv=notrunc status=none; \
 	printf 'STARSTRUCK SCRATCH PARTITION ONE' | dd of=$(BUILD)/virtio-blk-scratch.img bs=512 seek=34 conv=notrunc status=none; \
+	mkfs.vfat -F 12 -i 53545231 -n STARSTRUCK --offset 1100 $(BUILD)/virtio-blk-scratch.img 457 >/dev/null; \
+	printf 'STARSTRUCK FAT FILE MARKER\nRead by the Rust FAT reader at boot.\n' > $(BUILD)/virtio-blk-fat-hello.txt; \
+	mmd -i $(BUILD)/virtio-blk-scratch.img@@$$((1100 * 512)) ::/STARSTRUCK; \
+	mcopy -i $(BUILD)/virtio-blk-scratch.img@@$$((1100 * 512)) $(BUILD)/virtio-blk-fat-hello.txt ::/STARSTRUCK/HELLO.TXT; \
 	sha256sum $(BUILD)/virtio-blk-scratch.img > $(BUILD)/virtio-blk-scratch.img.sha256; \
 	rm -f $(BUILD)/virtio-blk-writable.img; \
 	truncate -s 1M $(BUILD)/virtio-blk-writable.img; \
@@ -688,6 +692,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: read-only PCI scan complete; functions: [0-9]*; virtio: 2; virtio-blk: 2; rejected: 0" $(BUILD)/uefi-debug.log || { echo "Unexpected read-only PCI scan summary"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 2048; scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk partition table: GPT; partitions: 2; first: LBA 34, sectors 1000; partition marker verified; backup GPT verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk partition scan"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk FAT12 volume on partition 2; read /STARSTRUCK/HELLO.TXT: 64 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk FAT read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 2048; writable scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk writable scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk scratch sector 1 written, read back and verified; block layer sectors 2-3 verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch write"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@test "$$(dd if=$(BUILD)/virtio-blk-writable.img bs=512 skip=1 count=1 status=none | head -c 32)" = "STARSTRUCK VIRTIO-BLK WRITE TEST" || { echo "virtio-blk write did not reach the writable scratch image"; exit 1; }
