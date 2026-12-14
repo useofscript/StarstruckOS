@@ -122,13 +122,13 @@ pub unsafe extern "C" fn starstruck_rust_xstate_discover(output: *mut XstateHard
     #[cfg(target_arch = "x86_64")]
     {
         // SAFETY: CPUID leaf 0 is always available in long mode.
-        let basic = unsafe { core::arch::x86_64::__cpuid_count(0, 0) };
+        let basic = core::arch::x86_64::__cpuid_count(0, 0);
         if basic.eax < 1 {
             return 0;
         }
 
         // SAFETY: The maximum basic leaf advertises leaf 1 support.
-        let leaf1 = unsafe { core::arch::x86_64::__cpuid_count(1, 0) };
+        let leaf1 = core::arch::x86_64::__cpuid_count(1, 0);
         let mut facts = XstateHardwareFacts {
             flags: 0,
             maximum_basic_leaf: basic.eax,
@@ -153,7 +153,7 @@ pub unsafe extern "C" fn starstruck_rust_xstate_discover(output: *mut XstateHard
 
         if facts.maximum_basic_leaf >= 0xD && facts.flags & FLAG_XSAVE_SUPPORTED != 0 {
             // SAFETY: CPUID leaf D is advertised and XSAVE is supported.
-            let leafd0 = unsafe { core::arch::x86_64::__cpuid_count(0xD, 0) };
+            let leafd0 = core::arch::x86_64::__cpuid_count(0xD, 0);
             facts.supported_xcr0 = (leafd0.eax as u64) | ((leafd0.edx as u64) << 32);
             facts.maximum_area_size = leafd0.ecx;
 
@@ -161,7 +161,7 @@ pub unsafe extern "C" fn starstruck_rust_xstate_discover(output: *mut XstateHard
                 && facts.supported_xcr0 & CPUID_LEAFD_AVX != 0
             {
                 // SAFETY: The AVX state component is advertised in leaf D.
-                let leafd2 = unsafe { core::arch::x86_64::__cpuid_count(0xD, 2) };
+                let leafd2 = core::arch::x86_64::__cpuid_count(0xD, 2);
                 facts.avx_component_size = leafd2.eax;
                 facts.avx_component_offset = leafd2.ebx;
             }
@@ -185,19 +185,19 @@ pub extern "C" fn starstruck_rust_xstate_read_enabled_area_size() -> u32 {
     #[cfg(target_arch = "x86_64")]
     {
         // SAFETY: CPUID leaf 0 is always available in long mode.
-        let basic = unsafe { core::arch::x86_64::__cpuid_count(0, 0) };
+        let basic = core::arch::x86_64::__cpuid_count(0, 0);
         if basic.eax < 0xD {
             return 0;
         }
 
         // SAFETY: Leaf 1 is available because basic.eax >= 0xD.
-        let leaf1 = unsafe { core::arch::x86_64::__cpuid_count(1, 0) };
+        let leaf1 = core::arch::x86_64::__cpuid_count(1, 0);
         if leaf1.ecx & CPUID_LEAF1_XSAVE == 0 {
             return 0;
         }
 
         // SAFETY: Leaf D is advertised and XSAVE is supported.
-        unsafe { core::arch::x86_64::__cpuid_count(0xD, 0) }.ebx
+        core::arch::x86_64::__cpuid_count(0xD, 0).ebx
     }
 
     #[cfg(not(target_arch = "x86_64"))]
