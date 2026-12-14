@@ -218,10 +218,97 @@ int starstruck_address_space_unbind_execution(struct starstruck_address_space *s
     return 1;
 }
 
+/* Fake page pins: a tiny table of (page, pin count) pairs. */
+#define FAKE_PIN_SLOTS 4U
+static uint64_t fake_pin_page[FAKE_PIN_SLOTS];
+static uint32_t fake_pin_count[FAKE_PIN_SLOTS];
+static uint64_t fake_pin_fail_page;
+static uint32_t fake_pin_calls;
+
+static void reset_fake_pins(void)
+{
+    memset(fake_pin_page, 0, sizeof(fake_pin_page));
+    memset(fake_pin_count, 0, sizeof(fake_pin_count));
+    fake_pin_fail_page = 0U;
+    fake_pin_calls = 0U;
+}
+
+static uint32_t fake_pins_on(uint64_t page)
+{
+    uint32_t i;
+    for (i = 0U; i < FAKE_PIN_SLOTS; ++i) {
+        if (fake_pin_count[i] != 0U && fake_pin_page[i] == page)
+            return fake_pin_count[i];
+    }
+    return 0U;
+}
+
+static uint32_t fake_pins_total(void)
+{
+    uint32_t i, total = 0U;
+    for (i = 0U; i < FAKE_PIN_SLOTS; ++i)
+        total += fake_pin_count[i];
+    return total;
+}
+
+int starstruck_address_space_pin_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint32_t access)
+{
+    uint32_t i, free_slot = FAKE_PIN_SLOTS;
+    ++fake_pin_calls;
+    if (!starstruck_address_space_validate(space) || access == 0U ||
+        (virtual_address & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
+        virtual_address == fake_pin_fail_page)
+        return 0;
+    for (i = 0U; i < FAKE_PIN_SLOTS; ++i) {
+        if (fake_pin_count[i] != 0U && fake_pin_page[i] == virtual_address) {
+            ++fake_pin_count[i];
+            return 1;
+        }
+        if (fake_pin_count[i] == 0U && free_slot == FAKE_PIN_SLOTS)
+            free_slot = i;
+    }
+    if (free_slot == FAKE_PIN_SLOTS)
+        return 0;
+    fake_pin_page[free_slot] = virtual_address;
+    fake_pin_count[free_slot] = 1U;
+    return 1;
+}
+
+int starstruck_address_space_unpin_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address)
+{
+    uint32_t i;
+    if (!starstruck_address_space_validate(space))
+        return 0;
+    for (i = 0U; i < FAKE_PIN_SLOTS; ++i) {
+        if (fake_pin_count[i] != 0U && fake_pin_page[i] == virtual_address) {
+            --fake_pin_count[i];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int starstruck_address_space_user_page_pins(
+    const struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint32_t *pins_out)
+{
+    if (pins_out == NULL || !starstruck_address_space_validate(space))
+        return 0;
+    *pins_out = fake_pins_on(virtual_address);
+    return 1;
+}
+
 static void reset_fixture(void)
 {
     memset(&fake_space, 0, sizeof(fake_space));
     memset(user_memory, 0, sizeof(user_memory));
+    reset_fake_pins();
     fake_space.initialized = 1U;
     fake_space.reference_count = 1U;
     entry_executable = 1;
@@ -372,7 +459,11 @@ static void test_allocates_guarded_stack_and_releases_it(void)
         assert(starstruck_x64_user_process_bind_task(&process, scheduler, 7U));
         assert(!starstruck_x64_user_process_destroy(&process));
         assert(owned_page_mask == 3U);
+        /* The code page and the top owned stack page are pinned while bound. */
+        assert(fake_pins_total() == 2U);
+        assert(fake_pins_on(TEST_ENTRY & ~(STARSTRUCK_VMM_PAGE_SIZE - 1U)) == 1U);
         assert(starstruck_x64_user_process_unbind_task(&process, scheduler, 7U));
+        assert(fake_pins_total() == 0U);
     }
     assert(read_word(starstruck_x64_user_process_state(&process)->stack_pointer) == 2U);
     assert(strcmp(read_string(read_word(starstruck_x64_user_process_state(&process)->stack_pointer + 8U)),

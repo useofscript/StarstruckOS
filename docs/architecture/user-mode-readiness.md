@@ -54,8 +54,19 @@ implemented and covered by host tests plus a UEFI smoke test:
      fields. The descriptor's size is unchanged and the entry preflight still
      reads fields directly, so this adds no memory or hot-path cost. Kernel code can still write the bytes through a raw pointer, so
      the snapshot comparison stays as the detection layer.
-   - Still to do before CPL3: define pinning for all user pages referenced by
-     the initial frame or future execution metadata.
+   - Implemented baseline (Dec 14, 2026): execution pins. Binding a process
+     to a scheduler task pins the frames behind the initial frame's code page
+     (the page holding the entry RIP, checked read+execute) and stack page
+     (the page holding the first slot below RSP, checked read+write) through
+     `starstruck_address_space_pin_user_page`. Unbinding checks both pins are
+     still present before dropping them, and refuses (leaving the binding in
+     place) if either is missing. While pinned, the PMM refuses to free the
+     frames and the address space refuses to unmap or destroy them, so they
+     stay put even on a path that skipped the topology freeze. Pins live in
+     the existing per-frame PMM counters: no new memory, and bind/unbind run
+     once per process, so dispatch and syscalls are unchanged. Future
+     execution metadata (thread-local storage, signal frames) should pin its
+     pages through the same API.
 
 2. **A dedicated privilege-transition trampoline**
    - Implemented and exercised by the boot smoke: a non-returning assembly

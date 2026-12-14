@@ -684,6 +684,97 @@ static int mapping_record_matches(
     return 0;
 }
 
+static const struct starstruck_address_space_mapping *find_user_mapping(
+    const struct starstruck_address_space *space,
+    uint64_t virtual_address)
+{
+    size_t i;
+
+    for (i = 0U; i < space->mapping_count; ++i) {
+        const struct starstruck_address_space_mapping *mapping =
+            &space->mappings[i];
+        if (mapping->virtual_address == virtual_address &&
+            mapping->kernel_mapped != 0U && mapping->user_mapped != 0U)
+            return mapping;
+    }
+    return NULL;
+}
+
+int starstruck_address_space_pin_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint32_t access)
+{
+    uint64_t physical = 0U;
+    size_t pinned_count = 0U;
+
+    if (!starstruck_address_space_validate(space) ||
+        !valid_user_page_address(virtual_address) ||
+        access == 0U || !valid_user_access(access))
+        return 0;
+
+    /*
+     * Walk the live page table, so the pin covers what the CPU will use. The
+     * VMM pins by read/write access only; execute permission is checked
+     * against the page table and the mapping record separately.
+     */
+    if (!starstruck_vmm_user_range_accessible(
+            &space->vmm, virtual_address, 1U, access) ||
+        !starstruck_vmm_pin_user_range(
+            &space->vmm, space->pmm, virtual_address,
+            (size_t)STARSTRUCK_VMM_PAGE_SIZE,
+            access & (STARSTRUCK_VMM_USER_ACCESS_READ |
+                STARSTRUCK_VMM_USER_ACCESS_WRITE),
+            &physical, 1U, &pinned_count))
+        return 0;
+
+    /* The page table and this object's mapping record must agree. */
+    if (pinned_count != 1U ||
+        !mapping_record_matches(space, virtual_address, physical, access)) {
+        if (pinned_count == 1U)
+            (void)starstruck_vmm_unpin_user_range(space->pmm, &physical, 1U);
+        return 0;
+    }
+    return 1;
+}
+
+int starstruck_address_space_unpin_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address)
+{
+    const struct starstruck_address_space_mapping *mapping;
+
+    if (!starstruck_address_space_validate(space) ||
+        !valid_user_page_address(virtual_address))
+        return 0;
+    mapping = find_user_mapping(space, virtual_address);
+    if (mapping == NULL)
+        return 0;
+    /* The PMM refuses to unpin a frame that holds no pins. */
+    return starstruck_pmm_frame_unpin(space->pmm, mapping->physical_address);
+}
+
+int starstruck_address_space_user_page_pins(
+    const struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint32_t *pins_out)
+{
+    const struct starstruck_address_space_mapping *mapping;
+    uint32_t references;
+
+    if (pins_out == NULL)
+        return 0;
+    *pins_out = 0U;
+    if (!starstruck_address_space_validate(space) ||
+        !valid_user_page_address(virtual_address))
+        return 0;
+    mapping = find_user_mapping(space, virtual_address);
+    if (mapping == NULL)
+        return 0;
+    return starstruck_pmm_frame_metadata_get(
+        space->pmm, mapping->physical_address, &references, pins_out);
+}
+
 static int address_space_copy_cr3_compatible(
     const struct starstruck_address_space *space)
 {
