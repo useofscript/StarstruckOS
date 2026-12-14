@@ -142,28 +142,30 @@ pub unsafe extern "C" fn starstruck_rust_task_create(
     if task_id_out.is_null() || (task_id_out as usize) % core::mem::align_of::<u64>() != 0 {
         return 0;
     }
-    let Some(manager) = (unsafe { manager_mut(manager) }) else {
-        return 0;
-    };
-    if !validate(manager)
-        || manager.next_task_id == TASK_INVALID_ID
-        || manager.next_task_id == u64::MAX
-    {
-        return 0;
-    }
+    let task_id = {
+        let Some(manager) = (unsafe { manager_mut(manager) }) else {
+            return 0;
+        };
+        if !validate(manager)
+            || manager.next_task_id == TASK_INVALID_ID
+            || manager.next_task_id == u64::MAX
+        {
+            return 0;
+        }
 
-    let Some(index) = manager.tasks[..manager.capacity]
-        .iter()
-        .position(|task| task.state == TASK_FREE)
-    else {
-        return 0;
+        let Some(index) = manager.tasks[..manager.capacity]
+            .iter()
+            .position(|task| task.state == TASK_FREE)
+        else {
+            return 0;
+        };
+        let task_id = manager.next_task_id;
+        manager.tasks[index].id = task_id;
+        manager.tasks[index].state = TASK_READY;
+        manager.next_task_id += 1;
+        task_id
     };
-    let task_id = manager.next_task_id;
-    manager.tasks[index].id = task_id;
-    manager.tasks[index].state = TASK_READY;
-    manager.next_task_id += 1;
-    // End the exclusive manager borrow before writing a caller-owned output.
-    drop(manager);
+    // The manager borrow has ended before writing a caller-owned output.
     // SAFETY: The caller provides a writable, aligned output pointer.
     unsafe { task_id_out.write(task_id) };
     1
@@ -192,26 +194,29 @@ pub unsafe extern "C" fn starstruck_rust_task_schedule_next_excluding(
         // SAFETY: The caller guarantees an aligned array of excluded_count IDs.
         *slot = unsafe { excluded_task_ids.add(index).read() };
     }
-    let Some(manager) = (unsafe { manager_mut(manager) }) else {
-        return 0;
-    };
-    if !validate(manager) || manager.current_task_id != TASK_INVALID_ID {
-        return 0;
-    }
-
-    let mut selected_id = TASK_INVALID_ID;
-    for step in 1..=manager.capacity {
-        let index = (manager.round_robin_cursor + step) % manager.capacity;
-        let task = &mut manager.tasks[index];
-        if task.state == TASK_READY && !excluded_copy[..excluded_count].contains(&task.id) {
-            task.state = TASK_RUNNING;
-            manager.current_task_id = task.id;
-            manager.round_robin_cursor = index;
-            selected_id = task.id;
-            break;
+    let selected_id = {
+        let Some(manager) = (unsafe { manager_mut(manager) }) else {
+            return 0;
+        };
+        if !validate(manager) || manager.current_task_id != TASK_INVALID_ID {
+            return 0;
         }
-    }
-    drop(manager);
+
+        let mut selected_id = TASK_INVALID_ID;
+        for step in 1..=manager.capacity {
+            let index = (manager.round_robin_cursor + step) % manager.capacity;
+            let task = &mut manager.tasks[index];
+            if task.state == TASK_READY && !excluded_copy[..excluded_count].contains(&task.id) {
+                task.state = TASK_RUNNING;
+                manager.current_task_id = task.id;
+                manager.round_robin_cursor = index;
+                selected_id = task.id;
+                break;
+            }
+        }
+        selected_id
+    };
+    // The manager borrow has ended before writing a caller-owned output.
     // SAFETY: The caller provides a writable, aligned output pointer.
     unsafe { task_id_out.write(selected_id) };
     u32::from(selected_id != TASK_INVALID_ID)
