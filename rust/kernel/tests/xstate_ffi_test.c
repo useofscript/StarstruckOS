@@ -41,6 +41,22 @@ int starstruck_vrange_validate(const void *ranges)
     return 1;
 }
 
+int starstruck_vrange_alloc(void *allocator, uint64_t page_count, uint64_t *virtual_base_out)
+{
+    (void)allocator;
+    (void)page_count;
+    (void)virtual_base_out;
+    return 1;
+}
+
+int starstruck_vrange_free(void *allocator, uint64_t virtual_base, uint64_t page_count)
+{
+    (void)allocator;
+    (void)virtual_base;
+    (void)page_count;
+    return 1;
+}
+
 int starstruck_pmm_validate(const void *pmm)
 {
     (void)pmm;
