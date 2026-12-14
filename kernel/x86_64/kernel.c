@@ -38,6 +38,9 @@
 #include "syscall_entry.h"
 #include "syscall_gate.h"
 #include "user_process.h"
+#include "pci.h"
+#include "pci_native.h"
+#include "virtio_probe.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
@@ -2924,6 +2927,107 @@ static __attribute__((noreturn)) void start_desktop_session(
 }
 
 __attribute__((noreturn))
+struct virtio_probe_function {
+    const struct starstruck_pci_io *io;
+    uint8_t bus;
+    uint8_t device;
+    uint8_t function;
+};
+
+struct virtio_probe_summary {
+    const struct starstruck_pci_io *io;
+    uint32_t pci_functions;
+    uint32_t virtio_functions;
+    uint32_t virtio_block_devices;
+    uint32_t rejected_layouts;
+};
+
+static int virtio_probe_read_config(void *context, uint8_t offset, uint32_t *value)
+{
+    const struct virtio_probe_function *function = context;
+
+    if (function == 0)
+        return 0;
+    return starstruck_pci_read(
+        function->io, function->bus, function->device, function->function, offset, value);
+}
+
+static void debug_write_hex_byte(uint8_t value)
+{
+    static const char digits[] = "0123456789ABCDEF";
+    char text[3];
+
+    text[0] = digits[(value >> 4U) & 0xFU];
+    text[1] = digits[value & 0xFU];
+    text[2] = '\0';
+    debug_write(text);
+}
+
+static int visit_pci_function_for_virtio(void *context, const struct starstruck_pci_device *found)
+{
+    struct virtio_probe_summary *summary = context;
+    struct virtio_probe_function function;
+    struct starstruck_virtio_probe_result result;
+    uint32_t status;
+
+    summary->pci_functions += 1U;
+    function.io = summary->io;
+    function.bus = found->bus;
+    function.device = found->device;
+    function.function = found->function;
+    status = starstruck_rust_virtio_pci_probe(
+        found->vendor_id, found->device_id, virtio_probe_read_config, &function, &result);
+    if (status == STARSTRUCK_VIRTIO_PROBE_NOT_VIRTIO)
+        return 1;
+
+    summary->virtio_functions += 1U;
+    if (status != STARSTRUCK_VIRTIO_PROBE_OK) {
+        summary->rejected_layouts += 1U;
+        debug_write("STARSTRUCKOS: virtio function rejected; layout error ");
+        debug_write_u64(result.error);
+        debug_write("\r\n");
+        return 1;
+    }
+    if (result.kind == STARSTRUCK_VIRTIO_KIND_BLOCK && result.has_device_config != 0U) {
+        summary->virtio_block_devices += 1U;
+        debug_write("STARSTRUCKOS: virtio-blk modern device discovered at ");
+        debug_write_hex_byte(found->bus);
+        debug_write(":");
+        debug_write_hex_byte(found->device);
+        debug_write(".");
+        debug_write_hex_byte(found->function);
+        debug_write("; common config BAR ");
+        debug_write_u64(result.common.bar);
+        debug_write(" (read-only probe)\r\n");
+    }
+    return 1;
+}
+
+/*
+ * Read-only PCI scan. It reads vendor, class and capability registers only:
+ * no command-register writes, no BAR sizing, no bus mastering and no device
+ * initialization. Virtio-blk setup is a later, separately reviewed step.
+ */
+static void probe_virtio_devices(void)
+{
+    const struct starstruck_pci_io io = starstruck_pci_native_io();
+    struct virtio_probe_summary summary = { &io, 0U, 0U, 0U, 0U };
+
+    if (!starstruck_pci_enumerate(&io, 0U, 256U, visit_pci_function_for_virtio, &summary)) {
+        debug_write("STARSTRUCKOS: PCI scan failed\r\n");
+        return;
+    }
+    debug_write("STARSTRUCKOS: read-only PCI scan complete; functions: ");
+    debug_write_u64(summary.pci_functions);
+    debug_write("; virtio: ");
+    debug_write_u64(summary.virtio_functions);
+    debug_write("; virtio-blk: ");
+    debug_write_u64(summary.virtio_block_devices);
+    debug_write("; rejected: ");
+    debug_write_u64(summary.rejected_layouts);
+    debug_write("\r\n");
+}
+
 void starstruck_kernel_main(struct starstruck_boot_info *info)
 {
     uint64_t usable_pages = 0U;
@@ -2965,6 +3069,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     test_kernel_heap_runtime();
     test_legacy_timer_interrupt();
     test_ps2_keyboard_controller();
+    probe_virtio_devices();
     debug_write("STARSTRUCKOS: boot-info v4, frame metadata, and bootstrap stack validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
