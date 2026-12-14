@@ -15,21 +15,22 @@ static void test_discontiguous_usable_ranges(void)
     assert(starstruck_frame_metadata_size(map, 3U, &frames, &bytes, &pages) ==
         STARSTRUCK_FRAME_METADATA_OK);
     assert(frames == 17U);
-    assert(bytes == 136U);
+    assert(bytes == 17U * STARSTRUCK_FRAME_METADATA_RECORD_SIZE);
     assert(pages == 1U);
 }
 
 static void test_page_rounding(void)
 {
     struct starstruck_memory_map_entry map = {
-        0x100000ULL, 513U, STARSTRUCK_MEMORY_USABLE, 0U
+        0x100000ULL, 1025U, STARSTRUCK_MEMORY_USABLE, 0U
     };
     uint64_t frames = 0U, bytes = 0U, pages = 0U;
 
+    /* One record past a full page of 4-byte records needs a second page. */
     assert(starstruck_frame_metadata_size(&map, 1U, &frames, &bytes, &pages) ==
         STARSTRUCK_FRAME_METADATA_OK);
-    assert(frames == 513U);
-    assert(bytes == 4104U);
+    assert(frames == 1025U);
+    assert(bytes == 4100U);
     assert(pages == 2U);
 }
 

@@ -5,7 +5,8 @@
 #include <stdint.h>
 #include "memory_map.h"
 
-#define STARSTRUCK_FRAME_METADATA_RECORD_SIZE 8ULL
+#define STARSTRUCK_FRAME_METADATA_RECORD_SIZE \
+    ((uint64_t)STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE)
 #define STARSTRUCK_FRAME_METADATA_PAGE_SIZE 4096ULL
 
 enum starstruck_frame_metadata_status {
@@ -17,7 +18,7 @@ enum starstruck_frame_metadata_status {
 
 /*
  * Count usable 4 KiB frames in the normalized map and calculate the page
- * allocation needed for one 8-byte metadata record per frame.
+ * allocation needed for one 4-byte metadata record per frame.
  */
 enum starstruck_frame_metadata_status starstruck_frame_metadata_size(
     const struct starstruck_memory_map_entry *entries,

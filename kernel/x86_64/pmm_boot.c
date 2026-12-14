@@ -71,8 +71,10 @@ int starstruck_pmm_bootstrap_with_metadata(
         info->frame_metadata_size == 0U ||
         (info->frame_metadata_size & 0xFFFU) != 0U ||
         info->frame_metadata_capacity == 0U ||
-        info->frame_metadata_capacity > UINT64_MAX / 8U ||
-        info->frame_metadata_capacity * 8U > info->frame_metadata_size)
+        info->frame_metadata_capacity >
+            UINT64_MAX / STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE ||
+        info->frame_metadata_capacity *
+            STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE > info->frame_metadata_size)
         return 0;
 
     map_bytes = (uint64_t)info->memory_map_entry_count *

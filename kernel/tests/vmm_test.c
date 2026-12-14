@@ -408,7 +408,7 @@ static void test_vmm_mapping_reference_lifecycle(void)
 
     assert(starstruck_pmm_alloc_page(&pmm, &page));
     assert(starstruck_pmm_frame_metadata_index(&pmm, page, &index));
-    metadata[index].mapping_references = UINT32_MAX;
+    metadata[index].mapping_references = STARSTRUCK_PMM_FRAME_COUNTER_MAX;
     assert(!starstruck_vmm_map_page(&vmm, &pmm, page, first_virtual));
     assert(vmm.mapping_lock == 0U);
     assert(*leaf_for(root, first_virtual) == 0U);
@@ -504,13 +504,13 @@ static void test_user_buffer_pin_and_copy(void)
     assert(pinned_count == 0U);
 
     /* Failure on the second frame must roll back the first pin. */
-    user_copy_metadata[second_index].transient_pins = UINT32_MAX;
+    user_copy_metadata[second_index].transient_pins = STARSTRUCK_PMM_FRAME_COUNTER_MAX;
     assert(!starstruck_vmm_pin_user_range(&vmm, &pmm, first_page + 4090U,
         sizeof(copied), STARSTRUCK_VMM_USER_ACCESS_READ,
         pinned_pages, 2U, &pinned_count));
     assert(pinned_count == 0U);
     assert(user_copy_metadata[first_index].transient_pins == 0U);
-    assert(user_copy_metadata[second_index].transient_pins == UINT32_MAX);
+    assert(user_copy_metadata[second_index].transient_pins == STARSTRUCK_PMM_FRAME_COUNTER_MAX);
     user_copy_metadata[second_index].transient_pins = 0U;
 
     assert(starstruck_vmm_copy_from_user(&vmm, &pmm, copied,

@@ -17,7 +17,13 @@
 
 #include <stdint.h>
 
-#define STARSTRUCK_BOOT_INFO_VERSION 4u
+#define STARSTRUCK_BOOT_INFO_VERSION 5u
+/*
+ * Bytes per frame record in the frame-metadata region (boot-info v5).
+ * frame_metadata_capacity * this value must fit in frame_metadata_size.
+ * v4 and earlier used 8-byte records.
+ */
+#define STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE 4u
 #define STARSTRUCK_RECOVERY_INFO_VERSION 1u
 
 #define STARSTRUCK_BOOT_FLAG_UEFI          (1u << 0)

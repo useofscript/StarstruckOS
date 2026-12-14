@@ -29,6 +29,7 @@ _Static_assert(sizeof(struct starstruck_recovery_info) == 56,
 
 int main(void)
 {
-    return STARSTRUCK_BOOT_INFO_VERSION == 4u &&
+    return STARSTRUCK_BOOT_INFO_VERSION == 5u &&
+           STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE == 4u &&
            STARSTRUCK_RECOVERY_INFO_VERSION == 1u ? 0 : 1;
 }

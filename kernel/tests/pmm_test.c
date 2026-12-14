@@ -52,14 +52,14 @@ static void test_frame_metadata_lifetime(void)
 
     assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x01000000ULL);
     assert(starstruck_pmm_frame_metadata_index(&pmm, page, &index) && index == 0U);
-    test_metadata[index].mapping_references = UINT32_MAX;
+    test_metadata[index].mapping_references = STARSTRUCK_PMM_FRAME_COUNTER_MAX;
     assert(!starstruck_pmm_mapping_reference_acquire(&pmm, page));
-    assert(test_metadata[index].mapping_references == UINT32_MAX);
+    assert(test_metadata[index].mapping_references == STARSTRUCK_PMM_FRAME_COUNTER_MAX);
     test_metadata[index].mapping_references = 0U;
     assert(!starstruck_pmm_mapping_reference_release(&pmm, page));
-    test_metadata[index].transient_pins = UINT32_MAX;
+    test_metadata[index].transient_pins = STARSTRUCK_PMM_FRAME_COUNTER_MAX;
     assert(!starstruck_pmm_frame_pin(&pmm, page));
-    assert(test_metadata[index].transient_pins == UINT32_MAX);
+    assert(test_metadata[index].transient_pins == STARSTRUCK_PMM_FRAME_COUNTER_MAX);
     test_metadata[index].transient_pins = 0U;
     assert(!starstruck_pmm_frame_unpin(&pmm, page));
     assert(starstruck_pmm_free_page(&pmm, page));

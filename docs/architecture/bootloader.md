@@ -747,3 +747,9 @@ Before using the stack as a scheduler context, the x86-64 kernel now:
 - Initializes a dedicated bootstrap task-context descriptor using the validated stack bounds.
 
 This prepares the currently executing kernel context for a future cooperative scheduler. It does not switch contexts, activate task scheduling, or enable preemption. The guard page is still protected by the handoff page-table builder's omission rule; a later kernel-side mapping audit can independently verify its absence from the active page tables.
+
+## 63. Boot-info v5: 4-byte frame metadata records
+
+The UEFI handoff ABI is now version 5. The structure layout is unchanged; what changed is the size of each record in the frame-metadata region, from 8 bytes to 4 (`STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE` in `boot/include/boot_info.h`). The loader sizes the region with that constant, and the kernel checks `frame_metadata_capacity * 4 <= frame_metadata_size`. On the 2 GiB reference machine this returns about 2 MiB to programs.
+
+The version number changed because a v4 kernel reading a v5 region would misread every record. A loader and kernel from different versions refuse the handoff with a version error instead of booting with a misread table. They are built, signed and updated together, so this is expected not to happen in practice; a future known-good rollback entry must keep a matching loader and kernel pair.

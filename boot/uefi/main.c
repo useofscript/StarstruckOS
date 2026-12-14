@@ -298,7 +298,7 @@ static EFI_STATUS prepare_persistent_boot_info(
             goto fail;
         }
         /*
-         * One spare page (512 frames, 2 MiB of RAM) absorbs firmware frees
+         * One spare page (1,024 frames, 4 MiB of RAM) absorbs firmware frees
          * between this map and the final one before ExitBootServices, which
          * must fit in the same metadata. Capacity fills every allocated page.
          */
