@@ -1,5 +1,6 @@
 //! Virtio device support.
 //!
+//! `ffi` exposes read-only discovery to the C kernel's PCI scan.
 //! `pci` identifies virtio PCI functions and parses their vendor capabilities
 //! into a validated register layout without writing configuration space.
 //! `transport` runs the status and feature handshake up to FEATURES_OK through
@@ -7,6 +8,7 @@
 //! and validates device completions. Nothing here programs a queue into a
 //! device, sets DRIVER_OK, or enables DMA yet.
 
+pub mod ffi;
 pub mod pci;
 pub mod queue;
 pub mod transport;
