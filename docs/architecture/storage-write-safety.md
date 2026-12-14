@@ -1,0 +1,94 @@
+# Storage write safety (design)
+
+Status: design only. Nothing in this document is implemented yet. It sets the rules that the first filesystem write path must meet before it is merged. The read-only FAT and ext2 readers are described in `storage.md`.
+
+## Goal
+
+Let the kernel create, replace and delete files on a FAT volume so that a crash or power cut at any moment leaves the volume readable, with each file showing either its old contents or its new contents, never a mix and never another file's data.
+
+FAT comes first because it is the first read-only format and because it has no journal, which makes write ordering the only protection. ext2 follows the same rules later (see "ext2" below).
+
+## Assumptions
+
+- A single 512-byte sector write is atomic: after a crash the sector holds either its old or its new bytes. Writes larger than one sector are not atomic and may land partly.
+- The device may reorder writes that are not separated by a flush. A flush returns only after every earlier write is durable.
+- Only one writer touches a volume at a time. Concurrent mutation is out of scope.
+- Development writes go only to disposable QEMU images and host test buffers. No write path may target a host disk.
+
+## Invariants after any crash
+
+1. Every directory entry that a reader can see points to a cluster chain that is valid (in range, no loops, ends with an end-of-chain mark) and long enough for the entry's size.
+2. No cluster belongs to two chains (no cross-links).
+3. A file being replaced shows either the complete old contents or the complete new contents.
+4. A file being created is either absent or complete. A file being deleted is either present and intact or absent.
+5. The only damage a crash may leave is leaked clusters: clusters marked in use that no directory entry reaches. A check can find and free them later; leaks never corrupt data a reader can see.
+6. All FAT copies agree on every cluster a visible directory entry reaches.
+
+## Block contract change
+
+`BlockDevice` gains `flush()`. Every write path calls it at each ordering point below. A device that cannot flush (and is not known to be write-through) is refused for writes with a clear error, so ordering is never silently lost. The virtio-blk driver negotiates `VIRTIO_BLK_F_FLUSH` and issues a flush request; if the device does not offer it, writes stay limited to the disposable scratch image test.
+
+## Write ordering
+
+Every multi-step change uses shadow writing: new data goes to free clusters, a single directory-entry sector write is the commit point, and old clusters are freed only after that commit is durable.
+
+Replace the contents of an existing file:
+
+1. Pick free clusters for the new data. Write the data into them. Flush.
+2. Link the new chain in the FAT: write the entries in the active FAT, then in each mirror. Flush.
+3. Commit: rewrite the file's 32-byte directory entry (first cluster, size, modified time) in one sector write. Flush.
+4. Free the old chain in every FAT copy. Flush.
+
+A crash before step 3 leaks the new chain and leaves the old file intact. A crash after step 3 leaks the old chain and leaves the new file intact.
+
+Create a file:
+
+1. If the directory has no free slots, allocate one cluster, zero it, flush, link it to the end of the directory chain in every FAT copy, flush.
+2. Write the file data and its chain as in steps 1-2 above.
+3. Write long-name entries first and the short entry last. The short entry is the commit point. A reader ignores long-name entries that are not followed by a matching short entry (the current reader already checks the checksum), so a crash before the short entry leaves only an orphan long name, which is invisible.
+4. If the entries span two sectors, write the sector without the short entry first, flush, then the sector with it.
+
+Delete a file:
+
+1. Commit: mark the short entry deleted (`0xE5`) and then its long-name entries. Flush.
+2. Free the chain in every FAT copy. Flush.
+
+## Volume state
+
+- FAT16 and FAT32 keep a "clean shutdown" bit in FAT entry 1. The writer clears it (marks the volume dirty) and flushes before its first change after mounting, and sets it again on a clean unmount.
+- A volume mounted while dirty is opened read-only and reported, until a check has run. A crash therefore never leads straight into more writes.
+- FAT12 has no such bit. FAT12 writes are allowed only on test images until an in-volume marker is designed.
+- The FAT32 FSInfo free-cluster count and next-free hint are only hints. The writer sets them to "unknown" (`0xFFFFFFFF`) before its first change and never trusts them for allocation.
+
+## Bounds
+
+- Free-cluster search is bounded by the volume's cluster count and stops at the first fit.
+- One operation writes at most a caller-sized buffer; no write allocates memory based on an on-disk value.
+- Every cluster, sector and directory offset is range-checked before it is written, using the same checks as the reader.
+- The writer refuses a volume the reader would refuse, and refuses one whose FAT copies disagree.
+
+## Policy and authorization
+
+- Volumes mount read-only by default. Read-write needs an explicit mount policy, and system and recovery volumes stay separate from user-writable data (Phase D in `storage.md`).
+- The boot test writes only to the disposable writable scratch image, which already carries a signature the kernel checks before any write.
+- The leaked-cluster check reports first. Freeing leaked clusters is a repair: it needs authorization, it is logged, and it keeps a record of the clusters it changed so the repair can be undone. No AI-generated plan runs it directly.
+
+## Tests
+
+- Crash injection on the host: a recording block device captures every write and flush. For each prefix of the recorded writes, and for each reordering of writes between two flushes, the test rebuilds the image, mounts it with the reader and checks every invariant above, including that the file shows old or new contents.
+- Damaged-input tests: the writer refuses volumes with bad chains, disagreeing FAT copies or a dirty bit.
+- Tool cross-check on the host: volumes written by the writer pass `fsck.fat -n`, and `mtools` reads the files back.
+- QEMU: the kernel writes a file on the writable scratch image at boot; the host checks the result with `fsck.fat -n` and `mtools`, and checks that the read-only image is unchanged.
+- Reboot persistence (roadmap exit criterion): a second boot reads the file the first boot wrote.
+
+## ext2
+
+ext2 writes follow the same shape, in ext2 terms: write data blocks, then mark them in the block bitmap and group counts, then point the inode at them, then commit by writing the directory entry; free old blocks last. The superblock state field plays the role of the dirty bit. ext2 writes start only after FAT writes pass every test above.
+
+## Planned pull requests
+
+1. `flush()` in the block contract, a recording crash-test device, and `VIRTIO_BLK_F_FLUSH` support in the virtio-blk driver.
+2. FAT allocation and chain writing with mirror updates, plus the dirty bit and FSInfo handling, with host tests.
+3. Replace, create and delete with the ordering above, with crash-injection and `fsck.fat` tests.
+4. Write a file at boot in QEMU on the writable scratch image.
+5. Reboot persistence test.
