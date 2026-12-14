@@ -186,7 +186,10 @@ int starstruck_desktop_manager_handle_pointer(
         manager->maximized = 1U;
         {
             struct starstruck_desktop_rect maximized = {
-                16, 16, layout->width - 32U, layout->height - 132U
+                /* Fill the screen down to 16 pixels above the shelf. */
+                16, 16, layout->width - 32U,
+                layout->height - 32U - STARSTRUCK_DESKTOP_SHELF_HEIGHT -
+                    STARSTRUCK_DESKTOP_SHELF_MARGIN
             };
             return set_window(manager, layout, maximized);
         }

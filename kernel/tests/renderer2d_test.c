@@ -180,13 +180,13 @@ int main(void)
         assert(layout.has_orb == 1U && layout.has_start_menu == 1U);
         starstruck_renderer2d_desktop_background(&renderer);
         /* Inside the orb, beside the star: glassy blue. */
-        pixel = menu_buffer[(uint32_t)(layout.orb.y + 30) * 640U +
-                            (uint32_t)(layout.orb.x + 12)];
+        pixel = menu_buffer[(uint32_t)(layout.orb.y + 26) * 640U +
+                            (uint32_t)(layout.orb.x + 10)];
         assert((pixel & 0xFFU) > ((pixel >> 16) & 0xFFU));
         assert((pixel & 0xFFU) > 0x60U);
         /* The centre of the star is white. */
-        assert(menu_buffer[(uint32_t)(layout.orb.y + 24) * 640U +
-                           (uint32_t)(layout.orb.x + 22)] == 0x00FFFFFFU);
+        assert(menu_buffer[(uint32_t)(layout.orb.y + 20) * 640U +
+                           (uint32_t)(layout.orb.x + 18)] == 0x00FFFFFFU);
 
         /* A closed menu draws nothing. */
         for (i = 0U; i < 640U * 400U; ++i) first[i] = menu_buffer[i];

@@ -54,18 +54,19 @@ int starstruck_desktop_layout_init(
     if (width >= 320U && height >= 160U) {
         /*
          * The start orb sits left of the five icons and the whole group is
-         * centred on the shelf, with 32 pixels of glass either side.
+         * centred on the shelf, with SHELF_PAD pixels of glass either side.
          */
         group_total = dock_total;
         if (width >= STARSTRUCK_DESKTOP_ORB_MIN_WIDTH)
             group_total += STARSTRUCK_DESKTOP_ORB_SIZE + dock_gap;
-        shelf_width = group_total + 64U;
+        shelf_width = group_total + STARSTRUCK_DESKTOP_SHELF_PAD * 2U;
         if (shelf_width > width - 24U)
             shelf_width = width - 24U;
         layout->shelf.x = (int32_t)((width - shelf_width) / 2U);
-        layout->shelf.y = (int32_t)(height - 100U);
+        layout->shelf.y = (int32_t)(height - STARSTRUCK_DESKTOP_SHELF_HEIGHT -
+            STARSTRUCK_DESKTOP_SHELF_MARGIN);
         layout->shelf.width = shelf_width;
-        layout->shelf.height = 64U;
+        layout->shelf.height = STARSTRUCK_DESKTOP_SHELF_HEIGHT;
         layout->has_shelf = 1U;
 
         group_start = (width - group_total) / 2U;
@@ -73,7 +74,7 @@ int starstruck_desktop_layout_init(
         if (width >= STARSTRUCK_DESKTOP_ORB_MIN_WIDTH) {
             /* The orb floats a little higher than the icons, like Aero's. */
             layout->orb.x = (int32_t)group_start;
-            layout->orb.y = layout->shelf.y + 7;
+            layout->orb.y = layout->shelf.y + STARSTRUCK_DESKTOP_ORB_TOP;
             layout->orb.width = STARSTRUCK_DESKTOP_ORB_SIZE;
             layout->orb.height = STARSTRUCK_DESKTOP_ORB_SIZE;
             layout->has_orb = 1U;
@@ -82,7 +83,7 @@ int starstruck_desktop_layout_init(
         for (i = 0U; i < STARSTRUCK_DESKTOP_DOCK_SLOTS; ++i) {
             layout->dock[i].x =
                 (int32_t)(dock_start + i * (dock_width + dock_gap));
-            layout->dock[i].y = layout->shelf.y + 10;
+            layout->dock[i].y = layout->shelf.y + STARSTRUCK_DESKTOP_ICON_TOP;
             layout->dock[i].width = dock_width;
             layout->dock[i].height = dock_width;
         }
