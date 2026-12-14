@@ -115,6 +115,18 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 
 **Exit criteria:** a documented supported-hardware release can boot, persist data, run isolated applications, recover from interrupted updates, and publish independently reproducible performance results.
 
+### P7 — Windows application compatibility (long term)
+
+Goal: run ordinary Windows `.exe` programs as unprivileged applications next to native StarstruckOS apps. Nothing here is implemented; StarstruckOS cannot run any Windows program today. Design: `docs/architecture/windows-compat.md`.
+
+- Direction (decided Dec 14, 2026): native support built into StarstruckOS, a Rust PE loader plus StarstruckOS's own NT/Win32 API layer, mostly in user space on top of native system calls. Wine or Proton on a Linux compatibility layer was considered and not chosen; the design note explains why.
+- Stages: W1 PE parsing and validation in Rust with host tests; W2 a console `.exe` running in the QEMU boot test; W3 DLL loading, imports, C runtime and exception handling; W4 threads, waits, Windows file rules and a persistent registry; W5 GUI windows on the StarstruckOS desktop; W6 Direct3D through Vulkan (DXVK/VKD3D-Proton), audio and networking; W7 32-bit programs, installers and wider coverage.
+- Depends on P1 persistent storage, P3 processes, threads, handles and IPC, P4 drivers and networking, and a GPU/Vulkan driver path that does not exist yet. Only W1 can start before those are ready, because it only parses files.
+- This is a very large, multi-year area. Kernel-mode drivers, kernel anti-cheat and copy protection that inspects the OS are not planned.
+- Licensing: Wine (LGPL-2.1-or-later) and ReactOS (mostly GPL-2.0) may be studied for API behaviour, but their code is not copied without a deliberate licence decision; leaked Microsoft source is never used.
+
+**Exit criteria (first milestone, W2):** a MinGW-built 64-bit console program loaded from the QEMU disk prints its output and exits with its status code in the UEFI boot test, running as an unprivileged process.
+
 ## 4. Immediate implementation sequence
 
 The next code milestone should be **P1.1: Rust block-device contract and host tests**. It is deliberately narrower than adding a filesystem or driver immediately. It creates a testable boundary for persistent storage without tying the kernel to one device or on-disk format.
@@ -126,7 +138,7 @@ Suggested PR sequence:
 3. `storage: add QEMU virtual block-device test backend`
 4. `storage: implement and test first persistent filesystem`
 
-Do not start package installation, user-account persistence, or system-update transactions until the storage, process-isolation, privilege-broker and rollback prerequisites exist.
+Do not start package installation, user-account persistence, or system-update transactions until the storage, process-isolation, privilege-broker and rollback prerequisites exist. Windows program execution (P7 beyond W1) likewise waits for persistent storage and the general process loader.
 
 ## 5. Definition of done for every milestone
 
