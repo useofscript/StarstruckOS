@@ -60,6 +60,33 @@ int starstruck_address_space_bind_execution(struct starstruck_address_space *spa
 int starstruck_address_space_unbind_execution(struct starstruck_address_space *space);
 
 /*
+ * Pin the frame behind one mapped user page so the PMM can never free or
+ * reuse it while the pin is held. `access` is the user access the page must
+ * still have (for example READ|EXECUTE for code). Pins stack: each pin must
+ * be matched by one unpin of the same page. Unmapping, sealing and
+ * destroying all refuse pinned pages, so callers must unpin first.
+ *
+ * Used for pages that live execution state points at (the initial frame's
+ * code and stack pages today, other per-process metadata later). Pinning
+ * walks the page table once; it is not meant for hot paths.
+ */
+int starstruck_address_space_pin_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint32_t access);
+
+/* Drop one pin taken by starstruck_address_space_pin_user_page. */
+int starstruck_address_space_unpin_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address);
+
+/* Number of pins currently held on the frame behind a mapped user page. */
+int starstruck_address_space_user_page_pins(
+    const struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint32_t *pins_out);
+
+/*
  * Allocate a zeroed PMM frame, keep a supervisor identity mapping for kernel
  * loading, and add a user RW/NX mapping. The returned physical address is
  * kernel-internal and must never be exposed to user mode.

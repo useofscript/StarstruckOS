@@ -88,6 +88,27 @@ test-crash-record: | $(BUILD)
 		boot/tests/crash_record_test.c -o $(BUILD)/crash_record_test
 	$(BUILD)/crash_record_test
 
+# A/B release slots with a trial boot: host tests (with a power-cut
+# simulation) under ASan/UBSan, plus a freestanding build that must not need
+# any outside symbol, so the UEFI loader can link it.
+.PHONY: test-update-slots
+test: test-update-slots
+test-update-slots: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -Iboot/state \
+		boot/state/boot_state.c boot/state/update_slots.c \
+		boot/tests/update_slots_test.c -o $(BUILD)/update_slots_test
+	$(BUILD)/update_slots_test
+	$(CC) $(UEFI_CFLAGS) -Iboot/state -c boot/state/update_slots.c \
+		-o $(BUILD)/update_slots_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -Iboot/state -c boot/state/boot_state.c \
+		-o $(BUILD)/boot_state_freestanding.o
+	$(LD) -r -o $(BUILD)/update_slots_combined.o \
+		$(BUILD)/update_slots_freestanding.o $(BUILD)/boot_state_freestanding.o
+	@if nm -u $(BUILD)/update_slots_combined.o | grep -q .; then \
+		nm -u $(BUILD)/update_slots_combined.o; \
+		echo "update slot logic must not depend on outside symbols"; exit 1; fi
+
 test-recovery-validate: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Iboot/state \
 		boot/state/recovery_validate.c boot/tests/recovery_validate_test.c \

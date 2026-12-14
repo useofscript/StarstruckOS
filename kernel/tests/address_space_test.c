@@ -349,6 +349,83 @@ static void test_wx_sealing_and_read_only_copy(void)
     assert(starstruck_pmm_validate(&pmm));
 }
 
+static void test_pin_user_pages(void)
+{
+    struct starstruck_address_space space = {0};
+    const uint64_t code_va = STARSTRUCK_ADDRESS_SPACE_USER_BASE;
+    const uint64_t data_va = STARSTRUCK_ADDRESS_SPACE_USER_BASE +
+        STARSTRUCK_VMM_PAGE_SIZE;
+    const uint32_t rx = STARSTRUCK_VMM_USER_ACCESS_READ |
+        STARSTRUCK_VMM_USER_ACCESS_EXECUTE;
+    const uint32_t rw = STARSTRUCK_VMM_USER_ACCESS_READ |
+        STARSTRUCK_VMM_USER_ACCESS_WRITE;
+    uint64_t code_page, data_page;
+    uint64_t free_before = pmm.free_pages;
+    uint32_t references, pins;
+    uint8_t byte = 0x5AU;
+
+    assert(starstruck_address_space_create(&space, &kernel_vmm, &pmm, 16U));
+    assert(starstruck_address_space_allocate_user_page(&space, code_va, &code_page));
+    assert(starstruck_address_space_seal_user_page(&space, code_va, rx));
+    assert(starstruck_address_space_allocate_user_page(&space, data_va, &data_page));
+
+    /* Pins need a mapped page with the requested access. */
+    assert(!starstruck_address_space_pin_user_page(&space, code_va, rw));
+    assert(!starstruck_address_space_pin_user_page(&space, data_va, rx));
+    assert(!starstruck_address_space_pin_user_page(&space, code_va + 1U, rx));
+    assert(!starstruck_address_space_pin_user_page(
+        &space, data_va + STARSTRUCK_VMM_PAGE_SIZE, rw));
+    assert(!starstruck_address_space_pin_user_page(&space, code_va, 0U));
+    assert(!starstruck_address_space_pin_user_page(
+        &space, code_va, rx | STARSTRUCK_VMM_USER_ACCESS_WRITE));
+    assert(!starstruck_address_space_pin_user_page(NULL, code_va, rx));
+    assert(starstruck_address_space_user_page_pins(&space, code_va, &pins));
+    assert(pins == 0U);
+
+    /* Unpinning a page with no pin fails; nothing changes. */
+    assert(!starstruck_address_space_unpin_user_page(&space, code_va));
+    assert(!starstruck_address_space_unpin_user_page(
+        &space, data_va + STARSTRUCK_VMM_PAGE_SIZE));
+
+    assert(starstruck_address_space_pin_user_page(&space, code_va, rx));
+    assert(starstruck_address_space_pin_user_page(&space, data_va, rw));
+    assert(starstruck_address_space_pin_user_page(&space, data_va,
+        STARSTRUCK_VMM_USER_ACCESS_READ));
+    assert(starstruck_address_space_user_page_pins(&space, code_va, &pins));
+    assert(pins == 1U);
+    assert(starstruck_address_space_user_page_pins(&space, data_va, &pins));
+    assert(pins == 2U);
+    assert(starstruck_pmm_frame_metadata_get(&pmm, code_page, &references, &pins));
+    assert(pins == 1U);
+
+    /* Pinned pages cannot be unmapped, freed, or torn down. */
+    assert(!starstruck_address_space_unmap_user_page(&space, code_va));
+    assert(!starstruck_address_space_unmap_user_page(&space, data_va));
+    assert(!starstruck_pmm_free_page(&pmm, code_page));
+    assert(!starstruck_address_space_destroy(&space));
+    assert(starstruck_address_space_validate(&space));
+
+    /* Copies still work on pinned pages (their own pins stack on top). */
+    assert(starstruck_address_space_copy_to_user(&space, data_va, &byte, 1U));
+    assert(starstruck_address_space_user_page_pins(&space, data_va, &pins));
+    assert(pins == 2U);
+
+    assert(starstruck_address_space_unpin_user_page(&space, data_va));
+    assert(!starstruck_address_space_unmap_user_page(&space, data_va));
+    assert(starstruck_address_space_unpin_user_page(&space, data_va));
+    assert(!starstruck_address_space_unpin_user_page(&space, data_va));
+    assert(starstruck_address_space_unmap_user_page(&space, data_va));
+    assert(!starstruck_address_space_unpin_user_page(&space, data_va));
+    assert(!starstruck_address_space_user_page_pins(&space, data_va, &pins));
+    assert(pins == 0U);
+
+    assert(starstruck_address_space_unpin_user_page(&space, code_va));
+    assert(starstruck_address_space_destroy(&space));
+    assert(pmm.free_pages == free_before);
+    assert(pmm.allocated_pages == 0U);
+    assert(starstruck_pmm_validate(&pmm));
+}
+
 int main(void)
 {
     initialize_memory();
@@ -356,5 +433,6 @@ int main(void)
     test_reserved_user_window_and_pool_bounds();
     test_page_table_pool_exhaustion_rolls_back_user_frame();
     test_wx_sealing_and_read_only_copy();
+    test_pin_user_pages();
     return 0;
 }
