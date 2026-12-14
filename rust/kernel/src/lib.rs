@@ -1,10 +1,10 @@
 #![no_std]
 
 pub mod ffi;
+pub mod kernel_stack_backing;
 pub mod task_context;
 pub mod task_manager;
 pub mod task_runtime;
-pub mod kernel_stack_backing;
 pub mod xstate;
 
 #[cfg(not(test))]
