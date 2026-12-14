@@ -4,7 +4,8 @@
 //! deliberately narrow:
 //!
 //! - one request queue of [`QUEUE_SIZE`] entries, polled (no interrupts);
-//! - one 512-byte sector per request, read or write;
+//! - one 512-byte sector per request, read or write, plus flush requests
+//!   when the device offers VIRTIO_BLK_F_FLUSH;
 //! - writes are refused when the device offers VIRTIO_BLK_F_RO, and the
 //!   kernel only writes through [`VirtioBlk::scratch_write_check`], which
 //!   refuses any disk whose sector 0 lacks the writable scratch signature;
@@ -31,9 +32,13 @@ pub const SECTOR_SIZE: usize = 512;
 
 /// The device is read-only. Accepted, and then every write is refused.
 pub const VIRTIO_BLK_F_RO: u64 = 1 << 5;
+/// The device accepts flush requests. Accepted when offered; without it the
+/// driver refuses to flush, and the scratch write check refuses to write.
+pub const VIRTIO_BLK_F_FLUSH: u64 = 1 << 9;
 
 const VIRTIO_BLK_T_IN: u32 = 0;
 const VIRTIO_BLK_T_OUT: u32 = 1;
+const VIRTIO_BLK_T_FLUSH: u32 = 4;
 const VIRTIO_BLK_S_OK: u8 = 0;
 
 /// Sector 0 of a disposable disk this kernel is allowed to write to must
@@ -108,6 +113,8 @@ pub enum BlkError {
     DeviceStatus(u8),
     /// A write was asked of a device that negotiated VIRTIO_BLK_F_RO.
     ReadOnly,
+    /// A flush was asked of a device that did not offer VIRTIO_BLK_F_FLUSH.
+    FlushUnsupported,
 }
 
 /// Why [`VirtioBlk::scratch_write_check`] did not complete.
@@ -148,13 +155,15 @@ pub struct VirtioBlk<'t, T: BlkTransport> {
     notify_off: u16,
     capacity_sectors: u64,
     read_only: bool,
+    flush_supported: bool,
     max_polls: u32,
 }
 
-/// Direction of one sector transfer.
+/// One request: a sector transfer in either direction, or a flush.
 enum Transfer<'a> {
     Read(&'a mut [u8; SECTOR_SIZE]),
     Write(&'a [u8; SECTOR_SIZE]),
+    Flush,
 }
 
 fn write64(regs: &mut impl CommonConfig, at: u16, value: u64) {
@@ -186,7 +195,12 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         {
             return Err(BlkError::BadRegion);
         }
-        let accepted = negotiate(transport, VIRTIO_BLK_F_RO, 0, max_polls)?;
+        let accepted = negotiate(
+            transport,
+            VIRTIO_BLK_F_RO | VIRTIO_BLK_F_FLUSH,
+            0,
+            max_polls,
+        )?;
         match Self::setup_queue(transport, queue_mem, max_polls) {
             Ok((notify_off, capacity_sectors)) => Ok(Self {
                 transport,
@@ -194,6 +208,7 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
                 notify_off,
                 capacity_sectors,
                 read_only: accepted & VIRTIO_BLK_F_RO != 0,
+                flush_supported: accepted & VIRTIO_BLK_F_FLUSH != 0,
                 max_polls,
             }),
             Err(error) => {
@@ -267,6 +282,11 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         self.read_only
     }
 
+    /// True if the device negotiated VIRTIO_BLK_F_FLUSH.
+    pub fn supports_flush(&self) -> bool {
+        self.flush_supported
+    }
+
     /// Read one sector into `out`, using `request_mem` for the DMA buffers.
     ///
     /// Waits for the completion with a bounded poll. On a timeout the request
@@ -310,11 +330,30 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         unsafe { self.transfer(request_mem, sector, Transfer::Write(data)) }
     }
 
-    /// Write [`write_test_pattern`] to `sector` of a disposable scratch disk
-    /// and read it back.
+    /// Ask the device to make every completed write durable, and wait
+    /// (bounded) until it reports that it has.
+    ///
+    /// Refused with [`BlkError::FlushUnsupported`], before any request, if
+    /// the device did not offer VIRTIO_BLK_F_FLUSH. The same timeout rule as
+    /// [`Self::read_sector`] applies.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::read_sector`].
+    pub unsafe fn flush(&mut self, request_mem: DmaRegion) -> Result<(), BlkError> {
+        if !self.flush_supported {
+            return Err(BlkError::FlushUnsupported);
+        }
+        // SAFETY: forwarded from the caller.
+        unsafe { self.transfer(request_mem, 0, Transfer::Flush) }
+    }
+
+    /// Write [`write_test_pattern`] to `sector` of a disposable scratch disk,
+    /// flush it, and read it back.
     ///
     /// Nothing is written unless sector 0 starts with
-    /// [`WRITABLE_SCRATCH_SIGNATURE`], and sector 0 itself is never written.
+    /// [`WRITABLE_SCRATCH_SIGNATURE`] and the device can flush, and sector 0
+    /// itself is never written.
     ///
     /// # Safety
     ///
@@ -336,9 +375,17 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         if !first.starts_with(WRITABLE_SCRATCH_SIGNATURE) {
             return Err(ScratchError::NotScratch);
         }
+        if self.read_only {
+            return Err(BlkError::ReadOnly.into());
+        }
+        if !self.flush_supported {
+            return Err(BlkError::FlushUnsupported.into());
+        }
         let pattern = write_test_pattern(sector);
         // SAFETY: forwarded from the caller.
         unsafe { self.write_sector(request_mem, sector, &pattern) }?;
+        // SAFETY: forwarded from the caller.
+        unsafe { self.flush(request_mem) }?;
         let mut back = [0u8; SECTOR_SIZE];
         // SAFETY: forwarded from the caller.
         unsafe { self.read_sector(request_mem, sector, &mut back) }?;
@@ -373,8 +420,9 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         }
         let (kind, data_writable, expected_written) = match direction {
             Transfer::Read(_) => (VIRTIO_BLK_T_IN, true, SECTOR_SIZE + 1),
-            // For a write the device only fills in the status byte.
+            // For a write or a flush the device only fills in the status byte.
             Transfer::Write(_) => (VIRTIO_BLK_T_OUT, false, 1),
+            Transfer::Flush => (VIRTIO_BLK_T_FLUSH, false, 1),
         };
         let base = request_mem.virt;
         // SAFETY: the caller guarantees `base` covers REQUEST_REGION_LEN
@@ -390,27 +438,33 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
             ptr::write_volatile(base.add(STATUS_OFFSET), 0xFF);
         }
         let phys = request_mem.phys;
-        let chain = [
-            Buffer {
-                addr: phys + HEADER_OFFSET as u64,
-                len: HEADER_LEN as u32,
-                device_writable: false,
-            },
-            Buffer {
-                addr: phys + DATA_OFFSET as u64,
-                len: SECTOR_SIZE as u32,
-                device_writable: data_writable,
-            },
-            Buffer {
-                addr: phys + STATUS_OFFSET as u64,
-                len: 1,
-                device_writable: true,
-            },
-        ];
+        let header_buf = Buffer {
+            addr: phys + HEADER_OFFSET as u64,
+            len: HEADER_LEN as u32,
+            device_writable: false,
+        };
+        let data_buf = Buffer {
+            addr: phys + DATA_OFFSET as u64,
+            len: SECTOR_SIZE as u32,
+            device_writable: data_writable,
+        };
+        let status_buf = Buffer {
+            addr: phys + STATUS_OFFSET as u64,
+            len: 1,
+            device_writable: true,
+        };
+        let transfer_chain = [header_buf, data_buf, status_buf];
+        // A flush carries no data buffer.
+        let flush_chain = [header_buf, status_buf];
+        let chain: &[Buffer] = if matches!(direction, Transfer::Flush) {
+            &flush_chain
+        } else {
+            &transfer_chain
+        };
         // SAFETY: `queue` was initialized in `init` and is only accessed
         // through `&mut self`.
         let queue = unsafe { &mut *self.queue };
-        let head = queue.submit(&chain)?;
+        let head = queue.submit(chain)?;
         // The request bytes and ring must be visible before the notification.
         fence(Ordering::SeqCst);
         if !self.transport.notify(self.notify_off, 0) {
@@ -512,7 +566,10 @@ impl<'d, 't, T: BlkTransport> VirtioBlockDevice<'d, 't, T> {
         // request page idle; anything else may leave the device using them.
         if !matches!(
             error,
-            BlkError::ReadOnly | BlkError::SectorOutOfRange | BlkError::BadRegion
+            BlkError::ReadOnly
+                | BlkError::FlushUnsupported
+                | BlkError::SectorOutOfRange
+                | BlkError::BadRegion
         ) {
             self.halted = true;
         }
@@ -565,6 +622,18 @@ impl<T: BlkTransport> BlockDevice for VirtioBlockDevice<'_, '_, T> {
                 .map_err(|error| self.fail(error))?;
         }
         Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        self.check_ready()?;
+        // SAFETY: as above.
+        unsafe { self.driver.flush(self.request_mem) }.map_err(|error| match error {
+            BlkError::FlushUnsupported => {
+                self.last_error = Some(error);
+                BlockError::FlushUnsupported
+            }
+            other => self.fail(other),
+        })
     }
 }
 
@@ -737,13 +806,17 @@ mod tests {
         writes: u32,
         /// Acknowledge writes without storing them, to test verification.
         drop_writes: bool,
+        /// Flush requests seen.
+        flushes: u32,
+        /// Request types in the order the device saw them.
+        log: Vec<u32>,
     }
 
     impl FakeBlk {
         /// A writable disk whose sector 0 carries the scratch signature.
         fn writable_scratch(sectors: usize) -> Self {
             let mut device = Self::new(sectors);
-            device.features = VIRTIO_F_VERSION_1;
+            device.features = VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_FLUSH;
             device.disk[..WRITABLE_SCRATCH_SIGNATURE.len()]
                 .copy_from_slice(WRITABLE_SCRATCH_SIGNATURE);
             device
@@ -778,6 +851,8 @@ mod tests {
                 notify_window: 4,
                 writes: 0,
                 drop_writes: false,
+                flushes: 0,
+                log: Vec::new(),
             }
         }
 
@@ -812,6 +887,30 @@ mod tests {
                     let header = core::slice::from_raw_parts(h.addr as *const u8, 16);
                     let kind = u32::from_le_bytes(header[..4].try_into().unwrap());
                     let sector = u64::from_le_bytes(header[8..16].try_into().unwrap()) as usize;
+                    self.log.push(kind);
+                    if kind == VIRTIO_BLK_T_FLUSH {
+                        // Header and status only.
+                        assert_ne!(
+                            self.features & VIRTIO_BLK_F_FLUSH,
+                            0,
+                            "flush sent to a device that did not offer it"
+                        );
+                        assert_eq!(h.flags & 1, 1, "flush header must chain to status");
+                        let stat = d(h.next);
+                        assert_eq!(stat.len, 1);
+                        assert_eq!(stat.flags & 1, 0, "flush chain must end at status");
+                        self.flushes += 1;
+                        ptr::write_volatile(stat.addr as *mut u8, self.reply_status);
+                        let used = self.device as *mut u16;
+                        let used_idx = ptr::read_volatile(used.add(1));
+                        let elem = (self.device as *mut u8)
+                            .add(4 + 8 * (usize::from(used_idx) % size))
+                            as *mut [u32; 2];
+                        let len = self.reply_len.unwrap_or(1);
+                        ptr::write_volatile(elem, [u32::from(head), len]);
+                        ptr::write_volatile(used.add(1), used_idx.wrapping_add(1));
+                        continue;
+                    }
                     let data = d(h.next);
                     let stat = d(data.next);
                     assert_eq!(data.len as usize, SECTOR_SIZE);
@@ -1245,6 +1344,134 @@ mod tests {
             unsafe { blk.scratch_write_check(region(&mut rpage), 1) },
             Err(ScratchError::VerifyMismatch)
         );
+        blk.shutdown().unwrap();
+    }
+
+    #[test]
+    fn flushes_only_devices_that_offer_it() {
+        let mut device = FakeBlk::writable_scratch(4);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert!(blk.supports_flush());
+        assert_ne!(blk.transport.driver_features & VIRTIO_BLK_F_FLUSH, 0);
+        unsafe { blk.flush(region(&mut rpage)) }.unwrap();
+        blk.shutdown().unwrap();
+        assert_eq!(device.flushes, 1);
+        assert_eq!(device.log, [VIRTIO_BLK_T_FLUSH]);
+
+        // Not offered: refused before any request.
+        let mut device = FakeBlk::writable_scratch(4);
+        device.features = VIRTIO_F_VERSION_1;
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert!(!blk.supports_flush());
+        assert_eq!(blk.transport.driver_features & VIRTIO_BLK_F_FLUSH, 0);
+        assert_eq!(
+            unsafe { blk.flush(region(&mut rpage)) },
+            Err(BlkError::FlushUnsupported)
+        );
+        blk.shutdown().unwrap();
+        assert!(device.log.is_empty());
+    }
+
+    #[test]
+    fn flush_reports_device_errors() {
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut device = FakeBlk::writable_scratch(2);
+        device.reply_status = 2; // VIRTIO_BLK_S_UNSUPP
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert_eq!(
+            unsafe { blk.flush(region(&mut rpage)) },
+            Err(BlkError::DeviceStatus(2))
+        );
+        blk.shutdown().unwrap();
+
+        let mut device = FakeBlk::writable_scratch(2);
+        device.reply_len = Some(0);
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert_eq!(
+            unsafe { blk.flush(region(&mut rpage)) },
+            Err(BlkError::ShortTransfer)
+        );
+        blk.shutdown().unwrap();
+
+        let mut device = FakeBlk::writable_scratch(2);
+        device.stalled = true;
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 20) }.unwrap();
+        assert_eq!(
+            unsafe { blk.flush(region(&mut rpage)) },
+            Err(BlkError::Timeout)
+        );
+        blk.shutdown().unwrap();
+    }
+
+    #[test]
+    fn scratch_check_flushes_between_write_and_read_back() {
+        let mut device = FakeBlk::writable_scratch(4);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        unsafe { blk.scratch_write_check(region(&mut rpage), 1) }.unwrap();
+        blk.shutdown().unwrap();
+        assert_eq!(
+            device.log,
+            [
+                VIRTIO_BLK_T_IN,
+                VIRTIO_BLK_T_OUT,
+                VIRTIO_BLK_T_FLUSH,
+                VIRTIO_BLK_T_IN
+            ]
+        );
+
+        // A signed, writable disk that cannot flush is not written.
+        let mut device = FakeBlk::writable_scratch(4);
+        device.features = VIRTIO_F_VERSION_1;
+        let before = device.disk.clone();
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert_eq!(
+            unsafe { blk.scratch_write_check(region(&mut rpage), 1) },
+            Err(ScratchError::Blk(BlkError::FlushUnsupported))
+        );
+        blk.shutdown().unwrap();
+        assert_eq!(device.writes, 0);
+        assert_eq!(device.disk, before);
+    }
+
+    #[test]
+    fn block_device_flush_maps_driver_results() {
+        let mut device = FakeBlk::writable_scratch(4);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        {
+            let mut disk = unsafe { VirtioBlockDevice::new(&mut blk, region(&mut rpage)) }.unwrap();
+            disk.write_blocks(1, 1, &[7u8; SECTOR_SIZE]).unwrap();
+            disk.flush().unwrap();
+        }
+        blk.shutdown().unwrap();
+        assert_eq!(device.log, [VIRTIO_BLK_T_OUT, VIRTIO_BLK_T_FLUSH]);
+
+        // Unsupported: reported as such, and the adapter keeps working.
+        let mut device = FakeBlk::writable_scratch(4);
+        device.features = VIRTIO_F_VERSION_1;
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        {
+            let mut disk = unsafe { VirtioBlockDevice::new(&mut blk, region(&mut rpage)) }.unwrap();
+            assert_eq!(disk.flush(), Err(BlockError::FlushUnsupported));
+            assert_eq!(disk.last_error(), Some(BlkError::FlushUnsupported));
+            assert!(!disk.is_halted());
+            let mut one = [0u8; SECTOR_SIZE];
+            disk.read_blocks(1, 1, &mut one).unwrap();
+        }
+        blk.shutdown().unwrap();
+
+        // A device error halts the adapter like any other in-flight failure.
+        let mut device = FakeBlk::writable_scratch(4);
+        device.stalled = true;
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 20) }.unwrap();
+        {
+            let mut disk = unsafe { VirtioBlockDevice::new(&mut blk, region(&mut rpage)) }.unwrap();
+            assert_eq!(disk.flush(), Err(BlockError::DeviceIo));
+            assert_eq!(disk.last_error(), Some(BlkError::Timeout));
+            assert!(disk.is_halted());
+        }
         blk.shutdown().unwrap();
     }
 

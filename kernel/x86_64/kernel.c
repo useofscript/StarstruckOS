@@ -3418,8 +3418,9 @@ static void exercise_virtio_blk_device(
         report_virtio_blk_failure("scratch write", status, detail);
         return;
     }
-    debug_write("STARSTRUCKOS: virtio-blk scratch sector 1 written, read back and verified; "
-                "block layer sectors 2-3 verified; device reset\r\n");
+    debug_write("STARSTRUCKOS: virtio-blk scratch sector 1 written, flushed, read back and "
+                "verified; block layer sectors 2-3 written, flushed and verified; device "
+                "reset\r\n");
 }
 
 static void exercise_virtio_blk_devices(const struct virtio_probe_summary *summary)
