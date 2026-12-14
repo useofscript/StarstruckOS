@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include "renderer2d.h"
+#include "desktop_layout.h"
 
 static struct starstruck_framebuffer_info info(uint32_t format)
 {
@@ -378,6 +379,109 @@ int main(void)
             &renderer, 0U, STARSTRUCK_DESKTOP_DOCK_SLOTS);
         for (i = 0U; i < 640U * 400U; ++i)
             assert(marked[i] == plain[i]);
+    }
+
+    {
+        /*
+         * A back buffer frame is copied to the screen row by row: only the
+         * asked-for rows change, the padding past each row is left alone,
+         * and rows past the bottom are ignored.
+         */
+        static uint32_t screen_px[1024U], back_px[1024U]; /* one page each */
+        struct starstruck_framebuffer_info pad_fb =
+            info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_framebuffer_info other_fb;
+        struct starstruck_renderer2d screen, back, other;
+        uint32_t x, y;
+        pad_fb.width = 20U;
+        pad_fb.height = 10U;
+        pad_fb.pixels_per_scanline = 24U;
+        pad_fb.byte_size = sizeof(screen_px);
+        for (y = 0U; y < 10U; ++y)
+            for (x = 0U; x < 24U; ++x) {
+                back_px[y * 24U + x] = 0x00100000U + y * 24U + x;
+                screen_px[y * 24U + x] = 0xDEADBEEFU;
+            }
+        assert(starstruck_renderer2d_init(
+            &screen, screen_px, sizeof(screen_px), &pad_fb));
+        assert(starstruck_renderer2d_init(
+            &back, back_px, sizeof(back_px), &pad_fb));
+        assert(starstruck_renderer2d_present_rows(&screen, &back, 2U, 3U));
+        for (y = 0U; y < 10U; ++y)
+            for (x = 0U; x < 24U; ++x) {
+                int copied = y >= 2U && y < 5U && x < 20U;
+                assert(screen_px[y * 24U + x] ==
+                       (copied ? back_px[y * 24U + x] : 0xDEADBEEFU));
+            }
+        /* Asking for more rows than are left stops at the bottom. */
+        assert(starstruck_renderer2d_present_rows(&screen, &back, 8U, 100U));
+        assert(screen_px[9U * 24U + 19U] == back_px[9U * 24U + 19U]);
+        assert(screen_px[7U * 24U] == 0xDEADBEEFU);
+        assert(starstruck_renderer2d_present_rows(&screen, &back, 10U, 1U));
+        /* Screens of different shapes are refused. */
+        other_fb = pad_fb;
+        other_fb.pixels_per_scanline = 20U;
+        assert(starstruck_renderer2d_init(
+            &other, back_px, sizeof(back_px), &other_fb));
+        assert(!starstruck_renderer2d_present_rows(&screen, &other, 0U, 1U));
+        assert(!starstruck_renderer2d_present_rows(&screen, 0, 0U, 1U));
+    }
+
+    /*
+     * Clip rectangle: drawing stays inside it, and redrawing the whole
+     * desktop with the taskbar as the clip gives exactly the pixels a full
+     * redraw gives (the taskbar's blur and reflections lie inside it).
+     */
+    {
+        static uint32_t want[640U * 400U], got[640U * 400U];
+        struct starstruck_framebuffer_info clip_fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_renderer2d full, part;
+        struct starstruck_desktop_layout layout;
+        int32_t sx, sy;
+        uint32_t i, x, y, sw, sh;
+        clip_fb.width = 640U;
+        clip_fb.height = 400U;
+        clip_fb.pixels_per_scanline = 640U;
+        clip_fb.byte_size = sizeof(want);
+        assert(starstruck_renderer2d_init(&full, want, sizeof(want), &clip_fb));
+        assert(starstruck_renderer2d_init(&part, got, sizeof(got), &clip_fb));
+        assert(part.clip_active == 0U);
+
+        /* Primitives write only inside the clip; reads stay inside too. */
+        for (i = 0U; i < 640U * 400U; ++i) got[i] = 0x00010203U;
+        starstruck_renderer2d_set_clip(&part, 10, 20, 30U, 5U);
+        starstruck_renderer2d_fill(&part, 0, 0, 640U, 400U, 0xFFFFFFU);
+        starstruck_renderer2d_blend(&part, 0, 0, 640U, 400U, 0x000000U, 128U);
+        starstruck_renderer2d_pixel(&part, 9, 20, 0xFF0000U);
+        starstruck_renderer2d_frost(&part, 0, 0, 640U, 400U, 4U);
+        starstruck_renderer2d_text(&part, 0, 18, "STARSTRUCKOS", 0x00FF00U, 2U);
+        for (y = 0U; y < 400U; ++y)
+            for (x = 0U; x < 640U; ++x) {
+                int in = x >= 10U && x < 40U && y >= 20U && y < 25U;
+                if (!in) assert(got[y * 640U + x] == 0x00010203U);
+            }
+        assert(got[22U * 640U + 25U] != 0x00010203U);
+        /* A clip off the screen draws nothing at all. */
+        starstruck_renderer2d_set_clip(&part, 700, 500, 10U, 10U);
+        starstruck_renderer2d_fill(&part, 0, 0, 640U, 400U, 0x123456U);
+        for (i = 0U; i < 640U * 400U; ++i)
+            assert(got[i] == 0x00010203U || (i % 640U >= 10U && i % 640U < 40U));
+        starstruck_renderer2d_clear_clip(&part);
+        assert(part.clip_active == 0U);
+
+        /* Old frame: nothing open. New frame: the terminal open and focused. */
+        assert(starstruck_desktop_layout_init(&layout, 640U, 400U));
+        starstruck_renderer2d_desktop_background_taskbar(&part, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_renderer2d_desktop_background_taskbar(&full, 1U << 2, 2U);
+        sx = layout.shelf.x;
+        sy = layout.shelf.y;
+        sw = layout.shelf.width;
+        sh = layout.shelf.height + STARSTRUCK_DESKTOP_SHELF_MARGIN;
+        starstruck_renderer2d_set_clip(&part, sx, sy, sw, sh);
+        starstruck_renderer2d_desktop_background_taskbar(&part, 1U << 2, 2U);
+        starstruck_renderer2d_clear_clip(&part);
+        for (i = 0U; i < 640U * 400U; ++i) assert(got[i] == want[i]);
     }
 
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);

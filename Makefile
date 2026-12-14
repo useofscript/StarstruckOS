@@ -974,6 +974,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: user-mode AVX task-state isolation smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user-mode AVX state isolation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: desktop event task created with guarded stack" $(BUILD)/uefi-debug.log || { echo "Missing cooperative desktop task marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: cooperative desktop scheduler active" $(BUILD)/uefi-debug.log || { echo "Missing cooperative scheduler activation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: desktop back buffer ready" $(BUILD)/uefi-debug.log || { echo "Missing desktop back buffer marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@echo "QEMU/OVMF UEFI application smoke test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \

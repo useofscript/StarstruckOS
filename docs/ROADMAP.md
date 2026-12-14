@@ -24,8 +24,8 @@ To keep "light on memory" and "fast" honest, every change is measured on a low-e
 
 | Measure (at first idle) | Baseline, Dec 14, 2026 | Budget |
 |---|---|---|
-| RAM held by the kernel (image, stack, frame metadata, allocated pages) | 5,164 KiB | 5,632 KiB |
-| Installed RAM not free for programs (kernel plus firmware and loader memory still in use; boot-services memory is reclaimed) | 12,252 KiB | 16,384 KiB |
+| RAM held by the kernel (image, stack, frame metadata, allocated pages) | 9,068 KiB | 9,632 KiB |
+| Installed RAM not free for programs (kernel plus firmware and loader memory still in use; boot-services memory is reclaimed) | 16,212 KiB | 16,384 KiB |
 | Kernel boot, kernel entry to idle | 874 ms | 1,100 ms |
 | Total boot, machine reset to idle (includes a 1 s boot menu) | 3,042 ms | 3,500 ms |
 

@@ -56,17 +56,17 @@ const _: () = assert!(size_of::<KernelStack>() == 32);
 const _: () = assert!(size_of::<KernelStackBacking>() == 624);
 const _: () = assert!(offset_of!(KernelStackBacking, page_count) == 608);
 const _: () = assert!(offset_of!(KernelStackBacking, reservation_active) == 616);
-const _: () = assert!(size_of::<X64TaskContext>() == 4224);
+const _: () = assert!(size_of::<X64TaskContext>() == 1152);
 const _: () = assert!(align_of::<X64TaskContext>() == 64);
 const _: () = assert!(offset_of!(TaskRuntimeSlot, context) == 640);
-const _: () = assert!(offset_of!(TaskRuntimeSlot, execution_active) == 4864);
-const _: () = assert!(size_of::<TaskRuntimeSlot>() == 4928);
+const _: () = assert!(offset_of!(TaskRuntimeSlot, execution_active) == 1792);
+const _: () = assert!(size_of::<TaskRuntimeSlot>() == 1856);
 const _: () = assert!(offset_of!(TaskRuntime, slots) == 576);
-const _: () = assert!(offset_of!(TaskRuntime, ranges) == 158272);
-const _: () = assert!(offset_of!(TaskRuntime, pmm) == 158280);
-const _: () = assert!(offset_of!(TaskRuntime, vmm) == 158288);
-const _: () = assert!(offset_of!(TaskRuntime, stack_pages) == 158296);
-const _: () = assert!(size_of::<TaskRuntime>() == 158336);
+const _: () = assert!(offset_of!(TaskRuntime, ranges) == 59968);
+const _: () = assert!(offset_of!(TaskRuntime, pmm) == 59976);
+const _: () = assert!(offset_of!(TaskRuntime, vmm) == 59984);
+const _: () = assert!(offset_of!(TaskRuntime, stack_pages) == 59992);
+const _: () = assert!(size_of::<TaskRuntime>() == 60032);
 const _: () = assert!(align_of::<TaskRuntime>() == 64);
 
 unsafe extern "C" {
@@ -680,11 +680,11 @@ mod tests {
     fn c_layout_matches_runtime_abi() {
         assert_eq!(size_of::<KernelStack>(), 32);
         assert_eq!(size_of::<KernelStackBacking>(), 624);
-        assert_eq!(size_of::<TaskRuntimeSlot>(), 4928);
+        assert_eq!(size_of::<TaskRuntimeSlot>(), 1856);
         assert_eq!(offset_of!(TaskRuntimeSlot, context), 640);
-        assert_eq!(offset_of!(TaskRuntimeSlot, execution_active), 4864);
+        assert_eq!(offset_of!(TaskRuntimeSlot, execution_active), 1792);
         assert_eq!(offset_of!(TaskRuntime, slots), 576);
-        assert_eq!(offset_of!(TaskRuntime, ranges), 158272);
-        assert_eq!(size_of::<TaskRuntime>(), 158336);
+        assert_eq!(offset_of!(TaskRuntime, ranges), 59968);
+        assert_eq!(size_of::<TaskRuntime>(), 60032);
     }
 }
