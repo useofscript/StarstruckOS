@@ -6,6 +6,18 @@
 
 This roadmap is an implementation plan, not a claim that every listed subsystem is production-ready. Status is based on the repository's current source, build targets, tests, and architecture contracts. Emulator smoke tests do not establish hardware compatibility or release readiness.
 
+## Vision
+
+StarstruckOS aims to be the best operating system for Windows and Linux users who want an easy, familiar interface, use as little RAM as possible, and get the most performance out of their hardware.
+
+- **Easy to use:** a simple desktop that people coming from Windows or Linux can pick up without relearning everything, with Windows program support as a long-term goal (P7).
+- **Light on memory:** the system itself should leave as much RAM as possible for the user's own programs.
+- **Fast:** get the best possible performance from the user's system, proven with published, repeatable measurements (rule 3 and P6), not claimed in advance.
+- **Private:** user data is never sold, the system collects no telemetry, and nothing identifies the user unless they choose to share it.
+- **Secure:** isolation, least privilege and safe recovery are built in from the start.
+
+These are goals that guide every decision in this roadmap. They do not describe what the OS can do today; section 1 does that.
+
 ## 1. Verified baseline
 
 The current repository has advanced beyond the original BIOS bootstrap:
