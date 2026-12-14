@@ -373,7 +373,6 @@ pub unsafe extern "C" fn starstruck_rust_xstate_write_xcr0(mask: u64, supported_
     }
 }
 
-
 const fn selection_output(
     configuration: crate::xstate::XstateConfiguration,
 ) -> XstateSelectionFfiOutput {
