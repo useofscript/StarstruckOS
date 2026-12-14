@@ -59,6 +59,23 @@ uint32_t starstruck_rust_virtio_pci_probe(
 #define STARSTRUCK_VIRTIO_BLK_NOT_SCRATCH 5U
 /* Scratch write check: the sector read back differs from what was written. */
 #define STARSTRUCK_VIRTIO_BLK_VERIFY_MISMATCH 6U
+/* Partition scan: no acceptable partition table; detail says why. */
+#define STARSTRUCK_VIRTIO_BLK_PARTITION_INVALID 7U
+
+#define STARSTRUCK_PARTITION_KIND_MBR 1U
+#define STARSTRUCK_PARTITION_KIND_GPT 2U
+#define STARSTRUCK_PARTITION_PREFIX_LEN 32U
+
+struct starstruck_virtio_blk_partition_scan {
+    uint32_t kind;
+    uint32_t count;
+    uint64_t first_lba;
+    uint64_t block_count;
+    uint8_t first_block_prefix[STARSTRUCK_PARTITION_PREFIX_LEN];
+};
+
+_Static_assert(sizeof(struct starstruck_virtio_blk_partition_scan) == 56,
+    "virtio-blk partition scan ABI");
 
 struct starstruck_virtio_blk_mmio {
     uint64_t common;
@@ -106,6 +123,19 @@ uint32_t starstruck_rust_virtio_blk_scratch_write_check(
     const struct starstruck_virtio_dma_page *queue_page,
     const struct starstruck_virtio_dma_page *request_page,
     uint64_t sector,
+    uint64_t *capacity_out,
+    uint32_t *detail_out);
+
+/*
+ * Reads the disk's MBR or GPT partition table through the Rust block-device
+ * layer, and block 0 of the first partition, then resets the device. Never
+ * writes. Returns a STARSTRUCK_VIRTIO_BLK_* code.
+ */
+uint32_t starstruck_rust_virtio_blk_partition_scan(
+    const struct starstruck_virtio_blk_mmio *mmio,
+    const struct starstruck_virtio_dma_page *queue_page,
+    const struct starstruck_virtio_dma_page *request_page,
+    struct starstruck_virtio_blk_partition_scan *scan_out,
     uint64_t *capacity_out,
     uint32_t *detail_out);
 
