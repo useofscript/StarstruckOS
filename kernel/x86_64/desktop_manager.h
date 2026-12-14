@@ -40,4 +40,15 @@ int starstruck_desktop_manager_handle_pointer(
     const struct starstruck_mouse_event *event,
     const struct starstruck_pointer_state *pointer);
 
+/*
+ * Taskbar state for the renderer. Dock slot N holds app N + 1 (the same
+ * mapping as clicks). The running mask has the open app's bit set, whether
+ * its window is shown or minimized; the focused slot is the app whose
+ * window is on screen, or STARSTRUCK_DESKTOP_DOCK_SLOTS for none.
+ */
+uint32_t starstruck_desktop_manager_running_mask(
+    const struct starstruck_desktop_manager *manager);
+uint32_t starstruck_desktop_manager_focused_slot(
+    const struct starstruck_desktop_manager *manager);
+
 #endif

@@ -35,12 +35,18 @@ int main(void)
     assert(starstruck_desktop_manager_init(&manager, &layout));
     assert(manager.window_visible == 1U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
+    /* The welcome window is not an app, so nothing glows on the taskbar. */
+    assert(starstruck_desktop_manager_running_mask(&manager) == 0U);
+    assert(starstruck_desktop_manager_focused_slot(&manager) ==
+           STARSTRUCK_DESKTOP_DOCK_SLOTS);
 
     /* Dock slot 2 opens the terminal target. */
     press_at(&manager, &layout, 660, 760);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
     assert(manager.window_visible == 1U);
     assert(layout.has_window == 1U);
+    assert(starstruck_desktop_manager_running_mask(&manager) == 1U << 2);
+    assert(starstruck_desktop_manager_focused_slot(&manager) == 2U);
 
     /* The App Store can launch installed applications through the manager. */
     assert(starstruck_desktop_manager_launch_app(
@@ -85,6 +91,10 @@ int main(void)
     press_at(&manager, &layout, manager.window.x + manager.window.width - 92,
              manager.window.y + 14);
     assert(manager.window_visible == 0U && manager.minimized == 1U);
+    /* A minimized app stays marked as open, but nothing is focused. */
+    assert(starstruck_desktop_manager_running_mask(&manager) == 1U << 0);
+    assert(starstruck_desktop_manager_focused_slot(&manager) ==
+           STARSTRUCK_DESKTOP_DOCK_SLOTS);
     press_at(&manager, &layout, 620, 760);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_BROWSER);
     assert(manager.window_visible == 1U && manager.minimized == 0U);
@@ -115,6 +125,10 @@ int main(void)
              manager.window.y + 20);
     assert(manager.window_visible == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
+    assert(starstruck_desktop_manager_running_mask(&manager) == 0U);
+    assert(starstruck_desktop_manager_focused_slot(&manager) ==
+           STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    assert(starstruck_desktop_manager_running_mask(0) == 0U);
     assert(!starstruck_desktop_manager_handle_pointer(0, &layout, &event, &pointer));
     assert(!starstruck_desktop_manager_handle_pointer(&manager, 0, &event, &pointer));
     assert(!starstruck_desktop_manager_handle_pointer(&manager, &layout, 0, &pointer));
