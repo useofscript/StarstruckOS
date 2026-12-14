@@ -159,6 +159,14 @@ pub enum PartitionError {
     InvalidGptEntry,
     /// A block count or LBA calculation overflowed.
     ArithmeticOverflow,
+    /// The disk has a plain MBR, so there is no backup GPT header to check.
+    NotGpt,
+    /// The backup GPT header is missing, damaged or in the wrong place.
+    InvalidBackupGptHeader,
+    /// The backup GPT header is valid but disagrees with the primary header.
+    BackupGptMismatch,
+    /// The backup GPT entry array does not match its checksum.
+    BackupGptEntryArrayChecksum,
 }
 
 impl From<BlockError> for PartitionError {
@@ -174,20 +182,95 @@ impl From<BlockError> for PartitionError {
 pub fn read_partition_table<D: BlockDevice + ?Sized>(
     device: &mut D,
 ) -> Result<PartitionTable, PartitionError> {
-    if device.block_size_bytes() as usize != SECTOR_SIZE {
-        return Err(PartitionError::UnsupportedBlockSize);
-    }
-    let block_count = device.block_count();
-    if block_count == 0 {
-        return Err(PartitionError::DeviceTooSmall);
-    }
-
+    let block_count = checked_block_count(device)?;
     let mut sector = [0u8; SECTOR_SIZE];
     device.read_blocks(0, 1, &mut sector)?;
     match parse_mbr(&sector, block_count)? {
         Some(table) => Ok(table),
         None => read_gpt(device, block_count),
     }
+}
+
+/// Check the backup GPT header and entry array at the end of a GPT disk.
+///
+/// Reads sector 0, the primary header, the primary entry array, the backup
+/// header (at the primary header's alternate LBA) and the backup entry array.
+/// Both headers must be valid, both arrays must match the entry-array
+/// checksum, and the backup must describe the same disk GUID, usable range
+/// and entry array shape as the primary. Partition entries themselves are
+/// validated by [`read_partition_table`], not here.
+///
+/// This only reports. It never writes to the device and never repairs either
+/// copy, so a damaged backup stays as it is until a reviewed repair path
+/// exists.
+pub fn check_gpt_backup<D: BlockDevice + ?Sized>(device: &mut D) -> Result<(), PartitionError> {
+    let block_count = checked_block_count(device)?;
+    let mut sector = [0u8; SECTOR_SIZE];
+    device.read_blocks(0, 1, &mut sector)?;
+    if parse_mbr(&sector, block_count)?.is_some() {
+        return Err(PartitionError::NotGpt);
+    }
+    if block_count < 3 {
+        return Err(PartitionError::DeviceTooSmall);
+    }
+
+    device.read_blocks(GPT_HEADER_LBA, 1, &mut sector)?;
+    let primary = parse_gpt_header(&sector, block_count, GptRole::Primary)?;
+    if entry_array_crc(device, &primary)? != primary.entry_array_crc {
+        return Err(PartitionError::GptEntryArrayChecksum);
+    }
+
+    // `parse_gpt_header` already placed the alternate LBA inside the device.
+    device.read_blocks(primary.alternate_lba, 1, &mut sector)?;
+    let backup = parse_gpt_header(&sector, block_count, GptRole::Backup(primary.alternate_lba))
+        .map_err(|error| match error {
+            PartitionError::Io(_) | PartitionError::ArithmeticOverflow => error,
+            _ => PartitionError::InvalidBackupGptHeader,
+        })?;
+    if backup.disk_guid != primary.disk_guid
+        || backup.first_usable != primary.first_usable
+        || backup.last_usable != primary.last_usable
+        || backup.entry_count != primary.entry_count
+        || backup.entry_size != primary.entry_size
+        || backup.entry_array_crc != primary.entry_array_crc
+    {
+        return Err(PartitionError::BackupGptMismatch);
+    }
+    if entry_array_crc(device, &backup)? != backup.entry_array_crc {
+        return Err(PartitionError::BackupGptEntryArrayChecksum);
+    }
+    Ok(())
+}
+
+/// The device's block count, once its geometry is one this parser handles.
+fn checked_block_count<D: BlockDevice + ?Sized>(device: &D) -> Result<u64, PartitionError> {
+    if device.block_size_bytes() as usize != SECTOR_SIZE {
+        return Err(PartitionError::UnsupportedBlockSize);
+    }
+    match device.block_count() {
+        0 => Err(PartitionError::DeviceTooSmall),
+        block_count => Ok(block_count),
+    }
+}
+
+/// CRC32 of the entry array a validated header describes, read one sector at
+/// a time.
+fn entry_array_crc<D: BlockDevice + ?Sized>(
+    device: &mut D,
+    header: &GptHeader,
+) -> Result<u32, PartitionError> {
+    let mut sector = [0u8; SECTOR_SIZE];
+    let mut crc = Crc32::new();
+    let mut remaining = header.entry_count as usize * header.entry_size as usize;
+    let mut lba = header.entry_lba;
+    while remaining > 0 {
+        device.read_blocks(lba, 1, &mut sector)?;
+        let take = remaining.min(SECTOR_SIZE);
+        crc.update(&sector[..take]);
+        remaining -= take;
+        lba += 1;
+    }
+    Ok(crc.finish())
 }
 
 /// Parse sector 0. `Ok(None)` means a valid GPT protective MBR: the real
@@ -252,6 +335,8 @@ fn parse_mbr(
 
 /// The fields of a GPT header this parser uses, after validation.
 struct GptHeader {
+    alternate_lba: u64,
+    disk_guid: [u8; 16],
     first_usable: u64,
     last_usable: u64,
     entry_lba: u64,
@@ -260,9 +345,19 @@ struct GptHeader {
     entry_array_crc: u32,
 }
 
+/// Which copy of the GPT header is being parsed.
+#[derive(Clone, Copy)]
+enum GptRole {
+    /// The primary header at LBA 1.
+    Primary,
+    /// The backup header, at the LBA the primary header names.
+    Backup(u64),
+}
+
 fn parse_gpt_header(
     sector: &[u8; SECTOR_SIZE],
     device_blocks: u64,
+    role: GptRole,
 ) -> Result<GptHeader, PartitionError> {
     if &sector[..8] != GPT_SIGNATURE || le_u32(sector, 8) != GPT_REVISION_1_0 {
         return Err(PartitionError::BadGptSignature);
@@ -285,17 +380,30 @@ fn parse_gpt_header(
     let alternate_lba = le_u64(sector, 32);
     let first_usable = le_u64(sector, 40);
     let last_usable = le_u64(sector, 48);
+    let mut disk_guid = [0u8; 16];
+    disk_guid.copy_from_slice(&sector[56..72]);
     let entry_lba = le_u64(sector, 72);
     let entry_count = le_u32(sector, 80);
     let entry_size = le_u32(sector, 84);
     let entry_array_crc = le_u32(sector, 88);
 
+    // Both copies sit outside the usable range: the primary at LBA 1 and the
+    // backup after the last usable block, each naming the other.
+    let (expected_lba, expected_alternate) = match role {
+        GptRole::Primary => (GPT_HEADER_LBA, alternate_lba),
+        GptRole::Backup(lba) => (lba, GPT_HEADER_LBA),
+    };
+    let far_copy = match role {
+        GptRole::Primary => alternate_lba,
+        GptRole::Backup(_) => my_lba,
+    };
     if le_u32(sector, 20) != 0
-        || my_lba != GPT_HEADER_LBA
+        || my_lba != expected_lba
+        || alternate_lba != expected_alternate
         || first_usable > last_usable
         || last_usable >= device_blocks
-        || alternate_lba <= last_usable
-        || alternate_lba >= device_blocks
+        || far_copy <= last_usable
+        || far_copy >= device_blocks
     {
         return Err(PartitionError::InvalidGptHeader);
     }
@@ -309,12 +417,19 @@ fn parse_gpt_header(
     let array_end = entry_lba
         .checked_add(array_sectors)
         .ok_or(PartitionError::ArithmeticOverflow)?;
-    // The primary array sits between the header and the usable range.
-    if entry_lba <= GPT_HEADER_LBA || array_end > first_usable {
+    // The primary array sits between its header and the usable range; the
+    // backup array between the usable range and its header.
+    let misplaced = match role {
+        GptRole::Primary => entry_lba <= GPT_HEADER_LBA || array_end > first_usable,
+        GptRole::Backup(lba) => entry_lba <= last_usable || array_end > lba,
+    };
+    if misplaced {
         return Err(PartitionError::InvalidGptEntryArray);
     }
 
     Ok(GptHeader {
+        alternate_lba,
+        disk_guid,
         first_usable,
         last_usable,
         entry_lba,
@@ -339,7 +454,7 @@ fn read_gpt<D: BlockDevice + ?Sized>(
     }
     let mut sector = [0u8; SECTOR_SIZE];
     device.read_blocks(GPT_HEADER_LBA, 1, &mut sector)?;
-    let header = parse_gpt_header(&sector, device_blocks)?;
+    let header = parse_gpt_header(&sector, device_blocks, GptRole::Primary)?;
 
     let mut table = PartitionTable::new(TableKind::Gpt);
     let mut crc = Crc32::new();
@@ -521,7 +636,7 @@ impl<D: BlockDevice + ?Sized> BlockDevice for PartitionDevice<'_, D> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use super::*;
@@ -529,8 +644,8 @@ mod tests {
     use std::vec::Vec;
 
     /// Memory-backed device that counts reads and refuses all writes.
-    struct Disk {
-        bytes: Vec<u8>,
+    pub(crate) struct Disk {
+        pub(crate) bytes: Vec<u8>,
         reads: usize,
         block_size: u32,
     }
@@ -544,7 +659,7 @@ mod tests {
             }
         }
 
-        fn sector_mut(&mut self, lba: usize) -> &mut [u8] {
+        pub(crate) fn sector_mut(&mut self, lba: usize) -> &mut [u8] {
             &mut self.bytes[lba * SECTOR_SIZE..(lba + 1) * SECTOR_SIZE]
         }
     }
@@ -605,7 +720,7 @@ mod tests {
     ];
 
     /// A GPT layout in the style of common tools, scaled to a small disk.
-    struct Gpt {
+    pub(crate) struct Gpt {
         blocks: usize,
         entry_count: u32,
         entry_size: u32,
@@ -613,7 +728,7 @@ mod tests {
     }
 
     impl Gpt {
-        fn new(blocks: usize) -> Self {
+        pub(crate) fn new(blocks: usize) -> Self {
             Self {
                 blocks,
                 entry_count: 128,
@@ -622,7 +737,7 @@ mod tests {
             }
         }
 
-        fn entry(mut self, slot: usize, first: u64, last: u64) -> Self {
+        pub(crate) fn entry(mut self, slot: usize, first: u64, last: u64) -> Self {
             self.entries.push((slot, LINUX_FS, first, last));
             self
         }
@@ -631,7 +746,7 @@ mod tests {
             entry_array_sectors(self.entry_count, self.entry_size)
         }
 
-        fn build(&self) -> Disk {
+        pub(crate) fn build(&self) -> Disk {
             let mut disk = Disk::new(self.blocks);
             mbr_entry(&mut disk, 0, 0, MBR_TYPE_GPT_PROTECTIVE, 1, u32::MAX);
 
@@ -663,7 +778,28 @@ mod tests {
             put_u32(header, 84, self.entry_size);
             put_u32(header, 88, entry_crc);
             Self::seal_header(&mut disk);
+
+            let backup_lba = self.blocks - 1;
+            let backup_array_lba = backup_lba - self.array_sectors() as usize;
+            let start = backup_array_lba * SECTOR_SIZE;
+            disk.bytes[start..start + array.len()].copy_from_slice(&array);
+            let mut backup = [0u8; SECTOR_SIZE];
+            backup.copy_from_slice(disk.sector_mut(1));
+            put_u64(&mut backup, 24, backup_lba as u64);
+            put_u64(&mut backup, 32, 1);
+            put_u64(&mut backup, 72, backup_array_lba as u64);
+            disk.sector_mut(backup_lba).copy_from_slice(&backup);
+            Self::seal_backup(&mut disk);
             disk
+        }
+
+        /// Recompute the backup header checksum after a test edits it.
+        pub(crate) fn seal_backup(disk: &mut Disk) {
+            let last = disk.bytes.len() / SECTOR_SIZE - 1;
+            let header = disk.sector_mut(last);
+            put_u32(header, 16, 0);
+            let crc = crc32(&header[..92]);
+            put_u32(header, 16, crc);
         }
 
         /// Recompute the header checksum after a test edits the header.
@@ -988,6 +1124,134 @@ mod tests {
         assert_eq!(
             read_partition_table(&mut disk),
             Err(PartitionError::DeviceTooSmall)
+        );
+    }
+
+    #[test]
+    fn backup_gpt_matches_the_primary() {
+        let mut disk = Gpt::new(2048).entry(0, 34, 1000).build();
+        assert_eq!(check_gpt_backup(&mut disk), Ok(()));
+        // Sector 0, both headers and both 32-sector arrays.
+        assert_eq!(disk.reads, 67);
+
+        let mut gpt = Gpt::new(256).entry(1, 40, 41);
+        gpt.entry_count = 4;
+        assert_eq!(check_gpt_backup(&mut gpt.build()), Ok(()));
+        let mut gpt = Gpt::new(512).entry(127, 300, 301);
+        gpt.entry_size = 512;
+        assert_eq!(check_gpt_backup(&mut gpt.build()), Ok(()));
+    }
+
+    #[test]
+    fn backup_check_needs_a_gpt_disk() {
+        let mut disk = Disk::new(64);
+        mbr_entry(&mut disk, 0, 0x80, 0x83, 8, 4);
+        assert_eq!(check_gpt_backup(&mut disk), Err(PartitionError::NotGpt));
+
+        let mut disk = Disk::new(64);
+        assert_eq!(
+            check_gpt_backup(&mut disk),
+            Err(PartitionError::NoPartitionTable)
+        );
+
+        let mut disk = Disk::new(8);
+        disk.block_size = 4096;
+        assert_eq!(
+            check_gpt_backup(&mut disk),
+            Err(PartitionError::UnsupportedBlockSize)
+        );
+    }
+
+    #[test]
+    fn backup_check_still_validates_the_primary() {
+        let mut disk = Gpt::new(2048).entry(0, 34, 1000).build();
+        disk.sector_mut(1)[16] ^= 1;
+        assert_eq!(
+            check_gpt_backup(&mut disk),
+            Err(PartitionError::GptHeaderChecksum)
+        );
+
+        let mut disk = Gpt::new(2048).entry(0, 34, 1000).build();
+        disk.bytes[2 * SECTOR_SIZE + 40] ^= 1;
+        assert_eq!(
+            check_gpt_backup(&mut disk),
+            Err(PartitionError::GptEntryArrayChecksum)
+        );
+    }
+
+    #[test]
+    fn rejects_damaged_or_misplaced_backup_headers() {
+        type HeaderEdit = fn(&mut [u8]);
+        let edits: [HeaderEdit; 7] = [
+            |header| header[0] = b'X',
+            |header| put_u64(header, 24, 2046),
+            |header| put_u64(header, 32, 2),
+            |header| put_u32(header, 12, 600),
+            // Entry array overlapping the usable range.
+            |header| put_u64(header, 72, 2000),
+            // Entry array running into the backup header.
+            |header| put_u64(header, 72, 2016),
+            |header| put_u32(header, 84, 100),
+        ];
+        for edit in edits {
+            let mut disk = Gpt::new(2048).entry(0, 34, 1000).build();
+            edit(disk.sector_mut(2047));
+            Gpt::seal_backup(&mut disk);
+            assert_eq!(
+                check_gpt_backup(&mut disk),
+                Err(PartitionError::InvalidBackupGptHeader)
+            );
+        }
+
+        // A checksum that no longer matches.
+        let mut disk = Gpt::new(2048).entry(0, 34, 1000).build();
+        disk.sector_mut(2047)[60] ^= 1;
+        assert_eq!(
+            check_gpt_backup(&mut disk),
+            Err(PartitionError::InvalidBackupGptHeader)
+        );
+
+        // No backup header at all, as after a disk image was grown.
+        let mut disk = Gpt::new(2048).entry(0, 34, 1000).build();
+        disk.sector_mut(2047).fill(0);
+        assert_eq!(
+            check_gpt_backup(&mut disk),
+            Err(PartitionError::InvalidBackupGptHeader)
+        );
+    }
+
+    #[test]
+    fn reports_a_backup_that_disagrees_with_the_primary() {
+        type HeaderEdit = fn(&mut [u8]);
+        let edits: [HeaderEdit; 4] = [
+            |header| header[56] ^= 1,
+            |header| put_u64(header, 40, 35),
+            |header| put_u64(header, 48, 2000),
+            |header| header[88] ^= 1,
+        ];
+        for edit in edits {
+            let mut disk = Gpt::new(2048).entry(0, 34, 1000).build();
+            edit(disk.sector_mut(2047));
+            Gpt::seal_backup(&mut disk);
+            assert_eq!(
+                check_gpt_backup(&mut disk),
+                Err(PartitionError::BackupGptMismatch)
+            );
+        }
+    }
+
+    #[test]
+    fn reports_a_damaged_backup_entry_array() {
+        let mut disk = Gpt::new(2048).entry(0, 34, 1000).build();
+        disk.bytes[2015 * SECTOR_SIZE + 33] ^= 1;
+        assert_eq!(
+            check_gpt_backup(&mut disk),
+            Err(PartitionError::BackupGptEntryArrayChecksum)
+        );
+        // The primary table is still readable.
+        assert_eq!(
+            read_partition_table(&mut disk).unwrap().partitions().len(),
+            1
         );
     }
 

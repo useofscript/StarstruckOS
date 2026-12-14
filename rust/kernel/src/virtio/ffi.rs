@@ -22,7 +22,8 @@ use super::pci::{
 };
 use crate::storage::block::BlockDevice;
 use crate::storage::partition::{
-    PartitionDevice, PartitionError, PartitionTable, TableKind, read_partition_table,
+    PartitionDevice, PartitionError, PartitionTable, TableKind, check_gpt_backup,
+    read_partition_table,
 };
 
 /// Reads one dword of the probed function's configuration space.
@@ -257,6 +258,14 @@ pub const PARTITION_KIND_GPT: u32 = 2;
 /// copies out, so the caller can check a known marker.
 pub const PARTITION_PREFIX_LEN: usize = 32;
 
+/// Partition scan result: backup GPT state. An MBR disk has no backup.
+pub const GPT_BACKUP_NOT_CHECKED: u32 = 0;
+pub const GPT_BACKUP_VERIFIED: u32 = 1;
+/// The backup header or array is damaged or disagrees with the primary;
+/// `gpt_backup_detail` says why. The primary table is still reported, and
+/// nothing is repaired.
+pub const GPT_BACKUP_PROBLEM: u32 = 2;
+
 /// What a read-only partition scan found.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -270,6 +279,10 @@ pub struct VirtioBlkPartitionScanFfi {
     pub block_count: u64,
     /// Start of block 0 of the first partition, read through `PartitionDevice`.
     pub first_block_prefix: [u8; PARTITION_PREFIX_LEN],
+    /// One of the `GPT_BACKUP_*` values.
+    pub gpt_backup: u32,
+    /// For `GPT_BACKUP_PROBLEM`, a `partition_error_code`; otherwise 0.
+    pub gpt_backup_detail: u32,
 }
 
 const DMA_PAGE_SIZE: usize = 4096;
@@ -319,6 +332,10 @@ const fn partition_error_code(error: PartitionError) -> u32 {
         PartitionError::GptEntryArrayChecksum => 15,
         PartitionError::InvalidGptEntry => 16,
         PartitionError::ArithmeticOverflow => 17,
+        PartitionError::NotGpt => 18,
+        PartitionError::InvalidBackupGptHeader => 19,
+        PartitionError::BackupGptMismatch => 20,
+        PartitionError::BackupGptEntryArrayChecksum => 21,
     }
 }
 
@@ -340,7 +357,9 @@ fn summarize_partitions(table: &PartitionTable) -> VirtioBlkPartitionScanFfi {
 }
 
 /// Read the partition table and block 0 of the first partition from any
-/// block device. Reads only; maps failures to `(status, detail)` codes.
+/// block device, and for GPT also check the backup header. Reads only; maps
+/// failures to `(status, detail)` codes. A bad backup GPT is reported in the
+/// result rather than failing the scan, because the primary table is valid.
 fn scan_partitions<D: BlockDevice>(
     disk: &mut D,
     io_detail: impl Fn(&D) -> u32,
@@ -351,6 +370,16 @@ fn scan_partitions<D: BlockDevice>(
         Err(error) => return Err((BLK_PARTITION_INVALID, partition_error_code(error))),
     };
     let mut scan = summarize_partitions(&table);
+    if table.kind() == TableKind::Gpt {
+        match check_gpt_backup(disk) {
+            Ok(()) => scan.gpt_backup = GPT_BACKUP_VERIFIED,
+            Err(PartitionError::Io(_)) => return Err((BLK_READ_REQUEST_FAILED, io_detail(disk))),
+            Err(error) => {
+                scan.gpt_backup = GPT_BACKUP_PROBLEM;
+                scan.gpt_backup_detail = partition_error_code(error);
+            }
+        }
+    }
     if let Some(first) = table.partitions().first() {
         let mut block = [0u8; SECTOR_SIZE];
         let read = PartitionDevice::new(&mut *disk, first)
@@ -810,7 +839,7 @@ mod tests {
 
     #[test]
     fn partition_scan_abi_is_stable() {
-        assert_eq!(core::mem::size_of::<VirtioBlkPartitionScanFfi>(), 56);
+        assert_eq!(core::mem::size_of::<VirtioBlkPartitionScanFfi>(), 64);
         assert_eq!(
             core::mem::offset_of!(VirtioBlkPartitionScanFfi, first_lba),
             8
@@ -818,6 +847,14 @@ mod tests {
         assert_eq!(
             core::mem::offset_of!(VirtioBlkPartitionScanFfi, first_block_prefix),
             24
+        );
+        assert_eq!(
+            core::mem::offset_of!(VirtioBlkPartitionScanFfi, gpt_backup),
+            56
+        );
+        assert_eq!(
+            core::mem::offset_of!(VirtioBlkPartitionScanFfi, gpt_backup_detail),
+            60
         );
     }
 
@@ -875,6 +912,35 @@ mod tests {
         assert_eq!((scan.first_lba, scan.block_count), (8, 4));
         assert_eq!(&scan.first_block_prefix[..6], b"MARKER");
         assert!(scan.first_block_prefix[6..].iter().all(|&byte| byte == 0));
+        assert_eq!(
+            (scan.gpt_backup, scan.gpt_backup_detail),
+            (GPT_BACKUP_NOT_CHECKED, 0)
+        );
+    }
+
+    #[test]
+    fn partition_scan_checks_the_backup_gpt() {
+        use crate::storage::partition::tests::Gpt;
+
+        let mut disk = Gpt::new(2048).entry(0, 34, 1000).build();
+        disk.sector_mut(34)[..6].copy_from_slice(b"MARKER");
+        let scan = scan_partitions(&mut disk, |_| 0).unwrap();
+        assert_eq!(scan.kind, PARTITION_KIND_GPT);
+        assert_eq!((scan.first_lba, scan.block_count), (34, 967));
+        assert_eq!(&scan.first_block_prefix[..6], b"MARKER");
+        assert_eq!(
+            (scan.gpt_backup, scan.gpt_backup_detail),
+            (GPT_BACKUP_VERIFIED, 0)
+        );
+
+        // A damaged backup is reported, and the primary table still is too.
+        disk.sector_mut(2047).fill(0);
+        let scan = scan_partitions(&mut disk, |_| 0).unwrap();
+        assert_eq!((scan.kind, scan.count), (PARTITION_KIND_GPT, 1));
+        assert_eq!(
+            (scan.gpt_backup, scan.gpt_backup_detail),
+            (GPT_BACKUP_PROBLEM, 19)
+        );
     }
 
     #[test]
