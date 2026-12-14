@@ -233,50 +233,11 @@ static int ps2_write_data(void *context, uint8_t value)
     return 1;
 }
 
-static void io_wait(void)
-{
-    port_out8(0x80U, 0U);
-}
-
-static void pic_remap_and_mask(void)
-{
-    __asm__ __volatile__("cli");
-    port_out8(0x20U, 0x11U);
-    io_wait();
-    port_out8(0xA0U, 0x11U);
-    io_wait();
-    port_out8(0x21U, 0x20U);
-    io_wait();
-    port_out8(0xA1U, 0x28U);
-    io_wait();
-    port_out8(0x21U, 0x04U);
-    io_wait();
-    port_out8(0xA1U, 0x02U);
-    io_wait();
-    port_out8(0x21U, 0x01U);
-    io_wait();
-    port_out8(0xA1U, 0x01U);
-    io_wait();
-    /* Keep every legacy IRQ masked until its handler is installed. */
-    port_out8(0x21U, 0xFFU);
-    port_out8(0xA1U, 0xFFU);
-}
-
-static void pic_set_masks(uint8_t master_mask, uint8_t slave_mask)
-{
-    port_out8(0x21U, master_mask);
-    port_out8(0xA1U, slave_mask);
-}
-
+/* The PIC and PIT sequences live in Rust (rust/kernel/src/drivers/pic_pit.rs). */
 static void pit_start(uint32_t frequency_hz)
 {
-    uint16_t divisor;
-    if (!starstruck_pit_compute_divisor(frequency_hz, &divisor))
+    if (!starstruck_pit_start(frequency_hz))
         kernel_panic("invalid PIT frequency");
-    /* Channel 0, low byte then high byte, square-wave mode, binary divisor. */
-    port_out8(0x43U, 0x36U);
-    port_out8(0x40U, (uint8_t)(divisor & 0xFFU));
-    port_out8(0x40U, (uint8_t)(divisor >> 8));
 }
 
 void starstruck_irq_dispatch(uint64_t vector)
@@ -304,11 +265,8 @@ void starstruck_irq_dispatch(uint64_t vector)
         ++starstruck_unexpected_irq_count;
     }
 
-    /* Acknowledge the slave first for cascaded IRQs, then the master. */
-    if (vector >= 0x28U && vector <= 0x2FU)
-        port_out8(0xA0U, 0x20U);
-    if (vector >= 0x20U && vector <= 0x2FU)
-        port_out8(0x20U, 0x20U);
+    /* Acknowledges the slave first for cascaded IRQs, then the master. */
+    starstruck_pic_end_of_interrupt(vector);
 }
 
 static void test_ps2_keyboard_controller(void)
@@ -341,18 +299,18 @@ static void test_legacy_timer_interrupt(void)
 {
     uint64_t spin;
 
-    pic_remap_and_mask();
+    starstruck_pic_remap_and_mask();
     pit_start(100U);
     starstruck_timer_ticks = 0U;
     starstruck_unexpected_irq_count = 0U;
 
     /* Unmask only IRQ0; all other legacy IRQ lines remain disabled. */
-    pic_set_masks(0xFEU, 0xFFU);
+    starstruck_pic_set_masks(0xFEU, 0xFFU);
     __asm__ __volatile__("sti" : : : "memory");
     for (spin = 0U; spin < 50000000ULL && starstruck_timer_ticks < 3U; ++spin)
         __asm__ __volatile__("pause");
     __asm__ __volatile__("cli" : : : "memory");
-    pic_set_masks(0xFFU, 0xFFU);
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
 
     if (starstruck_timer_ticks < 3U || starstruck_unexpected_irq_count != 0U)
         kernel_panic("PIT interrupt delivery test failed");
@@ -2369,7 +2327,7 @@ static void run_user_mode_smoke(void)
         kernel_panic("unable to create ring-3 syscall smoke task");
 
     /* Keep all hardware IRQs masked; the smoke process uses software INT 0x80. */
-    pic_set_masks(0xFFU, 0xFFU);
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
     __asm__ __volatile__("cli" : : : "memory");
 
     if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
@@ -2454,7 +2412,7 @@ static void run_user_fault_smoke(void)
             &starstruck_user_fault_task_id))
         kernel_panic("unable to create ring-3 page-fault smoke task");
 
-    pic_set_masks(0xFFU, 0xFFU);
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
     __asm__ __volatile__("cli" : : : "memory");
     if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
         starstruck_scheduler_state.current != NULL ||
@@ -2576,7 +2534,7 @@ static void run_user_irq_return_smoke(void)
     starstruck_user_irq_test_active = 1U;
     ticks_before = starstruck_timer_ticks;
     /* Only IRQ0 is enabled; the existing 100 Hz PIT is already configured. */
-    pic_set_masks(0xFEU, 0xFFU);
+    starstruck_pic_set_masks(0xFEU, 0xFFU);
     __asm__ __volatile__("cli" : : : "memory");
 
     if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
@@ -2588,7 +2546,7 @@ static void run_user_irq_return_smoke(void)
 
     __asm__ __volatile__("cli" : : : "memory");
     starstruck_user_irq_test_active = 0U;
-    pic_set_masks(0xFFU, 0xFFU);
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
     if (starstruck_user_irq_frame_count == 0U ||
         starstruck_user_irq_frame_valid == 0U ||
         starstruck_timer_ticks <= ticks_before ||
@@ -2690,7 +2648,7 @@ static void run_user_xstate_smoke(void)
         code_b_physical == 0U || stack_b_physical == 0U)
         kernel_panic("user-mode AVX smoke pages lack physical backing");
 
-    pic_set_masks(0xFFU, 0xFFU);
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
     __asm__ __volatile__("cli" : : : "memory");
     if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
         !starstruck_x64_scheduler_get_exit_status(
@@ -2738,7 +2696,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         kernel_panic("missing boot information for desktop scheduler");
 
     __asm__ __volatile__("cli" : : : "memory");
-    pic_set_masks(0xFFU, 0xFFU);
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
 
     starstruck_terminal_output_init(&starstruck_terminal_output_state);
     if (!starstruck_vfs_init(&starstruck_vfs_state))
@@ -2902,7 +2860,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         debug_write("STARSTRUCKOS: PS/2 mouse scanning and IRQ12 enabled\r\n");
     }
 
-    pic_set_masks(master_mask, slave_mask);
+    starstruck_pic_set_masks(master_mask, slave_mask);
     debug_write("STARSTRUCKOS: persistent foreground input session started\r\n");
     __asm__ __volatile__("sti" : : : "memory");
     debug_write("STARSTRUCKOS: cooperative desktop scheduler active\r\n");
