@@ -19,7 +19,8 @@ enum starstruck_frame_metadata_status starstruck_frame_metadata_size(
     *metadata_pages = 0U;
 
     for (i = 0U; i < entry_count; ++i) {
-        if (entries[i].type != STARSTRUCK_MEMORY_USABLE)
+        if (entries[i].type != STARSTRUCK_MEMORY_USABLE &&
+            entries[i].type != STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE)
             continue;
         if (entries[i].page_count == 0U ||
             entries[i].page_count > UINT64_MAX - frames)

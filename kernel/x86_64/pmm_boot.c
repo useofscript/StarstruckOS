@@ -35,6 +35,17 @@ static int add_optional_reservation(
     return add_reservation(reservations, count, base, size);
 }
 
+static int add_firmware_table_page(
+    struct starstruck_pmm_reservation *reservations,
+    size_t *count,
+    uint64_t address)
+{
+    if (address == 0U)
+        return 1;
+    return add_reservation(reservations, count,
+        address & ~(STARSTRUCK_PMM_PAGE_SIZE - 1U), STARSTRUCK_PMM_PAGE_SIZE);
+}
+
 int starstruck_pmm_bootstrap_with_metadata(
     struct starstruck_pmm *pmm,
     const struct starstruck_boot_info *info,
@@ -67,11 +78,16 @@ int starstruck_pmm_bootstrap_with_metadata(
     map_bytes = (uint64_t)info->memory_map_entry_count *
         info->memory_map_entry_size;
     for (i = 0U; i < info->memory_map_entry_count; ++i) {
-        if (entries[i].type == STARSTRUCK_MEMORY_USABLE) {
-            if (entries[i].page_count > UINT64_MAX - usable_frames)
-                return 0;
-            usable_frames += entries[i].page_count;
-        }
+        uint64_t start;
+        uint64_t end;
+        uint64_t pages;
+
+        if (!starstruck_pmm_entry_allocatable_range(&entries[i], &start, &end))
+            continue;
+        pages = (end - start) / STARSTRUCK_PMM_PAGE_SIZE;
+        if (pages > UINT64_MAX - usable_frames)
+            return 0;
+        usable_frames += pages;
     }
     if (usable_frames == 0U || info->frame_metadata_capacity < usable_frames)
         return 0;
@@ -107,6 +123,16 @@ int starstruck_pmm_bootstrap_with_metadata(
         return 0;
 
     /*
+     * Firmware may leave the ACPI RSDP or SMBIOS entry point in boot-services
+     * memory, which is now reclaimed. Keep the page that holds each one.
+     */
+    if (!add_firmware_table_page(reservations, &reservation_count,
+            info->acpi_rsdp_physical_address) ||
+        !add_firmware_table_page(reservations, &reservation_count,
+            info->smbios_entry_physical_address))
+        return 0;
+
+    /*
      * Recovery metadata is not yet included in the UEFI identity-mapped
      * handoff ranges. Reject it until the bootloader maps and validates the
      * recovery record and all nested crash/image ranges as part of the ABI.
@@ -119,9 +145,11 @@ int starstruck_pmm_bootstrap_with_metadata(
 
     /*
      * The UEFI stack, page-table pool, raw firmware map, and loader image are
-     * classified as reserved by the current UEFI normalizer. The PMM admits only
-     * USABLE descriptors, so those live allocations cannot enter its pool.
-     * They remain unreclaimed until a later, separately validated reclaim pass.
+     * loader allocations, which the UEFI normalizer keeps RESERVED, so those
+     * live allocations cannot enter the pool. The PMM admits USABLE memory and
+     * boot-services memory (BOOTLOADER_RECLAIMABLE) at or above 1 MiB; nothing
+     * in boot-services memory is live after ExitBootServices except the
+     * firmware table pointers reserved above.
      */
     return starstruck_pmm_init_with_metadata(
         pmm, entries, info->memory_map_entry_count,

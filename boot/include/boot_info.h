@@ -57,6 +57,11 @@ enum starstruck_memory_type {
     STARSTRUCK_MEMORY_ACPI_RECLAIMABLE = 3,
     STARSTRUCK_MEMORY_ACPI_NVS = 4,
     STARSTRUCK_MEMORY_BAD = 5,
+    /*
+     * UEFI boot-services code/data at or above 1 MiB. Nothing in it is live
+     * after ExitBootServices, so the kernel's physical allocator manages it
+     * like USABLE memory. Loader allocations stay RESERVED.
+     */
     STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE = 6,
     STARSTRUCK_MEMORY_KERNEL = 7,
     STARSTRUCK_MEMORY_FRAMEBUFFER = 8

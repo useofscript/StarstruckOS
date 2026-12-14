@@ -16,9 +16,24 @@ static uint64_t read_u64(const uint8_t *bytes)
            ((uint64_t)read_u32(bytes + 4U) << 32);
 }
 
-static uint32_t normalize_type(uint32_t uefi_type)
+#define STARSTRUCK_UEFI_MEMORY_RUNTIME (1ULL << 63)
+#define STARSTRUCK_UEFI_RECLAIM_FLOOR 0x100000ULL
+
+static uint32_t normalize_type(uint32_t uefi_type, uint64_t base,
+    uint64_t attributes)
 {
     switch (uefi_type) {
+    case 3U:  /* EfiBootServicesCode */
+    case 4U:  /* EfiBootServicesData */
+        /*
+         * Dead once ExitBootServices returns. Low memory stays reserved for
+         * real-mode users such as a future SMP trampoline, and anything the
+         * firmware flags as runtime stays reserved whatever its type.
+         */
+        if (base >= STARSTRUCK_UEFI_RECLAIM_FLOOR &&
+            (attributes & STARSTRUCK_UEFI_MEMORY_RUNTIME) == 0U)
+            return STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE;
+        return STARSTRUCK_MEMORY_RESERVED;
     case 7U:  /* EfiConventionalMemory */
         return STARSTRUCK_MEMORY_USABLE;
     case 8U:  /* EfiUnusableMemory */
@@ -28,7 +43,7 @@ static uint32_t normalize_type(uint32_t uefi_type)
     case 10U: /* EfiACPIMemoryNVS */
         return STARSTRUCK_MEMORY_ACPI_NVS;
     default:
-        /* Loader, boot-services, runtime, MMIO, and unknown types are reserved. */
+        /* Loader, runtime, MMIO, and unknown types are reserved. */
         return STARSTRUCK_MEMORY_RESERVED;
     }
 }
@@ -70,7 +85,7 @@ enum starstruck_memory_map_result starstruck_memory_map_normalize(
         uint64_t attributes = read_u64(descriptor + 32U);
         uint64_t byte_size;
         uint64_t end;
-        uint32_t type = normalize_type(read_u32(descriptor));
+        uint32_t type = normalize_type(read_u32(descriptor), base, attributes);
         uint32_t normalized_attributes = (uint32_t)(attributes & 0xffffffffULL);
 
         if (pages == 0U || base % STARSTRUCK_UEFI_PAGE_SIZE != 0U ||

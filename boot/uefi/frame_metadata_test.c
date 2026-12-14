@@ -76,8 +76,30 @@ static void test_rejects_record_size_overflow(void)
         STARSTRUCK_FRAME_METADATA_OVERFLOW);
 }
 
+static void test_counts_reclaimable_frames(void)
+{
+    struct starstruck_memory_map_entry map[] = {
+        { 0x100000ULL, 10U, STARSTRUCK_MEMORY_USABLE, 0U },
+        { 0x200000ULL, 6U, STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE, 0U },
+        { 0x300000ULL, 4U, STARSTRUCK_MEMORY_RESERVED, 0U }
+    };
+    uint64_t frames = 0U, bytes = 0U, pages = 0U;
+
+    assert(starstruck_frame_metadata_size(map, 3U, &frames, &bytes, &pages) ==
+        STARSTRUCK_FRAME_METADATA_OK);
+    assert(frames == 16U);
+    assert(bytes == 16U * STARSTRUCK_FRAME_METADATA_RECORD_SIZE);
+    assert(pages == 1U);
+
+    /* Reclaimable memory alone is enough to manage. */
+    assert(starstruck_frame_metadata_size(&map[1], 1U, &frames, &bytes, &pages) ==
+        STARSTRUCK_FRAME_METADATA_OK);
+    assert(frames == 6U);
+}
+
 int main(void)
 {
+    test_counts_reclaimable_frames();
     test_discontiguous_usable_ranges();
     test_page_rounding();
     test_empty_and_invalid_inputs();

@@ -39,6 +39,31 @@ static int checked_range_end(uint64_t base, uint64_t pages, uint64_t *end_out)
     return 1;
 }
 
+int starstruck_pmm_entry_allocatable_range(
+    const struct starstruck_memory_map_entry *entry,
+    uint64_t *start_out,
+    uint64_t *end_out)
+{
+    uint64_t start;
+    uint64_t end;
+
+    if (entry == NULL || start_out == NULL || end_out == NULL ||
+        !checked_range_end(entry->physical_base, entry->page_count, &end))
+        return 0;
+    start = entry->physical_base;
+    if (entry->type == (uint32_t)STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE) {
+        if (end <= STARSTRUCK_PMM_RECLAIM_FLOOR)
+            return 0;
+        if (start < STARSTRUCK_PMM_RECLAIM_FLOOR)
+            start = STARSTRUCK_PMM_RECLAIM_FLOOR;
+    } else if (entry->type != (uint32_t)STARSTRUCK_MEMORY_USABLE) {
+        return 0;
+    }
+    *start_out = start;
+    *end_out = end;
+    return 1;
+}
+
 static int add_range(
     struct starstruck_pmm_range *ranges,
     size_t *range_count,
@@ -374,10 +399,9 @@ static int pmm_init_internal(
             return 0;
         previous_map_end = map_end;
 
-        if (entry->type != (uint32_t)STARSTRUCK_MEMORY_USABLE)
+        if (!starstruck_pmm_entry_allocatable_range(entry, &cursor, &map_end))
             continue;
 
-        cursor = entry->physical_base;
         while (cursor < map_end) {
             uint64_t next_start = map_end;
             uint64_t next_end = map_end;

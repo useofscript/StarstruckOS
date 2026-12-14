@@ -294,6 +294,19 @@ static EFI_STATUS prepare_persistent_boot_info(
             status = EFI_COMPROMISED_DATA;
             goto fail;
         }
+        /*
+         * One spare page (512 frames, 2 MiB of RAM) absorbs firmware frees
+         * between this map and the final one before ExitBootServices, which
+         * must fit in the same metadata. Capacity fills every allocated page.
+         */
+        if (metadata_pages >= (uint64_t)(~(UINTN)0) ||
+            metadata_pages + 1U > UINT64_MAX / STARSTRUCK_UEFI_PAGE_SIZE) {
+            status = EFI_COMPROMISED_DATA;
+            goto fail;
+        }
+        metadata_pages += 1U;
+        metadata_capacity = (metadata_pages * STARSTRUCK_UEFI_PAGE_SIZE) /
+            STARSTRUCK_FRAME_METADATA_RECORD_SIZE;
         a->frame_metadata_pages = (UINTN)metadata_pages;
         status = allocate_loader_pages(bs, a->frame_metadata_pages,
             &a->frame_metadata_address);
