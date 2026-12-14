@@ -10,6 +10,11 @@ uint32_t starstruck_x64_xstate_mode = 0U;
 uint32_t starstruck_x64_xstate_area_size = 512U;
 uint64_t starstruck_x64_xstate_mask = 3U;
 
+/* The Rust kernel is built with panic=abort; no unwinder is provided. */
+void rust_eh_personality(void)
+{
+}
+
 void starstruck_x64_task_start(void)
 {
 }
