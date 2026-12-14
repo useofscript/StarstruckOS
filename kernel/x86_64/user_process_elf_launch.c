@@ -22,7 +22,7 @@ int starstruck_x64_user_process_launch_elf(
     *task_id_out = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
 
     if (scheduler == NULL || process == NULL || address_space == NULL ||
-        image == NULL || image_size == 0U || process->initialized != 0U ||
+        image == NULL || image_size == 0U || starstruck_x64_user_process_is_prepared(process) ||
         !starstruck_address_space_validate(address_space) ||
         address_space->execution_bindings != 0U)
         return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_ARGUMENT;
@@ -43,7 +43,7 @@ int starstruck_x64_user_process_launch_elf(
 
     if (!starstruck_x64_user_process_schedule(
             scheduler, process, &task_id)) {
-        if (process->initialized == 1U &&
+        if (starstruck_x64_user_process_is_prepared(process) &&
             !starstruck_x64_user_process_destroy(process))
             return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_CLEANUP;
         if (!starstruck_x64_user_elf_unload(

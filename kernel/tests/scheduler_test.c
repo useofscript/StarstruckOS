@@ -1,6 +1,7 @@
 #include "scheduler.h"
 #include "address_space.h"
 #include "user_process.h"
+#include "user_process_state.h"
 #include "syscall.h"
 
 #include <assert.h>
@@ -134,7 +135,7 @@ static uint64_t task_user_process(void *argument)
     assert(scheduler.current->user_process == &test_user_process);
     assert(starstruck_x64_user_process_matches_snapshot(
         &test_user_process, &scheduler.current->user_process_snapshot));
-    assert(test_user_process.task_bound == 1U);
+    assert(starstruck_x64_user_process_state(&test_user_process)->task_bound == 1U);
     assert(tss.rsp0 == task_stack_top(scheduler.current_task_id));
     assert(starstruck_x64_user_process_can_enter(
         &scheduler, &test_user_process));
@@ -145,8 +146,8 @@ static uint64_t task_user_process(void *argument)
             &scheduler, &test_user_process));
         tss.rsp0 = saved_rsp0;
     }
-    assert(test_user_process.scheduler == &scheduler);
-    assert(scheduler.current_task_id == test_user_process.scheduler_task_id);
+    assert(starstruck_x64_user_process_state(&test_user_process)->scheduler == &scheduler);
+    assert(scheduler.current_task_id == starstruck_x64_user_process_state(&test_user_process)->scheduler_task_id);
     assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
     {
         struct starstruck_x64_interrupt_frame frame = {0};
@@ -336,8 +337,8 @@ static void run_scheduler_test(void *unused)
         assert(starstruck_x64_scheduler_create_user_process(
             &scheduler, &test_user_process,
             task_user_process, &test_user_process, &user_task_id));
-        assert(test_user_process.task_bound == 1U);
-        assert(test_user_process.scheduler_task_id == user_task_id);
+        assert(starstruck_x64_user_process_state(&test_user_process)->task_bound == 1U);
+        assert(starstruck_x64_user_process_state(&test_user_process)->scheduler_task_id == user_task_id);
         {
             uint64_t duplicate_id = STARSTRUCK_TASK_INVALID_ID;
             assert(!starstruck_x64_scheduler_create_user_process(
@@ -383,7 +384,7 @@ static void run_scheduler_test(void *unused)
         stage = 0U;
         assert(starstruck_x64_scheduler_run(&scheduler));
         assert(stage == 8U);
-        assert(test_user_process.task_bound == 1U);
+        assert(starstruck_x64_user_process_state(&test_user_process)->task_bound == 1U);
         assert(starstruck_x64_scheduler_run(&scheduler));
         assert(stage == 9U);
         assert(syscall_output_length == 5U);
@@ -399,10 +400,10 @@ static void run_scheduler_test(void *unused)
             assert(exit_status == 0xC0DEU);
         }
         assert(starstruck_x64_scheduler_reap(&scheduler, user_task_id));
-        assert(test_user_process.task_bound == 0U);
+        assert(starstruck_x64_user_process_state(&test_user_process)->task_bound == 0U);
         assert(test_space.execution_bindings == 0U);
-        assert(test_user_process.scheduler == NULL);
-        assert(test_user_process.scheduler_task_id ==
+        assert(starstruck_x64_user_process_state(&test_user_process)->scheduler == NULL);
+        assert(starstruck_x64_user_process_state(&test_user_process)->scheduler_task_id ==
             STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID);
         assert(starstruck_x64_user_process_validate(&test_user_process));
         assert(test_space.reference_count == 2U);

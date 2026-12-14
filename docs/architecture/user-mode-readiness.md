@@ -44,10 +44,18 @@ implemented and covered by host tests plus a UEFI smoke test:
    - The scheduler now retains a launch-descriptor snapshot and compares it
      with the live descriptor, then revalidates mappings, before each task
      dispatch/resume. A mismatch fails closed.
-   - The descriptor is still a public kernel structure, so this detects rather
-     than prevents arbitrary kernel writes. Before CPL3, move launch fields
-     behind an opaque lifecycle API and define pinning for all user pages
-     referenced by the initial frame or future execution metadata.
+   - Implemented baseline (Dec 14, 2026): the launch fields are private.
+     `struct starstruck_x64_user_process` in `user_process.h` is now opaque
+     storage; its layout lives in `user_process_state.h`, which only
+     `user_process.c`, `user_entry.c` and host tests may include
+     (`make test-x64-user-process-private` enforces this). Launch code uses
+     `starstruck_x64_user_process_is_prepared`,
+     `starstruck_x64_user_process_adopt_owned_stack` and
+     `starstruck_x64_user_process_bound_scheduler` instead of touching
+     fields. Kernel code can still write the bytes through a raw pointer, so
+     the snapshot comparison stays as the detection layer.
+   - Still to do before CPL3: define pinning for all user pages referenced by
+     the initial frame or future execution metadata.
 
 2. **A dedicated privilege-transition trampoline**
    - Implemented and exercised by the boot smoke: a non-returning assembly
