@@ -84,8 +84,7 @@ pub const fn supports_x87_sse(capabilities: &XstateCapabilities) -> bool {
 /// processor state components remain disabled until task-state preservation
 /// and interrupt handling explicitly support them.
 pub const fn valid_xcr0_selection(mask: u64, supported_xcr0: u64) -> bool {
-    (mask == XCR0_LEGACY || mask == (XCR0_LEGACY | XCR0_AVX))
-        && mask & supported_xcr0 == mask
+    (mask == XCR0_LEGACY || mask == (XCR0_LEGACY | XCR0_AVX)) && mask & supported_xcr0 == mask
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
