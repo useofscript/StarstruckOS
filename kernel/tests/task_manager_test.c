@@ -33,6 +33,28 @@ int starstruck_vrange_validate(const struct starstruck_vrange_allocator *ranges)
     return 1;
 }
 
+int starstruck_vrange_alloc(
+    struct starstruck_vrange_allocator *allocator,
+    uint64_t page_count,
+    uint64_t *virtual_base_out)
+{
+    (void)allocator;
+    (void)page_count;
+    (void)virtual_base_out;
+    return 1;
+}
+
+int starstruck_vrange_free(
+    struct starstruck_vrange_allocator *allocator,
+    uint64_t virtual_base,
+    uint64_t page_count)
+{
+    (void)allocator;
+    (void)virtual_base;
+    (void)page_count;
+    return 1;
+}
+
 int starstruck_pmm_validate(const struct starstruck_pmm *pmm)
 {
     (void)pmm;
