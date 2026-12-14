@@ -457,15 +457,16 @@ pub unsafe extern "C" fn starstruck_rust_task_runtime_select_next(
         return 0;
     }
 
+    // Match the C API: once the manager selects a task, expose its ID even if
+    // later slot bookkeeping or invariant validation reports failure.
+    // SAFETY: The caller provides a writable, aligned output pointer.
+    unsafe { task_id_out.write(task_id) };
+
     let index = slot_index(runtime, task_id);
     if index >= runtime.manager.capacity {
         return 0;
     }
     runtime.slots[index].execution_active = 1;
-    // Match the C API: once a task is selected, expose its ID even if the
-    // post-selection invariant check reports failure.
-    // SAFETY: The caller provides a writable, aligned output pointer.
-    unsafe { task_id_out.write(task_id) };
     u32::from(validate(runtime))
 }
 
