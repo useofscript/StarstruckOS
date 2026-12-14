@@ -1,0 +1,345 @@
+/*
+ * starstruck-boot-sign: host tool for boot manifests.
+ *
+ *   keygen SECRET_OUT PUBLIC_OUT
+ *       Makes a new Ed25519 key pair from the system's random source.
+ *       SECRET_OUT (64 bytes) is created with owner-only permissions and must
+ *       not exist yet. Never commit a secret key.
+ *
+ *   keys-c [--require-signed] [--minimum-svn N] [PUBLIC ...]
+ *       Prints the C source of the loader's trusted key table.
+ *
+ *   sign SECRET OUT --svn N [--release N] --image ROLE ESP_PATH FILE ...
+ *       Writes a signed manifest listing each image (ROLE is kernel, initrd
+ *       or recovery). The result is checked with the loader's own code
+ *       before it is written.
+ *
+ *   verify PUBLIC MANIFEST [--minimum-svn N]
+ *       Checks a manifest's structure, signature and version.
+ *
+ * Builds on Linux; uses only the C library and the vendored Monocypher.
+ */
+#define _POSIX_C_SOURCE 200809L
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "boot_manifest.h"
+#include "boot_manifest_writer.h"
+#include "boot_verify.h"
+#include "monocypher-ed25519.h"
+#include "monocypher.h"
+
+static int fail(const char *message, const char *detail)
+{
+    (void)fprintf(stderr, "starstruck-boot-sign: %s%s%s\n", message,
+                  detail != NULL ? ": " : "", detail != NULL ? detail : "");
+    return 1;
+}
+
+/* Reads a whole file into a new buffer, at most max bytes. */
+static int read_file(const char *path, uint8_t **data, size_t *size, size_t max)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t *buffer;
+    long length;
+
+    if (f == NULL)
+        return -1;
+    if (fseek(f, 0, SEEK_END) != 0 || (length = ftell(f)) < 0 ||
+        (size_t)length > max || fseek(f, 0, SEEK_SET) != 0) {
+        (void)fclose(f);
+        return -1;
+    }
+    buffer = malloc((size_t)length + 1u);
+    if (buffer == NULL ||
+        fread(buffer, 1, (size_t)length, f) != (size_t)length) {
+        free(buffer);
+        (void)fclose(f);
+        return -1;
+    }
+    (void)fclose(f);
+    *data = buffer;
+    *size = (size_t)length;
+    return 0;
+}
+
+static int read_exact(const char *path, uint8_t *out, size_t size)
+{
+    uint8_t *data = NULL;
+    size_t got = 0;
+
+    if (read_file(path, &data, &got, size) != 0 || got != size) {
+        free(data);
+        return -1;
+    }
+    memcpy(out, data, size);
+    crypto_wipe(data, got);
+    free(data);
+    return 0;
+}
+
+static int read_random(uint8_t *out, size_t size)
+{
+    FILE *f = fopen("/dev/urandom", "rb");
+    size_t got;
+
+    if (f == NULL)
+        return -1;
+    got = fread(out, 1, size, f);
+    (void)fclose(f);
+    return got == size ? 0 : -1;
+}
+
+static int write_new_file(const char *path, const uint8_t *data, size_t size,
+                          mode_t mode, int exclusive)
+{
+    int flags = O_WRONLY | O_CREAT | (exclusive ? O_EXCL : O_TRUNC);
+    int fd = open(path, flags, mode);
+    size_t done = 0;
+
+    if (fd < 0)
+        return -1;
+    while (done < size) {
+        ssize_t n = write(fd, data + done, size - done);
+        if (n <= 0) {
+            (void)close(fd);
+            return -1;
+        }
+        done += (size_t)n;
+    }
+    return close(fd);
+}
+
+static int parse_u64(const char *text, uint64_t max, uint64_t *out)
+{
+    char *end = NULL;
+    unsigned long long value;
+
+    errno = 0;
+    value = strtoull(text, &end, 10);
+    if (errno != 0 || end == text || *end != '\0' || text[0] == '-' ||
+        value > max)
+        return -1;
+    *out = (uint64_t)value;
+    return 0;
+}
+
+static int cmd_keygen(int argc, char **argv)
+{
+    uint8_t seed[32], secret_key[64], public_key[32];
+    int rc;
+
+    if (argc != 2)
+        return fail("usage: keygen SECRET_OUT PUBLIC_OUT", NULL);
+    if (read_random(seed, sizeof(seed)) != 0)
+        return fail("cannot read /dev/urandom", NULL);
+    crypto_ed25519_key_pair(secret_key, public_key, seed);
+    rc = write_new_file(argv[0], secret_key, sizeof(secret_key), 0600, 1);
+    crypto_wipe(secret_key, sizeof(secret_key));
+    if (rc != 0)
+        return fail("cannot create secret key file (it must not exist yet)", argv[0]);
+    if (write_new_file(argv[1], public_key, sizeof(public_key), 0644, 0) != 0)
+        return fail("cannot write public key file", argv[1]);
+    return 0;
+}
+
+static int cmd_keys_c(int argc, char **argv)
+{
+    uint64_t minimum_svn = 0;
+    int require_signed = 0;
+    int first_key = -1;
+    int count = 0;
+    int i;
+
+    for (i = 0; i < argc; ++i) {
+        if (strcmp(argv[i], "--require-signed") == 0) {
+            require_signed = 1;
+        } else if (strcmp(argv[i], "--minimum-svn") == 0 && i + 1 < argc) {
+            if (parse_u64(argv[++i], UINT32_MAX, &minimum_svn) != 0)
+                return fail("bad --minimum-svn", argv[i]);
+        } else {
+            first_key = i;
+            break;
+        }
+    }
+
+    (void)printf("/* Generated by starstruck-boot-sign keys-c. Do not edit. */\n"
+                 "#include \"trusted_keys.h\"\n\n"
+                 "const struct starstruck_boot_key starstruck_trusted_boot_keys[] = {\n");
+    for (i = first_key; first_key >= 0 && i < argc; ++i) {
+        uint8_t public_key[32], key_id[8];
+        int b;
+
+        if (read_exact(argv[i], public_key, sizeof(public_key)) != 0)
+            return fail("public key must be a 32-byte file", argv[i]);
+        starstruck_boot_key_id(public_key, key_id);
+        (void)printf("    {{");
+        for (b = 0; b < 8; ++b)
+            (void)printf("0x%02x%s", key_id[b], b < 7 ? ", " : "");
+        (void)printf("},\n     {");
+        for (b = 0; b < 32; ++b)
+            (void)printf("0x%02x%s", public_key[b],
+                         b == 31 ? "" : (b % 8 == 7 ? ",\n      " : ", "));
+        (void)printf("}},\n");
+        ++count;
+    }
+    if (count == 0)
+        (void)printf("    {{0}, {0}}, /* placeholder; the count below is 0 */\n");
+    (void)printf("};\n\n"
+                 "const size_t starstruck_trusted_boot_key_count = %d;\n"
+                 "const uint32_t starstruck_boot_minimum_svn = %lluu;\n"
+                 "const int starstruck_boot_require_signed = %d;\n",
+                 count, (unsigned long long)minimum_svn, require_signed);
+    return 0;
+}
+
+static int parse_role(const char *name, uint32_t *role)
+{
+    if (strcmp(name, "kernel") == 0)
+        *role = STARSTRUCK_BOOT_MANIFEST_ROLE_KERNEL;
+    else if (strcmp(name, "initrd") == 0)
+        *role = STARSTRUCK_BOOT_MANIFEST_ROLE_INITRD;
+    else if (strcmp(name, "recovery") == 0)
+        *role = STARSTRUCK_BOOT_MANIFEST_ROLE_RECOVERY;
+    else
+        return -1;
+    return 0;
+}
+
+static int cmd_sign(int argc, char **argv)
+{
+    struct starstruck_boot_manifest m;
+    struct starstruck_boot_manifest check;
+    struct starstruck_boot_key key;
+    enum starstruck_boot_manifest_result detail;
+    uint8_t secret_key[64];
+    uint8_t out[STARSTRUCK_BOOT_MANIFEST_MAX_SIZE];
+    uint64_t value;
+    size_t size;
+    int have_svn = 0;
+    int i;
+
+    if (argc < 2)
+        return fail("usage: sign SECRET OUT --svn N [--release N] --image ROLE ESP_PATH FILE ...", NULL);
+    memset(&m, 0, sizeof(m));
+    m.version = STARSTRUCK_BOOT_MANIFEST_VERSION;
+
+    for (i = 2; i < argc; ++i) {
+        if (strcmp(argv[i], "--svn") == 0 && i + 1 < argc) {
+            if (parse_u64(argv[++i], UINT32_MAX, &value) != 0)
+                return fail("bad --svn", argv[i]);
+            m.security_version = (uint32_t)value;
+            have_svn = 1;
+        } else if (strcmp(argv[i], "--release") == 0 && i + 1 < argc) {
+            if (parse_u64(argv[++i], UINT64_MAX, &value) != 0)
+                return fail("bad --release", argv[i]);
+            m.release_id = value;
+        } else if (strcmp(argv[i], "--image") == 0 && i + 3 < argc) {
+            struct starstruck_boot_manifest_entry *e;
+            uint8_t *data = NULL;
+            size_t data_size = 0;
+
+            if (m.entry_count >= STARSTRUCK_BOOT_MANIFEST_MAX_ENTRIES)
+                return fail("too many images", NULL);
+            e = &m.entries[m.entry_count];
+            if (parse_role(argv[i + 1], &e->role) != 0)
+                return fail("role must be kernel, initrd or recovery", argv[i + 1]);
+            if (strlen(argv[i + 2]) >= STARSTRUCK_BOOT_MANIFEST_PATH_SIZE)
+                return fail("ESP path too long", argv[i + 2]);
+            memcpy(e->path, argv[i + 2], strlen(argv[i + 2]));
+            if (read_file(argv[i + 3], &data, &data_size,
+                          STARSTRUCK_BOOT_MANIFEST_MAX_IMAGE_SIZE) != 0)
+                return fail("cannot read image (or larger than 512 MiB)", argv[i + 3]);
+            e->image_size = data_size;
+            starstruck_boot_hash_image(data, data_size, e->sha512);
+            free(data);
+            ++m.entry_count;
+            i += 3;
+        } else {
+            return fail("unknown or incomplete option", argv[i]);
+        }
+    }
+    if (!have_svn)
+        return fail("--svn is required", NULL);
+
+    if (read_exact(argv[0], secret_key, sizeof(secret_key)) != 0)
+        return fail("secret key must be a 64-byte file", argv[0]);
+    /* Monocypher's secret key ends with the public key. */
+    memcpy(key.public_key, secret_key + 32, sizeof(key.public_key));
+    starstruck_boot_key_id(key.public_key, key.key_id);
+    memcpy(m.key_id, key.key_id, sizeof(m.key_id));
+
+    size = starstruck_boot_manifest_write(&m, out, sizeof(out));
+    if (size == 0) {
+        crypto_wipe(secret_key, sizeof(secret_key));
+        return fail("no images given", NULL);
+    }
+    crypto_ed25519_sign(out + size - STARSTRUCK_BOOT_MANIFEST_SIGNATURE_SIZE,
+                        secret_key, out,
+                        size - STARSTRUCK_BOOT_MANIFEST_SIGNATURE_SIZE);
+    crypto_wipe(secret_key, sizeof(secret_key));
+
+    if (starstruck_boot_verify_manifest(out, size, &key, 1, 0u, &check,
+                                        &detail) != STARSTRUCK_BOOT_VERIFY_OK) {
+        (void)fprintf(stderr, "starstruck-boot-sign: structure error %d\n",
+                      (int)detail);
+        return fail("the manifest did not pass the loader's own check", NULL);
+    }
+    if (write_new_file(argv[1], out, size, 0644, 0) != 0)
+        return fail("cannot write manifest", argv[1]);
+    return 0;
+}
+
+static int cmd_verify(int argc, char **argv)
+{
+    struct starstruck_boot_key key;
+    struct starstruck_boot_manifest m;
+    enum starstruck_boot_manifest_result detail;
+    enum starstruck_boot_verify_result result;
+    uint8_t *data = NULL;
+    size_t size = 0;
+    uint64_t minimum = 0;
+
+    if (argc != 2 && !(argc == 4 && strcmp(argv[2], "--minimum-svn") == 0))
+        return fail("usage: verify PUBLIC MANIFEST [--minimum-svn N]", NULL);
+    if (argc == 4 && parse_u64(argv[3], UINT32_MAX, &minimum) != 0)
+        return fail("bad --minimum-svn", argv[3]);
+    if (read_exact(argv[0], key.public_key, sizeof(key.public_key)) != 0)
+        return fail("public key must be a 32-byte file", argv[0]);
+    starstruck_boot_key_id(key.public_key, key.key_id);
+    if (read_file(argv[1], &data, &size, STARSTRUCK_BOOT_MANIFEST_MAX_SIZE) != 0)
+        return fail("cannot read manifest (or too large)", argv[1]);
+    result = starstruck_boot_verify_manifest(data, size, &key, 1,
+                                             (uint32_t)minimum, &m, &detail);
+    free(data);
+    if (result != STARSTRUCK_BOOT_VERIFY_OK) {
+        (void)fprintf(stderr, "starstruck-boot-sign: verify failed: result %d, structure %d\n",
+                      (int)result, (int)detail);
+        return 1;
+    }
+    (void)printf("verified: svn %u, release %llu, %u image(s)\n",
+                 (unsigned)m.security_version,
+                 (unsigned long long)m.release_id, (unsigned)m.entry_count);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2)
+        return fail("usage: keygen | keys-c | sign | verify (see source header)", NULL);
+    if (strcmp(argv[1], "keygen") == 0)
+        return cmd_keygen(argc - 2, argv + 2);
+    if (strcmp(argv[1], "keys-c") == 0)
+        return cmd_keys_c(argc - 2, argv + 2);
+    if (strcmp(argv[1], "sign") == 0)
+        return cmd_sign(argc - 2, argv + 2);
+    if (strcmp(argv[1], "verify") == 0)
+        return cmd_verify(argc - 2, argv + 2);
+    return fail("unknown command", argv[1]);
+}

@@ -135,8 +135,87 @@ test-boot-verify: | $(BUILD)
 		nm -u $(BUILD)/boot_verify_combined.o; \
 		echo "boot verification must not depend on outside symbols"; exit 1; fi
 
-$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/frame_metadata.h | $(BUILD)
-	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
+$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/frame_metadata.h boot/uefi/boot_signature.h boot/uefi/trusted_keys.h boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -Iboot/state -c $< -o $@
+
+# Boot signature checks (docs/security/CRYPTO_DECISION.md, BOOT_MANIFEST.md).
+$(BUILD)/uefi-boot-signature.o: boot/uefi/boot_signature.c boot/uefi/boot_signature.h boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/state -c $< -o $@
+
+$(BUILD)/uefi-boot-verify.o: boot/state/boot_verify.c boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Ithird_party/monocypher -c $< -o $@
+
+$(BUILD)/uefi-boot-manifest.o: boot/state/boot_manifest.c boot/state/boot_manifest.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi-monocypher.o: third_party/monocypher/monocypher.c third_party/monocypher/monocypher.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi-monocypher-ed25519.o: third_party/monocypher/monocypher-ed25519.c third_party/monocypher/monocypher-ed25519.h third_party/monocypher/monocypher.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -c $< -o $@
+
+.PHONY: test-boot-signature test-uefi-signed-boot boot-sign-tool FORCE
+test: test-boot-signature
+
+# Host signing tool: keygen, keys-c, sign, verify.
+BOOT_SIGN_TOOL := $(BUILD)/starstruck-boot-sign
+
+$(BOOT_SIGN_TOOL): boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c boot/tools/boot_manifest_writer.h boot/state/boot_manifest.c boot/state/boot_manifest.h boot/state/boot_verify.c boot/state/boot_verify.h $(MONOCYPHER_SRCS) | $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iboot/state -Iboot/tools -Ithird_party/monocypher \
+		boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c \
+		boot/state/boot_manifest.c boot/state/boot_verify.c $(MONOCYPHER_SRCS) -o $@
+
+boot-sign-tool: $(BOOT_SIGN_TOOL)
+
+# The loader's trusted public keys. Pass public key files (32 bytes each,
+# made with `starstruck-boot-sign keygen`), never secret keys:
+#   make uefi-app BOOT_PUBKEYS=/path/release.pub
+# BOOT_REQUIRE_SIGNED=1 refuses unverified kernels even with Secure Boot off.
+# With no keys, every kernel boots as UNVERIFIED unless Secure Boot is on.
+BOOT_PUBKEYS ?=
+BOOT_REQUIRE_SIGNED ?= 0
+BOOT_MINIMUM_SVN ?= 0
+BOOT_KEYS_FLAGS := $(if $(filter 1,$(BOOT_REQUIRE_SIGNED)),--require-signed) --minimum-svn $(BOOT_MINIMUM_SVN)
+
+FORCE:
+
+$(BUILD)/uefi-trusted-keys.c: FORCE $(BOOT_SIGN_TOOL) | $(BUILD)
+	$(BOOT_SIGN_TOOL) keys-c $(BOOT_KEYS_FLAGS) $(BOOT_PUBKEYS) > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+$(BUILD)/uefi-trusted-keys.o: $(BUILD)/uefi-trusted-keys.c boot/uefi/trusted_keys.h boot/state/boot_verify.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -Iboot/state -c $< -o $@
+
+# Boots the loader under OVMF with a throwaway key, require-signed and
+# minimum SVN 5: a valid manifest boots; a tampered kernel, another key, an
+# edited or older manifest, an unlisted kernel and no manifest are refused.
+SIGNED_BOOT_TEST := $(BUILD)/signed-boot-test
+
+test-uefi-signed-boot: $(BOOT_SIGN_TOOL) $(UEFI_LOADER_OBJS) $(BUILD)/uefi-test-kernel.elf
+	rm -rf $(SIGNED_BOOT_TEST)
+	mkdir -p $(SIGNED_BOOT_TEST)
+	$(BOOT_SIGN_TOOL) keygen $(SIGNED_BOOT_TEST)/test.key $(SIGNED_BOOT_TEST)/test.pub
+	$(BOOT_SIGN_TOOL) keygen $(SIGNED_BOOT_TEST)/other.key $(SIGNED_BOOT_TEST)/other.pub
+	$(BOOT_SIGN_TOOL) keys-c --require-signed --minimum-svn 5 $(SIGNED_BOOT_TEST)/test.pub \
+		> $(SIGNED_BOOT_TEST)/trusted-keys.c
+	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -Iboot/state -c $(SIGNED_BOOT_TEST)/trusted-keys.c \
+		-o $(SIGNED_BOOT_TEST)/trusted-keys.o
+	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
+		$(UEFI_CRT) $(UEFI_LOADER_OBJS) $(SIGNED_BOOT_TEST)/trusted-keys.o \
+		-L/usr/lib -lefi -lgnuefi -o $(SIGNED_BOOT_TEST)/starstruck-uefi.so
+	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
+		-j .rel -j .rela -j .reloc --target=efi-app-x86_64 \
+		$(SIGNED_BOOT_TEST)/starstruck-uefi.so $(SIGNED_BOOT_TEST)/BOOTX64.EFI
+	scripts/test-uefi-signed-boot.sh $(BOOT_SIGN_TOOL) $(SIGNED_BOOT_TEST) $(BUILD)/uefi-test-kernel.elf
+
+test-boot-signature: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -Iboot/state -Iboot/uefi -Iboot/tools \
+		-Ithird_party/monocypher boot/tests/boot_signature_test.c \
+		boot/uefi/boot_signature.c boot/tools/boot_manifest_writer.c \
+		boot/state/boot_manifest.c boot/state/boot_verify.c $(MONOCYPHER_SRCS) \
+		-o $(BUILD)/boot_signature_test
+	$(BUILD)/boot_signature_test
 
 $(BUILD)/uefi-config.o: boot/uefi/config.c boot/uefi/config.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
@@ -174,9 +253,14 @@ $(BUILD)/uefi-transition.o: boot/uefi/x64_transition.S | $(BUILD)
 $(BUILD)/uefi-x64-handoff-map.o: boot/uefi/x64_handoff_map.c boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 
-$(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o
+# Every loader object except the generated trusted-key table, so test builds
+# can link the same loader with a throwaway key.
+UEFI_LOADER_OBJS := $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o \
+                    $(BUILD)/uefi-boot-signature.o $(BUILD)/uefi-boot-verify.o $(BUILD)/uefi-boot-manifest.o $(BUILD)/uefi-monocypher.o $(BUILD)/uefi-monocypher-ed25519.o
+
+$(BUILD)/starstruck-uefi.so: $(UEFI_LOADER_OBJS) $(BUILD)/uefi-trusted-keys.o
 	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
-		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o \
+		$(UEFI_CRT) $(UEFI_LOADER_OBJS) $(BUILD)/uefi-trusted-keys.o \
 		-L/usr/lib -lefi -lgnuefi -o $@
 
 # First-boot setup defaults: every setting that can send data off the
@@ -772,6 +856,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: kernel stack reserved with guard page" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: kernel stack reserved with guard page"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: boot menu displayed"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: ExitBootServices succeeded" $(BUILD)/uefi-debug.log || { echo "ExitBootServices did not succeed"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCK UEFI: boot signature UNVERIFIED: no boot manifest found; starting anyway because enforcement is off" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: unverified boot warning"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: boot menu timeout; default entry selected"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: x86_64 entry reached" $(BUILD)/uefi-debug.log || { echo "Kernel entry marker missing"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk modern device discovered at" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk modern device discovered"; cat $(BUILD)/uefi-debug.log; exit 1; }
