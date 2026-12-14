@@ -19,7 +19,19 @@
 //! against the device size, every block and inode number is range-checked,
 //! and every directory entry is checked to stay inside its block and its
 //! directory. Directory walks advance at least eight bytes per entry, so a
-//! listing always ends. The reader allocates nothing and never writes.
+//! listing always ends. The reader allocates nothing.
+//!
+//! Mounting never writes. Changes are possible only between
+//! [`Ext2FileSystem::begin_writes`] and [`Ext2FileSystem::end_writes`], which
+//! follow `docs/architecture/storage-write-safety.md`: the superblock state
+//! is set to "not clean" (and flushed) before the first change and back to
+//! "clean" only after every change is flushed. Writes are refused on a
+//! volume with a journal (ext3) and on read-only-compatible features this
+//! driver does not keep up to date, such as group descriptor checksums.
+//! [`Ext2FileSystem::allocate_blocks`] and
+//! [`Ext2FileSystem::allocate_inode`] take the lowest free blocks or inode
+//! from the bitmaps and keep the group and superblock free counts in step;
+//! the matching `free_*` calls give them back.
 
 use super::block::BlockDevice;
 use super::fs::{DirCursor, DirEntry, FileSystem, FsError, Node, NodeKind};
@@ -37,6 +49,35 @@ const INODE_READ_LEN: usize = 128;
 const INCOMPAT_FILETYPE: u32 = 0x0002;
 const INCOMPAT_FLEX_BG: u32 = 0x0200;
 const INCOMPAT_SUPPORTED: u32 = INCOMPAT_FILETYPE | INCOMPAT_FLEX_BG;
+
+/// A journal (ext3). Writes would bypass it, so they are refused.
+const COMPAT_HAS_JOURNAL: u32 = 0x0004;
+const RO_COMPAT_SPARSE_SUPER: u32 = 0x0001;
+const RO_COMPAT_LARGE_FILE: u32 = 0x0002;
+/// Read-only-compatible features this driver keeps correct when it writes.
+/// Any other one (checksums, `huge_file`, `dir_nlink`, ...) refuses writes.
+const RO_COMPAT_WRITABLE: u32 = RO_COMPAT_SPARSE_SUPER | RO_COMPAT_LARGE_FILE;
+/// First inode that is not reserved, for revision 0 volumes.
+const GOOD_OLD_FIRST_INODE: u32 = 11;
+
+/// Superblock fields (byte offsets from the superblock start).
+const SB_FREE_BLOCKS: u64 = 12;
+const SB_FREE_INODES: u64 = 16;
+const SB_STATE: u64 = 58;
+/// `s_state` bits: unmounted cleanly, and errors detected.
+const STATE_VALID: u16 = 0x0001;
+const STATE_ERROR: u16 = 0x0002;
+
+/// Group descriptor fields.
+const GD_BLOCK_BITMAP: u64 = 0;
+const GD_INODE_BITMAP: u64 = 4;
+const GD_INODE_TABLE: u64 = 8;
+const GD_FREE_BLOCKS: u64 = 12;
+const GD_FREE_INODES: u64 = 14;
+const GD_USED_DIRS: u64 = 16;
+
+/// Bitmap bytes looked at per step: one sector's worth.
+const BITMAP_CHUNK: usize = SECTOR_SIZE;
 
 const INODE_FLAG_COMPRESSED: u32 = 0x0000_0200;
 const INODE_FLAG_EXTENTS: u32 = 0x0008_0000;
@@ -69,6 +110,13 @@ enum InodeKind {
     Other,
 }
 
+/// Which of a group's two bitmaps.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Bitmap {
+    Blocks,
+    Inodes,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Inode {
     kind: InodeKind,
@@ -83,15 +131,24 @@ pub struct Ext2FileSystem<D: BlockDevice> {
     block_size: u64,
     blocks_count: u64,
     first_data_block: u64,
+    blocks_per_group: u64,
+    groups: u64,
     inodes_count: u32,
     inodes_per_group: u32,
     inode_size: u64,
+    first_inode: u32,
+    compat: u32,
+    ro_compat: u32,
     /// Whether directory entries carry a type byte after a one-byte length.
     typed_entries: bool,
     /// Whether regular files keep the upper 32 bits of their size.
     large_sizes: bool,
     sector: [u8; SECTOR_SIZE],
     sector_lba: Option<u64>,
+    /// The cached sector holds changes not yet written to the device.
+    sector_dirty: bool,
+    /// Changes are allowed (between `begin_writes` and `end_writes`).
+    writable: bool,
 }
 
 impl<D: BlockDevice> Ext2FileSystem<D> {
@@ -127,6 +184,12 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
             0 => (128u64, 0u32),
             1 => (u64::from(le_u16(&sb, 88)), le_u32(&sb, 96)),
             _ => return Err(FsError::Unsupported),
+        };
+        // Revision 0 has no feature fields; they read as zero there.
+        let (first_inode, compat, ro_compat) = if rev_level == 0 {
+            (GOOD_OLD_FIRST_INODE, 0, 0)
+        } else {
+            (le_u32(&sb, 84), le_u32(&sb, 92), le_u32(&sb, 100))
         };
         if incompat & !INCOMPAT_SUPPORTED != 0 {
             return Err(FsError::Unsupported);
@@ -175,13 +238,20 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
             block_size,
             blocks_count,
             first_data_block,
+            blocks_per_group,
+            groups,
             inodes_count,
             inodes_per_group,
             inode_size,
+            first_inode,
+            compat,
+            ro_compat,
             typed_entries: incompat & INCOMPAT_FILETYPE != 0,
             large_sizes: rev_level >= 1,
             sector: [0; SECTOR_SIZE],
             sector_lba: None,
+            sector_dirty: false,
+            writable: false,
         };
         if fs.read_inode(ROOT_INODE)?.kind != InodeKind::Directory {
             return Err(FsError::Corrupt);
@@ -199,22 +269,89 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         self.device
     }
 
+    /// Make `lba` the cached sector, writing back a changed one first.
+    fn load_sector(&mut self, lba: u64) -> Result<(), FsError> {
+        if self.sector_lba == Some(lba) {
+            return Ok(());
+        }
+        self.write_back()?;
+        self.sector_lba = None;
+        self.device.read_blocks(lba, 1, &mut self.sector)?;
+        self.sector_lba = Some(lba);
+        Ok(())
+    }
+
     /// Copy `out.len()` bytes starting at byte `offset` of the device.
     fn read_bytes(&mut self, mut offset: u64, out: &mut [u8]) -> Result<(), FsError> {
         let mut done = 0;
         while done < out.len() {
             let lba = offset / SECTOR_SIZE as u64;
-            if self.sector_lba != Some(lba) {
-                self.sector_lba = None;
-                self.device.read_blocks(lba, 1, &mut self.sector)?;
-                self.sector_lba = Some(lba);
-            }
+            self.load_sector(lba)?;
             let within = (offset % SECTOR_SIZE as u64) as usize;
             let count = (SECTOR_SIZE - within).min(out.len() - done);
             out[done..done + count].copy_from_slice(&self.sector[within..within + count]);
             done += count;
             offset += count as u64;
         }
+        Ok(())
+    }
+
+    fn read_u16(&mut self, offset: u64) -> Result<u16, FsError> {
+        let mut bytes = [0u8; 2];
+        self.read_bytes(offset, &mut bytes)?;
+        Ok(u16::from_le_bytes(bytes))
+    }
+
+    fn read_u32(&mut self, offset: u64) -> Result<u32, FsError> {
+        let mut bytes = [0u8; 4];
+        self.read_bytes(offset, &mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    /// Change `data.len()` bytes at byte `offset` of the device in the
+    /// sector cache. Changed sectors reach the device when the cache moves
+    /// to another sector or at the next `sync`.
+    fn write_bytes(&mut self, mut offset: u64, data: &[u8]) -> Result<(), FsError> {
+        self.require_writable()?;
+        let mut done = 0;
+        while done < data.len() {
+            let lba = offset / SECTOR_SIZE as u64;
+            self.load_sector(lba)?;
+            let within = (offset % SECTOR_SIZE as u64) as usize;
+            let count = (SECTOR_SIZE - within).min(data.len() - done);
+            self.sector[within..within + count].copy_from_slice(&data[done..done + count]);
+            self.sector_dirty = true;
+            done += count;
+            offset += count as u64;
+        }
+        Ok(())
+    }
+
+    fn write_u16(&mut self, offset: u64, value: u16) -> Result<(), FsError> {
+        self.write_bytes(offset, &value.to_le_bytes())
+    }
+
+    fn write_u32(&mut self, offset: u64, value: u32) -> Result<(), FsError> {
+        self.write_bytes(offset, &value.to_le_bytes())
+    }
+
+    /// Write the cached sector to the device if it changed.
+    fn write_back(&mut self) -> Result<(), FsError> {
+        if !self.sector_dirty {
+            return Ok(());
+        }
+        let Some(lba) = self.sector_lba else {
+            return Ok(());
+        };
+        self.device.write_blocks(lba, 1, &self.sector)?;
+        self.sector_dirty = false;
+        Ok(())
+    }
+
+    /// Write back the cached sector and flush the device.
+    fn sync(&mut self) -> Result<(), FsError> {
+        self.write_back()?;
+        self.device.flush()?;
         Ok(())
     }
 
@@ -233,12 +370,9 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         }
         let group = u64::from((number - 1) / self.inodes_per_group);
         let index = u64::from((number - 1) % self.inodes_per_group);
-        // The descriptor table was checked at mount to cover every group.
-        let descriptor =
-            (self.first_data_block + 1) * self.block_size + group * GROUP_DESCRIPTOR_SIZE;
-        let mut table = [0u8; 4];
-        self.read_bytes(descriptor + 8, &mut table)?;
-        let table_start = self.block_offset(u64::from(le_u32(&table, 0)))?;
+        let descriptor = self.descriptor_offset(group);
+        let table = self.read_u32(descriptor + GD_INODE_TABLE)?;
+        let table_start = self.block_offset(u64::from(table))?;
         let table_end = table_start + u64::from(self.inodes_per_group) * self.inode_size;
         if table_end > self.blocks_count * self.block_size {
             return Err(FsError::Corrupt);
@@ -350,6 +484,420 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
             return Err(FsError::NotADirectory);
         }
         Ok(inode)
+    }
+
+    /// Byte offset of group `group`'s descriptor. The table was checked at
+    /// mount to cover every group.
+    const fn descriptor_offset(&self, group: u64) -> u64 {
+        (self.first_data_block + 1) * self.block_size + group * GROUP_DESCRIPTOR_SIZE
+    }
+
+    /// Whether changes are allowed (between `begin_writes` and
+    /// `end_writes`).
+    pub const fn is_writable(&self) -> bool {
+        self.writable
+    }
+
+    /// Prepare the volume for changes.
+    ///
+    /// Refuses, without writing anything, a volume with a journal, a volume
+    /// using a read-only-compatible feature this driver would not keep
+    /// correct, a device that cannot flush, and a volume that was not
+    /// unmounted cleanly or has recorded errors. Otherwise clears the
+    /// superblock's "clean" state and flushes, so a crash from here on
+    /// leaves a volume that `e2fsck` checks before it is trusted again.
+    pub fn begin_writes(&mut self) -> Result<(), FsError> {
+        if self.writable {
+            return Ok(());
+        }
+        if self.compat & COMPAT_HAS_JOURNAL != 0 || self.ro_compat & !RO_COMPAT_WRITABLE != 0 {
+            return Err(FsError::Unsupported);
+        }
+        if self.first_inode <= ROOT_INODE || self.first_inode > self.inodes_count {
+            return Err(FsError::Corrupt);
+        }
+        // A flush with nothing pending changes nothing; it proves the device
+        // can order writes before any is issued.
+        self.device.flush()?;
+        let state = self.read_u16(SUPERBLOCK_OFFSET + SB_STATE)?;
+        if state & STATE_VALID == 0 || state & STATE_ERROR != 0 {
+            return Err(FsError::NeedsCheck);
+        }
+        self.writable = true;
+        let result = self
+            .write_u16(SUPERBLOCK_OFFSET + SB_STATE, state & !STATE_VALID)
+            .and_then(|()| self.sync());
+        if result.is_err() {
+            self.poison();
+        }
+        result
+    }
+
+    /// Write back every change, flush, set the superblock state to clean and
+    /// flush again. Further changes need another `begin_writes`.
+    pub fn end_writes(&mut self) -> Result<(), FsError> {
+        if !self.writable {
+            return Ok(());
+        }
+        let result = self.mark_clean();
+        if result.is_err() {
+            self.poison();
+        }
+        self.writable = false;
+        result
+    }
+
+    fn mark_clean(&mut self) -> Result<(), FsError> {
+        self.sync()?;
+        let state = self.read_u16(SUPERBLOCK_OFFSET + SB_STATE)?;
+        self.write_u16(SUPERBLOCK_OFFSET + SB_STATE, state | STATE_VALID)?;
+        self.sync()
+    }
+
+    fn require_writable(&self) -> Result<(), FsError> {
+        if self.writable {
+            Ok(())
+        } else {
+            Err(FsError::ReadOnly)
+        }
+    }
+
+    /// Stop all further changes after a failed write and drop the cached
+    /// sector, which may hold changes that never reached the device.
+    fn poison(&mut self) {
+        self.writable = false;
+        self.sector_dirty = false;
+        self.sector_lba = None;
+    }
+
+    /// Run a change; any error stops further changes.
+    fn guarded<T>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<T, FsError>,
+    ) -> Result<T, FsError> {
+        self.require_writable()?;
+        let result = change(self);
+        if result.is_err() {
+            self.poison();
+        }
+        result
+    }
+
+    /// Number of valid bits in group `group`'s bitmap of `kind`. The last
+    /// block group can be short, and the inode count can end mid-group.
+    fn group_bits(&self, kind: Bitmap, group: u64) -> u64 {
+        match kind {
+            Bitmap::Blocks => {
+                let start = group * self.blocks_per_group;
+                (self.blocks_count - self.first_data_block - start).min(self.blocks_per_group)
+            }
+            Bitmap::Inodes => {
+                let start = group * u64::from(self.inodes_per_group);
+                u64::from(self.inodes_count)
+                    .saturating_sub(start)
+                    .min(u64::from(self.inodes_per_group))
+            }
+        }
+    }
+
+    /// The block or inode number of bit `bit` of group `group`.
+    fn item_number(&self, kind: Bitmap, group: u64, bit: u64) -> u32 {
+        // Both fit: block numbers stay below `blocks_count` (a 32-bit field)
+        // and inode numbers at or below `inodes_count`.
+        match kind {
+            Bitmap::Blocks => (self.first_data_block + group * self.blocks_per_group + bit) as u32,
+            Bitmap::Inodes => (group * u64::from(self.inodes_per_group) + bit + 1) as u32,
+        }
+    }
+
+    /// Whether bit `bit` of group `group` may be handed out. Reserved
+    /// inodes (below `first_inode`) never are, whatever their bitmap says.
+    fn allocatable(&self, kind: Bitmap, group: u64, bit: u64) -> bool {
+        kind == Bitmap::Blocks || self.item_number(kind, group, bit) >= self.first_inode
+    }
+
+    /// Byte offset of group `group`'s bitmap of `kind`.
+    fn bitmap_offset(&mut self, kind: Bitmap, group: u64) -> Result<u64, FsError> {
+        let field = match kind {
+            Bitmap::Blocks => GD_BLOCK_BITMAP,
+            Bitmap::Inodes => GD_INODE_BITMAP,
+        };
+        let block = self.read_u32(self.descriptor_offset(group) + field)?;
+        // At most `block_size * 8` bits per group (checked at mount), so the
+        // bitmap fits in its block.
+        self.block_offset(u64::from(block))
+    }
+
+    /// Byte offset of group `group`'s free count of `kind` (16 bits).
+    const fn free_count_offset(&self, kind: Bitmap, group: u64) -> u64 {
+        self.descriptor_offset(group)
+            + match kind {
+                Bitmap::Blocks => GD_FREE_BLOCKS,
+                Bitmap::Inodes => GD_FREE_INODES,
+            }
+    }
+
+    const fn total_free_offset(kind: Bitmap) -> u64 {
+        SUPERBLOCK_OFFSET
+            + match kind {
+                Bitmap::Blocks => SB_FREE_BLOCKS,
+                Bitmap::Inodes => SB_FREE_INODES,
+            }
+    }
+
+    /// Count the free, allocatable bits of a group, stopping once `limit`
+    /// are found. Bounded by the group's bit count.
+    fn count_free(&mut self, kind: Bitmap, group: u64, limit: u64) -> Result<u64, FsError> {
+        let bits = self.group_bits(kind, group);
+        let bitmap = self.bitmap_offset(kind, group)?;
+        let mut chunk = [0u8; BITMAP_CHUNK];
+        let mut found = 0;
+        let mut bit = 0;
+        while bit < bits && found < limit {
+            let chunk_bits = (bits - bit).min(BITMAP_CHUNK as u64 * 8);
+            let bytes = chunk_bits.div_ceil(8) as usize;
+            self.read_bytes(bitmap + bit / 8, &mut chunk[..bytes])?;
+            for i in 0..chunk_bits {
+                if found == limit {
+                    break;
+                }
+                let free = chunk[(i / 8) as usize] & (1 << (i % 8)) == 0;
+                if free && self.allocatable(kind, group, bit + i) {
+                    found += 1;
+                }
+            }
+            bit += chunk_bits;
+        }
+        Ok(found)
+    }
+
+    /// Check, writing nothing, that `need` items of `kind` are free and
+    /// that every count involved agrees with the bitmaps.
+    fn check_room(&mut self, kind: Bitmap, need: u64) -> Result<(), FsError> {
+        self.require_writable()?;
+        let mut found = 0;
+        for group in 0..self.groups {
+            let take = self.count_free(kind, group, need - found)?;
+            if take > 0 {
+                let count = self.read_u16(self.free_count_offset(kind, group))?;
+                if u64::from(count) < take {
+                    return Err(FsError::NeedsCheck);
+                }
+            }
+            found += take;
+            if found == need {
+                break;
+            }
+        }
+        if found < need {
+            return Err(FsError::NoSpace);
+        }
+        let total = self.read_u32(Self::total_free_offset(kind))?;
+        if u64::from(total) < need {
+            return Err(FsError::NeedsCheck);
+        }
+        Ok(())
+    }
+
+    /// Mark the `out.len()` lowest free items of `kind` and lower the
+    /// counts. `check_room` has already found them and checked the counts.
+    fn allocate(&mut self, kind: Bitmap, out: &mut [u32]) -> Result<(), FsError> {
+        let need = out.len() as u64;
+        let mut done = 0usize;
+        for group in 0..self.groups {
+            if done == out.len() {
+                break;
+            }
+            let bits = self.group_bits(kind, group);
+            let bitmap = self.bitmap_offset(kind, group)?;
+            let mut chunk = [0u8; BITMAP_CHUNK];
+            let mut taken: u16 = 0;
+            let mut bit = 0;
+            while bit < bits && done < out.len() {
+                let chunk_bits = (bits - bit).min(BITMAP_CHUNK as u64 * 8);
+                let bytes = chunk_bits.div_ceil(8) as usize;
+                self.read_bytes(bitmap + bit / 8, &mut chunk[..bytes])?;
+                let mut changed = false;
+                for i in 0..chunk_bits {
+                    if done == out.len() {
+                        break;
+                    }
+                    let mask = 1 << (i % 8);
+                    let at = (i / 8) as usize;
+                    if chunk[at] & mask == 0 && self.allocatable(kind, group, bit + i) {
+                        chunk[at] |= mask;
+                        out[done] = self.item_number(kind, group, bit + i);
+                        done += 1;
+                        taken += 1;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.write_bytes(bitmap + bit / 8, &chunk[..bytes])?;
+                }
+                bit += chunk_bits;
+            }
+            if taken > 0 {
+                let at = self.free_count_offset(kind, group);
+                let count = self.read_u16(at)?;
+                self.write_u16(at, count - taken)?;
+            }
+        }
+        let at = Self::total_free_offset(kind);
+        let total = self.read_u32(at)?;
+        self.write_u32(at, total - need as u32)?;
+        Ok(())
+    }
+
+    /// Group and bit of block or inode `number`, which must be one this
+    /// volume could hand out.
+    fn locate(&self, kind: Bitmap, number: u32) -> Result<(u64, u64), FsError> {
+        let index = match kind {
+            Bitmap::Blocks => {
+                let number = u64::from(number);
+                if number < self.first_data_block || number >= self.blocks_count {
+                    return Err(FsError::Corrupt);
+                }
+                (number - self.first_data_block, self.blocks_per_group)
+            }
+            Bitmap::Inodes => {
+                if number < self.first_inode || number > self.inodes_count {
+                    return Err(FsError::Corrupt);
+                }
+                (u64::from(number - 1), u64::from(self.inodes_per_group))
+            }
+        };
+        Ok((index.0 / index.1, index.0 % index.1))
+    }
+
+    /// Whether `number` is marked in use.
+    fn is_marked(&mut self, kind: Bitmap, number: u32) -> Result<bool, FsError> {
+        let (group, bit) = self.locate(kind, number)?;
+        let bitmap = self.bitmap_offset(kind, group)?;
+        let mut byte = [0u8; 1];
+        self.read_bytes(bitmap + bit / 8, &mut byte)?;
+        Ok(byte[0] & (1 << (bit % 8)) != 0)
+    }
+
+    /// Clear `number`'s bit and raise the group and superblock free counts.
+    /// A bit already clear, or a count that would pass the group's size,
+    /// means damage.
+    fn release(&mut self, kind: Bitmap, number: u32) -> Result<(), FsError> {
+        let (group, bit) = self.locate(kind, number)?;
+        let bitmap = self.bitmap_offset(kind, group)?;
+        let mut byte = [0u8; 1];
+        self.read_bytes(bitmap + bit / 8, &mut byte)?;
+        let mask = 1 << (bit % 8);
+        if byte[0] & mask == 0 {
+            return Err(FsError::Corrupt);
+        }
+        byte[0] &= !mask;
+        self.write_bytes(bitmap + bit / 8, &byte)?;
+        let at = self.free_count_offset(kind, group);
+        let count = self.read_u16(at)?;
+        if u64::from(count) >= self.group_bits(kind, group) {
+            return Err(FsError::NeedsCheck);
+        }
+        self.write_u16(at, count + 1)?;
+        let at = Self::total_free_offset(kind);
+        let total = self.read_u32(at)?;
+        let limit = match kind {
+            Bitmap::Blocks => self.blocks_count,
+            Bitmap::Inodes => u64::from(self.inodes_count),
+        };
+        if u64::from(total) >= limit {
+            return Err(FsError::NeedsCheck);
+        }
+        self.write_u32(at, total + 1)
+    }
+
+    /// Allocate `out.len()` free blocks, lowest first, and flush. The
+    /// blocks' contents are left as they are.
+    ///
+    /// Nothing points at the new blocks until the caller commits them, so a
+    /// crash in here only leaks blocks, which `e2fsck` gives back. When
+    /// fewer are free, nothing is written.
+    ///
+    /// Every group's bitmap is checked against its free count first: a group
+    /// whose bitmap shows more free blocks than its count records is
+    /// damaged, and nothing changes.
+    pub fn allocate_blocks(&mut self, out: &mut [u32]) -> Result<(), FsError> {
+        if out.is_empty() {
+            return self.require_writable();
+        }
+        self.check_room(Bitmap::Blocks, out.len() as u64)?;
+        self.guarded(|fs| {
+            fs.allocate(Bitmap::Blocks, out)?;
+            fs.sync()
+        })
+    }
+
+    /// Free `blocks` and flush.
+    ///
+    /// The caller must already have made the blocks unreachable (and flushed
+    /// that), as the write-ordering rules require. Every block is checked to
+    /// be inside the volume and in use before anything changes; a block
+    /// listed twice is caught when its bit is found already clear, which
+    /// stops further changes.
+    pub fn free_blocks(&mut self, blocks: &[u32]) -> Result<(), FsError> {
+        self.require_writable()?;
+        for &block in blocks {
+            if !self.is_marked(Bitmap::Blocks, block)? {
+                return Err(FsError::Corrupt);
+            }
+        }
+        self.guarded(|fs| {
+            for &block in blocks {
+                fs.release(Bitmap::Blocks, block)?;
+            }
+            fs.sync()
+        })
+    }
+
+    /// Allocate the lowest free inode that is not reserved and flush. A
+    /// directory also raises its group's directory count. The inode's
+    /// contents are left as they are; the caller fills them in before
+    /// anything points at it.
+    pub fn allocate_inode(&mut self, directory: bool) -> Result<u32, FsError> {
+        self.check_room(Bitmap::Inodes, 1)?;
+        self.guarded(|fs| {
+            let mut number = [0u32; 1];
+            fs.allocate(Bitmap::Inodes, &mut number)?;
+            if directory {
+                fs.adjust_used_dirs(number[0], true)?;
+            }
+            fs.sync()?;
+            Ok(number[0])
+        })
+    }
+
+    /// Free inode `number` and flush. `directory` must say whether it was a
+    /// directory, so the group's directory count stays right. As with
+    /// blocks, nothing may point at the inode any more.
+    pub fn free_inode(&mut self, number: u32, directory: bool) -> Result<(), FsError> {
+        self.require_writable()?;
+        if !self.is_marked(Bitmap::Inodes, number)? {
+            return Err(FsError::Corrupt);
+        }
+        self.guarded(|fs| {
+            fs.release(Bitmap::Inodes, number)?;
+            if directory {
+                fs.adjust_used_dirs(number, false)?;
+            }
+            fs.sync()
+        })
+    }
+
+    fn adjust_used_dirs(&mut self, inode: u32, up: bool) -> Result<(), FsError> {
+        let (group, _) = self.locate(Bitmap::Inodes, inode)?;
+        let at = self.descriptor_offset(group) + GD_USED_DIRS;
+        let count = self.read_u16(at)?;
+        let count = if up {
+            count.checked_add(1)
+        } else {
+            count.checked_sub(1)
+        };
+        self.write_u16(at, count.ok_or(FsError::NeedsCheck)?)
     }
 }
 
@@ -488,14 +1036,18 @@ pub(crate) mod tests {
     /// A directory entry to write: inode, name and type byte.
     type Link = (u32, Vec<u8>, u8);
 
-    /// A one-group ext2 volume laid out the way `mke2fs` does: superblock,
-    /// group descriptors, two bitmaps (left empty; the reader ignores them),
-    /// the inode table, then data. Directories are written by `finish`.
+    /// An ext2 volume laid out much as `mke2fs` does: superblock, group
+    /// descriptors, each group's two bitmaps, the inode table (every group's
+    /// part back to back), then data. Directories, bitmaps and free counts
+    /// are written by `finish`, which also marks the volume clean.
     pub(crate) struct Image {
         bytes: Vec<u8>,
         block_size: u64,
         inode_size: u64,
         inode_table: u64,
+        first_data_block: u64,
+        blocks_per_group: u64,
+        groups: u64,
         next_block: u64,
         next_inode: u32,
         typed: bool,
@@ -509,14 +1061,32 @@ pub(crate) mod tests {
         }
 
         fn with(block_size: u64, blocks: u64, inode_size: u64, typed: bool) -> Self {
+            Self::grouped(block_size, blocks, inode_size, typed, block_size * 8)
+        }
+
+        /// A volume split into groups of `blocks_per_group` blocks; the
+        /// inodes are shared out evenly between the groups.
+        fn grouped(
+            block_size: u64,
+            blocks: u64,
+            inode_size: u64,
+            typed: bool,
+            blocks_per_group: u64,
+        ) -> Self {
             let first_data_block = u64::from(block_size == 1024);
-            let inode_table = first_data_block + 4;
+            let groups = (blocks - first_data_block).div_ceil(blocks_per_group);
+            assert_eq!(u64::from(INODES) % groups, 0);
+            let inodes_per_group = u64::from(INODES) / groups;
+            let inode_table = first_data_block + 2 + 2 * groups;
             let table_blocks = (u64::from(INODES) * inode_size).div_ceil(block_size);
             let mut image = Self {
                 bytes: vec![0; (blocks * block_size) as usize],
                 block_size,
                 inode_size,
                 inode_table,
+                first_data_block,
+                blocks_per_group,
+                groups,
                 next_block: inode_table + table_blocks,
                 next_inode: 11,
                 typed,
@@ -527,21 +1097,21 @@ pub(crate) mod tests {
             put_u32(sb, 4, blocks as u32);
             put_u32(sb, 20, first_data_block as u32);
             put_u32(sb, 24, (block_size / 1024).trailing_zeros());
-            put_u32(sb, 32, (block_size * 8) as u32);
-            put_u32(sb, 40, INODES);
+            put_u32(sb, 32, blocks_per_group as u32);
+            put_u32(sb, 40, inodes_per_group as u32);
             put_u16(sb, 56, MAGIC);
             put_u32(sb, 76, 1);
             put_u32(sb, 84, 11);
             put_u16(sb, 88, inode_size as u16);
             put_u32(sb, 96, if typed { INCOMPAT_FILETYPE } else { 0 });
-            let descriptor = ((first_data_block + 1) * block_size) as usize;
-            put_u32(&mut image.bytes, descriptor, (first_data_block + 2) as u32);
-            put_u32(
-                &mut image.bytes,
-                descriptor + 4,
-                (first_data_block + 3) as u32,
-            );
-            put_u32(&mut image.bytes, descriptor + 8, inode_table as u32);
+            for group in 0..groups {
+                let descriptor = ((first_data_block + 1) * block_size + group * 32) as usize;
+                let bitmaps = first_data_block + 2 + 2 * group;
+                let table = inode_table + group * inodes_per_group * inode_size / block_size;
+                put_u32(&mut image.bytes, descriptor, bitmaps as u32);
+                put_u32(&mut image.bytes, descriptor + 4, (bitmaps + 1) as u32);
+                put_u32(&mut image.bytes, descriptor + 8, table as u32);
+            }
             image.dirs.push((ROOT_INODE, Vec::new()));
             image.set_inode(ROOT_INODE, MODE_DIRECTORY | 0o755, 0, &[]);
             image
@@ -735,7 +1305,54 @@ pub(crate) mod tests {
                     &pointers,
                 );
             }
+            self.write_bitmaps(dirs.len() as u64);
             self.bytes
+        }
+
+        /// Mark the used blocks (all below `next_block`) and inodes (all
+        /// below `next_inode`), set every bit past the end of each bitmap
+        /// as `mke2fs` does, fill in the free counts, and mark the volume
+        /// clean. All directories are counted in group 0.
+        fn write_bitmaps(&mut self, directories: u64) {
+            let bs = self.block_size;
+            let blocks = u64::from(le_u32(self.superblock(), 4));
+            let ipg = u64::from(INODES) / self.groups;
+            let (mut free_blocks, mut free_inodes) = (0u32, 0u32);
+            for group in 0..self.groups {
+                let start = self.first_data_block + group * self.blocks_per_group;
+                let count = (blocks - start).min(self.blocks_per_group);
+                let mut map = vec![0xFFu8; bs as usize];
+                let mut free = 0u16;
+                for bit in 0..count {
+                    if start + bit >= self.next_block {
+                        map[(bit / 8) as usize] &= !(1 << (bit % 8));
+                        free += 1;
+                    }
+                }
+                let at = ((self.first_data_block + 2 + 2 * group) * bs) as usize;
+                self.bytes[at..at + bs as usize].copy_from_slice(&map);
+                let mut map = vec![0xFFu8; bs as usize];
+                let mut free_i = 0u16;
+                for bit in 0..ipg {
+                    let number = group * ipg + bit + 1;
+                    if number >= u64::from(self.next_inode) {
+                        map[(bit / 8) as usize] &= !(1 << (bit % 8));
+                        free_i += 1;
+                    }
+                }
+                self.bytes[at + bs as usize..at + 2 * bs as usize].copy_from_slice(&map);
+                let descriptor = ((self.first_data_block + 1) * bs + group * 32) as usize;
+                put_u16(&mut self.bytes, descriptor + 12, free);
+                put_u16(&mut self.bytes, descriptor + 14, free_i);
+                let dirs = if group == 0 { directories as u16 } else { 0 };
+                put_u16(&mut self.bytes, descriptor + 16, dirs);
+                free_blocks += u32::from(free);
+                free_inodes += u32::from(free_i);
+            }
+            let sb = self.superblock();
+            put_u32(sb, 12, free_blocks);
+            put_u32(sb, 16, free_inodes);
+            put_u16(sb, 58, STATE_VALID);
         }
     }
 
@@ -1031,5 +1648,370 @@ pub(crate) mod tests {
             assert_eq!(fs.read(&node, 0, &mut [0; 1]), Err(FsError::Corrupt));
         }
         assert_eq!(fs.into_device().bytes.len(), 512 * 1024);
+    }
+
+    // ---- Writes ----
+
+    use crate::storage::crash::{Op, RecordingDevice, for_each_crash_state};
+
+    fn recording(bytes: Vec<u8>) -> Ext2FileSystem<RecordingDevice> {
+        Ext2FileSystem::mount(RecordingDevice::new(bytes)).unwrap()
+    }
+
+    fn writable(bytes: Vec<u8>) -> Ext2FileSystem<RecordingDevice> {
+        let mut fs = recording(bytes);
+        fs.begin_writes().unwrap();
+        fs
+    }
+
+    fn writes(ops: &[Op]) -> usize {
+        ops.iter()
+            .filter(|op| matches!(op, Op::Write { .. }))
+            .count()
+    }
+
+    fn state(bytes: &[u8]) -> u16 {
+        le_u16(bytes, (SUPERBLOCK_OFFSET + SB_STATE) as usize)
+    }
+
+    /// Two groups of 256 blocks (1 KiB each) with some files.
+    fn two_groups() -> Vec<u8> {
+        let mut image = Image::grouped(1024, 512, 128, true, 256);
+        image.add_file(ROOT_INODE, b"a.txt", &pattern(3000));
+        let docs = image.add_dir(ROOT_INODE, b"docs");
+        image.add_file(docs, b"b.bin", &pattern(20_000));
+        image.finish()
+    }
+
+    /// Free counts read from the bitmaps, per group, as (blocks, inodes),
+    /// with the bit numbers of the free blocks.
+    fn tally(bytes: &[u8]) -> (Vec<(u16, u16)>, Vec<u32>) {
+        let sb = &bytes[SUPERBLOCK_OFFSET as usize..];
+        let bs = 1024usize << le_u32(sb, 24);
+        let blocks = u64::from(le_u32(sb, 4));
+        let first = u64::from(le_u32(sb, 20));
+        let bpg = u64::from(le_u32(sb, 32));
+        let ipg = u64::from(le_u32(sb, 40));
+        let inodes = u64::from(le_u32(sb, 0));
+        let groups = (blocks - first).div_ceil(bpg);
+        let mut counts = Vec::new();
+        let mut free = Vec::new();
+        for group in 0..groups {
+            let gd = (first as usize + 1) * bs + group as usize * 32;
+            let block_map = le_u32(bytes, gd) as usize * bs;
+            let inode_map = le_u32(bytes, gd + 4) as usize * bs;
+            let bit = |map: usize, i: u64| bytes[map + (i / 8) as usize] & (1 << (i % 8)) != 0;
+            let start = first + group * bpg;
+            let mut b = 0;
+            for i in 0..(blocks - start).min(bpg) {
+                if !bit(block_map, i) {
+                    b += 1;
+                    free.push((start + i) as u32);
+                }
+            }
+            let mut n = 0;
+            for i in 0..(inodes - group * ipg).min(ipg) {
+                if !bit(inode_map, i) {
+                    n += 1;
+                }
+            }
+            counts.push((b, n));
+        }
+        (counts, free)
+    }
+
+    /// Whether every group's free counts and the superblock's totals match
+    /// the bitmaps.
+    fn counts_match(bytes: &[u8]) -> bool {
+        let sb = SUPERBLOCK_OFFSET as usize;
+        let bs = 1024usize << le_u32(bytes, sb + 24);
+        let first = le_u32(bytes, sb + 20) as usize;
+        let (counts, _) = tally(bytes);
+        let mut totals = (0u32, 0u32);
+        for (group, &(b, n)) in counts.iter().enumerate() {
+            let gd = (first + 1) * bs + group * 32;
+            if le_u16(bytes, gd + 12) != b || le_u16(bytes, gd + 14) != n {
+                return false;
+            }
+            totals.0 += u32::from(b);
+            totals.1 += u32::from(n);
+        }
+        le_u32(bytes, sb + 12) == totals.0 && le_u32(bytes, sb + 16) == totals.1
+    }
+
+    fn descriptor(bytes: &[u8], group: usize, field: u64) -> u16 {
+        le_u16(bytes, 2 * 1024 + group * 32 + field as usize)
+    }
+
+    #[test]
+    fn begin_and_end_writes_flip_the_superblock_state() {
+        let original = two_groups();
+        assert_eq!(state(&original), STATE_VALID);
+        assert!(counts_match(&original));
+        let mut fs = recording(original.clone());
+        assert!(!fs.is_writable());
+        fs.begin_writes().unwrap();
+        assert!(fs.is_writable());
+        let device = fs.into_device();
+        assert_eq!(state(device.image()), 0);
+        // Flush first (proving the device can), then one sector, flushed.
+        assert!(matches!(
+            device.ops(),
+            [Op::Flush, Op::Write { sector: 2, .. }, Op::Flush]
+        ));
+
+        let mut fs = Ext2FileSystem::mount(device).unwrap();
+        fs.writable = true;
+        fs.end_writes().unwrap();
+        assert!(!fs.is_writable());
+        assert_eq!(fs.into_device().image(), original.as_slice());
+    }
+
+    #[test]
+    fn refuses_writes_it_cannot_do_safely() {
+        let refuse = |bytes: Vec<u8>, expected: FsError| {
+            let mut fs = recording(bytes);
+            assert_eq!(fs.begin_writes(), Err(expected));
+            assert!(!fs.is_writable());
+            assert_eq!(writes(fs.into_device().ops()), 0);
+        };
+        let at = (SUPERBLOCK_OFFSET + SB_STATE) as usize;
+        let mut dirty = two_groups();
+        put_u16(&mut dirty, at, 0);
+        refuse(dirty, FsError::NeedsCheck);
+        let mut errors = two_groups();
+        put_u16(&mut errors, at, STATE_VALID | STATE_ERROR);
+        refuse(errors, FsError::NeedsCheck);
+        let mut journal = two_groups();
+        put_u32(
+            &mut journal,
+            SUPERBLOCK_OFFSET as usize + 92,
+            COMPAT_HAS_JOURNAL,
+        );
+        refuse(journal, FsError::Unsupported);
+        let mut checksums = two_groups();
+        put_u32(&mut checksums, SUPERBLOCK_OFFSET as usize + 100, 0x0010);
+        refuse(checksums, FsError::Unsupported);
+        let mut no_first_inode = two_groups();
+        put_u32(&mut no_first_inode, SUPERBLOCK_OFFSET as usize + 84, 0);
+        refuse(no_first_inode, FsError::Corrupt);
+
+        // A device that cannot flush is refused before anything is written
+        // (the test `Disk` panics on any write).
+        let mut fs = mount(two_groups());
+        assert_eq!(
+            fs.begin_writes(),
+            Err(FsError::Io(BlockError::FlushUnsupported))
+        );
+
+        // Nothing changes without `begin_writes`.
+        let mut fs = recording(two_groups());
+        assert_eq!(fs.allocate_blocks(&mut [0; 1]), Err(FsError::ReadOnly));
+        assert_eq!(fs.allocate_inode(false), Err(FsError::ReadOnly));
+        assert_eq!(fs.free_blocks(&[300]), Err(FsError::ReadOnly));
+        assert_eq!(fs.free_inode(11, false), Err(FsError::ReadOnly));
+        assert!(fs.into_device().ops().is_empty());
+
+        // Sparse superblocks and large files are kept correct, and a
+        // revision 0 volume (no feature fields) can be written.
+        let mut features = two_groups();
+        put_u32(
+            &mut features,
+            SUPERBLOCK_OFFSET as usize + 100,
+            RO_COMPAT_SPARSE_SUPER | RO_COMPAT_LARGE_FILE,
+        );
+        writable(features);
+        let mut rev0 = Image::with(1024, 256, 128, false);
+        rev0.add_file(ROOT_INODE, b"x", b"x");
+        let mut rev0 = rev0.finish();
+        put_u32(&mut rev0, SUPERBLOCK_OFFSET as usize + 76, 0);
+        writable(rev0);
+    }
+
+    #[test]
+    fn allocates_the_lowest_free_blocks_across_groups() {
+        let original = two_groups();
+        let (counts, free) = tally(&original);
+        let in_first = usize::from(counts[0].0);
+        assert!(in_first > 0 && counts.len() == 2);
+        let mut fs = writable(original.clone());
+        let mut blocks = vec![0u32; in_first + 3];
+        fs.allocate_blocks(&mut blocks).unwrap();
+        assert_eq!(blocks, free[..in_first + 3]);
+        assert_eq!(&blocks[in_first..], [257, 258, 259]);
+        let mut device = fs.into_device();
+        let image = device.image().to_vec();
+        assert!(counts_match(&image));
+        assert_eq!(descriptor(&image, 0, GD_FREE_BLOCKS), 0);
+        assert_eq!(descriptor(&image, 1, GD_FREE_BLOCKS), counts[1].0 - 3);
+        assert!(matches!(device.ops().last(), Some(Op::Flush)));
+
+        // Freeing them all gives back the original bitmaps and counts.
+        let mut fs = Ext2FileSystem::mount(core::mem::replace(
+            &mut device,
+            RecordingDevice::new(vec![0; 512]),
+        ))
+        .unwrap();
+        fs.writable = true;
+        fs.free_blocks(&blocks).unwrap();
+        fs.end_writes().unwrap();
+        assert_eq!(fs.into_device().image(), original.as_slice());
+    }
+
+    #[test]
+    fn running_out_of_blocks_writes_nothing() {
+        let original = two_groups();
+        let (_, free) = tally(&original);
+        let mut fs = writable(original);
+        let mut too_many = vec![0u32; free.len() + 1];
+        assert_eq!(fs.allocate_blocks(&mut too_many), Err(FsError::NoSpace));
+        assert!(fs.is_writable());
+        let mut all = vec![0u32; free.len()];
+        fs.allocate_blocks(&mut all).unwrap();
+        assert_eq!(all, free);
+        let ops_before = fs.device.ops().len();
+        assert_eq!(fs.allocate_blocks(&mut [0; 1]), Err(FsError::NoSpace));
+        assert_eq!(fs.device.ops().len(), ops_before);
+        fs.allocate_blocks(&mut []).unwrap();
+        fs.end_writes().unwrap();
+        let image = fs.into_device().image().to_vec();
+        assert!(counts_match(&image));
+        assert_eq!(le_u32(&image, SUPERBLOCK_OFFSET as usize + 12), 0);
+    }
+
+    #[test]
+    fn allocates_inodes_but_never_reserved_ones() {
+        let mut original = two_groups();
+        // Inode 5 is reserved; clear its bit (with matching counts) to show
+        // that the bitmap alone does not make it allocatable.
+        original[4 * 1024] &= !(1 << 4);
+        let gd = 2 * 1024 + GD_FREE_INODES as usize;
+        let count = le_u16(&original, gd) + 1;
+        put_u16(&mut original, gd, count);
+        let sb = SUPERBLOCK_OFFSET as usize + 16;
+        let total = le_u32(&original, sb) + 1;
+        put_u32(&mut original, sb, total);
+        assert!(counts_match(&original));
+        let dirs = descriptor(&original, 0, GD_USED_DIRS);
+
+        let mut fs = writable(original.clone());
+        let file = fs.allocate_inode(false).unwrap();
+        assert_eq!(file, 14);
+        let dir = fs.allocate_inode(true).unwrap();
+        assert_eq!(dir, 15);
+        {
+            let image = fs.device.image();
+            assert!(counts_match(image));
+            assert_eq!(descriptor(image, 0, GD_USED_DIRS), dirs + 1);
+        }
+        // Inodes from the second group once the first is full (32 each).
+        let mut last = dir;
+        while last < 33 {
+            last = fs.allocate_inode(false).unwrap();
+        }
+        assert_eq!(last, 33);
+        assert_eq!(descriptor(fs.device.image(), 1, GD_FREE_INODES), 31);
+        while fs.allocate_inode(false).is_ok() {}
+        assert!(fs.is_writable());
+        assert_eq!(le_u32(fs.device.image(), sb), 1, "only inode 5 is left");
+        assert_eq!(fs.free_inode(5, false), Err(FsError::Corrupt));
+        assert_eq!(fs.free_inode(2, true), Err(FsError::Corrupt));
+        assert_eq!(fs.free_inode(65, false), Err(FsError::Corrupt));
+
+        for number in (16..=64).rev() {
+            fs.free_inode(number, false).unwrap();
+        }
+        fs.free_inode(dir, true).unwrap();
+        fs.free_inode(file, false).unwrap();
+        assert_eq!(fs.free_inode(file, false), Err(FsError::Corrupt));
+        fs.end_writes().unwrap();
+        assert_eq!(fs.into_device().image(), original.as_slice());
+    }
+
+    #[test]
+    fn refuses_counts_that_disagree_with_the_bitmaps() {
+        let check = |bytes: Vec<u8>| {
+            let mut fs = writable(bytes);
+            let before = fs.device.ops().len();
+            assert_eq!(fs.allocate_blocks(&mut [0; 4]), Err(FsError::NeedsCheck));
+            assert_eq!(fs.device.ops().len(), before);
+        };
+        let mut group = two_groups();
+        put_u16(&mut group, 2 * 1024 + GD_FREE_BLOCKS as usize, 2);
+        check(group);
+        let mut total = two_groups();
+        put_u32(&mut total, SUPERBLOCK_OFFSET as usize + 12, 3);
+        check(total);
+
+        // Freeing into a group whose count is already full is refused too,
+        // and stops further changes.
+        let original = two_groups();
+        let mut fs = writable(original);
+        let mut block = [0u32; 1];
+        fs.allocate_blocks(&mut block).unwrap();
+        let gd = 2 * 1024 + GD_FREE_BLOCKS as usize;
+        let full = 256u16;
+        let lba = gd as u64 / 512;
+        let mut sector = [0u8; 512];
+        sector.copy_from_slice(&fs.device.image()[lba as usize * 512..][..512]);
+        put_u16(&mut sector, gd % 512, full);
+        fs.sector_lba = None;
+        fs.device.write_blocks(lba, 1, &sector).unwrap();
+        assert_eq!(fs.free_blocks(&block), Err(FsError::NeedsCheck));
+        assert!(!fs.is_writable());
+    }
+
+    #[test]
+    fn refuses_to_free_what_is_not_in_use() {
+        let original = two_groups();
+        let (_, free) = tally(&original);
+        let mut fs = writable(original);
+        let before = fs.device.ops().len();
+        for bad in [free[0], 0, 512, u32::MAX] {
+            assert_eq!(fs.free_blocks(&[300, bad]), Err(FsError::Corrupt));
+        }
+        assert_eq!(fs.device.ops().len(), before);
+        assert!(fs.is_writable());
+
+        // A block listed twice passes the first check and is caught when
+        // its bit is already clear; nothing more is written after that.
+        let mut two = [0u32; 2];
+        fs.allocate_blocks(&mut two).unwrap();
+        assert_eq!(fs.free_blocks(&[two[0], two[0]]), Err(FsError::Corrupt));
+        assert!(!fs.is_writable());
+        assert_eq!(state(fs.device.image()), 0, "left marked for checking");
+    }
+
+    #[test]
+    fn a_crash_while_allocating_never_leaves_a_clean_volume_with_wrong_counts() {
+        let original = two_groups();
+        let (counts, _) = tally(&original);
+        let mut fs = recording(original.clone());
+        fs.begin_writes().unwrap();
+        let mut blocks = vec![0u32; usize::from(counts[0].0) + 5];
+        fs.allocate_blocks(&mut blocks).unwrap();
+        let dir = fs.allocate_inode(true).unwrap();
+        fs.free_blocks(&blocks[2..6]).unwrap();
+        fs.free_inode(dir, true).unwrap();
+        fs.end_writes().unwrap();
+        let device = fs.into_device();
+        let finished = device.image().to_vec();
+        assert_eq!(state(&finished), STATE_VALID);
+        assert!(counts_match(&finished));
+
+        let mut clean_states = 0;
+        let checked = for_each_crash_state(&original, device.ops(), 1 << 12, |_, image| {
+            assert_eq!(state(image) & STATE_ERROR, 0);
+            if state(image) & STATE_VALID != 0 {
+                clean_states += 1;
+                assert!(counts_match(image));
+                let mut fs = Ext2FileSystem::mount(Disk {
+                    bytes: image.to_vec(),
+                })
+                .unwrap();
+                assert_eq!(read_all(&mut fs, b"/a.txt"), pattern(3000));
+            }
+        });
+        assert!(checked > 0 && clean_states > 0);
     }
 }
