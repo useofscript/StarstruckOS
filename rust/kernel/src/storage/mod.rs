@@ -10,5 +10,5 @@ pub use fat::{FatFileSystem, FatType};
 pub use fs::{DirCursor, DirEntry, FileSystem, FsError, Node, NodeKind};
 pub use partition::{
     Partition, PartitionDevice, PartitionError, PartitionTable, PartitionType, TableKind,
-    read_partition_table,
+    check_gpt_backup, read_partition_table,
 };
