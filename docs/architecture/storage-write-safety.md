@@ -102,7 +102,12 @@ Done so far (`storage/ext2.rs`, host-tested):
 - Delete and replace crash tests: across every crash state, a deleted file is whole or gone, and a replaced file has its complete old or complete new contents (with the entry merging into the one before it and with the entry first in its block). Other files read unchanged. The only other damage is leaked blocks or an inode no entry names.
 - Delete and replace cross-check (local, Dec 14, 2026): on `mkfs.ext2 -d` images with 1 KiB and 4 KiB blocks, deleting an empty file, a small one, a 300 KiB double-indirect one and one of two hard links; replacing files with bigger (400 KiB), smaller and same-size contents, including a `0600` file owned by user 1000; and deleting and replacing 40 of 60 files in a folder that `e2fsck -D` had indexed, then creating one more there. `e2fsck -fn` found nothing to fix on either image, `debugfs` read back every file byte for byte, the remaining hard link still had its contents with a link count of 1, and the replaced `0600` file kept its mode and owner.
 
-Not done yet: creating and deleting folders on ext2, and writing to ext2 at boot.
+- `create_dir(path)`: the new folder's one block is marked and written with its `.` and `..` entries (zeroed past them), and its inode allocated with its group's directory count raised (flushed). Then its inode is written (mode `rwxr-xr-x`, two links) and the parent's link count rises by one for the new `..` (flushed). The parent's entry, typed as a directory, is the commit point (flushed), placed exactly as for a new file. The parent's count rises before the commit, so a crash leaves it one too high, never too low. A parent with 31,998 subfolders (the ext2 link limit) is full.
+- `delete_dir(path)`: refused with `NotEmpty` while any entry but `.` and `..` is in use, and as damaged if `.` or `..` is missing or names the wrong folder or the folder does not have exactly two links. Its block map is walked as for a file. The commit is removing its entry from the parent, exactly as for a file (flushed). Then the parent's link count drops by one, the folder's inode is erased (flushed), and its blocks and inode are freed and its group's directory count lowered (flushed). Immutable or append-only folders and folders with an extended attribute block are refused.
+- Folder crash tests: across every crash state of creating a folder (with room in the parent's block and with the parent growing by a block) and of deleting one, the folder is there and empty or gone, other files read unchanged, and the parent's link count is never lower than its subfolders need. The only other damage is a leaked block or inode, or a count one too high.
+- Folder cross-check (local, Dec 14, 2026): on `mkfs.ext2 -d` images with 1 KiB and 4 KiB blocks, creating three nested folders with a file inside, deleting a folder that came with the image, creating 30 folders in a folder that `e2fsck -D` had indexed and deleting 10 of them, filling a new folder with 40 long-named files so it spans several blocks, emptying it and deleting it, and swapping one subfolder for another. `e2fsck -fn` found nothing to fix on either image, and `debugfs` showed the expected folders and read the file back byte for byte.
+
+Not done yet: writing to ext2 at boot.
 
 ## Planned pull requests
 
@@ -113,4 +118,5 @@ Not done yet: creating and deleting folders on ext2, and writing to ext2 at boot
 5. Reboot persistence test. Done (QEMU only).
 6. ext2: volume state and block and inode allocation. Done (host tests and `e2fsck` cross-check).
 7. ext2: create files. Done (host tests, crash test and `e2fsck` cross-check).
-8. ext2: replace and delete files. Done (host tests, crash tests and `e2fsck` cross-check). Next: create and delete folders.
+8. ext2: replace and delete files. Done (host tests, crash tests and `e2fsck` cross-check).
+9. ext2: create and delete empty folders. Done (host tests, crash tests and `e2fsck` cross-check). Next: write a file to ext2 at boot in QEMU on the writable scratch image, as step 4 did for FAT.
