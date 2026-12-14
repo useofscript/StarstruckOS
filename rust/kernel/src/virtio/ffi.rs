@@ -21,6 +21,7 @@ use super::pci::{
     classify_device, decode_bar, parse_virtio_capabilities,
 };
 use crate::storage::block::BlockDevice;
+use crate::storage::exfat::ExfatFileSystem;
 use crate::storage::ext2::Ext2FileSystem;
 use crate::storage::fat::{FatFileSystem, FatType};
 use crate::storage::fs::{FileSystem, FsError, NodeKind};
@@ -267,10 +268,13 @@ pub const BLK_FS_WRITE_REFUSED: u32 = 10;
 /// File read: which format to look for.
 pub const FS_KIND_FAT: u32 = 1;
 pub const FS_KIND_EXT2: u32 = 2;
+pub const FS_KIND_EXFAT: u32 = 3;
 
 /// File read result: `format` for an ext2 volume. FAT volumes report 12, 16
 /// or 32.
 pub const FORMAT_EXT2: u32 = 2;
+/// File read result: `format` for an exFAT volume.
+pub const FORMAT_EXFAT: u32 = 3;
 
 /// Longest path, in bytes, that a file read accepts from the caller.
 pub const FILE_READ_MAX_PATH: usize = 256;
@@ -325,7 +329,7 @@ pub struct VirtioBlkPartitionScanFfi {
 pub struct VirtioBlkFileReadFfi {
     /// Slot of the partition holding the volume in its table (0-based).
     pub partition_index: u32,
-    /// 12, 16 or 32 for FAT; `FORMAT_EXT2` for ext2.
+    /// 12, 16 or 32 for FAT; `FORMAT_EXT2` for ext2; `FORMAT_EXFAT` for exFAT.
     pub format: u32,
     /// Size of the file in bytes, from its directory entry.
     pub file_size: u64,
@@ -508,6 +512,7 @@ fn scan_partitions<D: BlockDevice>(
 enum VolumeKind {
     Fat,
     Ext2,
+    Exfat,
 }
 
 /// A mount result as the partition search uses it: `Ok(Some)` to read from
@@ -540,7 +545,7 @@ fn copy_file_start<F: FileSystem>(
 
 /// Find the first partition holding a volume of `kind` and copy the start of
 /// the file at `path` out of it. Reads only. A partition in another format
-/// (or a variant the reader does not support, such as exFAT or ext4) is
+/// (or a variant the reader does not support, such as ext4) is
 /// skipped; a volume of `kind` that is damaged stops the search, because
 /// guessing past a corrupt volume would hide the problem.
 fn read_volume_file<D: BlockDevice>(
@@ -581,6 +586,13 @@ fn read_volume_file<D: BlockDevice>(
                         return Ok(None);
                     };
                     result.format = FORMAT_EXT2;
+                    copy_file_start(&mut fs, path, &mut result).map_err(Ok)?;
+                }
+                VolumeKind::Exfat => {
+                    let Some(mut fs) = mounted(ExfatFileSystem::mount(device))? else {
+                        return Ok(None);
+                    };
+                    result.format = FORMAT_EXFAT;
                     copy_file_start(&mut fs, path, &mut result).map_err(Ok)?;
                 }
             }
@@ -980,9 +992,10 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_partition_scan(
     }
 }
 
-/// Find the first partition of format `kind` (`FS_KIND_FAT` or
-/// `FS_KIND_EXT2`) on a virtio-blk disk and read the start of the file at
-/// `path` (bytes, `/`-separated; FAT ignores ASCII case, ext2 does not),
+/// Find the first partition of format `kind` (`FS_KIND_FAT`, `FS_KIND_EXT2`
+/// or `FS_KIND_EXFAT`) on a virtio-blk disk and read the start of the file at
+/// `path` (bytes, `/`-separated; FAT ignores ASCII case, exFAT ignores case
+/// through the volume's up-case table, ext2 does not),
 /// then reset the device. Reads only: this never writes to the disk.
 ///
 /// # Safety
@@ -1004,6 +1017,7 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_file_read(
     let kind = match kind {
         FS_KIND_FAT => Some(VolumeKind::Fat),
         FS_KIND_EXT2 => Some(VolumeKind::Ext2),
+        FS_KIND_EXFAT => Some(VolumeKind::Exfat),
         _ => None,
     };
     let Some(kind) = kind.filter(|_| {
@@ -1412,8 +1426,9 @@ mod tests {
     }
 
     /// A GPT disk whose second partition holds a FAT12 volume with
-    /// `/STARSTRUCK/HELLO.TXT` and whose third holds an ext2 volume with
-    /// `/starstruck/hello.txt`, as the QEMU boot test builds it.
+    /// `/STARSTRUCK/HELLO.TXT`, whose third holds an ext2 volume with
+    /// `/starstruck/hello.txt` and whose fourth holds an exFAT volume with
+    /// `/Starstruck/Hello.txt`, as the QEMU boot test builds it.
     fn fat_disk() -> crate::storage::partition::tests::Disk {
         use crate::storage::fat::tests::Image;
         use crate::storage::partition::tests::Gpt;
@@ -1431,11 +1446,20 @@ mod tests {
         ext2.add_file(dir, b"hello.txt", b"STARSTRUCK EXT2 FILE MARKER");
         let ext2 = ext2.finish();
 
-        let mut disk = Gpt::new(4200)
+        let mut exfat = crate::storage::exfat::tests::Image::new();
+        let root = crate::storage::exfat::tests::ROOT;
+        let dir = exfat.add_dir(root, "Starstruck", 1, true);
+        exfat.add_file(dir, "Hello.txt", b"STARSTRUCK EXFAT FILE MARKER");
+        let exfat = exfat.into_bytes();
+
+        let mut disk = Gpt::new(6400)
             .entry(0, 34, 1000)
             .entry(1, 1100, 1100 + 2047)
             .entry(2, 3200, 3200 + 511)
+            .entry(3, 4000, 4000 + 2047)
             .build();
+        let start = 4000 * SECTOR_SIZE;
+        disk.bytes[start..start + exfat.len()].copy_from_slice(&exfat);
         let start = 3200 * SECTOR_SIZE;
         disk.bytes[start..start + ext2.len()].copy_from_slice(&ext2);
         disk.sector_mut(34)[..6].copy_from_slice(b"MARKER");
@@ -1470,6 +1494,40 @@ mod tests {
         assert_eq!(
             read_volume_file(&mut disk, VolumeKind::Ext2, b"/starstruck/hello.txt", |_| 0),
             Err((BLK_FS_INVALID, 4))
+        );
+
+        // exFAT names ignore case through the volume's up-case table.
+        let result = read_volume_file(
+            &mut disk,
+            VolumeKind::Exfat,
+            b"/STARSTRUCK/hello.TXT",
+            |_| 0,
+        )
+        .unwrap();
+        assert_eq!((result.partition_index, result.format), (3, FORMAT_EXFAT));
+        assert_eq!((result.file_size, result.bytes_read), (28, 28));
+        assert_eq!(&result.data[..28], b"STARSTRUCK EXFAT FILE MARKER");
+        // A damaged boot checksum stops the search.
+        disk.sector_mut(4000 + 11)[0] ^= 1;
+        assert_eq!(
+            read_volume_file(
+                &mut disk,
+                VolumeKind::Exfat,
+                b"/starstruck/hello.txt",
+                |_| 0
+            ),
+            Err((BLK_FS_INVALID, 4))
+        );
+        // With no exFAT volume at all, nothing is found.
+        disk.sector_mut(4000).fill(0);
+        assert_eq!(
+            read_volume_file(
+                &mut disk,
+                VolumeKind::Exfat,
+                b"/starstruck/hello.txt",
+                |_| 0
+            ),
+            Err((BLK_FS_NOT_FOUND, 0))
         );
     }
 

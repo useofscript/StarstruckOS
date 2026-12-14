@@ -3133,10 +3133,15 @@ struct virtio_blk_file_target {
     const char *marker; /* expected start of the file */
 };
 
-/* FAT12 in the second partition, ext2 in the third. */
+/*
+ * FAT12 in the second partition, ext2 in the third, exFAT in the fourth. The
+ * exFAT file is stored as /Starstruck/Hello.txt, so its lookup also checks
+ * that names match regardless of case.
+ */
 static const struct virtio_blk_file_target virtio_blk_file_targets[] = {
     { STARSTRUCK_FS_KIND_FAT, "FAT read", "/STARSTRUCK/HELLO.TXT", "STARSTRUCK FAT FILE MARKER" },
     { STARSTRUCK_FS_KIND_EXT2, "ext2 read", "/starstruck/hello.txt", "STARSTRUCK EXT2 FILE MARKER" },
+    { STARSTRUCK_FS_KIND_EXFAT, "exFAT read", "/starstruck/hello.txt", "STARSTRUCK EXFAT FILE MARKER" },
 };
 
 /*
@@ -3394,6 +3399,8 @@ static void read_virtio_blk_file(
     }
     if (job.result.format == STARSTRUCK_FORMAT_EXT2) {
         debug_write("STARSTRUCKOS: virtio-blk ext2");
+    } else if (job.result.format == STARSTRUCK_FORMAT_EXFAT) {
+        debug_write("STARSTRUCKOS: virtio-blk exFAT");
     } else {
         debug_write("STARSTRUCKOS: virtio-blk FAT");
         debug_write_u64(job.result.format);
