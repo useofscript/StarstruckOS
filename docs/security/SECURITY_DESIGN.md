@@ -155,6 +155,8 @@ Package installs are covered by [package-management.md](../architecture/package-
 5. If the checkpoint is not reached after N attempts (default 2), the loader switches back to the previous slot and records `UPDATE_FAILURE`.
 6. After a healthy trial boot, the new slot becomes default and the minimum SVN may be raised.
 
+The logic for steps 3 to 6 is in `boot/state/update_slots.{h,c}` ([UPDATE_SLOTS.md](UPDATE_SLOTS.md)). It keeps its own small A/B record next to the boot-state record above, so the attempt record stays generic.
+
 The previous slot is never overwritten until the new one has passed step 4. Sentinel's recovery image has its own A/B pair and is updated separately, so a bad OS update can never take recovery down with it.
 
 ### 5.4 User control
@@ -202,11 +204,11 @@ These are the dependencies this design has on work outside security and recovery
 |---|---|---|
 | Kernel core | §2, §3 | SMEP, SMAP, UMIP; Meltdown decision; stack protector; credential field on processes; per-process handle table with rights; IPC with kernel-stamped sender; resource limits; a defined **health checkpoint** call that user space can trigger once |
 | Kernel core | §5.3 | A way for the kernel or early user space to request a boot-state write after the checkpoint |
-| Storage | §4.4, §5.3, §6.4 | A small **protected boot-state area** with dual-slot atomic writes and flush (the format exists; the write path does not); an **A/B system slot** layout; read-only mounting for recovery diagnosis; an append-only journal file or area |
+| Storage | §4.4, §5.3, §6.4 | A small **protected boot-state area** with dual-slot atomic writes and flush (the format exists; the write path does not); an **A/B system slot** layout; read-only mounting for recovery diagnosis; an append-only journal file or area. Exact needs for the update slots: [UPDATE_SLOTS.md](UPDATE_SLOTS.md#what-this-needs-from-storage) |
 | Storage | Future | Disk encryption design (not started) |
 | Drivers | §7 of threat model | IOMMU support before untrusted or hot-plug DMA devices; keep bus mastering limited to owned devices; bounded completion validation (already the pattern in virtio) |
 | Desktop | §2.6 | A **trusted path** for permission and password prompts that apps cannot draw over; clear "unverified boot" and "update pending" indicators |
-| Bootloader (shared with kernel core) | §4 | Manifest parser and signature check in the UEFI loader; trial-slot selection from the boot-state record |
+| Bootloader (shared with kernel core) | §4 | Manifest parser and signature check in the UEFI loader (done, #230); trial-slot selection using `update_slots.h` once Storage provides the slots and state area |
 
 ## 8. Proposed PR sequence for this area
 
@@ -216,7 +218,7 @@ Small steps, each with host tests, none touching other areas' code unless agreed
 2. **Boot manifest format and parser** in `boot/state/` (pure C, no crypto), with malformed-input host tests. Done Dec 14, 2026: see [BOOT_MANIFEST.md](BOOT_MANIFEST.md).
 3. **Cryptography decision record** (§4.6). Done Dec 14, 2026: see [CRYPTO_DECISION.md](CRYPTO_DECISION.md), with the signature and hash checks in `boot/state/boot_verify.{h,c}`.
 4. **Signature and hash verification** wired into the UEFI loader behind a policy flag, with a CI test key; OVMF tests for valid, tampered, and rolled-back manifests. Done Dec 14, 2026: see [BOOT_MANIFEST.md](BOOT_MANIFEST.md#what-the-loader-does). Fallback to a known-good entry or recovery after a refusal waits for step 5.
-5. **Trial-boot state machine** (pure logic over the existing boot-state record): attempt counting, revert decision, SVN raise rule, with host tests.
+5. **Trial-boot state machine** (pure logic): attempt counting, revert decision, SVN raise rule, with host tests. Done Dec 14, 2026 as its own A/B release-slot record: see [UPDATE_SLOTS.md](UPDATE_SLOTS.md), including what it needs from Storage.
 6. Wire boot-state reads/writes to storage once the protected area exists.
 7. Credentials and handles, in step with kernel core's process work.
 8. Sentinel: minimal deterministic recovery image under QEMU/OVMF, then the typed plan schema and executor, then the optional local model.
