@@ -105,6 +105,76 @@ int starstruck_x64_task_context_valid(
     (void)context;
     return 1;
 }
+int starstruck_kernel_stack_validate(
+    const struct starstruck_kernel_stack *stack,
+    const struct starstruck_vrange_allocator *ranges)
+{
+    (void)stack;
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_kernel_stack_reserve(
+    struct starstruck_kernel_stack *stack,
+    struct starstruck_vrange_allocator *ranges,
+    uint64_t usable_stack_pages)
+{
+    (void)stack;
+    (void)ranges;
+    (void)usable_stack_pages;
+    return 1;
+}
+
+int starstruck_kernel_stack_release(
+    struct starstruck_kernel_stack *stack,
+    struct starstruck_vrange_allocator *ranges)
+{
+    (void)stack;
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_pmm_alloc_page(
+    struct starstruck_pmm *pmm,
+    uint64_t *physical_address_out)
+{
+    (void)pmm;
+    (void)physical_address_out;
+    return 1;
+}
+
+int starstruck_pmm_free_page(struct starstruck_pmm *pmm, uint64_t physical_address)
+{
+    (void)pmm;
+    (void)physical_address;
+    return 1;
+}
+
+int starstruck_vmm_map_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    (void)vmm;
+    (void)pmm;
+    (void)physical_address;
+    (void)virtual_address;
+    return 1;
+}
+
+int starstruck_vmm_unmap_page(
+    struct starstruck_vmm *vmm,
+    struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    (void)vmm;
+    (void)pmm;
+    (void)physical_address;
+    (void)virtual_address;
+    return 1;
+}
 
 static void test_round_robin_and_yield(void)
 {
