@@ -606,7 +606,7 @@ fn le_u32(bytes: &[u8], offset: usize) -> u32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use super::*;
@@ -656,7 +656,7 @@ mod tests {
 
     /// A small FAT volume laid out the way `mkfs.fat` does, with one sector
     /// per cluster so chains are easy to reason about.
-    struct Image {
+    pub(crate) struct Image {
         disk: Disk,
         kind: FatType,
         fats: u64,
@@ -670,7 +670,7 @@ mod tests {
     }
 
     impl Image {
-        fn new(kind: FatType) -> Self {
+        pub(crate) fn new(kind: FatType) -> Self {
             let (total, reserved, fat_size, root_entries) = match kind {
                 FatType::Fat12 => (2048u64, 1u64, 6u64, 64u16),
                 FatType::Fat16 => (8192, 1, 32, 64),
@@ -725,7 +725,7 @@ mod tests {
             image
         }
 
-        fn root(&self) -> u32 {
+        pub(crate) fn root(&self) -> u32 {
             if self.kind == FatType::Fat32 { 2 } else { 0 }
         }
 
@@ -824,7 +824,7 @@ mod tests {
             self.append(dir, raw);
         }
 
-        fn add_file(
+        pub(crate) fn add_file(
             &mut self,
             dir: u32,
             short: &[u8; 11],
@@ -839,7 +839,13 @@ mod tests {
             self.append_named(dir, short, long, raw);
         }
 
-        fn add_dir(&mut self, parent: u32, short: &[u8; 11], long: Option<&str>, clusters: &[u32]) {
+        pub(crate) fn add_dir(
+            &mut self,
+            parent: u32,
+            short: &[u8; 11],
+            long: Option<&str>,
+            clusters: &[u32],
+        ) {
             self.chain(clusters);
             let first = clusters[0];
             self.append(first, short_entry(b".          ", ATTR_DIRECTORY, first, 0));
@@ -849,6 +855,10 @@ mod tests {
             );
             let raw = short_entry(short, ATTR_DIRECTORY, first, 0);
             self.append_named(parent, short, long, raw);
+        }
+
+        pub(crate) fn into_bytes(self) -> Vec<u8> {
+            self.disk.bytes
         }
 
         fn mount(self) -> FatFileSystem<Disk> {
