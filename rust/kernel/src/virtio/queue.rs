@@ -7,9 +7,13 @@
 //! completion the device reports before trusting it.
 //!
 //! The queue stores buffer addresses but never dereferences them, and it does
-//! not program the device. Giving the rings' physical addresses to the device
+//! not program the device. Fields the device reads or writes concurrently
+//! (the ring indices and ring entries) are accessed with volatile operations
+//! so the compiler cannot cache or elide them, and fences order them against
+//! the descriptor table. Giving the rings' physical addresses to the device
 //! and allocating DMA-safe buffers are separate, later steps.
 
+use core::ptr;
 use core::sync::atomic::{Ordering, fence};
 
 /// Largest queue size this driver will configure. Keeps ring memory bounded.
@@ -162,6 +166,18 @@ impl<const N: usize> SplitQueue<N> {
         self.num_free
     }
 
+    /// Byte offsets of the descriptor table, available ring and used ring
+    /// from the start of this structure, for computing their bus addresses
+    /// when the queue lives in DMA memory.
+    pub fn ring_offsets(&self) -> (usize, usize, usize) {
+        let base = self as *const Self as usize;
+        (
+            &self.desc as *const _ as usize - base,
+            &self.avail as *const _ as usize - base,
+            &self.used as *const _ as usize - base,
+        )
+    }
+
     /// Descriptor table, for handing its address to the device.
     pub fn descriptors(&self) -> &[Descriptor; N] {
         &self.desc
@@ -234,11 +250,14 @@ impl<const N: usize> SplitQueue<N> {
             writable_bytes,
         };
 
-        let slot = usize::from(self.avail.idx) % N;
-        self.avail.ring[slot] = head;
+        let avail_idx = self.avail.idx;
+        let slot = usize::from(avail_idx) % N;
+        // SAFETY: both pointers come from live fields of `self`.
+        unsafe { ptr::write_volatile(&mut self.avail.ring[slot], head) };
         // The descriptors and ring entry must be visible before the index.
         fence(Ordering::Release);
-        self.avail.idx = self.avail.idx.wrapping_add(1);
+        // SAFETY: as above.
+        unsafe { ptr::write_volatile(&mut self.avail.idx, avail_idx.wrapping_add(1)) };
         Ok(head)
     }
 
@@ -250,7 +269,9 @@ impl<const N: usize> SplitQueue<N> {
     /// On an error the queue state is left unchanged; the caller should treat
     /// the device as broken and reset it.
     pub fn pop_used(&mut self) -> Result<Option<Completion>, QueueError> {
-        let device_idx = self.used.idx;
+        // SAFETY: the pointer comes from a live field of `self`; the device
+        // may update it at any time, so it must be re-read on every call.
+        let device_idx = unsafe { ptr::read_volatile(&self.used.idx) };
         // Read the ring entry only after observing the index that covers it.
         fence(Ordering::Acquire);
         if device_idx == self.last_used_idx {
@@ -261,7 +282,9 @@ impl<const N: usize> SplitQueue<N> {
             return Err(QueueError::UsedIndexAhead);
         }
 
-        let elem = self.used.ring[usize::from(self.last_used_idx) % N];
+        // SAFETY: as above, for the ring entry covered by `device_idx`.
+        let elem =
+            unsafe { ptr::read_volatile(&self.used.ring[usize::from(self.last_used_idx) % N]) };
         let head = usize::try_from(elem.id)
             .ok()
             .filter(|&id| id < N && self.in_flight[id].active)

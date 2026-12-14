@@ -12,6 +12,8 @@
 #define STARSTRUCK_VMM_MAX_TABLE_PAGES 64U
 #define STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT 0x0000800000000000ULL
 #define STARSTRUCK_VMM_TEST_VIRTUAL_ADDRESS 0x0000400000000000ULL
+/* Virtual window reserved for device register mappings. */
+#define STARSTRUCK_VMM_MMIO_WINDOW_BASE 0x0000500000000000ULL
 
 #define STARSTRUCK_VMM_USER_ACCESS_READ    0x01U
 #define STARSTRUCK_VMM_USER_ACCESS_WRITE   0x02U
@@ -49,6 +51,24 @@ int starstruck_vmm_map_page(
 int starstruck_vmm_unmap_page(
     struct starstruck_vmm *vmm,
     struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address);
+
+/*
+ * Maps one page of device registers (MMIO) at a lower-half virtual address as
+ * supervisor RW/NX with caching disabled (PCD|PWT). The physical page must not
+ * lie inside any PMM-managed RAM range, so RAM can never be mapped uncached
+ * through this call. The mapping holds no PMM reference.
+ */
+int starstruck_vmm_map_mmio_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address);
+
+/* Removes only a mapping installed by starstruck_vmm_map_mmio_page. */
+int starstruck_vmm_unmap_mmio_page(
+    struct starstruck_vmm *vmm,
     uint64_t physical_address,
     uint64_t virtual_address);
 
