@@ -1,0 +1,143 @@
+#include <assert.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define FLAG_FXSR_SUPPORTED (1U << 0)
+#define FLAG_SSE_SUPPORTED (1U << 1)
+#define FLAG_AVX_CPU_SUPPORTED (1U << 2)
+#define FLAG_XSAVE_SUPPORTED (1U << 3)
+
+#define MODE_FXSAVE 0U
+#define MODE_XSAVE 1U
+#define XCR0_LEGACY 0x3ULL
+#define XCR0_AVX 0x4ULL
+
+struct xstate_selection_ffi_input {
+    uint32_t flags;
+    uint32_t maximum_basic_leaf;
+    uint32_t avx_component_size;
+    uint32_t avx_component_offset;
+    uint32_t legacy_area_size;
+    uint32_t avx_area_size;
+    uint64_t supported_xcr0;
+    uint32_t maximum_area_size;
+};
+
+struct xstate_selection_ffi_output {
+    uint32_t mode;
+    uint32_t area_size;
+    uint64_t xcr0_mask;
+};
+
+extern uint32_t starstruck_rust_xstate_select(
+    const struct xstate_selection_ffi_input *input,
+    struct xstate_selection_ffi_output *output);
+
+static struct xstate_selection_ffi_input base_input(void)
+{
+    const struct xstate_selection_ffi_input input = {
+        FLAG_FXSR_SUPPORTED | FLAG_SSE_SUPPORTED | FLAG_XSAVE_SUPPORTED,
+        0xDU,
+        256U,
+        576U,
+        576U,
+        832U,
+        XCR0_LEGACY | XCR0_AVX,
+        1024U
+    };
+    return input;
+}
+
+static void test_null_arguments(void)
+{
+    struct xstate_selection_ffi_input input = base_input();
+    struct xstate_selection_ffi_output output = {0};
+    assert(starstruck_rust_xstate_select(NULL, &output) == 0U);
+    assert(starstruck_rust_xstate_select(&input, NULL) == 0U);
+}
+
+static void test_missing_baseline_is_rejected(void)
+{
+    struct xstate_selection_ffi_input input = base_input();
+    struct xstate_selection_ffi_output output = {0};
+    input.flags &= ~FLAG_FXSR_SUPPORTED;
+    assert(starstruck_rust_xstate_select(&input, &output) == 0U);
+    input.flags |= FLAG_FXSR_SUPPORTED;
+    input.flags &= ~FLAG_SSE_SUPPORTED;
+    assert(starstruck_rust_xstate_select(&input, &output) == 0U);
+}
+
+static void test_no_xsave_uses_fxsave(void)
+{
+    struct xstate_selection_ffi_input input = base_input();
+    struct xstate_selection_ffi_output output = {0};
+    input.flags &= ~FLAG_XSAVE_SUPPORTED;
+    assert(starstruck_rust_xstate_select(&input, &output) == 1U);
+    assert(output.mode == MODE_FXSAVE);
+    assert(output.area_size == 512U);
+    assert(output.xcr0_mask == XCR0_LEGACY);
+}
+
+static void test_legacy_xsave_selection(void)
+{
+    struct xstate_selection_ffi_input input = base_input();
+    struct xstate_selection_ffi_output output = {0};
+    input.flags &= ~FLAG_AVX_CPU_SUPPORTED;
+    input.supported_xcr0 = XCR0_LEGACY;
+    assert(starstruck_rust_xstate_select(&input, &output) == 1U);
+    assert(output.mode == MODE_XSAVE);
+    assert(output.area_size == 576U);
+    assert(output.xcr0_mask == XCR0_LEGACY);
+}
+
+static void test_avx_selection(void)
+{
+    struct xstate_selection_ffi_input input = base_input();
+    struct xstate_selection_ffi_output output = {0};
+    assert(starstruck_rust_xstate_select(&input, &output) == 1U);
+    assert(output.mode == MODE_XSAVE);
+    assert(output.area_size == 832U);
+    assert(output.xcr0_mask == (XCR0_LEGACY | XCR0_AVX));
+}
+
+static void test_invalid_avx_falls_back_to_legacy(void)
+{
+    struct xstate_selection_ffi_input input = base_input();
+    struct xstate_selection_ffi_output output = {0};
+    input.avx_component_offset = 4097U;
+    assert(starstruck_rust_xstate_select(&input, &output) == 1U);
+    assert(output.mode == MODE_XSAVE);
+    assert(output.area_size == 576U);
+    assert(output.xcr0_mask == XCR0_LEGACY);
+
+    input = base_input();
+    input.avx_area_size = 4097U;
+    assert(starstruck_rust_xstate_select(&input, &output) == 1U);
+    assert(output.mode == MODE_XSAVE);
+    assert(output.area_size == 576U);
+    assert(output.xcr0_mask == XCR0_LEGACY);
+}
+
+static void test_invalid_legacy_area_falls_back_to_fxsave(void)
+{
+    struct xstate_selection_ffi_input input = base_input();
+    struct xstate_selection_ffi_output output = {0};
+    input.avx_component_size = 0U;
+    input.legacy_area_size = 4097U;
+    assert(starstruck_rust_xstate_select(&input, &output) == 1U);
+    assert(output.mode == MODE_FXSAVE);
+    assert(output.area_size == 512U);
+    assert(output.xcr0_mask == XCR0_LEGACY);
+}
+
+int main(void)
+{
+    test_null_arguments();
+    test_missing_baseline_is_rejected();
+    test_no_xsave_uses_fxsave();
+    test_legacy_xsave_selection();
+    test_avx_selection();
+    test_invalid_avx_falls_back_to_legacy();
+    test_invalid_legacy_area_falls_back_to_fxsave();
+    return 0;
+}
