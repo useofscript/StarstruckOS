@@ -4,7 +4,7 @@
 //! reservation geometry and owns the stack reservation lifecycle.
 
 use core::ffi::c_void;
-use core::mem::{align_of, offset_of, size_of};
+use core::mem::{align_of, size_of};
 use core::ptr;
 
 use crate::task_runtime::KernelStack;
