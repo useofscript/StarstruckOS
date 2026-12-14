@@ -1,4 +1,5 @@
 #include "task_context.h"
+#include "kernel_stack.h"
 
 #include <assert.h>
 #include <stdint.h>
