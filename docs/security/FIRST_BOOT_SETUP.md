@@ -89,6 +89,7 @@ The defaults live in `etc/starstruckos/setup-defaults.conf`. `make test-setup-de
 - There is no password hint, because a hint is stored in plain text and often gives the password away.
 - The password is held in memory only until it is hashed with Argon2id (maintained library, per-account salt), then the buffer is zeroed. It never appears in logs, crash records, or the setup-state record.
 - The account is **local and anonymous**: no email, phone number, birth date, or online identity is asked for or stored.
+- Name rules (`rust/kernel/src/account_names.rs`, used by the screens for early errors and re-checked by the broker at commit): the **user name** is a lowercase ASCII letter followed by lowercase letters, digits, `_` or `-`, at most 32, not ending in `-`, so Linux tools, archives and Windows file sharing all accept it; system names (`root`, `setup`, `fyxa`, `sentinel`, ...) and Windows device names (`con`, `nul`, `com1`, ...) are reserved. The suggested user name is the first word of the display name, lowercased, letters and digits only (`user` if nothing is left, with `1` added to a reserved name). The **display name** is any text of 1 to 64 characters (256 bytes) without control characters or the Unicode text-direction characters that can disguise text. The **computer name** is a lowercase host-name label of up to 63 characters and must not contain the user name.
 
 ### 4.2 Local recovery code (optional)
 
