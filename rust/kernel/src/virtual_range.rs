@@ -126,7 +126,6 @@ fn insert_free(allocator: &mut VirtualRangeAllocator, base: u64, pages: u64) {
         .partition_point(|range| range.virtual_base < base);
 
     if allocator.free_range_count == MAX_FREE_RANGES {
-        let mut left_end = 0;
         let Some(new_end) = range_end(base, pages) else {
             return;
         };
@@ -135,7 +134,6 @@ fn insert_free(allocator: &mut VirtualRangeAllocator, base: u64, pages: u64) {
             let Some(end) = range_end(left.virtual_base, left.page_count) else {
                 return;
             };
-            left_end = end;
             end == base
         } else {
             false
@@ -161,7 +159,6 @@ fn insert_free(allocator: &mut VirtualRangeAllocator, base: u64, pages: u64) {
             allocator.free_ranges[index].page_count =
                 allocator.free_ranges[index].page_count.wrapping_add(pages);
         }
-        let _ = left_end;
         return;
     }
 
