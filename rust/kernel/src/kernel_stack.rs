@@ -8,42 +8,15 @@ use core::mem::{align_of, offset_of, size_of};
 use core::ptr;
 
 use crate::task_runtime::KernelStack;
+use crate::virtual_range::VirtualRangeAllocator;
 
 const PAGE_SIZE: u64 = 4096;
 const MIN_STACK_PAGES: u64 = 4;
 const MAX_STACK_PAGES: u64 = 64;
 const GUARD_PAGES: u64 = 2;
 const LOWER_LIMIT: u64 = 0x0000_8000_0000_0000;
-const MAX_FREE_RANGES: usize = 128;
-const MAX_ALLOCATIONS: usize = 256;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct VirtualRange {
-    virtual_base: u64,
-    page_count: u64,
-}
-
-#[repr(C)]
-pub(crate) struct VirtualRangeAllocator {
-    free_ranges: [VirtualRange; MAX_FREE_RANGES],
-    allocated_ranges: [VirtualRange; MAX_ALLOCATIONS],
-    free_range_count: usize,
-    allocated_range_count: usize,
-    managed_base: u64,
-    managed_pages: u64,
-    free_pages: u64,
-    allocated_pages: u64,
-}
 
 const _: () = assert!(size_of::<KernelStack>() == 32);
-const _: () = assert!(size_of::<VirtualRange>() == 16);
-const _: () = assert!(size_of::<VirtualRangeAllocator>() == 6192);
-const _: () = assert!(offset_of!(VirtualRangeAllocator, allocated_ranges) == 2048);
-const _: () = assert!(offset_of!(VirtualRangeAllocator, free_range_count) == 6144);
-const _: () = assert!(offset_of!(VirtualRangeAllocator, allocated_range_count) == 6152);
-const _: () = assert!(offset_of!(VirtualRangeAllocator, managed_base) == 6160);
-const _: () = assert!(offset_of!(VirtualRangeAllocator, allocated_pages) == 6184);
 
 unsafe extern "C" {
     fn starstruck_vrange_validate(allocator: *const VirtualRangeAllocator) -> i32;
