@@ -372,3 +372,181 @@ pub unsafe extern "C" fn starstruck_rust_xstate_write_xcr0(mask: u64, supported_
         0
     }
 }
+
+const fn selection_output(
+    configuration: crate::xstate::XstateConfiguration,
+) -> XstateSelectionFfiOutput {
+    XstateSelectionFfiOutput {
+        mode: match configuration.mode {
+            XstateMode::Fxsave => MODE_FXSAVE,
+            XstateMode::Xsave => MODE_XSAVE,
+        },
+        area_size: configuration.area_size,
+        xcr0_mask: configuration.xcr0_mask,
+    }
+}
+
+/// Restore the safe FXSAVE configuration after XSAVE setup has begun.
+///
+/// # Safety
+/// Must be called at CPL0 while CR4.OSXSAVE is enabled or after a failed
+/// XSETBV attempt that left the legacy XCR0 mask active.
+unsafe fn restore_fxsave_configuration(supported_xcr0: u64) {
+    // SAFETY: The caller guarantees CPL0 and this helper restores only the
+    // already-validated x87/SSE legacy mask before disabling OSXSAVE.
+    let _ = unsafe { starstruck_rust_xstate_write_xcr0(XCR0_LEGACY, supported_xcr0) };
+    // SAFETY: The caller guarantees CPL0 execution.
+    let _ = unsafe { starstruck_rust_xstate_disable_osxsave() };
+}
+
+/// Initialize x87/SSE and select the kernel's FXSAVE, XSAVE, or AVX state mode.
+///
+/// This is the complete bootstrap xstate initialization path. It discovers
+/// hardware capabilities, prepares the legacy baseline, enables OSXSAVE only
+/// when supported, measures actual enabled save-area sizes, and applies the
+/// pure Rust selection policy. It never enables state components beyond
+/// x87/SSE/AVX.
+///
+/// # Safety
+/// Must be called exactly once at CPL0 on the bootstrap processor before any
+/// task is initialized or any FXSAVE/XSAVE instruction is executed. The output
+/// pointer must reference a valid, properly aligned writable structure.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_xstate_initialize(
+    output: *mut XstateSelectionFfiOutput,
+) -> u32 {
+    if output.is_null() {
+        return 0;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut hardware = XstateHardwareFacts::default();
+        // SAFETY: The caller guarantees a valid output buffer for this FFI call.
+        if unsafe { starstruck_rust_xstate_discover(&mut hardware) } == 0 {
+            return 0;
+        }
+
+        let baseline = FLAG_FXSR_SUPPORTED | FLAG_SSE_SUPPORTED;
+        if hardware.flags & baseline != baseline {
+            return 0;
+        }
+
+        // SAFETY: This initializer's contract guarantees CPL0 bootstrap context.
+        if unsafe { starstruck_rust_xstate_prepare_legacy() } == 0 {
+            return 0;
+        }
+
+        let fallback = crate::xstate::XstateConfiguration::fxsave();
+        if hardware.maximum_basic_leaf < 0xD
+            || hardware.flags & FLAG_XSAVE_SUPPORTED == 0
+            || hardware.supported_xcr0 & XCR0_LEGACY != XCR0_LEGACY
+            || hardware.maximum_area_size < crate::xstate::XSAVE_MINIMUM_AREA_SIZE
+        {
+            // SAFETY: The legacy baseline is active and OSXSAVE remains clear.
+            unsafe { output.write(selection_output(fallback)) };
+            return 1;
+        }
+
+        // SAFETY: Capability checks above establish legacy XSAVE support.
+        if unsafe { starstruck_rust_xstate_enable_osxsave() } == 0 {
+            // SAFETY: CPL0 is guaranteed; clearing an already-clear bit is safe.
+            let _ = unsafe { starstruck_rust_xstate_disable_osxsave() };
+            unsafe { output.write(selection_output(fallback)) };
+            return 1;
+        }
+
+        // SAFETY: The hardware and supported mask were both validated above.
+        if unsafe { starstruck_rust_xstate_write_xcr0(XCR0_LEGACY, hardware.supported_xcr0) } == 0 {
+            // SAFETY: CPL0 is guaranteed; no task has been initialized yet.
+            let _ = unsafe { starstruck_rust_xstate_disable_osxsave() };
+            unsafe { output.write(selection_output(fallback)) };
+            return 1;
+        }
+
+        let legacy_area_size = starstruck_rust_xstate_read_enabled_area_size();
+        let capabilities = XstateCapabilities {
+            supported_xcr0: hardware.supported_xcr0,
+            enabled_area_size: legacy_area_size,
+            maximum_area_size: hardware.maximum_area_size,
+            xsave_supported: true,
+            osxsave_enabled: false,
+        };
+        let mut selection = XstateSelectionInput {
+            fxsr_supported: hardware.flags & FLAG_FXSR_SUPPORTED != 0,
+            sse_supported: hardware.flags & FLAG_SSE_SUPPORTED != 0,
+            maximum_basic_leaf: hardware.maximum_basic_leaf,
+            avx_cpu_supported: hardware.flags & FLAG_AVX_CPU_SUPPORTED != 0,
+            avx_component_size: hardware.avx_component_size,
+            avx_component_offset: hardware.avx_component_offset,
+            legacy_area_size,
+            avx_area_size: crate::xstate::XSAVE_MINIMUM_AREA_SIZE,
+        };
+
+        let Some(candidate) = select_configuration(&capabilities, &selection) else {
+            // SAFETY: CPL0 is guaranteed; restore legacy state before returning.
+            unsafe { restore_fxsave_configuration(hardware.supported_xcr0) };
+            return 0;
+        };
+
+        if candidate.mode == XstateMode::Fxsave {
+            // SAFETY: CPL0 is guaranteed; restore legacy state before fallback.
+            unsafe { restore_fxsave_configuration(hardware.supported_xcr0) };
+            unsafe { output.write(selection_output(fallback)) };
+            return 1;
+        }
+
+        let mut selected = candidate;
+        let mut avx_area_size = 0;
+        if candidate.xcr0_mask & crate::xstate::XCR0_AVX != 0 {
+            // SAFETY: Candidate mask is restricted by the pure policy and
+            // revalidated against live hardware by the XCR0 writer.
+            if unsafe {
+                starstruck_rust_xstate_write_xcr0(candidate.xcr0_mask, hardware.supported_xcr0)
+            } != 0
+            {
+                avx_area_size = starstruck_rust_xstate_read_enabled_area_size();
+            }
+        }
+
+        selection.avx_area_size = avx_area_size;
+        let Some(final_configuration) = select_configuration(&capabilities, &selection) else {
+            // SAFETY: CPL0 is guaranteed; restore legacy state before returning.
+            unsafe { restore_fxsave_configuration(hardware.supported_xcr0) };
+            return 0;
+        };
+
+        if final_configuration.mode == XstateMode::Fxsave {
+            // SAFETY: CPL0 is guaranteed; restore legacy state before fallback.
+            unsafe { restore_fxsave_configuration(hardware.supported_xcr0) };
+            unsafe { output.write(selection_output(fallback)) };
+            return 1;
+        }
+
+        if final_configuration.xcr0_mask != selected.xcr0_mask {
+            // SAFETY: The final mask is restricted to supported legacy/AVX bits.
+            if unsafe {
+                starstruck_rust_xstate_write_xcr0(
+                    final_configuration.xcr0_mask,
+                    hardware.supported_xcr0,
+                )
+            } == 0
+            {
+                // SAFETY: CPL0 is guaranteed; restore legacy state before fallback.
+                unsafe { restore_fxsave_configuration(hardware.supported_xcr0) };
+                unsafe { output.write(selection_output(fallback)) };
+                return 1;
+            }
+        }
+
+        selected = final_configuration;
+        // SAFETY: The caller guarantees a valid writable output pointer.
+        unsafe { output.write(selection_output(selected)) };
+        1
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        0
+    }
+}

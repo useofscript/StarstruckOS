@@ -101,7 +101,7 @@ pub struct XstateConfiguration {
 }
 
 impl XstateConfiguration {
-    const fn fxsave() -> Self {
+    pub const fn fxsave() -> Self {
         Self {
             mode: XstateMode::Fxsave,
             area_size: XSAVE_LEGACY_AREA_SIZE,
