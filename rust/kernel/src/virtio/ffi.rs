@@ -25,6 +25,7 @@ use crate::storage::exfat::ExfatFileSystem;
 use crate::storage::ext2::Ext2FileSystem;
 use crate::storage::fat::{FatFileSystem, FatType};
 use crate::storage::fs::{FileSystem, FsError, NodeKind};
+use crate::storage::ntfs::NtfsFileSystem;
 use crate::storage::partition::{
     PartitionDevice, PartitionError, PartitionTable, TableKind, check_gpt_backup,
     read_partition_table,
@@ -269,12 +270,15 @@ pub const BLK_FS_WRITE_REFUSED: u32 = 10;
 pub const FS_KIND_FAT: u32 = 1;
 pub const FS_KIND_EXT2: u32 = 2;
 pub const FS_KIND_EXFAT: u32 = 3;
+pub const FS_KIND_NTFS: u32 = 4;
 
 /// File read result: `format` for an ext2 volume. FAT volumes report 12, 16
 /// or 32.
 pub const FORMAT_EXT2: u32 = 2;
 /// File read result: `format` for an exFAT volume.
 pub const FORMAT_EXFAT: u32 = 3;
+/// File read result: `format` for an NTFS volume.
+pub const FORMAT_NTFS: u32 = 4;
 
 /// Longest path, in bytes, that a file read accepts from the caller.
 pub const FILE_READ_MAX_PATH: usize = 256;
@@ -329,7 +333,8 @@ pub struct VirtioBlkPartitionScanFfi {
 pub struct VirtioBlkFileReadFfi {
     /// Slot of the partition holding the volume in its table (0-based).
     pub partition_index: u32,
-    /// 12, 16 or 32 for FAT; `FORMAT_EXT2` for ext2; `FORMAT_EXFAT` for exFAT.
+    /// 12, 16 or 32 for FAT; `FORMAT_EXT2` for ext2; `FORMAT_EXFAT` for exFAT;
+    /// `FORMAT_NTFS` for NTFS.
     pub format: u32,
     /// Size of the file in bytes, from its directory entry.
     pub file_size: u64,
@@ -513,6 +518,7 @@ enum VolumeKind {
     Fat,
     Ext2,
     Exfat,
+    Ntfs,
 }
 
 /// A mount result as the partition search uses it: `Ok(Some)` to read from
@@ -563,7 +569,7 @@ fn read_volume_file<D: BlockDevice>(
         // The filesystem borrows `disk`; keep it inside this block so the
         // I/O detail can be read from `disk` afterwards.
         let outcome = (|| {
-            let device = PartitionDevice::new(&mut *disk, partition)
+            let mut device = PartitionDevice::new(&mut *disk, partition)
                 .map_err(|error| Err((BLK_PARTITION_INVALID, partition_error_code(error))))?;
             let mut result = VirtioBlkFileReadFfi {
                 partition_index: partition.table_index,
@@ -571,6 +577,11 @@ fn read_volume_file<D: BlockDevice>(
             };
             match kind {
                 VolumeKind::Fat => {
+                    // An NTFS boot sector keeps FAT's layout; skip it rather
+                    // than report it as a damaged FAT volume.
+                    if NtfsFileSystem::has_signature(&mut device).map_err(Ok)? {
+                        return Ok(None);
+                    }
                     let Some(mut fs) = mounted(FatFileSystem::mount(device))? else {
                         return Ok(None);
                     };
@@ -593,6 +604,13 @@ fn read_volume_file<D: BlockDevice>(
                         return Ok(None);
                     };
                     result.format = FORMAT_EXFAT;
+                    copy_file_start(&mut fs, path, &mut result).map_err(Ok)?;
+                }
+                VolumeKind::Ntfs => {
+                    let Some(mut fs) = mounted(NtfsFileSystem::mount(device))? else {
+                        return Ok(None);
+                    };
+                    result.format = FORMAT_NTFS;
                     copy_file_start(&mut fs, path, &mut result).map_err(Ok)?;
                 }
             }
@@ -992,10 +1010,10 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_partition_scan(
     }
 }
 
-/// Find the first partition of format `kind` (`FS_KIND_FAT`, `FS_KIND_EXT2`
-/// or `FS_KIND_EXFAT`) on a virtio-blk disk and read the start of the file at
-/// `path` (bytes, `/`-separated; FAT ignores ASCII case, exFAT ignores case
-/// through the volume's up-case table, ext2 does not),
+/// Find the first partition of format `kind` (`FS_KIND_FAT`, `FS_KIND_EXT2`,
+/// `FS_KIND_EXFAT` or `FS_KIND_NTFS`) on a virtio-blk disk and read the start
+/// of the file at `path` (bytes, `/`-separated; FAT ignores ASCII case, exFAT
+/// and NTFS ignore case through the volume's up-case table, ext2 does not),
 /// then reset the device. Reads only: this never writes to the disk.
 ///
 /// # Safety
@@ -1018,6 +1036,7 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_file_read(
         FS_KIND_FAT => Some(VolumeKind::Fat),
         FS_KIND_EXT2 => Some(VolumeKind::Ext2),
         FS_KIND_EXFAT => Some(VolumeKind::Exfat),
+        FS_KIND_NTFS => Some(VolumeKind::Ntfs),
         _ => None,
     };
     let Some(kind) = kind.filter(|_| {
@@ -1427,8 +1446,9 @@ mod tests {
 
     /// A GPT disk whose second partition holds a FAT12 volume with
     /// `/STARSTRUCK/HELLO.TXT`, whose third holds an ext2 volume with
-    /// `/starstruck/hello.txt` and whose fourth holds an exFAT volume with
-    /// `/Starstruck/Hello.txt`, as the QEMU boot test builds it.
+    /// `/starstruck/hello.txt`, whose fourth holds an exFAT volume with
+    /// `/Starstruck/Hello.txt` and whose fifth holds an NTFS volume with
+    /// `/Starstruck.txt`, as the QEMU boot test builds it.
     fn fat_disk() -> crate::storage::partition::tests::Disk {
         use crate::storage::fat::tests::Image;
         use crate::storage::partition::tests::Gpt;
@@ -1452,12 +1472,21 @@ mod tests {
         exfat.add_file(dir, "Hello.txt", b"STARSTRUCK EXFAT FILE MARKER");
         let exfat = exfat.into_bytes();
 
-        let mut disk = Gpt::new(6400)
+        let mut ntfs = crate::storage::ntfs::tests::Image::new();
+        let root = crate::storage::ntfs::tests::ROOT;
+        ntfs.add_file(root, "Starstruck.txt", b"STARSTRUCK NTFS FILE MARKER");
+        let ntfs = ntfs.build().into_bytes();
+        assert!(ntfs.len() <= 2048 * SECTOR_SIZE);
+
+        let mut disk = Gpt::new(8500)
             .entry(0, 34, 1000)
             .entry(1, 1100, 1100 + 2047)
             .entry(2, 3200, 3200 + 511)
             .entry(3, 4000, 4000 + 2047)
+            .entry(4, 6200, 6200 + 2047)
             .build();
+        let start = 6200 * SECTOR_SIZE;
+        disk.bytes[start..start + ntfs.len()].copy_from_slice(&ntfs);
         let start = 4000 * SECTOR_SIZE;
         disk.bytes[start..start + exfat.len()].copy_from_slice(&exfat);
         let start = 3200 * SECTOR_SIZE;
@@ -1527,6 +1556,32 @@ mod tests {
                 b"/starstruck/hello.txt",
                 |_| 0
             ),
+            Err((BLK_FS_NOT_FOUND, 0))
+        );
+
+        // NTFS names ignore case through the volume's $UpCase table, and the
+        // FAT, ext2 and blank partitions before it are skipped.
+        let result =
+            read_volume_file(&mut disk, VolumeKind::Ntfs, b"/STARSTRUCK.txt", |_| 0).unwrap();
+        assert_eq!((result.partition_index, result.format), (4, FORMAT_NTFS));
+        assert_eq!((result.file_size, result.bytes_read), (27, 27));
+        assert_eq!(&result.data[..27], b"STARSTRUCK NTFS FILE MARKER");
+        // Metadata files are not readable through a path.
+        assert_eq!(
+            read_volume_file(&mut disk, VolumeKind::Ntfs, b"/$MFT", |_| 0),
+            Err((BLK_FS_NOT_FOUND, 5))
+        );
+        // A torn MFT record (its update sequence no longer matches) stops
+        // the search.
+        disk.sector_mut(6200 + 16).fill(0xA5);
+        assert!(matches!(
+            read_volume_file(&mut disk, VolumeKind::Ntfs, b"/starstruck.txt", |_| 0),
+            Err((BLK_FS_INVALID, _))
+        ));
+        // With no NTFS volume at all, nothing is found.
+        disk.sector_mut(6200).fill(0);
+        assert_eq!(
+            read_volume_file(&mut disk, VolumeKind::Ntfs, b"/starstruck.txt", |_| 0),
             Err((BLK_FS_NOT_FOUND, 0))
         );
     }
