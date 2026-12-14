@@ -36,7 +36,7 @@ extern uint32_t starstruck_rust_xstate_select(
 static struct xstate_selection_ffi_input base_input(void)
 {
     const struct xstate_selection_ffi_input input = {
-        FLAG_FXSR_SUPPORTED | FLAG_SSE_SUPPORTED | FLAG_XSAVE_SUPPORTED,
+        FLAG_FXSR_SUPPORTED | FLAG_SSE_SUPPORTED | FLAG_AVX_CPU_SUPPORTED | FLAG_XSAVE_SUPPORTED,
         0xDU,
         256U,
         576U,
