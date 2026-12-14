@@ -101,7 +101,8 @@ unsafe fn manager_ref<'a>(manager: *const TaskManager) -> Option<&'a TaskManager
 }
 
 unsafe fn manager_mut<'a>(manager: *mut TaskManager) -> Option<&'a mut TaskManager> {
-    if manager.is_null() || !(manager as usize).is_multiple_of(core::mem::align_of::<TaskManager>()) {
+    if manager.is_null() || !(manager as usize).is_multiple_of(core::mem::align_of::<TaskManager>())
+    {
         return None;
     }
     // SAFETY: The C ABI contract requires an exclusively writable manager object.
