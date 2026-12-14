@@ -69,8 +69,8 @@ pub fn validate_transfer(
         return Err(BlockError::OutOfRange);
     }
 
-    let block_size = usize::try_from(block_size_bytes)
-        .map_err(|_| BlockError::ArithmeticOverflow)?;
+    let block_size =
+        usize::try_from(block_size_bytes).map_err(|_| BlockError::ArithmeticOverflow)?;
     let byte_offset_u64 = lba
         .checked_mul(u64::from(block_size_bytes))
         .ok_or(BlockError::ArithmeticOverflow)?;
@@ -108,18 +108,10 @@ pub trait BlockDevice {
     fn block_count(&self) -> u64;
 
     /// Backend read implementation. The default public method validates first.
-    fn read_blocks_impl(
-        &mut self,
-        range: BlockRange,
-        buffer: &mut [u8],
-    ) -> Result<(), BlockError>;
+    fn read_blocks_impl(&mut self, range: BlockRange, buffer: &mut [u8]) -> Result<(), BlockError>;
 
     /// Backend write implementation. The default public method validates first.
-    fn write_blocks_impl(
-        &mut self,
-        range: BlockRange,
-        buffer: &[u8],
-    ) -> Result<(), BlockError>;
+    fn write_blocks_impl(&mut self, range: BlockRange, buffer: &[u8]) -> Result<(), BlockError>;
 
     /// Read an exact number of complete logical blocks.
     fn read_blocks(
@@ -222,19 +214,34 @@ mod tests {
         assert_eq!(range.block_count(), 1);
         assert_eq!(range.byte_offset(), 1536);
         assert_eq!(range.byte_len(), 512);
-        assert_eq!(validate_transfer(512, 4, 0, 4, 2048).unwrap().byte_len(), 2048);
+        assert_eq!(
+            validate_transfer(512, 4, 0, 4, 2048).unwrap().byte_len(),
+            2048
+        );
     }
 
     #[test]
     fn rejects_invalid_geometry_and_zero_length_transfers() {
-        assert_eq!(validate_transfer(0, 4, 0, 1, 0), Err(BlockError::InvalidGeometry));
-        assert_eq!(validate_transfer(512, 0, 0, 1, 512), Err(BlockError::InvalidGeometry));
-        assert_eq!(validate_transfer(512, 4, 0, 0, 0), Err(BlockError::ZeroBlockCount));
+        assert_eq!(
+            validate_transfer(0, 4, 0, 1, 0),
+            Err(BlockError::InvalidGeometry)
+        );
+        assert_eq!(
+            validate_transfer(512, 0, 0, 1, 512),
+            Err(BlockError::InvalidGeometry)
+        );
+        assert_eq!(
+            validate_transfer(512, 4, 0, 0, 0),
+            Err(BlockError::ZeroBlockCount)
+        );
     }
 
     #[test]
     fn rejects_out_of_range_and_overflowing_lbas() {
-        assert_eq!(validate_transfer(512, 4, 4, 1, 512), Err(BlockError::OutOfRange));
+        assert_eq!(
+            validate_transfer(512, 4, 4, 1, 512),
+            Err(BlockError::OutOfRange)
+        );
         assert_eq!(
             validate_transfer(512, u64::MAX, u64::MAX, 1, 512),
             Err(BlockError::ArithmeticOverflow)
@@ -253,8 +260,14 @@ mod tests {
 
     #[test]
     fn rejects_short_and_oversized_buffers() {
-        assert_eq!(validate_transfer(512, 4, 0, 1, 511), Err(BlockError::BufferLengthMismatch));
-        assert_eq!(validate_transfer(512, 4, 0, 1, 513), Err(BlockError::BufferLengthMismatch));
+        assert_eq!(
+            validate_transfer(512, 4, 0, 1, 511),
+            Err(BlockError::BufferLengthMismatch)
+        );
+        assert_eq!(
+            validate_transfer(512, 4, 0, 1, 513),
+            Err(BlockError::BufferLengthMismatch)
+        );
     }
 
     #[test]
@@ -284,7 +297,13 @@ mod tests {
         let mut device = MemoryDevice::new();
         device.fail_io = true;
         let mut buffer = [0u8; BLOCK_SIZE];
-        assert_eq!(device.read_blocks(0, 1, &mut buffer), Err(BlockError::DeviceIo));
-        assert_eq!(device.write_blocks(0, 1, &buffer), Err(BlockError::DeviceIo));
+        assert_eq!(
+            device.read_blocks(0, 1, &mut buffer),
+            Err(BlockError::DeviceIo)
+        );
+        assert_eq!(
+            device.write_blocks(0, 1, &buffer),
+            Err(BlockError::DeviceIo)
+        );
     }
 }
