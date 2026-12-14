@@ -102,6 +102,8 @@ pub enum FsError {
     NeedsCheck,
     /// Not enough free space for the change.
     NoSpace,
+    /// Something with that name already exists.
+    AlreadyExists,
 }
 
 impl From<BlockError> for FsError {
