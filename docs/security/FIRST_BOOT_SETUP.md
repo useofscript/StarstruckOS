@@ -77,7 +77,7 @@ Back keeps what was entered. A password survives Back only within the account sc
 | Fyxa | **Off** | Fyxa grants | Settings › Fyxa |
 | Fyxa permission levels | See §6.2 | Fyxa grants | Settings › Fyxa |
 
-A host test (§11, step 3) checks this table against the defaults file so that a change to any "off" default fails CI unless the test and this document are changed in the same PR.
+The defaults live in `etc/starstruckos/setup-defaults.conf`. `make test-setup-defaults` (part of `make test`) runs `scripts/check-setup-defaults.py`, which rejects a malformed file, unknown, missing or duplicate keys, and out-of-range values, and fails if any setting that can send data off the machine or let Fyxa act defaults to on. The list of settings that must stay off lives in the checker, not the data file, so turning one on needs a change to the checker too, which a reviewer will see.
 
 ### 4.1 The account
 
@@ -220,7 +220,7 @@ Each step is small and host-tested. Steps 2 to 5 need nothing from other areas.
 
 1. This document and the roadmap item.
 2. **Setup-state record** format and parser (pure, bounded, dual-slot selection), host tests with malformed records, following `boot/state/`.
-3. **Settings schema and defaults file** as data, plus a host test that every privacy, network, and Fyxa-acting default is off and that the table in §4 matches the file.
+3. Done: **Settings schema and defaults file** as data (`etc/starstruckos/setup-defaults.conf`), plus a host check (`scripts/check-setup-defaults.py`, `make test-setup-defaults`) that every privacy, network, and Fyxa-acting default is off.
 4. **Fyxa grant model**: the permission levels as a typed structure, the "tighten without password, loosen with password" rule, and the check the executor runs against a plan step, all as pure logic with host tests.
 5. **Setup flow state machine**: screen order, Back/Next/Skip, which screens are required, what Back keeps or clears, and the commit step, as pure logic with host tests (no drawing).
 6. Broker operations for setup and the commit transaction, once the broker and protected store exist.

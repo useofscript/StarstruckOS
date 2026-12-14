@@ -153,6 +153,15 @@ $(BUILD)/starstruck-uefi.so: $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD
 		$(UEFI_CRT) $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o \
 		-L/usr/lib -lefi -lgnuefi -o $@
 
+# First-boot setup defaults: every setting that can send data off the
+# machine or let Fyxa act must default to off (docs/security/FIRST_BOOT_SETUP.md).
+# Added to `test` with its own rule line so the shared target lists stay untouched.
+.PHONY: test-setup-defaults
+test: test-setup-defaults
+test-setup-defaults:
+	python3 scripts/check-setup-defaults.py --self-test
+	python3 scripts/check-setup-defaults.py etc/starstruckos/setup-defaults.conf
+
 test-uefi-config: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/uefi \
 		boot/uefi/config.c boot/uefi/config_test.c -o $(BUILD)/uefi_config_test
