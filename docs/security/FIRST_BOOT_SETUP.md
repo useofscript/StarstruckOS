@@ -168,6 +168,8 @@ Turning Fyxa off revokes every grant at once, stops the service, and frees its m
 - Fyxa holds no handle to the permission store, and "change a permission" is not an operation in the repair allowlist, so no plan, prompt, or model output can widen Fyxa's own access (threat S3).
 - Settings › Fyxa › History lists what Fyxa read (by category and time, not contents) and every plan it suggested, with what the owner approved and what the executor did. This is the audit trail from fyxa.md, kept locally and covered by the diagnostic-history retention setting; executed repairs are also in the repair journal (SECURITY_DESIGN §6.4).
 
+Implemented (pure logic, no I/O yet) in `rust/kernel/src/fyxa_grants.rs`: the grants as a typed structure with the defaults from `setup-defaults.conf`; a grant change is classed as tightening or loosening by comparing the stored grants before and after, so a change that adds any access (including "forget my Fyxa settings" when it turns a default back on) needs the password on the trusted path; any change requested by Fyxa itself is refused, even a tightening; folder grants are per folder, at most 16, by opaque folder id, never by path. The executor's per-step check refuses Never-level operations and unknown operation codes outright, refuses Fyxa plans while Fyxa or "Suggest fixes" is off, always asks for Confirm-level steps, and asks for the password for Protected-level steps when an account exists. A test tries every combination of Fyxa's switches and shows that none lets a Fyxa plan run a Confirm, Protected or Never step without the owner.
+
 ## 7. Threat model links
 
 Setup adds one trust boundary to THREAT_MODEL.md §4:
@@ -225,7 +227,7 @@ Each step is small and host-tested. Steps 2 to 5 need nothing from other areas.
 1. This document and the roadmap item.
 2. Done: **Setup-state record** format and parser (pure, bounded, dual-slot selection) in Rust (`rust/kernel/src/setup_state.rs`), host tests with malformed records, following the pattern of `boot/state/boot_state.h`.
 3. Done: **Settings schema and defaults file** as data (`etc/starstruckos/setup-defaults.conf`), plus a host check (`scripts/check-setup-defaults.py`, `make test-setup-defaults`) that every privacy, network, and Fyxa-acting default is off.
-4. **Fyxa grant model**: the permission levels as a typed structure, the "tighten without password, loosen with password" rule, and the check the executor runs against a plan step, all as pure logic with host tests.
+4. Done. **Fyxa grant model**: the permission levels as a typed structure, the "tighten without password, loosen with password" rule, and the check the executor runs against a plan step, all as pure logic with host tests.
 5. **Setup flow state machine**: screen order, Back/Next/Skip, which screens are required, what Back keeps or clears, and the commit step, as pure logic with host tests (no drawing).
 6. Broker operations for setup and the commit transaction, once the broker and protected store exist.
 7. Screens, with Desktop, once the desktop can run a separate user-space program.
