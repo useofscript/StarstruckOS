@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "user_process.h"
+#include "user_process_state.h"
 
 #define TEST_ENTRY 0x0000700000001000ULL
 #define TEST_STACK_BASE 0x0000700000002000ULL
@@ -259,15 +260,15 @@ static void test_prepares_process_with_arguments_and_environment(void)
     assert(starstruck_x64_user_process_prepare_with_args(
         &process, &fake_space, TEST_ENTRY, TEST_STACK_TOP,
         argv, 2U, envp, 2U, 0x202U));
-    assert(process.initialized == 1U);
-    assert(process.entry == TEST_ENTRY);
-    assert(process.stack_pointer != 0U);
-    assert((process.stack_pointer & 0xFULL) == 0U);
-    assert(process.initial_frame.stack_pointer == process.stack_pointer);
+    assert(starstruck_x64_user_process_state(&process)->initialized == 1U);
+    assert(starstruck_x64_user_process_state(&process)->entry == TEST_ENTRY);
+    assert(starstruck_x64_user_process_state(&process)->stack_pointer != 0U);
+    assert((starstruck_x64_user_process_state(&process)->stack_pointer & 0xFULL) == 0U);
+    assert(starstruck_x64_user_process_state(&process)->initial_frame.stack_pointer == starstruck_x64_user_process_state(&process)->stack_pointer);
     assert(fake_space.reference_count == 2U);
     assert(starstruck_x64_user_process_is_unbound(&process));
 
-    cursor = process.stack_pointer;
+    cursor = starstruck_x64_user_process_state(&process)->stack_pointer;
     assert(read_word(cursor) == 2U);
     cursor += 8U;
     assert(strcmp(read_string(read_word(cursor)), "starstruck") == 0);
@@ -297,10 +298,10 @@ static void test_empty_arguments_and_environment(void)
     assert(starstruck_x64_user_process_prepare_with_args(
         &process, &fake_space, TEST_ENTRY, TEST_STACK_TOP,
         NULL, 0U, NULL, 0U, 0x202U));
-    assert(read_word(process.stack_pointer) == 0U);
-    assert(read_word(process.stack_pointer + 8U) == 0U);
-    assert(read_word(process.stack_pointer + 16U) == 0U);
-    assert(read_word(process.stack_pointer + 24U) == 0U);
+    assert(read_word(starstruck_x64_user_process_state(&process)->stack_pointer) == 0U);
+    assert(read_word(starstruck_x64_user_process_state(&process)->stack_pointer + 8U) == 0U);
+    assert(read_word(starstruck_x64_user_process_state(&process)->stack_pointer + 16U) == 0U);
+    assert(read_word(starstruck_x64_user_process_state(&process)->stack_pointer + 24U) == 0U);
     assert(starstruck_x64_user_process_destroy(&process));
 }
 
@@ -314,7 +315,7 @@ static void test_rejects_invalid_entry_or_stack_without_preparing(void)
     assert(!starstruck_x64_user_process_prepare_with_args(
         &process, &fake_space, TEST_ENTRY, TEST_STACK_TOP,
         argv, 1U, NULL, 0U, 0x202U));
-    assert(process.initialized == 0U);
+    assert(starstruck_x64_user_process_state(&process)->initialized == 0U);
     assert(fake_space.reference_count == 1U);
 
     entry_executable = 1;
@@ -322,7 +323,7 @@ static void test_rejects_invalid_entry_or_stack_without_preparing(void)
     assert(!starstruck_x64_user_process_prepare_with_args(
         &process, &fake_space, TEST_ENTRY, TEST_STACK_TOP,
         argv, 1U, NULL, 0U, 0x202U));
-    assert(process.initialized == 0U);
+    assert(starstruck_x64_user_process_state(&process)->initialized == 0U);
     assert(fake_space.reference_count == 1U);
 }
 
@@ -336,8 +337,8 @@ static void test_rejects_copy_failure_without_binding_process(void)
     assert(!starstruck_x64_user_process_prepare_with_args(
         &process, &fake_space, TEST_ENTRY, TEST_STACK_TOP,
         argv, 1U, NULL, 0U, 0x202U));
-    assert(process.initialized == 0U);
-    assert(process.address_space == NULL);
+    assert(starstruck_x64_user_process_state(&process)->initialized == 0U);
+    assert(starstruck_x64_user_process_state(&process)->address_space == NULL);
     assert(fake_space.reference_count == 1U);
 }
 
@@ -349,12 +350,12 @@ static void test_allocates_guarded_stack_and_releases_it(void)
     reset_fixture();
     assert(starstruck_x64_user_process_prepare_with_allocated_stack(
         &process, &fake_space, TEST_ENTRY, argv, 2U, NULL, 0U, 0x202U));
-    assert(process.owns_stack == 1U);
-    assert(process.owned_stack_base == OWNED_STACK_BASE);
-    assert(process.owned_stack_top == OWNED_STACK_TOP);
-    assert(process.owned_stack_page_count == OWNED_STACK_PAGES);
-    assert(process.stack_pointer >= OWNED_STACK_BASE);
-    assert(process.stack_pointer < OWNED_STACK_TOP);
+    assert(starstruck_x64_user_process_state(&process)->owns_stack == 1U);
+    assert(starstruck_x64_user_process_state(&process)->owned_stack_base == OWNED_STACK_BASE);
+    assert(starstruck_x64_user_process_state(&process)->owned_stack_top == OWNED_STACK_TOP);
+    assert(starstruck_x64_user_process_state(&process)->owned_stack_page_count == OWNED_STACK_PAGES);
+    assert(starstruck_x64_user_process_state(&process)->stack_pointer >= OWNED_STACK_BASE);
+    assert(starstruck_x64_user_process_state(&process)->stack_pointer < OWNED_STACK_TOP);
     assert(owned_page_mask == 3U);
     assert(!starstruck_address_space_user_range_accessible(
         &fake_space, STARSTRUCK_X64_USER_STACK_GUARD, 1U,
@@ -362,7 +363,7 @@ static void test_allocates_guarded_stack_and_releases_it(void)
     assert(starstruck_x64_user_process_validate(&process));
     {
         struct starstruck_x64_user_process snapshot = process;
-        snapshot.owned_stack_base += STARSTRUCK_VMM_PAGE_SIZE;
+        starstruck_x64_user_process_state(&snapshot)->owned_stack_base += STARSTRUCK_VMM_PAGE_SIZE;
         assert(!starstruck_x64_user_process_matches_snapshot(&process, &snapshot));
     }
     {
@@ -373,8 +374,8 @@ static void test_allocates_guarded_stack_and_releases_it(void)
         assert(owned_page_mask == 3U);
         assert(starstruck_x64_user_process_unbind_task(&process, scheduler, 7U));
     }
-    assert(read_word(process.stack_pointer) == 2U);
-    assert(strcmp(read_string(read_word(process.stack_pointer + 8U)),
+    assert(read_word(starstruck_x64_user_process_state(&process)->stack_pointer) == 2U);
+    assert(strcmp(read_string(read_word(starstruck_x64_user_process_state(&process)->stack_pointer + 8U)),
         "owned-stack") == 0);
     assert(starstruck_x64_user_process_destroy(&process));
     assert(owned_page_mask == 0U);
@@ -391,7 +392,7 @@ static void test_rolls_back_partial_stack_allocation(void)
     fail_allocation_call = 2U;
     assert(!starstruck_x64_user_process_prepare_with_allocated_stack(
         &process, &fake_space, TEST_ENTRY, argv, 1U, NULL, 0U, 0x202U));
-    assert(process.initialized == 0U);
+    assert(starstruck_x64_user_process_state(&process)->initialized == 0U);
     assert(owned_page_mask == 0U);
     assert(fake_space.mapping_count == 0U);
     assert(fake_space.reference_count == 1U);
@@ -406,7 +407,7 @@ static void test_rolls_back_stack_when_argument_copy_fails(void)
     copy_should_fail = 1;
     assert(!starstruck_x64_user_process_prepare_with_allocated_stack(
         &process, &fake_space, TEST_ENTRY, argv, 1U, NULL, 0U, 0x202U));
-    assert(process.initialized == 0U);
+    assert(starstruck_x64_user_process_state(&process)->initialized == 0U);
     assert(owned_page_mask == 0U);
     assert(fake_space.mapping_count == 0U);
     assert(fake_space.reference_count == 1U);

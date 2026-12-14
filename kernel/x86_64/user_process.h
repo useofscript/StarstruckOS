@@ -23,20 +23,16 @@ struct starstruck_x64_scheduler;
  * Kernel-owned launch metadata for a ring-3 process. Preparing or binding the
  * descriptor does not enter ring 3; an explicit user_process_enter call is
  * required. Callers must zero-initialize it before the first prepare operation.
+ *
+ * The contents are private. Callers may declare, zero-initialize, copy and
+ * pass a descriptor, but must read and change it only through the functions
+ * below. The layout lives in user_process_state.h, which only the lifecycle
+ * implementation may include (enforced by `make test-x64-user-process-private`).
  */
+#define STARSTRUCK_X64_USER_PROCESS_STORAGE_BYTES 112U
+
 struct starstruck_x64_user_process {
-    struct starstruck_address_space *address_space;
-    struct starstruck_x64_user_iret_frame initial_frame;
-    uint64_t entry;
-    uint64_t stack_pointer;
-    uint64_t owned_stack_base;
-    uint64_t owned_stack_top;
-    uint32_t owned_stack_page_count;
-    uint8_t owns_stack;
-    struct starstruck_x64_scheduler *scheduler;
-    uint64_t scheduler_task_id;
-    uint8_t task_bound;
-    uint8_t initialized;
+    _Alignas(8) uint8_t opaque[STARSTRUCK_X64_USER_PROCESS_STORAGE_BYTES];
 };
 
 /*
@@ -99,6 +95,21 @@ int starstruck_x64_user_process_is_bound_to(
     uint64_t task_id);
 int starstruck_x64_user_process_is_unbound(
     const struct starstruck_x64_user_process *process);
+/*
+ * Non-zero once a prepare call has succeeded and until destroy clears the
+ * descriptor. This reads the lifecycle flag only; it does not validate.
+ */
+int starstruck_x64_user_process_is_prepared(
+    const struct starstruck_x64_user_process *process);
+
+/*
+ * Record that a prepared, unbound process owns the standard two-page stack at
+ * the top of the user window (already mapped by the caller), so destroy
+ * releases those pages. Fails, leaving ownership unchanged, unless the
+ * resulting descriptor validates.
+ */
+int starstruck_x64_user_process_adopt_owned_stack(
+    struct starstruck_x64_user_process *process);
 
 /*
  * Bind a prepared process to a scheduler-owned kernel task. Binding alone does

@@ -6,6 +6,7 @@
 #include "scheduler.h"
 #include "syscall.h"
 #include "user_process.h"
+#include "user_process_state.h"
 
 #define TEST_USER_CODE (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x1000ULL)
 #define TEST_USER_STACK (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x3000ULL)
@@ -139,11 +140,11 @@ static void reset_fixture(void)
     test_space = (struct starstruck_address_space){0};
     test_space.vmm.root_physical_address = TEST_CR3;
     test_process = (struct starstruck_x64_user_process){0};
-    test_process.address_space = &test_space;
-    test_process.scheduler = &test_scheduler;
-    test_process.scheduler_task_id = TEST_TASK_ID;
-    test_process.task_bound = 1U;
-    test_process.initialized = 1U;
+    starstruck_x64_user_process_state(&test_process)->address_space = &test_space;
+    starstruck_x64_user_process_state(&test_process)->scheduler = &test_scheduler;
+    starstruck_x64_user_process_state(&test_process)->scheduler_task_id = TEST_TASK_ID;
+    starstruck_x64_user_process_state(&test_process)->task_bound = 1U;
+    starstruck_x64_user_process_state(&test_process)->initialized = 1U;
     test_scheduler = (struct starstruck_x64_scheduler){0};
     test_task = (struct starstruck_x64_scheduler_task){0};
     test_task.id = TEST_TASK_ID;

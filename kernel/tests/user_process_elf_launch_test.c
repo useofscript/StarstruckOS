@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "user_process_elf_launch.h"
+#include "user_process_state.h"
 
 static struct starstruck_address_space fake_space;
 static struct starstruck_x64_user_process fake_process;
@@ -69,8 +70,15 @@ int starstruck_x64_user_process_prepare_with_allocated_stack(
     assert(entry == 0x700000001000ULL);
     ++prepare_calls;
     if (prepare_result)
-        process->initialized = 1U;
+        starstruck_x64_user_process_state(process)->initialized = 1U;
     return prepare_result;
+}
+
+int starstruck_x64_user_process_is_prepared(
+    const struct starstruck_x64_user_process *process)
+{
+    return process != NULL &&
+           starstruck_x64_user_process_state_const(process)->initialized != 0U;
 }
 
 int starstruck_x64_user_process_schedule(
@@ -92,7 +100,7 @@ int starstruck_x64_user_process_destroy(
     assert(process == &fake_process);
     ++destroy_calls;
     if (destroy_result)
-        process->initialized = 0U;
+        starstruck_x64_user_process_state(process)->initialized = 0U;
     return destroy_result;
 }
 

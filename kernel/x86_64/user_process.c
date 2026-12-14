@@ -1,7 +1,12 @@
 #include "user_process.h"
+#include "user_process_state.h"
 
 #include <stddef.h>
 #include <stdint.h>
+
+/* Private views of the opaque descriptor (see user_process_state.h). */
+#define STATE(process) starstruck_x64_user_process_state(process)
+#define CSTATE(process) starstruck_x64_user_process_state_const(process)
 
 static void clear_process(struct starstruck_x64_user_process *process)
 {
@@ -48,7 +53,7 @@ int starstruck_x64_user_process_prepare(
 {
     struct starstruck_x64_user_iret_frame frame;
 
-    if (process == NULL || process->initialized != 0U ||
+    if (process == NULL || STATE(process)->initialized != 0U ||
         !launch_mappings_valid(address_space, entry, stack_pointer))
         return 0;
 
@@ -59,18 +64,18 @@ int starstruck_x64_user_process_prepare(
     if (!starstruck_address_space_retain(address_space))
         return 0;
 
-    process->address_space = address_space;
-    process->initial_frame = frame;
-    process->entry = entry;
-    process->stack_pointer = stack_pointer;
-    process->owned_stack_base = 0U;
-    process->owned_stack_top = 0U;
-    process->owned_stack_page_count = 0U;
-    process->owns_stack = 0U;
-    process->scheduler = NULL;
-    process->scheduler_task_id = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
-    process->task_bound = 0U;
-    process->initialized = 1U;
+    STATE(process)->address_space = address_space;
+    STATE(process)->initial_frame = frame;
+    STATE(process)->entry = entry;
+    STATE(process)->stack_pointer = stack_pointer;
+    STATE(process)->owned_stack_base = 0U;
+    STATE(process)->owned_stack_top = 0U;
+    STATE(process)->owned_stack_page_count = 0U;
+    STATE(process)->owns_stack = 0U;
+    STATE(process)->scheduler = NULL;
+    STATE(process)->scheduler_task_id = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
+    STATE(process)->task_bound = 0U;
+    STATE(process)->initialized = 1U;
     return 1;
 }
 
@@ -79,26 +84,26 @@ int starstruck_x64_user_process_matches_snapshot(
     const struct starstruck_x64_user_process *snapshot)
 {
     if (process == NULL || snapshot == NULL ||
-        process->address_space != snapshot->address_space ||
-        process->entry != snapshot->entry ||
-        process->stack_pointer != snapshot->stack_pointer ||
-        process->owned_stack_base != snapshot->owned_stack_base ||
-        process->owned_stack_top != snapshot->owned_stack_top ||
-        process->owned_stack_page_count != snapshot->owned_stack_page_count ||
-        process->owns_stack != snapshot->owns_stack ||
-        process->scheduler != snapshot->scheduler ||
-        process->scheduler_task_id != snapshot->scheduler_task_id ||
-        process->task_bound != snapshot->task_bound ||
-        process->initialized != snapshot->initialized ||
-        process->initial_frame.instruction_pointer !=
-            snapshot->initial_frame.instruction_pointer ||
-        process->initial_frame.code_segment !=
-            snapshot->initial_frame.code_segment ||
-        process->initial_frame.rflags != snapshot->initial_frame.rflags ||
-        process->initial_frame.stack_pointer !=
-            snapshot->initial_frame.stack_pointer ||
-        process->initial_frame.stack_segment !=
-            snapshot->initial_frame.stack_segment)
+        CSTATE(process)->address_space != CSTATE(snapshot)->address_space ||
+        CSTATE(process)->entry != CSTATE(snapshot)->entry ||
+        CSTATE(process)->stack_pointer != CSTATE(snapshot)->stack_pointer ||
+        CSTATE(process)->owned_stack_base != CSTATE(snapshot)->owned_stack_base ||
+        CSTATE(process)->owned_stack_top != CSTATE(snapshot)->owned_stack_top ||
+        CSTATE(process)->owned_stack_page_count != CSTATE(snapshot)->owned_stack_page_count ||
+        CSTATE(process)->owns_stack != CSTATE(snapshot)->owns_stack ||
+        CSTATE(process)->scheduler != CSTATE(snapshot)->scheduler ||
+        CSTATE(process)->scheduler_task_id != CSTATE(snapshot)->scheduler_task_id ||
+        CSTATE(process)->task_bound != CSTATE(snapshot)->task_bound ||
+        CSTATE(process)->initialized != CSTATE(snapshot)->initialized ||
+        CSTATE(process)->initial_frame.instruction_pointer !=
+            CSTATE(snapshot)->initial_frame.instruction_pointer ||
+        CSTATE(process)->initial_frame.code_segment !=
+            CSTATE(snapshot)->initial_frame.code_segment ||
+        CSTATE(process)->initial_frame.rflags != CSTATE(snapshot)->initial_frame.rflags ||
+        CSTATE(process)->initial_frame.stack_pointer !=
+            CSTATE(snapshot)->initial_frame.stack_pointer ||
+        CSTATE(process)->initial_frame.stack_segment !=
+            CSTATE(snapshot)->initial_frame.stack_segment)
         return 0;
     return 1;
 }
@@ -108,48 +113,48 @@ int starstruck_x64_user_process_validate(
 {
     struct starstruck_x64_user_iret_frame expected;
 
-    if (process == NULL || process->initialized != 1U ||
-        process->address_space == NULL || process->task_bound > 1U ||
-        (process->task_bound == 0U &&
-         (process->scheduler != NULL ||
-          process->scheduler_task_id != STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID)) ||
-        (process->task_bound == 1U &&
-         (process->scheduler == NULL ||
-          process->scheduler_task_id == STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID)) ||
-        process->owns_stack > 1U ||
-        (process->owns_stack == 0U &&
-         (process->owned_stack_base != 0U ||
-          process->owned_stack_top != 0U ||
-          process->owned_stack_page_count != 0U)) ||
-        (process->owns_stack == 1U &&
-         (process->owned_stack_base != STARSTRUCK_X64_USER_STACK_BASE ||
-          process->owned_stack_top != STARSTRUCK_X64_USER_STACK_TOP ||
-          process->owned_stack_page_count != STARSTRUCK_X64_USER_STACK_PAGE_COUNT ||
-          process->stack_pointer < process->owned_stack_base ||
-          process->stack_pointer >= process->owned_stack_top ||
+    if (process == NULL || CSTATE(process)->initialized != 1U ||
+        CSTATE(process)->address_space == NULL || CSTATE(process)->task_bound > 1U ||
+        (CSTATE(process)->task_bound == 0U &&
+         (CSTATE(process)->scheduler != NULL ||
+          CSTATE(process)->scheduler_task_id != STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID)) ||
+        (CSTATE(process)->task_bound == 1U &&
+         (CSTATE(process)->scheduler == NULL ||
+          CSTATE(process)->scheduler_task_id == STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID)) ||
+        CSTATE(process)->owns_stack > 1U ||
+        (CSTATE(process)->owns_stack == 0U &&
+         (CSTATE(process)->owned_stack_base != 0U ||
+          CSTATE(process)->owned_stack_top != 0U ||
+          CSTATE(process)->owned_stack_page_count != 0U)) ||
+        (CSTATE(process)->owns_stack == 1U &&
+         (CSTATE(process)->owned_stack_base != STARSTRUCK_X64_USER_STACK_BASE ||
+          CSTATE(process)->owned_stack_top != STARSTRUCK_X64_USER_STACK_TOP ||
+          CSTATE(process)->owned_stack_page_count != STARSTRUCK_X64_USER_STACK_PAGE_COUNT ||
+          CSTATE(process)->stack_pointer < CSTATE(process)->owned_stack_base ||
+          CSTATE(process)->stack_pointer >= CSTATE(process)->owned_stack_top ||
           !starstruck_address_space_user_range_accessible(
-              process->address_space,
-              process->owned_stack_base,
+              CSTATE(process)->address_space,
+              CSTATE(process)->owned_stack_base,
               (size_t)STARSTRUCK_X64_USER_STACK_BYTES,
               STARSTRUCK_VMM_USER_ACCESS_READ |
                   STARSTRUCK_VMM_USER_ACCESS_WRITE) ||
           starstruck_address_space_user_range_accessible(
-              process->address_space,
+              CSTATE(process)->address_space,
               STARSTRUCK_X64_USER_STACK_GUARD,
               1U,
               STARSTRUCK_VMM_USER_ACCESS_READ))) ||
         !launch_mappings_valid(
-            process->address_space, process->entry, process->stack_pointer) ||
+            CSTATE(process)->address_space, CSTATE(process)->entry, CSTATE(process)->stack_pointer) ||
         !starstruck_x64_build_user_iret_frame(
             &expected,
-            process->entry,
-            process->stack_pointer,
-            process->initial_frame.rflags) ||
-        process->initial_frame.instruction_pointer != expected.instruction_pointer ||
-        process->initial_frame.code_segment != expected.code_segment ||
-        process->initial_frame.rflags != expected.rflags ||
-        process->initial_frame.stack_pointer != expected.stack_pointer ||
-        process->initial_frame.stack_segment != expected.stack_segment)
+            CSTATE(process)->entry,
+            CSTATE(process)->stack_pointer,
+            CSTATE(process)->initial_frame.rflags) ||
+        CSTATE(process)->initial_frame.instruction_pointer != expected.instruction_pointer ||
+        CSTATE(process)->initial_frame.code_segment != expected.code_segment ||
+        CSTATE(process)->initial_frame.rflags != expected.rflags ||
+        CSTATE(process)->initial_frame.stack_pointer != expected.stack_pointer ||
+        CSTATE(process)->initial_frame.stack_segment != expected.stack_segment)
         return 0;
 
     return 1;
@@ -160,7 +165,7 @@ struct starstruck_address_space *starstruck_x64_user_process_address_space(
 {
     if (!starstruck_x64_user_process_validate(process))
         return NULL;
-    return process->address_space;
+    return CSTATE(process)->address_space;
 }
 
 int starstruck_x64_user_process_is_bound_to(
@@ -171,19 +176,47 @@ int starstruck_x64_user_process_is_bound_to(
     return scheduler != NULL &&
         task_id != STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID &&
         starstruck_x64_user_process_validate(process) &&
-        process->task_bound == 1U &&
-        process->scheduler == scheduler &&
-        process->scheduler_task_id == task_id;
+        CSTATE(process)->task_bound == 1U &&
+        CSTATE(process)->scheduler == scheduler &&
+        CSTATE(process)->scheduler_task_id == task_id;
 }
 
 int starstruck_x64_user_process_is_unbound(
     const struct starstruck_x64_user_process *process)
 {
     return starstruck_x64_user_process_validate(process) &&
-        process->task_bound == 0U &&
-        process->scheduler == NULL &&
-        process->scheduler_task_id ==
+        CSTATE(process)->task_bound == 0U &&
+        CSTATE(process)->scheduler == NULL &&
+        CSTATE(process)->scheduler_task_id ==
             STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
+}
+
+int starstruck_x64_user_process_is_prepared(
+    const struct starstruck_x64_user_process *process)
+{
+    return process != NULL && CSTATE(process)->initialized != 0U;
+}
+
+int starstruck_x64_user_process_adopt_owned_stack(
+    struct starstruck_x64_user_process *process)
+{
+    if (!starstruck_x64_user_process_is_unbound(process) ||
+        STATE(process)->owns_stack != 0U)
+        return 0;
+
+    STATE(process)->owned_stack_base = STARSTRUCK_X64_USER_STACK_BASE;
+    STATE(process)->owned_stack_top = STARSTRUCK_X64_USER_STACK_TOP;
+    STATE(process)->owned_stack_page_count =
+        STARSTRUCK_X64_USER_STACK_PAGE_COUNT;
+    STATE(process)->owns_stack = 1U;
+    if (!starstruck_x64_user_process_validate(process)) {
+        STATE(process)->owned_stack_base = 0U;
+        STATE(process)->owned_stack_top = 0U;
+        STATE(process)->owned_stack_page_count = 0U;
+        STATE(process)->owns_stack = 0U;
+        return 0;
+    }
+    return 1;
 }
 
 int starstruck_x64_user_process_bind_task(
@@ -195,13 +228,13 @@ int starstruck_x64_user_process_bind_task(
         task_id == 0U ||
         task_id == STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID ||
         !starstruck_x64_user_process_validate(process) ||
-        process->task_bound != 0U ||
-        !starstruck_address_space_bind_execution(process->address_space))
+        STATE(process)->task_bound != 0U ||
+        !starstruck_address_space_bind_execution(STATE(process)->address_space))
         return 0;
 
-    process->scheduler = scheduler;
-    process->scheduler_task_id = task_id;
-    process->task_bound = 1U;
+    STATE(process)->scheduler = scheduler;
+    STATE(process)->scheduler_task_id = task_id;
+    STATE(process)->task_bound = 1U;
     return 1;
 }
 
@@ -211,15 +244,15 @@ int starstruck_x64_user_process_unbind_task(
     uint64_t task_id)
 {
     if (process == NULL || scheduler == NULL ||
-        process->initialized != 1U || process->task_bound != 1U ||
-        process->scheduler != scheduler ||
-        process->scheduler_task_id != task_id ||
-        !starstruck_address_space_unbind_execution(process->address_space))
+        STATE(process)->initialized != 1U || STATE(process)->task_bound != 1U ||
+        STATE(process)->scheduler != scheduler ||
+        STATE(process)->scheduler_task_id != task_id ||
+        !starstruck_address_space_unbind_execution(STATE(process)->address_space))
         return 0;
 
-    process->scheduler = NULL;
-    process->scheduler_task_id = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
-    process->task_bound = 0U;
+    STATE(process)->scheduler = NULL;
+    STATE(process)->scheduler_task_id = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
+    STATE(process)->task_bound = 0U;
     return 1;
 }
 
@@ -228,14 +261,14 @@ int starstruck_x64_user_process_destroy(
 {
     struct starstruck_address_space *address_space;
 
-    if (process == NULL || process->initialized != 1U ||
-        process->task_bound != 0U || process->scheduler != NULL ||
-        process->scheduler_task_id != STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID ||
-        process->address_space == NULL ||
+    if (process == NULL || STATE(process)->initialized != 1U ||
+        STATE(process)->task_bound != 0U || STATE(process)->scheduler != NULL ||
+        STATE(process)->scheduler_task_id != STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID ||
+        STATE(process)->address_space == NULL ||
         !starstruck_x64_user_process_validate(process))
         return 0;
 
-    address_space = process->address_space;
+    address_space = STATE(process)->address_space;
     if (address_space->reference_count == 1U) {
         /* Destroying the final address-space reference reclaims every mapping. */
         if (!starstruck_address_space_destroy(address_space))
@@ -244,10 +277,10 @@ int starstruck_x64_user_process_destroy(
         size_t i;
         if (address_space->execution_bindings != 0U)
             return 0;
-        if (process->owns_stack == 1U) {
+        if (STATE(process)->owns_stack == 1U) {
             /* Preflight every owned frame before changing the mapping set. */
-            for (i = 0U; i < process->owned_stack_page_count; ++i) {
-                uint64_t address = process->owned_stack_base +
+            for (i = 0U; i < STATE(process)->owned_stack_page_count; ++i) {
+                uint64_t address = STATE(process)->owned_stack_base +
                     (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE;
                 size_t j;
                 int found = 0;
@@ -268,8 +301,8 @@ int starstruck_x64_user_process_destroy(
                 if (!found)
                     return 0;
             }
-            for (i = process->owned_stack_page_count; i > 0U; --i) {
-                uint64_t address = process->owned_stack_base +
+            for (i = STATE(process)->owned_stack_page_count; i > 0U; --i) {
+                uint64_t address = STATE(process)->owned_stack_base +
                     (uint64_t)(i - 1U) * STARSTRUCK_VMM_PAGE_SIZE;
                 if (!starstruck_address_space_unmap_user_page(
                         address_space, address))

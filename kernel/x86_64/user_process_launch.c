@@ -20,7 +20,7 @@ int starstruck_x64_user_process_prepare_with_args(
      * stack. The caller owns the mapped stack and must discard it on any later
      * failure, because a failed copy can leave a partial, unbound image there.
      */
-    if (process == NULL || process->initialized != 0U ||
+    if (process == NULL || starstruck_x64_user_process_is_prepared(process) ||
         address_space == NULL ||
         !starstruck_address_space_validate(address_space) ||
         entry < STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
@@ -53,7 +53,7 @@ int starstruck_x64_user_process_prepare_with_allocated_stack(
     uint32_t allocated = 0U;
     uint32_t i;
 
-    if (process == NULL || process->initialized != 0U ||
+    if (process == NULL || starstruck_x64_user_process_is_prepared(process) ||
         address_space == NULL ||
         !starstruck_address_space_validate(address_space) ||
         address_space->execution_bindings != 0U ||
@@ -83,15 +83,7 @@ int starstruck_x64_user_process_prepare_with_allocated_stack(
             argv, argc, envp, envc, requested_rflags))
         goto rollback;
 
-    process->owned_stack_base = STARSTRUCK_X64_USER_STACK_BASE;
-    process->owned_stack_top = STARSTRUCK_X64_USER_STACK_TOP;
-    process->owned_stack_page_count = STARSTRUCK_X64_USER_STACK_PAGE_COUNT;
-    process->owns_stack = 1U;
-    if (!starstruck_x64_user_process_validate(process)) {
-        process->owned_stack_base = 0U;
-        process->owned_stack_top = 0U;
-        process->owned_stack_page_count = 0U;
-        process->owns_stack = 0U;
+    if (!starstruck_x64_user_process_adopt_owned_stack(process)) {
         (void)starstruck_x64_user_process_destroy(process);
         goto rollback;
     }
