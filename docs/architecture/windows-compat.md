@@ -151,7 +151,7 @@ file and path rules over the StarstruckOS filesystem (with drive-letter
 mapping and case-insensitive lookup), a persistent registry stored through
 the storage layer, environment and process creation (`CreateProcess`).
 
-Needs: P1 persistent writes (including long file names), P3 IPC and handles.
+Needs: P1 persistent writes, P3 IPC and handles.
 
 ### W5 — Windows GUI
 
