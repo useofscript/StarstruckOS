@@ -21,14 +21,19 @@ extern void starstruck_x64_task_context_switch_asm(
     struct starstruck_x64_task_context *current,
     const struct starstruck_x64_task_context *next);
 
-extern void starstruck_x64_task_start(void);
-
 extern uint32_t starstruck_rust_task_context_prepare_current(
     struct starstruck_x64_task_context *context,
     uint64_t stack_base,
     uint64_t stack_size);
 extern uint32_t starstruck_rust_task_context_valid(
     const struct starstruck_x64_task_context *context);
+extern uint32_t starstruck_rust_task_context_initialize(
+    struct starstruck_x64_task_context *context,
+    uint64_t stack_base,
+    uint64_t stack_size,
+    starstruck_x64_task_entry entry,
+    void *argument,
+    starstruck_x64_task_exit on_exit);
 
 static int stack_range_valid(uint64_t base, uint64_t size)
 {
@@ -58,38 +63,8 @@ int starstruck_x64_task_context_initialize(
     void *argument,
     starstruck_x64_task_exit on_exit)
 {
-    uint64_t stack_end;
-    uint64_t initial_rsp;
-    uint64_t entry_address = (uint64_t)(uintptr_t)entry;
-    uint64_t exit_address = (uint64_t)(uintptr_t)on_exit;
-
-    if (context == NULL || entry == NULL || on_exit == NULL ||
-        !stack_range_valid(stack_base, stack_size) ||
-        entry_address < 0x1000ULL ||
-        entry_address >= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT ||
-        exit_address < 0x1000ULL ||
-        exit_address >= STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT)
-        return 0;
-
-    stack_end = stack_base + stack_size;
-    if ((stack_end & 0xFULL) != 0U || stack_end < stack_base + 8U)
-        return 0;
-    initial_rsp = stack_end - 8U;
-
-    if (!starstruck_x64_task_context_prepare_current(
-            context, stack_base, stack_size))
-        return 0;
-
-    context->rsp = initial_rsp;
-    context->rip = (uint64_t)(uintptr_t)starstruck_x64_task_start;
-    context->r12 = entry_address;
-    context->r13 = (uint64_t)(uintptr_t)argument;
-    context->r14 = exit_address;
-    context->flags = STARSTRUCK_X64_TASK_CONTEXT_PREPARED |
-        STARSTRUCK_X64_TASK_CONTEXT_INITIAL;
-
-    *(uint64_t *)(uintptr_t)initial_rsp = 0U;
-    return starstruck_x64_task_context_valid(context);
+    return starstruck_rust_task_context_initialize(
+        context, stack_base, stack_size, entry, argument, on_exit) != 0U;
 }
 
 int starstruck_x64_task_context_valid(
