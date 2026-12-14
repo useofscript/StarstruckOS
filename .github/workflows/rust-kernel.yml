@@ -35,6 +35,13 @@ jobs:
       - name: Test pure Rust kernel capability logic
         run: cargo +1.100.1 test --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu
 
+      - name: Read NTFS volumes made by ntfs-3g
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ntfs-3g
+          python3 scripts/ntfs-test-images.py "$RUNNER_TEMP/ntfs-images"
+          STARSTRUCK_NTFS_IMAGES="$RUNNER_TEMP/ntfs-images" cargo +1.100.1 test --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu storage::ntfs::tests::reads_images_made_by_mkntfs -- --exact
+
       - name: Build Rust static library for C ABI tests
         run: cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu --release
 
