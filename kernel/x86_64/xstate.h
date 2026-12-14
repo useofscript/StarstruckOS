@@ -66,6 +66,8 @@ uint32_t starstruck_rust_xstate_prepare_legacy(void);
 uint32_t starstruck_rust_xstate_enable_osxsave(void);
 uint32_t starstruck_rust_xstate_disable_osxsave(void);
 uint32_t starstruck_rust_xstate_write_xcr0(uint64_t mask, uint64_t supported_xcr0);
+uint32_t starstruck_rust_xstate_initialize(
+    struct starstruck_rust_xstate_selection_output *output);
 uint32_t starstruck_rust_xstate_select(
     const struct starstruck_rust_xstate_selection_input *input,
     struct starstruck_rust_xstate_selection_output *output);
