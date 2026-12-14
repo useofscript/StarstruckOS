@@ -15,7 +15,7 @@ pub mod pci;
 pub mod queue;
 pub mod transport;
 
-pub use blk::{BlkError, BlkTransport, DmaRegion, VirtioBlk};
+pub use blk::{BlkError, BlkTransport, DmaRegion, VirtioBlk, VirtioBlockDevice};
 pub use pci::{
     BarKind, PciConfigSpace, VirtioCapabilityError, VirtioDeviceKind, VirtioPciLayout,
     VirtioRegion, classify_device, decode_bar, parse_virtio_capabilities,

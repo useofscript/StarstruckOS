@@ -12,11 +12,15 @@
 use core::ffi::c_void;
 use core::ptr;
 
-use super::blk::{BlkError, DmaRegion, MmioBlkTransport, SECTOR_SIZE, ScratchError, VirtioBlk};
+use super::blk::{
+    BlkError, DmaRegion, MmioBlkTransport, SECTOR_SIZE, ScratchError, VirtioBlk, VirtioBlockDevice,
+    write_test_pattern,
+};
 use super::pci::{
     BarKind, PciConfigSpace, VirtioCapabilityError, VirtioDeviceKind, VirtioRegion,
     classify_device, decode_bar, parse_virtio_capabilities,
 };
+use crate::storage::block::BlockDevice;
 
 /// Reads one dword of the probed function's configuration space.
 ///
@@ -263,6 +267,8 @@ const fn blk_error_code(error: BlkError) -> u32 {
 
 /// Detail code for a scratch check refused because it named sector 0.
 const DETAIL_PROTECTED_SECTOR: u32 = 15;
+/// Detail code for a transfer the block layer refused before any request.
+const DETAIL_BLOCK_LAYER: u32 = 16;
 
 fn dma_region(page: &VirtioDmaPageFfi) -> Option<DmaRegion> {
     if page.virt == 0
@@ -416,7 +422,8 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_read_sector(
 }
 
 /// Write the test pattern to `sector` of a disposable scratch disk, read it
-/// back, compare, and reset the device.
+/// back and compare; then write and verify the next two sectors through the
+/// generic [`BlockDevice`] layer; then reset the device.
 ///
 /// Nothing is written unless the device is writable and its sector 0 starts
 /// with the writable scratch signature ([`BLK_NOT_SCRATCH`] otherwise);
@@ -436,12 +443,42 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_scratch_write_check(
 ) -> u32 {
     let work = |device: &mut VirtioBlk<'_, MmioBlkTransport>, request_mem: DmaRegion| {
         // SAFETY: the request page meets the driver's requirements.
-        unsafe { device.scratch_write_check(request_mem, sector) }.map_err(|error| match error {
-            ScratchError::Blk(error) => (BLK_READ_REQUEST_FAILED, blk_error_code(error)),
-            ScratchError::NotScratch => (BLK_NOT_SCRATCH, 0),
-            ScratchError::ProtectedSector => (BLK_READ_BAD_ARGUMENT, DETAIL_PROTECTED_SECTOR),
-            ScratchError::VerifyMismatch => (BLK_VERIFY_MISMATCH, 0),
-        })
+        unsafe { device.scratch_write_check(request_mem, sector) }.map_err(
+            |error| match error {
+                ScratchError::Blk(error) => (BLK_READ_REQUEST_FAILED, blk_error_code(error)),
+                ScratchError::NotScratch => (BLK_NOT_SCRATCH, 0),
+                ScratchError::ProtectedSector => (BLK_READ_BAD_ARGUMENT, DETAIL_PROTECTED_SECTOR),
+                ScratchError::VerifyMismatch => (BLK_VERIFY_MISMATCH, 0),
+            },
+        )?;
+        // The disk is now known to be a writable, signed scratch disk. Run the
+        // next two sectors through the generic block layer as one transfer.
+        let first = sector.checked_add(1).ok_or((BLK_READ_BAD_ARGUMENT, 0))?;
+        let mut expected = [0u8; 2 * SECTOR_SIZE];
+        expected[..SECTOR_SIZE].copy_from_slice(&write_test_pattern(first));
+        expected[SECTOR_SIZE..].copy_from_slice(&write_test_pattern(
+            first.checked_add(1).ok_or((BLK_READ_BAD_ARGUMENT, 0))?,
+        ));
+        // SAFETY: as above.
+        let mut disk = unsafe { VirtioBlockDevice::new(device, request_mem) }
+            .map_err(|error| (BLK_READ_REQUEST_FAILED, blk_error_code(error)))?;
+        let block_failure = |disk: &VirtioBlockDevice<'_, '_, MmioBlkTransport>| {
+            (
+                BLK_READ_REQUEST_FAILED,
+                disk.last_error().map_or(DETAIL_BLOCK_LAYER, blk_error_code),
+            )
+        };
+        if disk.write_blocks(first, 2, &expected).is_err() {
+            return Err(block_failure(&disk));
+        }
+        let mut back = [0u8; 2 * SECTOR_SIZE];
+        if disk.read_blocks(first, 2, &mut back).is_err() {
+            return Err(block_failure(&disk));
+        }
+        if back != expected {
+            return Err((BLK_VERIFY_MISMATCH, 0));
+        }
+        Ok(())
     };
     // SAFETY: forwarded from the caller.
     unsafe {
