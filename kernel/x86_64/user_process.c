@@ -219,18 +219,66 @@ int starstruck_x64_user_process_adopt_owned_stack(
     return 1;
 }
 
+/*
+ * The pages the initial IRETQ frame points at: the page holding the first
+ * instruction and the page holding the first stack slot below RSP. W^X keeps
+ * them distinct (one is executable, the other writable).
+ */
+static uint64_t initial_code_page(
+    const struct starstruck_x64_user_process_state *state)
+{
+    return state->entry & ~(STARSTRUCK_VMM_PAGE_SIZE - 1U);
+}
+
+static uint64_t initial_stack_page(
+    const struct starstruck_x64_user_process_state *state)
+{
+    return (state->stack_pointer - 1U) & ~(STARSTRUCK_VMM_PAGE_SIZE - 1U);
+}
+
 int starstruck_x64_user_process_bind_task(
     struct starstruck_x64_user_process *process,
     struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id)
 {
+    struct starstruck_address_space *space;
+    uint64_t code_page, stack_page;
+
     if (process == NULL || scheduler == NULL ||
         task_id == 0U ||
         task_id == STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID ||
         !starstruck_x64_user_process_validate(process) ||
-        STATE(process)->task_bound != 0U ||
-        !starstruck_address_space_bind_execution(STATE(process)->address_space))
+        STATE(process)->task_bound != 0U)
         return 0;
+
+    space = STATE(process)->address_space;
+    code_page = initial_code_page(STATE(process));
+    stack_page = initial_stack_page(STATE(process));
+    if (code_page == stack_page ||
+        !starstruck_address_space_bind_execution(space))
+        return 0;
+
+    /*
+     * Pin the frames behind the initial frame's code and stack pages for as
+     * long as a scheduler task owns this process. The binding above already
+     * freezes the mapping layout; the pins also stop the physical allocator
+     * from freeing or reusing these frames through any other path.
+     */
+    if (!starstruck_address_space_pin_user_page(
+            space, code_page,
+            STARSTRUCK_VMM_USER_ACCESS_READ |
+                STARSTRUCK_VMM_USER_ACCESS_EXECUTE)) {
+        (void)starstruck_address_space_unbind_execution(space);
+        return 0;
+    }
+    if (!starstruck_address_space_pin_user_page(
+            space, stack_page,
+            STARSTRUCK_VMM_USER_ACCESS_READ |
+                STARSTRUCK_VMM_USER_ACCESS_WRITE)) {
+        (void)starstruck_address_space_unpin_user_page(space, code_page);
+        (void)starstruck_address_space_unbind_execution(space);
+        return 0;
+    }
 
     STATE(process)->scheduler = scheduler;
     STATE(process)->scheduler_task_id = task_id;
@@ -243,11 +291,36 @@ int starstruck_x64_user_process_unbind_task(
     struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id)
 {
+    struct starstruck_address_space *space;
+    uint64_t code_page, stack_page;
+    uint32_t code_pins = 0U, stack_pins = 0U;
+
     if (process == NULL || scheduler == NULL ||
         STATE(process)->initialized != 1U || STATE(process)->task_bound != 1U ||
         STATE(process)->scheduler != scheduler ||
         STATE(process)->scheduler_task_id != task_id ||
-        !starstruck_address_space_unbind_execution(STATE(process)->address_space))
+        STATE(process)->address_space == NULL ||
+        STATE(process)->address_space->execution_bindings == 0U)
+        return 0;
+
+    space = STATE(process)->address_space;
+    code_page = initial_code_page(STATE(process));
+    stack_page = initial_stack_page(STATE(process));
+
+    /* Check both pins first so a failure leaves the binding untouched. */
+    if (!starstruck_address_space_user_page_pins(space, code_page, &code_pins) ||
+        !starstruck_address_space_user_page_pins(space, stack_page, &stack_pins) ||
+        code_pins == 0U || stack_pins == 0U)
+        return 0;
+    if (!starstruck_address_space_unpin_user_page(space, stack_page))
+        return 0;
+    if (!starstruck_address_space_unpin_user_page(space, code_page)) {
+        (void)starstruck_address_space_pin_user_page(
+            space, stack_page,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE);
+        return 0;
+    }
+    if (!starstruck_address_space_unbind_execution(space))
         return 0;
 
     STATE(process)->scheduler = NULL;

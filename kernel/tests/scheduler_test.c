@@ -348,6 +348,18 @@ static void run_scheduler_test(void *unused)
         }
         assert(test_space.reference_count == 3U);
         assert(test_space.execution_bindings == 1U);
+        {
+            /* The initial frame's code and stack frames are pinned while bound. */
+            uint32_t references = 0U, pins = 0U;
+            assert(starstruck_pmm_frame_metadata_get(
+                &pmm, code_physical, &references, &pins));
+            assert(pins == 1U);
+            assert(starstruck_pmm_frame_metadata_get(
+                &pmm, stack_physical, &references, &pins));
+            assert(pins == 1U);
+            assert(!starstruck_pmm_free_page(&pmm, code_physical));
+            assert(!starstruck_pmm_free_page(&pmm, stack_physical));
+        }
         assert(!starstruck_x64_user_process_destroy(&test_user_process));
         {
             uint64_t blocked_page = 0U;
@@ -402,6 +414,17 @@ static void run_scheduler_test(void *unused)
         assert(starstruck_x64_scheduler_reap(&scheduler, user_task_id));
         assert(starstruck_x64_user_process_state(&test_user_process)->task_bound == 0U);
         assert(test_space.execution_bindings == 0U);
+        {
+            /* Reaping drops the execution pins. */
+            uint32_t references = 0U, pins = 1U;
+            assert(starstruck_pmm_frame_metadata_get(
+                &pmm, code_physical, &references, &pins));
+            assert(pins == 0U);
+            pins = 1U;
+            assert(starstruck_pmm_frame_metadata_get(
+                &pmm, stack_physical, &references, &pins));
+            assert(pins == 0U);
+        }
         assert(starstruck_x64_user_process_state(&test_user_process)->scheduler == NULL);
         assert(starstruck_x64_user_process_state(&test_user_process)->scheduler_task_id ==
             STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID);
