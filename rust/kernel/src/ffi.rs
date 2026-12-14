@@ -105,7 +105,6 @@ pub unsafe extern "C" fn starstruck_rust_xstate_select(
     1
 }
 
-
 /// Discover xstate-related CPUID facts on the bootstrap processor.
 ///
 /// Returns 1 and writes the result when the required CPUID leaves are
@@ -115,9 +114,7 @@ pub unsafe extern "C" fn starstruck_rust_xstate_select(
 /// The output pointer must reference a valid, properly aligned writable
 /// XstateHardwareFacts structure for the duration of the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn starstruck_rust_xstate_discover(
-    output: *mut XstateHardwareFacts,
-) -> u32 {
+pub unsafe extern "C" fn starstruck_rust_xstate_discover(output: *mut XstateHardwareFacts) -> u32 {
     if output.is_null() {
         return 0;
     }
@@ -154,13 +151,10 @@ pub unsafe extern "C" fn starstruck_rust_xstate_discover(
             facts.flags |= FLAG_XSAVE_SUPPORTED;
         }
 
-        if facts.maximum_basic_leaf >= 0xD
-            && facts.flags & FLAG_XSAVE_SUPPORTED != 0
-        {
+        if facts.maximum_basic_leaf >= 0xD && facts.flags & FLAG_XSAVE_SUPPORTED != 0 {
             // SAFETY: CPUID leaf D is advertised and XSAVE is supported.
             let leafd0 = unsafe { core::arch::x86_64::__cpuid_count(0xD, 0) };
-            facts.supported_xcr0 =
-                (leafd0.eax as u64) | ((leafd0.edx as u64) << 32);
+            facts.supported_xcr0 = (leafd0.eax as u64) | ((leafd0.edx as u64) << 32);
             facts.maximum_area_size = leafd0.ecx;
 
             if facts.flags & FLAG_AVX_CPU_SUPPORTED != 0
