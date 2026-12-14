@@ -32,7 +32,16 @@ struct starstruck_x64_xstate_capabilities {
 #define STARSTRUCK_RUST_XSTATE_MODE_FXSAVE 0U
 #define STARSTRUCK_RUST_XSTATE_MODE_XSAVE 1U
 
-/* Layout must match rust/kernel/src/ffi.rs exactly. */
+/* Layouts must match rust/kernel/src/ffi.rs exactly. */
+struct starstruck_rust_xstate_hardware_facts {
+    uint32_t flags;
+    uint32_t maximum_basic_leaf;
+    uint64_t supported_xcr0;
+    uint32_t maximum_area_size;
+    uint32_t avx_component_size;
+    uint32_t avx_component_offset;
+};
+
 struct starstruck_rust_xstate_selection_input {
     uint32_t flags;
     uint32_t maximum_basic_leaf;
@@ -50,6 +59,9 @@ struct starstruck_rust_xstate_selection_output {
     uint64_t xcr0_mask;
 };
 
+uint32_t starstruck_rust_xstate_discover(
+    struct starstruck_rust_xstate_hardware_facts *facts);
+uint32_t starstruck_rust_xstate_read_enabled_area_size(void);
 uint32_t starstruck_rust_xstate_select(
     const struct starstruck_rust_xstate_selection_input *input,
     struct starstruck_rust_xstate_selection_output *output);
