@@ -71,7 +71,7 @@ Back keeps what was entered. A password survives Back only within the account sc
 | Location services | **Off** | Privacy policy | Settings › Privacy |
 | Keep local diagnostic history | **On, 14 days, local only** (needed by Sentinel; never sent anywhere) | Privacy policy | Settings › Privacy |
 | Send crash reports or diagnostics | **Not offered.** StarstruckOS has no telemetry or crash upload service. Sharing a report is a separate, manual action each time | — | — |
-| Check for updates | **Off** (open question Q1) | Update policy | Settings › Updates |
+| Check for updates | **Off**, with a local reminder (D1) | Update policy | Settings › Updates |
 | Install updates automatically | **Off** | Update policy | Settings › Updates |
 | Recovery point before each update | **On** | Update policy | Settings › Updates |
 | Fyxa | **Off** | Fyxa grants | Settings › Fyxa |
@@ -88,7 +88,7 @@ A host test (§11, step 3) checks this table against the defaults file so that a
 
 ### 4.2 Local recovery code (optional)
 
-If the owner forgets the password, an offline machine has no "reset by email". Setup therefore offers, and does not pre-select, a **local recovery code**: a random code shown once for the owner to write down. Only its Argon2id hash is stored. In Sentinel recovery, the code can authorize one operation: setting a new password for that account. It cannot read files and is not a second login. If the owner skips it, a forgotten password can only be fixed by reinstalling (user files stay on disk but, once disk encryption exists, may be unreadable). Setup says this in one plain sentence. See open question Q3.
+If the owner forgets the password, an offline machine has no "reset by email". Setup therefore offers, and does not pre-select, a **local recovery code**: a random code shown once for the owner to write down. Only its Argon2id hash is stored. In Sentinel recovery, the code can authorize one operation: setting a new password for that account. It cannot read files and is not a second login. If the owner skips it, a forgotten password can only be fixed by reinstalling (user files stay on disk but, once disk encryption exists, may be unreadable). Setup says this in one plain sentence. See decision D3.
 
 ## 5. What is stored and where
 
@@ -152,7 +152,7 @@ These map directly onto the authorization levels in SECURITY_DESIGN §6.2. Fyxa 
 | Protected repairs | Filesystem metadata repair, broader rollback | **Always asks and needs the password** |
 | Never | Format, repartition, delete user files, reinstall, change Secure Boot keys or firmware | Not available to Fyxa or the executor at all |
 | Network for Fyxa | Any network use by Fyxa | **Off**; not offered in setup |
-| Help in recovery | Let the local model explain findings in Sentinel recovery | **Off** (Sentinel's deterministic recovery works either way); see Q4 |
+| Help in recovery | Let the local model explain findings in Sentinel recovery (explaining only; it reads, never acts) | **Follows the Fyxa switch**: on when Fyxa is on, and can be turned off on its own (D4). Sentinel's deterministic recovery works either way |
 
 Turning Fyxa off revokes every grant at once, stops the service, and frees its memory. Grants are kept so that turning it back on restores them, unless the owner chooses "forget my Fyxa settings".
 
@@ -226,9 +226,11 @@ Each step is small and host-tested. Steps 2 to 5 need nothing from other areas.
 6. Broker operations for setup and the commit transaction, once the broker and protected store exist.
 7. Screens, with Desktop, once the desktop can run a separate user-space program.
 
-## 12. Open questions for the owner
+## 12. Decisions taken
 
-- **Q1. Update checks.** Checking for updates tells an update server that some StarstruckOS machine exists at this IP address, but keeping it off means security fixes are missed. This design keeps it off and explains the trade-off on screen 7. Should it stay off, or be on with the explanation?
-- **Q2. Password required.** This design requires a password because the first account is the administrator. Should a password-free login be allowed, with the password asked only for administrator tasks?
-- **Q3. Recovery code.** Offer the optional local recovery code (§4.2), or leave forgotten passwords to reinstalling?
-- **Q4. Fyxa in recovery.** Should "Help in recovery" follow the main Fyxa switch instead of being a separate switch that starts off?
+These were open questions in the first draft. They were settled for this design by picking the option that best fits the project's goals (easy for people coming from Windows and Linux, low memory, private, anonymous, secure). Each is reversible and can be changed in a later design PR.
+
+- **D1. Update checks stay off, with a local reminder.** An update check tells a server that some StarstruckOS machine exists at an IP address, so it stays off by default to keep the "nothing leaves the machine unless you turn it on" promise. To avoid machines quietly missing security fixes, screen 7 explains the trade-off in one sentence, and while checks are off the system shows a local reminder every 30 days (no network involved) with "Check now", "Turn on automatic checks" and "Remind me later". Updates from local media always work.
+- **D2. A password is required.** The first account is the administrator, and elevation through the broker needs the owner's password (privilege-management.md). A password-free administrator would make every elevation prompt meaningless. Automatic login, if ever added, is a later Settings choice that still keeps the password for administrator tasks.
+- **D3. The local recovery code is offered but not pre-selected** (§4.2). Without it, an offline machine has no way back from a forgotten password except reinstalling, which is harsh for people new to StarstruckOS. It is hashed, authorizes only a password reset in Sentinel, and the owner can skip it.
+- **D4. Help in recovery follows the Fyxa switch.** It only explains Sentinel's findings in plain words, which is reading, not acting ("Reading is free"). It never runs or approves repairs, recovery stays offline, and Sentinel works the same without it. The owner can still turn it off on its own.
