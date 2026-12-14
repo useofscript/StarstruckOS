@@ -393,6 +393,22 @@ static void debug_write_u64(uint64_t value)
     }
 }
 
+static inline uint64_t read_tsc(void)
+{
+    uint32_t low;
+    uint32_t high;
+    __asm__ __volatile__("rdtsc" : "=a"(low), "=d"(high));
+    return ((uint64_t)high << 32) | low;
+}
+
+/* Boot-time and footprint facts for the low-end performance budget check. */
+static uint64_t starstruck_boot_tsc_kernel_entry;
+static uint64_t starstruck_boot_usable_pages;
+static uint64_t starstruck_boot_kernel_image_bytes;
+static uint64_t starstruck_boot_kernel_stack_bytes;
+static uint64_t starstruck_boot_frame_metadata_bytes;
+static uint8_t starstruck_idle_reported;
+
 static __attribute__((noreturn)) void kernel_halt(void)
 {
     __asm__ __volatile__("cli");
@@ -2684,6 +2700,45 @@ static void run_user_xstate_smoke(void)
     debug_write("STARSTRUCKOS: user-mode AVX task-state isolation smoke passed\r\n");
 }
 
+/*
+ * Printed once, the first time the bootstrap context has nothing to do and
+ * halts. scripts/perf-budget.py reads these two lines; keep their format.
+ * Memory: free and in-use pages of the usable pool, pages the kernel itself
+ * allocated, and the loader-placed kernel image, kernel stack and frame
+ * metadata (which live outside the usable pool). Time: raw TSC values; under
+ * QEMU -icount they count virtual nanoseconds since machine reset.
+ */
+static void report_idle_footprint(void)
+{
+    uint64_t idle_tsc = read_tsc();
+    uint64_t free_pages = starstruck_physical_memory.free_pages;
+    uint64_t in_use_pages = starstruck_boot_usable_pages >= free_pages ?
+        starstruck_boot_usable_pages - free_pages : 0U;
+
+    debug_write("STARSTRUCKOS: idle memory; usable pages: ");
+    debug_write_u64(starstruck_boot_usable_pages);
+    debug_write("; free pages: ");
+    debug_write_u64(free_pages);
+    debug_write("; in-use pages: ");
+    debug_write_u64(in_use_pages);
+    debug_write("; kernel-allocated pages: ");
+    debug_write_u64(starstruck_physical_memory.allocated_pages);
+    debug_write("; heap bytes: ");
+    debug_write_u64(starstruck_kernel_heap_memory.heap.allocated_bytes);
+    debug_write("; kernel image bytes: ");
+    debug_write_u64(starstruck_boot_kernel_image_bytes);
+    debug_write("; kernel stack bytes: ");
+    debug_write_u64(starstruck_boot_kernel_stack_bytes);
+    debug_write("; frame metadata bytes: ");
+    debug_write_u64(starstruck_boot_frame_metadata_bytes);
+    debug_write("\r\n");
+    debug_write("STARSTRUCKOS: idle timing; tsc at kernel entry: ");
+    debug_write_u64(starstruck_boot_tsc_kernel_entry);
+    debug_write("; tsc at idle: ");
+    debug_write_u64(idle_tsc);
+    debug_write("\r\n");
+}
+
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
 {
@@ -2874,6 +2929,10 @@ static __attribute__((noreturn)) void start_desktop_session(
     for (;;) {
         __asm__ __volatile__("cli" : : : "memory");
         if (!desktop_input_pending()) {
+            if (starstruck_idle_reported == 0U) {
+                starstruck_idle_reported = 1U;
+                report_idle_footprint();
+            }
             /* STI inhibits recognition until HLT, preventing a lost wakeup. */
             __asm__ __volatile__("sti; hlt" : : : "memory");
             continue;
@@ -3603,6 +3662,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
 {
     uint64_t usable_pages = 0U;
     uint64_t current_stack_pointer;
+    starstruck_boot_tsc_kernel_entry = read_tsc();
     __asm__ __volatile__("movq %%rsp, %0" : "=r"(current_stack_pointer));
 
     if (!install_tss())
@@ -3647,6 +3707,10 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     debug_write("; free pages: ");
     debug_write_u64(starstruck_physical_memory.free_pages);
     debug_write("\r\n");
+    starstruck_boot_usable_pages = usable_pages;
+    starstruck_boot_kernel_image_bytes = info->kernel_size;
+    starstruck_boot_kernel_stack_bytes = info->kernel_stack_size;
+    starstruck_boot_frame_metadata_bytes = info->frame_metadata_size;
     debug_write("STARSTRUCKOS: usable memory MiB: ");
     debug_write_u64(usable_pages / 256U);
     debug_write("\r\n");

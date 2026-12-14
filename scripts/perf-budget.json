@@ -1,0 +1,19 @@
+{
+  "comment": "Low-end reference machine and performance budgets. See docs/architecture/performance-budget.md before changing any number here.",
+  "machine": {
+    "name": "celeron-class",
+    "qemu_machine": "q35",
+    "cpu": "Denverton-v2,-x2apic,-tsc-deadline,-spec-ctrl,-arch-capabilities,-ssbd",
+    "smp": 2,
+    "memory_mib": 2048,
+    "icount": "shift=0,sleep=off",
+    "boot_menu_timeout_seconds": 1
+  },
+  "runs": 3,
+  "budgets": {
+    "kernel_ram_kib": 5632,
+    "unavailable_ram_kib": 57344,
+    "kernel_boot_ms": 1100,
+    "total_boot_ms": 3500
+  }
+}

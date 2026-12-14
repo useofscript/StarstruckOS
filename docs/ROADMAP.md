@@ -18,6 +18,19 @@ StarstruckOS aims to be the best operating system for Windows and Linux users wh
 
 These are goals that guide every decision in this roadmap. They do not describe what the OS can do today; section 1 does that.
 
+## Performance budget (low-end reference machine)
+
+To keep "light on memory" and "fast" honest, every change is measured on a low-end reference machine: a QEMU stand-in for a Celeron-class PC with 2 cores of an Intel Atom (Goldmont, "Denverton") CPU model that has no AVX, and 2 GiB of RAM. `make test-perf-budget` boots it and fails CI when a budget is exceeded. Design, method and limits: `docs/architecture/performance-budget.md`. Numbers and machine: `scripts/perf-budget.json`.
+
+| Measure (at first idle) | Baseline, Dec 14, 2026 | Budget |
+|---|---|---|
+| RAM held by the kernel (image, stack, frame metadata, allocated pages) | 5,068 KiB | 5,632 KiB |
+| Installed RAM not free for programs (kernel plus firmware and loader memory not yet reclaimed) | 52,764 KiB | 57,344 KiB |
+| Kernel boot, kernel entry to idle | 874 ms | 1,100 ms |
+| Total boot, machine reset to idle (includes a 1 s boot menu) | 3,042 ms | 3,500 ms |
+
+Times are virtual time under QEMU `-icount` (one instruction per nanosecond), so they repeat exactly on any host but are not real Celeron timings. A budget may be raised only in the same PR that explains why in the design note.
+
 ## 1. Verified baseline
 
 The current repository has advanced beyond the original BIOS bootstrap:
@@ -114,6 +127,7 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 - Add known-good boot selection and transactional update/rollback.
 - Add typed, allowlisted repair plans with preview, explicit authorization, audit records and rollback.
 - Add CPU inference only as an optional user-space helper; GPU acceleration is optional, never a recovery dependency.
+- Add first-boot setup: the screens that run once after installation to create the owner's local, anonymous account and record their choices, with every privacy, network and Fyxa-acting setting off by default and Fyxa's permissions granted by the owner. Design (Dec 14, 2026): `docs/security/FIRST_BOOT_SETUP.md`. Done: the defaults file `etc/starstruckos/setup-defaults.conf`, checked in `make test` so that no privacy, network or Fyxa-acting setting can default to on. The setup-state record, Fyxa grant model and flow logic can be built and host-tested now; the working setup needs persistent storage (P1), credentials and the privileged broker (P3), and the desktop's screens.
 
 **Exit criteria:** simulated failed boots enter recovery, diagnostics work without a model, and repairs cannot modify protected/user data outside the authorized transaction.
 
