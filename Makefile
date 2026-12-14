@@ -298,7 +298,7 @@ test-x64-xstate: | $(BUILD)
 		-o $(BUILD)/x64_xstate_test
 	$(BUILD)/x64_xstate_test
 
-$(BUILD)/rust-kernel-host.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust-toolchain.toml .cargo/config.toml | $(BUILD)
+$(BUILD)/rust-kernel-host.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust-toolchain.toml .cargo/config.toml | $(BUILD)
 	cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu --release
 	cp rust/target/x86_64-unknown-linux-gnu/release/libstarstruck_kernel.a $@
 
@@ -332,10 +332,11 @@ test-x64-scheduler: $(BUILD)/rust-kernel-host.a | $(BUILD)
 		$(BUILD)/rust-kernel-host.a -o $(BUILD)/x64_scheduler_test
 	$(BUILD)/x64_scheduler_test
 
-test-x64-kernel-stack: | $(BUILD)
+test-x64-kernel-stack: $(BUILD)/rust-kernel-host.a | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
 		kernel/x86_64/kernel_stack.c kernel/x86_64/virtual_range.c \
-		kernel/tests/kernel_stack_test.c -o $(BUILD)/x64_kernel_stack_test
+		kernel/tests/kernel_stack_test.c $(BUILD)/rust-kernel-host.a \
+		-o $(BUILD)/x64_kernel_stack_test
 	$(BUILD)/x64_kernel_stack_test
 
 test-x64-kernel-stack-backing: $(BUILD)/rust-kernel-host.a | $(BUILD)
@@ -551,7 +552,7 @@ $(BUILD)/kernel64-task-manager.o: kernel/x86_64/task_manager.c kernel/x86_64/tas
 $(BUILD)/kernel64-xstate.o: kernel/x86_64/xstate.c kernel/x86_64/xstate.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_XSTATE_FREESTANDING -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/rust-xstate.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust-toolchain.toml .cargo/config.toml | $(BUILD)
+$(BUILD)/rust-xstate.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust-toolchain.toml .cargo/config.toml | $(BUILD)
 	cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-none --release
 	cp rust/target/x86_64-unknown-none/release/libstarstruck_kernel.a $@
 
