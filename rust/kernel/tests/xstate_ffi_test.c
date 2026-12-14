@@ -33,6 +33,71 @@ void starstruck_x64_task_context_switch_asm(void *current, const void *next)
     (void)next;
 }
 
+/* The xstate ABI test does not exercise the task runtime. These C resource
+ * boundary stubs satisfy references from the monolithic Rust host archive. */
+int starstruck_vrange_validate(const void *ranges)
+{
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_pmm_validate(const void *pmm)
+{
+    (void)pmm;
+    return 1;
+}
+
+void starstruck_kernel_stack_backing_init(void *backing)
+{
+    (void)backing;
+}
+
+int starstruck_kernel_stack_backing_validate(const void *backing, const void *ranges)
+{
+    (void)backing;
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_kernel_stack_backing_reserve(
+    void *backing, void *ranges, void *pmm, void *vmm, uint64_t usable_stack_pages)
+{
+    (void)backing;
+    (void)ranges;
+    (void)pmm;
+    (void)vmm;
+    (void)usable_stack_pages;
+    return 1;
+}
+
+int starstruck_kernel_stack_backing_release(void *backing, void *ranges, void *pmm, void *vmm)
+{
+    (void)backing;
+    (void)ranges;
+    (void)pmm;
+    (void)vmm;
+    return 1;
+}
+
+int starstruck_x64_task_context_initialize(
+    void *context, uint64_t stack_base, uint64_t stack_size,
+    void (*entry)(void), void *argument, void (*on_exit)(void))
+{
+    (void)context;
+    (void)stack_base;
+    (void)stack_size;
+    (void)entry;
+    (void)argument;
+    (void)on_exit;
+    return 1;
+}
+
+int starstruck_x64_task_context_valid(const void *context)
+{
+    (void)context;
+    return 1;
+}
+
 struct xstate_hardware_facts {
     uint32_t flags;
     uint32_t maximum_basic_leaf;
