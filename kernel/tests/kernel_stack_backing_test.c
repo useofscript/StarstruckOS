@@ -3,6 +3,51 @@
 #include <stdlib.h>
 
 #include "kernel_stack_backing.h"
+#include "task_context.h"
+
+/* This test exercises stack backing only. Stub unrelated task-context symbols
+ * referenced by the monolithic host Rust archive. */
+uint32_t starstruck_x64_xstate_mode = 0U;
+uint32_t starstruck_x64_xstate_area_size = 512U;
+uint64_t starstruck_x64_xstate_mask = 3U;
+
+void rust_eh_personality(void)
+{
+}
+
+void starstruck_x64_task_start(void)
+{
+}
+
+void starstruck_x64_task_context_switch_asm(void *current, const void *next)
+{
+    (void)current;
+    (void)next;
+}
+
+int starstruck_x64_task_context_initialize(
+    struct starstruck_x64_task_context *context,
+    uint64_t stack_base,
+    uint64_t stack_size,
+    starstruck_x64_task_entry entry,
+    void *argument,
+    starstruck_x64_task_exit on_exit)
+{
+    (void)context;
+    (void)stack_base;
+    (void)stack_size;
+    (void)entry;
+    (void)argument;
+    (void)on_exit;
+    return 1;
+}
+
+int starstruck_x64_task_context_valid(
+    const struct starstruck_x64_task_context *context)
+{
+    (void)context;
+    return 1;
+}
 
 #define TEST_PAGE_SIZE 4096U
 #define TEST_ARENA_PAGES 8U
