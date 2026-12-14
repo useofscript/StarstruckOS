@@ -189,10 +189,8 @@ pub unsafe extern "C" fn starstruck_rust_task_context_initialize(
 
     let entry_address = entry as usize as u64;
     let exit_address = on_exit as usize as u64;
-    if entry_address < 0x1000
-        || entry_address >= TASK_CONTEXT_ADDRESS_LIMIT
-        || exit_address < 0x1000
-        || exit_address >= TASK_CONTEXT_ADDRESS_LIMIT
+    if !(0x1000..TASK_CONTEXT_ADDRESS_LIMIT).contains(&entry_address)
+        || !(0x1000..TASK_CONTEXT_ADDRESS_LIMIT).contains(&exit_address)
         || !stack_range_valid(stack_base, stack_size)
     {
         return 0;
@@ -215,7 +213,7 @@ pub unsafe extern "C" fn starstruck_rust_task_context_initialize(
     // SAFETY: Preparation validated the context pointer and initialized it.
     let context_ref = unsafe { &mut *context };
     context_ref.rsp = initial_rsp;
-    context_ref.rip = starstruck_x64_task_start as usize as u64;
+    context_ref.rip = starstruck_x64_task_start as *const () as usize as u64;
     context_ref.r12 = entry_address;
     context_ref.r13 = argument as usize as u64;
     context_ref.r14 = exit_address;
