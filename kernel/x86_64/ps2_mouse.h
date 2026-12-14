@@ -10,7 +10,11 @@ struct starstruck_ps2_mouse_controller {
     uint8_t initialized;
 };
 
+_Static_assert(sizeof(struct starstruck_ps2_mouse_controller) == 3U,
+               "PS/2 mouse controller layout must match the Rust driver");
+
 /*
+ * Implemented in Rust (rust/kernel/src/drivers/ps2_controller.rs).
  * Probe and configure the auxiliary PS/2 port for a standard three-byte mouse.
  * Mouse scanning and IRQ12 remain disabled on return.
  */
