@@ -83,7 +83,17 @@ Delete a file:
 
 ## ext2
 
-ext2 writes follow the same shape, in ext2 terms: write data blocks, then mark them in the block bitmap and group counts, then point the inode at them, then commit by writing the directory entry; free old blocks last. The superblock state field plays the role of the dirty bit. ext2 writes start only after FAT writes pass every test above.
+ext2 writes follow the same shape, in ext2 terms: mark new blocks in the block bitmap and group counts (flushed), write data into them, then point the inode at them, then commit by writing the directory entry; free old blocks last. Marking the blocks before or after writing their data is equally safe, because nothing points at them until the commit; a crash in between only leaks blocks, which `e2fsck` gives back. The superblock state field plays the role of the dirty bit. ext2 writes start only after FAT writes pass every test above (they now do).
+
+Done so far (`storage/ext2.rs`, host-tested):
+
+- `begin_writes` and `end_writes`: the superblock state is set to "not clean" and flushed before the first change, and back to "clean" only after every change is flushed. A volume that is not clean or has recorded errors is refused (`NeedsCheck`), as is a device that cannot flush.
+- Writes are refused (`Unsupported`) on a volume with a journal (ext3), because writing around the journal is not something this driver should do, and on any read-only-compatible feature other than `sparse_super` and `large_file`, such as group descriptor checksums, which the driver does not keep up to date.
+- `allocate_blocks`, `free_blocks`, `allocate_inode` and `free_inode` use the bitmaps and keep each group's free counts (and directory count) and the superblock totals in step. Allocation takes the lowest free items and checks every count it will change against the bitmaps before writing anything, so a damaged count is refused with nothing written. Reserved inodes (below `s_first_ino`) are never handed out. Freeing checks that each item is inside the volume and in use first.
+- Crash-injection test: across every crash state, a volume whose superblock says "clean" always has free counts that match its bitmaps.
+- Cross-check (local, Dec 14, 2026): on `mkfs.ext2` images with 1 KiB blocks in four groups and with 4 KiB blocks, allocating 3,000 blocks, 20 inodes and freeing them all gives back the image byte for byte; after allocating without freeing, `e2fsck -fn` reports only the allocated blocks and inode as unused (nothing points at them yet) and no wrong free counts. Group 1's backup superblock and tables were skipped correctly.
+
+Not done yet: writing inodes, block maps and directory entries, so files cannot be created, replaced or deleted on ext2 yet.
 
 ## Planned pull requests
 
@@ -92,3 +102,4 @@ ext2 writes follow the same shape, in ext2 terms: write data blocks, then mark t
 3. Replace, create and delete with the ordering above, with crash-injection and `fsck.fat` tests. Replace, create (8.3 and long names), delete, and creating and deleting empty directories are done.
 4. Write a file at boot in QEMU on the writable scratch image. Done (QEMU only).
 5. Reboot persistence test. Done (QEMU only).
+6. ext2: volume state and block and inode allocation. Done (host tests and `e2fsck` cross-check). Next: create, replace and delete files with the ordering above.
