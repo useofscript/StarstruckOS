@@ -18,6 +18,8 @@ const TASK_CONTEXT_ADDRESS_LIMIT: u64 = 0x0000_8000_0000_0000;
 const TASK_CONTEXT_PREPARED: u64 = 1;
 const TASK_CONTEXT_INITIAL: u64 = 2;
 const TASK_CONTEXT_SAVED: u64 = 4;
+const TASK_CONTEXT_PREPARED_INITIAL: u64 = TASK_CONTEXT_PREPARED | TASK_CONTEXT_INITIAL;
+const TASK_CONTEXT_PREPARED_SAVED: u64 = TASK_CONTEXT_PREPARED | TASK_CONTEXT_SAVED;
 const XSTATE_AREA_SIZE: usize = 4096;
 
 #[repr(C, align(64))]
@@ -57,6 +59,10 @@ const _: () = assert!(align_of::<X64TaskContext>() >= 64);
 
 unsafe extern "C" {
     fn starstruck_x64_task_start() -> !;
+    fn starstruck_x64_task_context_switch_asm(
+        current: *mut X64TaskContext,
+        next: *const X64TaskContext,
+    );
     static mut starstruck_x64_xstate_mode: u32;
     static mut starstruck_x64_xstate_area_size: u32;
     static mut starstruck_x64_xstate_mask: u64;
@@ -224,4 +230,70 @@ pub unsafe extern "C" fn starstruck_rust_task_context_initialize(
     unsafe { ptr::write_unaligned(initial_rsp as *mut u64, 0) };
 
     u32::from(context_valid_ref(context_ref))
+}
+
+/// Validate and perform a cooperative task-context switch.
+///
+/// # Safety
+/// Both context pointers must reference valid 64-byte-aligned context objects.
+/// The current stack bounds must describe the active stack, and the destination
+/// context must be prepared and exclusively owned by the scheduler. This
+/// function performs a non-local stack transfer and returns only when the
+/// outgoing context is resumed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_task_context_switch(
+    current: *mut X64TaskContext,
+    next: *mut X64TaskContext,
+) -> u32 {
+    if current.is_null()
+        || next.is_null()
+        || current == next
+        || (current as usize & 0x3F) != 0
+        || (next as usize & 0x3F) != 0
+        || !xstate_configuration_valid()
+    {
+        return 0;
+    }
+
+    // Read the outgoing context fields without holding a Rust reference
+    // across the assembly call, which mutates the saved register slots.
+    // SAFETY: The caller guarantees a valid, aligned current context.
+    let current_flags = unsafe { ptr::read(ptr::addr_of!((*current).flags)) };
+    // SAFETY: Same context validity contract.
+    let current_stack_base = unsafe { ptr::read(ptr::addr_of!((*current).stack_base)) };
+    // SAFETY: Same context validity contract.
+    let current_stack_size = unsafe { ptr::read(ptr::addr_of!((*current).stack_size)) };
+    if !matches!(
+        current_flags,
+        TASK_CONTEXT_PREPARED | TASK_CONTEXT_PREPARED_INITIAL | TASK_CONTEXT_PREPARED_SAVED
+    ) || !stack_range_valid(current_stack_base, current_stack_size)
+        || current_stack_size > u64::MAX - current_stack_base
+    {
+        return 0;
+    }
+
+    // SAFETY: The caller guarantees a readable destination context.
+    if unsafe { starstruck_rust_task_context_valid(next) } == 0 {
+        return 0;
+    }
+
+    let current_rsp: u64;
+    // SAFETY: Reading RSP is valid in this x86-64 kernel context.
+    unsafe {
+        core::arch::asm!(
+            "mov {}, rsp",
+            out(reg) current_rsp,
+            options(nomem, nostack, preserves_flags)
+        )
+    };
+
+    let current_stack_end = current_stack_base + current_stack_size;
+    if current_rsp < current_stack_base || current_rsp >= current_stack_end {
+        return 0;
+    }
+
+    // SAFETY: The caller guarantees the destination is scheduler-owned and
+    // valid; the assembly routine saves the current context before transferring.
+    unsafe { starstruck_x64_task_context_switch_asm(current, next) };
+    1
 }

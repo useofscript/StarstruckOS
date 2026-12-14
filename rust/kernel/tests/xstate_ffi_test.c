@@ -22,6 +22,12 @@ void starstruck_x64_task_start(void)
 {
 }
 
+void starstruck_x64_task_context_switch_asm(void *current, const void *next)
+{
+    (void)current;
+    (void)next;
+}
+
 struct xstate_hardware_facts {
     uint32_t flags;
     uint32_t maximum_basic_leaf;
