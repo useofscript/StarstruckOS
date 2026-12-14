@@ -4,6 +4,7 @@ pub mod drivers;
 pub mod ffi;
 pub mod kernel_stack;
 pub mod kernel_stack_backing;
+pub mod setup_state;
 pub mod storage;
 pub mod syscall_args;
 pub mod task_context;

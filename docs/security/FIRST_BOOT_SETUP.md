@@ -28,6 +28,8 @@ The loader and kernel start a **setup session** instead of the login screen when
 
 If either condition fails, setup does not run. In particular, deleting or corrupting the setup-state record on a machine that already has an account does **not** reopen setup; the system boots to the login screen and logs the inconsistency. This stops anyone from using setup to create a second administrator (§7, threat S1).
 
+If the record says `COMPLETE` but no human account exists (the account database was lost or damaged), setup does not reopen either. The system offers Sentinel recovery and explains what it found, because silently rerunning setup would hide the damage.
+
 The setup session runs as a dedicated, non-interactive system identity (`setup`), never as UID 0. It holds handles for exactly the typed broker operations it needs (`account.create_first`, `settings.write_initial`, `fyxa.grant_initial`, `setup.commit`) and nothing else. Those operations are refused once the setup-state record says `COMPLETE`.
 
 On the first boot after installation the new system slot is in **trial** state (SECURITY_DESIGN §5.3). The health checkpoint for that boot is "the setup session's first screen is drawn and accepting input", not "setup finished", because the owner may leave setup open for hours.
@@ -105,6 +107,8 @@ A small, versioned, checksummed record in the protected system store, modelled o
 | checksum | Catch accidental corruption (not a security check; authority comes from §2's account rule) |
 
 It holds **no personal data**: no names, no time stamps beyond the sequence number, no hardware details.
+
+Implemented (pure logic, no I/O yet) in `rust/kernel/src/setup_state.rs`: the 32-byte little-endian layout, decoding with every field and the CRC-32 checked, encoding, dual-slot selection (the newer valid copy wins; ties prefer slot A, as for boot state), choosing the slot to write next, and the §2 boot decision (`decide`). Host tests cover every field error, every single-bit flip, short and blank buffers, sequence wrap-around, a write torn at every byte, and the full decision table. Wiring it to storage waits for the protected system store.
 
 ### 5.2 Stores written at Finish
 
@@ -219,7 +223,7 @@ Targets to measure once the code exists, not promises:
 Each step is small and host-tested. Steps 2 to 5 need nothing from other areas.
 
 1. This document and the roadmap item.
-2. **Setup-state record** format and parser (pure, bounded, dual-slot selection), host tests with malformed records, following `boot/state/`.
+2. Done: **Setup-state record** format and parser (pure, bounded, dual-slot selection) in Rust (`rust/kernel/src/setup_state.rs`), host tests with malformed records, following the pattern of `boot/state/boot_state.h`.
 3. Done: **Settings schema and defaults file** as data (`etc/starstruckos/setup-defaults.conf`), plus a host check (`scripts/check-setup-defaults.py`, `make test-setup-defaults`) that every privacy, network, and Fyxa-acting default is off.
 4. **Fyxa grant model**: the permission levels as a typed structure, the "tighten without password, loosen with password" rule, and the check the executor runs against a plan step, all as pure logic with host tests.
 5. **Setup flow state machine**: screen order, Back/Next/Skip, which screens are required, what Back keeps or clears, and the commit step, as pure logic with host tests (no drawing).
