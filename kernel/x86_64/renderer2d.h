@@ -102,6 +102,14 @@ void starstruck_renderer2d_desktop_background(
 void starstruck_renderer2d_desktop_background_taskbar(
     struct starstruck_renderer2d *renderer,
     uint32_t running_mask, uint32_t focused_slot);
+/*
+ * The same, with the pointer resting on dock slot hover_slot (any value >=
+ * the slot count for none): that icon gets a soft glass highlight, or a
+ * brighter plate if the app is already open.
+ */
+void starstruck_renderer2d_desktop_taskbar_hover(
+    struct starstruck_renderer2d *renderer,
+    uint32_t running_mask, uint32_t focused_slot, uint32_t hover_slot);
 void starstruck_renderer2d_app_window(
     struct starstruck_renderer2d *renderer,
     int32_t x,

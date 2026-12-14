@@ -119,4 +119,30 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
     int32_t x,
     int32_t y);
 
+/*
+ * The dock slot the pointer rests on, for the hover highlight, or
+ * STARSTRUCK_DESKTOP_DOCK_SLOTS for none (including when a window or the
+ * open start menu covers that spot).
+ */
+uint32_t starstruck_desktop_hover_slot(
+    const struct starstruck_desktop_layout *layout,
+    int32_t x,
+    int32_t y);
+
+/*
+ * The area a taskbar-only redraw must cover: the glass shelf and the shadow
+ * under it. Returns 0 when the screen has no taskbar.
+ */
+int starstruck_desktop_taskbar_damage(
+    const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *damage);
+
+/*
+ * Whether the taskbar can be redrawn on its own: nothing that is drawn over
+ * the desktop (the window, the open start menu, or their shadows) may reach
+ * into the taskbar area, since those surfaces blur what is behind them.
+ */
+int starstruck_desktop_taskbar_redraw_alone(
+    const struct starstruck_desktop_layout *layout);
+
 #endif

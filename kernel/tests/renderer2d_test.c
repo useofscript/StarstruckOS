@@ -484,6 +484,76 @@ int main(void)
         for (i = 0U; i < 640U * 400U; ++i) assert(got[i] == want[i]);
     }
 
+    /*
+     * Hover: a highlight behind the icon under the pointer, drawn only in
+     * that slot; no hover matches the plain taskbar; and redrawing just the
+     * taskbar with the hover gives the same frame as a full redraw.
+     */
+    {
+        static uint32_t plain[640U * 400U], hover[640U * 400U], part[640U * 400U];
+        struct starstruck_framebuffer_info hfb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_renderer2d rp, rh, rpart;
+        struct starstruck_desktop_layout layout;
+        struct starstruck_desktop_rect damage;
+        uint32_t i, x, y, changed = 0U, outside = 0U;
+        hfb.width = 640U;
+        hfb.height = 400U;
+        hfb.pixels_per_scanline = 640U;
+        hfb.byte_size = sizeof(plain);
+        assert(starstruck_desktop_layout_init(&layout, 640U, 400U));
+        assert(starstruck_renderer2d_init(&rp, plain, sizeof(plain), &hfb));
+        assert(starstruck_renderer2d_init(&rh, hover, sizeof(hover), &hfb));
+        assert(starstruck_renderer2d_init(&rpart, part, sizeof(part), &hfb));
+        starstruck_renderer2d_desktop_background_taskbar(&rp, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_renderer2d_desktop_taskbar_hover(&rh, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        for (i = 0U; i < 640U * 400U; ++i) assert(hover[i] == plain[i]);
+
+        starstruck_renderer2d_desktop_taskbar_hover(&rh, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, 1U);
+        for (y = 0U; y < 400U; ++y)
+            for (x = 0U; x < 640U; ++x) {
+                int near = (int32_t)x >= layout.dock[1].x - 6 &&
+                    (int32_t)x < layout.dock[1].x + 38 &&
+                    (int32_t)y >= layout.shelf.y &&
+                    (int32_t)y < layout.shelf.y + (int32_t)layout.shelf.height;
+                if (hover[y * 640U + x] != plain[y * 640U + x]) {
+                    if (near) ++changed; else ++outside;
+                }
+            }
+        assert(changed > 100U && outside == 0U);
+        /* Brighter right beside the icon, on the plate's left edge. */
+        {
+            uint32_t at = (uint32_t)(layout.dock[1].y + 16) * 640U +
+                (uint32_t)(layout.dock[1].x - 2);
+            assert((hover[at] & 0xFFU) > (plain[at] & 0xFFU));
+        }
+        /* Hovering an open app is different again but stays in its slot. */
+        starstruck_renderer2d_desktop_taskbar_hover(&rpart, 1U << 1,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_renderer2d_desktop_taskbar_hover(&rp, 1U << 1,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, 1U);
+        {
+            uint32_t at = (uint32_t)(layout.dock[1].y + 16) * 640U +
+                (uint32_t)(layout.dock[1].x - 2);
+            assert((plain[at] & 0xFFU) > (part[at] & 0xFFU));
+        }
+
+        /* Taskbar-only redraw: plain frame, then hover slot 3 in the clip. */
+        starstruck_renderer2d_desktop_background_taskbar(&rpart, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_renderer2d_desktop_taskbar_hover(&rh, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, 3U);
+        assert(starstruck_desktop_taskbar_damage(&layout, &damage));
+        starstruck_renderer2d_set_clip(&rpart, damage.x, damage.y,
+            damage.width, damage.height);
+        starstruck_renderer2d_desktop_taskbar_hover(&rpart, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, 3U);
+        starstruck_renderer2d_clear_clip(&rpart);
+        for (i = 0U; i < 640U * 400U; ++i) assert(part[i] == hover[i]);
+    }
+
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
     assert(!starstruck_renderer2d_init(&renderer, buffer, 16U, &fb));
     assert(!starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), 0));

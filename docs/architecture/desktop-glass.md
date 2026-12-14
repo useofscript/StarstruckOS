@@ -75,9 +75,19 @@ the darker glass of the taskbar, so it stays readable over any wallpaper.
   slot (`starstruck_desktop_manager_running_mask` / `_focused_slot`), and
   `starstruck_renderer2d_desktop_background_taskbar` draws it. Nothing is
   drawn under apps that are not open, so the plain desktop is unchanged.
-- The hover highlight waits for the back buffer (step 2): hover changes on
-  every pointer move across the taskbar, and without a back buffer each
-  change would redraw the whole screen and flicker.
+- Hovering an icon gives it a soft glass highlight, like Windows 7: on an
+  app that is not open, a faint plate with a bright top edge and a pale glow
+  rising from the floor; on an open app, a brighter version of its plate.
+  The kernel hit-tests on every pointer move
+  (`starstruck_desktop_hover_slot`) and redraws only when the hovered slot
+  changes. It then redraws just the taskbar strip, the shelf plus the 12 px
+  below it (`starstruck_desktop_taskbar_damage`), into the back buffer with
+  the renderer's clip, and copies only those rows to the screen. That is
+  about a sixth of a full redraw. When a window, the open start menu or
+  their shadows reach into the strip
+  (`starstruck_desktop_taskbar_redraw_alone`), or there is no back buffer,
+  it does a full redraw instead. Hover on the orb and on window buttons
+  comes next.
 
 ### 2.1.1 Start menu
 
@@ -224,10 +234,11 @@ Each item is one small pull request with host tests, in this order:
 5. Done (first pass): start orb and start menu (apps on white, the user on
    glass), using the desktop manager's app IDs. Search, places and Shut down
    wait for the features behind them.
-6. Done (running part): taskbar marks for open and focused apps, driven by
-   the desktop manager's state. The hover highlight follows the back buffer.
+6. Done: taskbar marks for open and focused apps, driven by the desktop
+   manager's state, and the hover highlight on taskbar icons.
 7. Damage tracking so only changed areas are redrawn. First part done: the
-   renderer's clip rectangle, used next for hover highlights.
+   renderer's clip rectangle, used by taskbar hover to redraw only the
+   taskbar strip.
 8. Tier selection and automatic step-down, plus a Settings switch.
 9. Real icon artwork (small, palette-friendly bitmaps) to replace the colour
    tiles; the reflection code needs no change.
