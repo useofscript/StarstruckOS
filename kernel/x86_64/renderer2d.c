@@ -311,7 +311,11 @@ void starstruck_renderer2d_reflect(
     for (r = 0U; r < rows; ++r) {
         int64_t source_row = (int64_t)source_bottom - 1 - (int64_t)r;
         int64_t dest_row = (int64_t)dest_top + (int64_t)r;
-        uint8_t alpha = (uint8_t)(((uint32_t)start_alpha * (rows - r)) / rows);
+        /* Squared fade: bright at the floor line, gone well before the end,
+         * like a reflection on real glass. */
+        uint64_t left = (uint64_t)(rows - r);
+        uint8_t alpha = (uint8_t)(((uint64_t)start_alpha * left * left) /
+            ((uint64_t)rows * rows));
         uint32_t c;
         if (source_row < 0 || dest_row > INT32_MAX) break;
         if (alpha == 0U) continue;
@@ -663,10 +667,11 @@ static void draw_aero_background(
     /* Rim light along the lower edge, as if light comes through the glass. */
     starstruck_renderer2d_blend(renderer, (int32_t)shelf_x + 18,
         (int32_t)shelf_y + 62, shelf_width - 36U, 1U, 0xA8E6FFU, 140U);
+    /* Reflective floor: the icons stand just above its bright line. */
     starstruck_renderer2d_blend(renderer, (int32_t)shelf_x + 12,
-        (int32_t)shelf_y + 52, shelf_width - 24U, 10U, 0xFFFFFFU, 36U);
+        (int32_t)shelf_y + 51, shelf_width - 24U, 11U, 0xFFFFFFU, 36U);
     starstruck_renderer2d_blend(renderer, (int32_t)shelf_x + 12,
-        (int32_t)shelf_y + 52, shelf_width - 24U, 1U, 0xFFFFFFU, 150U);
+        (int32_t)shelf_y + 51, shelf_width - 24U, 1U, 0xFFFFFFU, 150U);
     total = icon_size * 5U + gap * 4U;
     shelf_x = (width - total) / 2U;
     for (i = 0U; i < 5U; ++i) {
@@ -677,15 +682,22 @@ static void draw_aero_background(
         starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 4,
             (int32_t)iy + 4, icon_size - 8U, icon_size - 8U, 6U,
             colors[i], 255U);
-        /* Gloss on the upper half, which the reflection then mirrors. */
+        /* Gloss on the upper half. */
         starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 4,
             (int32_t)iy + 4, icon_size - 8U, (icon_size - 8U) / 2U, 6U,
             0xFFFFFFU, 70U);
-        /* A true mirror image of the icon, fading into the glass floor. */
+        /*
+         * A true mirror image of the icon's lower edge. The icon floats one
+         * row above the floor line, so its mirror starts one row below it.
+         * It is kept faint and fades fast so it reads as glass, not a copy.
+         */
         starstruck_renderer2d_reflect(renderer, (int32_t)ix,
             (int32_t)(iy + icon_size), icon_size,
-            (int32_t)(shelf_y + 53U), 11U, 120U);
+            (int32_t)(shelf_y + 53U), 9U, 96U);
     }
+    /* Soften the reflections a little, as glass would; radius 1 is cheap. */
+    starstruck_renderer2d_frost(renderer, (int32_t)shelf_x,
+        (int32_t)(shelf_y + 53U), total, 9U, 1U);
 
     if (preview_window != 0) {
         if (width >= 640U && height >= 400U) {

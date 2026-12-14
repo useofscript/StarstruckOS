@@ -40,7 +40,7 @@ render tiers).
 | Light streak | Full glass tier only: a faint diagonal white band across large panels |
 | Gloss | White, alpha about 27%, over the upper half of icons and caption buttons |
 | Reflective floor | Lower band of the taskbar, white at alpha about 14%, with a 1 px brighter line where icons "stand" |
-| Reflection | The icon's bottom rows mirrored downward, starting at about 47% alpha and fading linearly to clear over 11 rows |
+| Reflection | The icon's bottom rows mirrored downward from the floor line, as far below it as the icon floats above it (one row). Faint, starting at about 38% alpha, and fading fast on a squared curve to clear over 9 rows, then softened by a radius-1 blur so it reads as glass, not as a second copy of the icon. Clipped to the floor band |
 | Shadow | Dark navy (`#0A2440`) at low alpha, offset down 5 px, under every glass surface |
 | Close button | Red gradient with a soft red glow on hover, as in the mockup |
 | Corners | 14-18 px on the taskbar and windows, 9 px on icons |
@@ -99,7 +99,11 @@ redraw the desktop already does.
   whatever the icon is: future real icons get correct reflections for free.
 - The destination may not overlap the source (refused), which keeps the copy
   safe to do in place.
-- Cost: icon width x 11 rows per icon. Cheap enough to keep on every tier.
+- The fade is squared, not linear: bright at the floor line, mostly gone
+  half-way down. A linear fade left a hard-looking band under each icon.
+- After all icons are drawn, the reflection band gets one radius-1 blur.
+- Cost: icon width x 9 rows per icon, plus one small blur across the icon
+  row. Cheap enough to keep on every tier.
 
 ### 3.3 Planned: making blur nearly free
 
