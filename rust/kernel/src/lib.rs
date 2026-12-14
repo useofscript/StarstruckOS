@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod ffi;
+pub mod task_context;
 pub mod xstate;
 
 #[cfg(not(test))]
