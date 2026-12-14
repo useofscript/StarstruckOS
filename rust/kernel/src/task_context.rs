@@ -18,6 +18,8 @@ const TASK_CONTEXT_ADDRESS_LIMIT: u64 = 0x0000_8000_0000_0000;
 const TASK_CONTEXT_PREPARED: u64 = 1;
 const TASK_CONTEXT_INITIAL: u64 = 2;
 const TASK_CONTEXT_SAVED: u64 = 4;
+const TASK_CONTEXT_PREPARED_INITIAL: u64 = TASK_CONTEXT_PREPARED | TASK_CONTEXT_INITIAL;
+const TASK_CONTEXT_PREPARED_SAVED: u64 = TASK_CONTEXT_PREPARED | TASK_CONTEXT_SAVED;
 const XSTATE_AREA_SIZE: usize = 4096;
 
 #[repr(C, align(64))]
@@ -254,15 +256,19 @@ pub unsafe extern "C" fn starstruck_rust_task_context_switch(
         return 0;
     }
 
-    // SAFETY: The caller guarantees both context pointers are valid and aligned.
-    let current_ref = unsafe { &*current };
+    // Read the outgoing context fields without holding a Rust reference
+    // across the assembly call, which mutates the saved register slots.
+    // SAFETY: The caller guarantees a valid, aligned current context.
+    let current_flags = unsafe { ptr::read(ptr::addr_of!((*current).flags)) };
+    // SAFETY: Same context validity contract.
+    let current_stack_base = unsafe { ptr::read(ptr::addr_of!((*current).stack_base)) };
+    // SAFETY: Same context validity contract.
+    let current_stack_size = unsafe { ptr::read(ptr::addr_of!((*current).stack_size)) };
     if !matches!(
-        current_ref.flags,
-        TASK_CONTEXT_PREPARED
-            | (TASK_CONTEXT_PREPARED | TASK_CONTEXT_INITIAL)
-            | (TASK_CONTEXT_PREPARED | TASK_CONTEXT_SAVED)
-    ) || !stack_range_valid(current_ref.stack_base, current_ref.stack_size)
-        || current_ref.stack_size > u64::MAX - current_ref.stack_base
+        current_flags,
+        TASK_CONTEXT_PREPARED | TASK_CONTEXT_PREPARED_INITIAL | TASK_CONTEXT_PREPARED_SAVED
+    ) || !stack_range_valid(current_stack_base, current_stack_size)
+        || current_stack_size > u64::MAX - current_stack_base
     {
         return 0;
     }
@@ -282,8 +288,8 @@ pub unsafe extern "C" fn starstruck_rust_task_context_switch(
         )
     };
 
-    let current_stack_end = current_ref.stack_base + current_ref.stack_size;
-    if current_rsp < current_ref.stack_base || current_rsp >= current_stack_end {
+    let current_stack_end = current_stack_base + current_stack_size;
+    if current_rsp < current_stack_base || current_rsp >= current_stack_end {
         return 0;
     }
 
