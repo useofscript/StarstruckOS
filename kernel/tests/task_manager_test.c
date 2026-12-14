@@ -2,6 +2,23 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdint.h>
+
+/* The host Rust static library also contains task-context code; this test
+ * supplies the unrelated xstate and assembly symbols without executing them. */
+uint32_t starstruck_x64_xstate_mode = 0U;
+uint32_t starstruck_x64_xstate_area_size = 512U;
+uint64_t starstruck_x64_xstate_mask = 3U;
+
+void starstruck_x64_task_start(void)
+{
+}
+
+void starstruck_x64_task_context_switch_asm(void *current, const void *next)
+{
+    (void)current;
+    (void)next;
+}
 
 static void test_round_robin_and_yield(void)
 {
