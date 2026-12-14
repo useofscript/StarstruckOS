@@ -1,4 +1,4 @@
-#include "task_manager.h"
+#include "task_runtime.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -23,6 +23,87 @@ void starstruck_x64_task_context_switch_asm(void *current, const void *next)
 {
     (void)current;
     (void)next;
+}
+
+/* This test exercises only the task manager. Stub the task-runtime resource
+ * boundary pulled into the host Rust archive; no runtime API is called here. */
+int starstruck_vrange_validate(const struct starstruck_vrange_allocator *ranges)
+{
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_pmm_validate(const struct starstruck_pmm *pmm)
+{
+    (void)pmm;
+    return 1;
+}
+
+void starstruck_kernel_stack_backing_init(
+    struct starstruck_kernel_stack_backing *backing)
+{
+    (void)backing;
+}
+
+int starstruck_kernel_stack_backing_validate(
+    const struct starstruck_kernel_stack_backing *backing,
+    const struct starstruck_vrange_allocator *ranges)
+{
+    (void)backing;
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_kernel_stack_backing_reserve(
+    struct starstruck_kernel_stack_backing *backing,
+    struct starstruck_vrange_allocator *ranges,
+    struct starstruck_pmm *pmm,
+    struct starstruck_vmm *vmm,
+    uint64_t usable_stack_pages)
+{
+    (void)backing;
+    (void)ranges;
+    (void)pmm;
+    (void)vmm;
+    (void)usable_stack_pages;
+    return 1;
+}
+
+int starstruck_kernel_stack_backing_release(
+    struct starstruck_kernel_stack_backing *backing,
+    struct starstruck_vrange_allocator *ranges,
+    struct starstruck_pmm *pmm,
+    struct starstruck_vmm *vmm)
+{
+    (void)backing;
+    (void)ranges;
+    (void)pmm;
+    (void)vmm;
+    return 1;
+}
+
+int starstruck_x64_task_context_initialize(
+    struct starstruck_x64_task_context *context,
+    uint64_t stack_base,
+    uint64_t stack_size,
+    starstruck_x64_task_entry entry,
+    void *argument,
+    starstruck_x64_task_exit on_exit)
+{
+    (void)context;
+    (void)stack_base;
+    (void)stack_size;
+    (void)entry;
+    (void)argument;
+    (void)on_exit;
+    return 1;
+}
+
+int starstruck_x64_task_context_valid(
+    const struct starstruck_x64_task_context *context)
+{
+    (void)context;
+    return 1;
 }
 
 static void test_round_robin_and_yield(void)
