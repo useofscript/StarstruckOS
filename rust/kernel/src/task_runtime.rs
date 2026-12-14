@@ -230,7 +230,7 @@ pub unsafe extern "C" fn starstruck_rust_task_runtime_init(
     // Preserve the C initializer's validation-before-mutation behavior.
     // SAFETY: The caller supplies valid allocator pointers; the C validators
     // reject malformed allocator state without modifying it.
-    if unsafe { starstruck_vrange_validate(ranges) } == 0
+    if unsafe { starstruck_vrange_validate(ranges.cast()) } == 0
         || unsafe { starstruck_pmm_validate(pmm) } == 0
     {
         return 0;
