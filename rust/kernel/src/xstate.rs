@@ -7,7 +7,10 @@
 pub const XSAVE_LEGACY_AREA_SIZE: u32 = 512;
 pub const XSAVE_HEADER_SIZE: u32 = 64;
 pub const XSAVE_MINIMUM_AREA_SIZE: u32 = XSAVE_LEGACY_AREA_SIZE + XSAVE_HEADER_SIZE;
-pub const XSTATE_MAX_AREA_SIZE: u32 = 4096;
+/// Must match STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE in kernel/x86_64/xstate.h.
+/// x87+SSE+AVX need 832 bytes; larger reported sizes fall back (see
+/// `select_configuration`).
+pub const XSTATE_MAX_AREA_SIZE: u32 = 1024;
 pub const AVX_STATE_SIZE: u32 = 256;
 
 pub const XCR0_X87: u64 = 1 << 0;

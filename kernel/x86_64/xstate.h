@@ -6,7 +6,15 @@
 #define STARSTRUCK_X64_XSAVE_LEGACY_AREA_SIZE 512U
 #define STARSTRUCK_X64_XSAVE_HEADER_SIZE 64U
 #define STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE 576U
-#define STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE 4096U
+/*
+ * Largest XSAVE area a task context stores. The kernel only ever enables
+ * x87, SSE and AVX, whose standard XSAVE layout is 832 bytes (512 legacy +
+ * 64 header + 256 AVX). 1 KiB covers that with headroom. A CPU that reports
+ * a larger area for these components falls back to legacy XSAVE or FXSAVE
+ * (see rust/kernel/src/xstate.rs), so this limit never stops a boot. Raise it
+ * only together with support for more XCR0 components (e.g. AVX-512).
+ */
+#define STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE 1024U
 #define STARSTRUCK_X64_XCR0_X87 (1ULL << 0)
 #define STARSTRUCK_X64_XCR0_SSE (1ULL << 1)
 #define STARSTRUCK_X64_XCR0_AVX (1ULL << 2)
