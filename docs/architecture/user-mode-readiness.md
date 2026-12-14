@@ -69,6 +69,9 @@ implemented and covered by host tests plus a UEFI smoke test:
    - `write` copies through the bounded address-space helper and uses a kernel
      debug-output callback. Unknown calls and invalid arguments return
      negative errno values.
+   - The syscall table and the numeric `write` argument checks now live in
+     `no_std` Rust (`rust/kernel/src/syscall_args.rs`); the C dispatcher keeps
+     the live-state checks and the user copy. See `syscall-abi.md`.
    - Syscall returns use the validated `IRETQ` frame. `SYSRETQ` remains
      disabled until its canonical-address and RFLAGS constraints are separately
      implemented.
@@ -121,8 +124,9 @@ The first ABI should be deliberately small:
 
 The syscall dispatcher remains a host-testable C module, and the live
 vector-`0x80` entry stub normalizes/saves the frame before calling it.
-Syscall-specific argument validation and user-memory copying belong in the
-dispatcher or narrowly scoped helpers, not in assembly.
+Pure syscall decoding and argument validation live in `no_std` Rust
+(`syscall_args.rs`); checks that need live kernel state and user-memory
+copying stay in the dispatcher or narrowly scoped helpers, never in assembly.
 
 ## Current implementation boundary
 
