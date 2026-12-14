@@ -139,6 +139,7 @@ Package installs are covered by [package-management.md](../architecture/package-
 - Extra fields: target slot layout version, minimum previous version it can upgrade from, and a **signed freshness timestamp** with an expiry so a mirror cannot freeze a machine on an old release unnoticed.
 - Bundles can come from local media (USB, file) or, later, the network. Trust comes only from the signature; HTTPS is only transport.
 - Update requests send no device ID, account, hardware inventory, or usage data. A plain "give me the latest signed index" request is enough.
+- Format and checker done Dec 14, 2026: see [UPDATE_MANIFEST.md](UPDATE_MANIFEST.md). Every file is checked against the signed list before anything is written.
 
 ### 5.2 Keys
 
@@ -220,5 +221,6 @@ Small steps, each with host tests, none touching other areas' code unless agreed
 4. **Signature and hash verification** wired into the UEFI loader behind a policy flag, with a CI test key; OVMF tests for valid, tampered, and rolled-back manifests. Done Dec 14, 2026: see [BOOT_MANIFEST.md](BOOT_MANIFEST.md#what-the-loader-does). Fallback to a known-good entry or recovery after a refusal waits for step 5.
 5. **Trial-boot state machine** (pure logic): attempt counting, revert decision, SVN raise rule, with host tests. Done Dec 14, 2026 as its own A/B release-slot record: see [UPDATE_SLOTS.md](UPDATE_SLOTS.md), including what it needs from Storage.
 6. Wire boot-state reads/writes to storage once the protected area exists.
+   - Done first, since it needs no storage: **update manifest format and full-bundle check** (§5.1), Dec 14, 2026, see [UPDATE_MANIFEST.md](UPDATE_MANIFEST.md).
 7. Credentials and handles, in step with kernel core's process work.
 8. Sentinel: minimal deterministic recovery image under QEMU/OVMF, then the typed plan schema and executor, then the optional local model.

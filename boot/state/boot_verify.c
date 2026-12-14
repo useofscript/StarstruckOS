@@ -32,7 +32,7 @@ void starstruck_boot_key_id(
         key_id[i] = hash[i];
 }
 
-static const struct starstruck_boot_key *find_key(
+const struct starstruck_boot_key *starstruck_boot_find_key(
     const struct starstruck_boot_key *keys, size_t key_count,
     const uint8_t key_id[STARSTRUCK_BOOT_MANIFEST_KEY_ID_SIZE])
 {
@@ -81,7 +81,7 @@ enum starstruck_boot_verify_result starstruck_boot_verify_manifest(
                    : STARSTRUCK_BOOT_VERIFY_ERR_FORMAT;
     }
 
-    key = find_key(keys, key_count, out->key_id);
+    key = starstruck_boot_find_key(keys, key_count, out->key_id);
     if (key == NULL) {
         result = STARSTRUCK_BOOT_VERIFY_ERR_UNKNOWN_KEY;
         goto fail;

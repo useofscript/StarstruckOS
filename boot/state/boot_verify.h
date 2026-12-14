@@ -63,6 +63,14 @@ enum starstruck_boot_verify_result starstruck_boot_verify_manifest(
     struct starstruck_boot_manifest *out,
     enum starstruck_boot_manifest_result *format_error);
 
+/*
+ * Returns the trusted key whose key_id matches, or NULL. A table entry whose
+ * key_id does not belong to its public key is ignored.
+ */
+const struct starstruck_boot_key *starstruck_boot_find_key(
+    const struct starstruck_boot_key *keys, size_t key_count,
+    const uint8_t key_id[STARSTRUCK_BOOT_MANIFEST_KEY_ID_SIZE]);
+
 /* SHA-512 of a whole image in memory. */
 void starstruck_boot_hash_image(
     const void *data, size_t size,
