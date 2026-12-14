@@ -86,7 +86,17 @@ int main(void)
             &renderer, window_buffer, sizeof(window_buffer), &fb));
         starstruck_renderer2d_aero_window(
             &renderer, 60, 55, 520U, 290U, "STARSTRUCKOS");
-        assert(window_buffer[70U * 640U + 76U] == 0x00FFFFFFU);
+        /* The close button's white X, then its red lower half. */
+        assert(window_buffer[65U * 640U + 552U] == 0x00FFFFFFU);
+        {
+            uint32_t red = window_buffer[74U * 640U + 540U];
+            assert(((red >> 16) & 0xFFU) > 0xC0U && (red & 0xFFU) < 0x70U);
+        }
+        /* The minimize button stays light glass, not red. */
+        {
+            uint32_t pale = window_buffer[63U * 640U + 486U];
+            assert((pale & 0xFFU) > 0xD0U);
+        }
     }
 
     {

@@ -27,11 +27,16 @@ int main(void)
     assert(layout.shelf.x < layout.orb.x &&
            layout.shelf.x + (int32_t)layout.shelf.width >
                layout.dock[4].x + (int32_t)layout.dock[4].width);
+    /* Windows-style caption buttons: minimize, maximize, wider close. */
+    assert(layout.titlebar.height == 28U);
+    assert(layout.controls[1].x == 800 && layout.controls[0].x == 828 &&
+           layout.controls[2].x == 856 && layout.controls[2].width == 40U);
+    assert(layout.controls[2].y == 260 && layout.controls[2].height == 18U);
     assert(starstruck_desktop_hit_test(&layout, 878, 275) ==
            STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE);
-    assert(starstruck_desktop_hit_test(&layout, 856, 275) ==
+    assert(starstruck_desktop_hit_test(&layout, 810, 270) ==
            STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE);
-    assert(starstruck_desktop_hit_test(&layout, 834, 275) ==
+    assert(starstruck_desktop_hit_test(&layout, 840, 270) ==
            STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE);
     assert(starstruck_desktop_hit_test(&layout, 480, 270) ==
            STARSTRUCK_DESKTOP_HIT_WINDOW_TITLEBAR);
