@@ -51,7 +51,9 @@ unsafe fn allocator_ref<'a>(
 unsafe fn allocator_mut<'a>(
     allocator: *mut VirtualRangeAllocator,
 ) -> Option<&'a mut VirtualRangeAllocator> {
-    if allocator.is_null() || !(allocator as usize).is_multiple_of(align_of::<VirtualRangeAllocator>()) {
+    if allocator.is_null()
+        || !(allocator as usize).is_multiple_of(align_of::<VirtualRangeAllocator>())
+    {
         return None;
     }
     // SAFETY: The caller guarantees an exclusively writable, aligned allocator object.
@@ -513,7 +515,8 @@ mod tests {
 
     #[test]
     fn rejects_overflowing_and_out_of_range_initialization() {
-        let mut allocator = unsafe { core::mem::MaybeUninit::<VirtualRangeAllocator>::zeroed().assume_init() };
+        let mut allocator =
+            unsafe { core::mem::MaybeUninit::<VirtualRangeAllocator>::zeroed().assume_init() };
         assert_eq!(
             unsafe { starstruck_rust_vrange_init(&mut allocator, u64::MAX - 4, 16) },
             0
