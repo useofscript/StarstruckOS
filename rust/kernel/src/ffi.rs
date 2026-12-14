@@ -1,7 +1,7 @@
-//! Narrow C ABI for the pure Rust xstate selection policy.
+//! C ABI for xstate policy and bootstrap CPUID discovery.
 //!
-//! This adapter performs no CPU instructions or privileged state changes.
-//! Callers supply validated CPUID facts and the observed save-area sizes.
+//! This module reads CPUID and applies pure policy, but does not modify CR0,
+//! CR4, XCR0, or any other privileged processor state.
 
 use crate::xstate::{XstateCapabilities, XstateMode, XstateSelectionInput, select_configuration};
 
