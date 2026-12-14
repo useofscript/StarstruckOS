@@ -1,6 +1,6 @@
 //! Read-only filesystem interface shared by the on-disk format readers.
 //!
-//! Each format (FAT today) implements [`FileSystem`] on top of a
+//! Each format (FAT and ext2 today) implements [`FileSystem`] on top of a
 //! [`BlockDevice`](super::BlockDevice). The interface is allocation-free:
 //! directory entries carry a fixed-size name buffer, listings resume from a
 //! [`DirCursor`], and file reads copy into a caller-owned slice. Nothing here
