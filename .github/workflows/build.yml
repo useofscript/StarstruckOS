@@ -36,6 +36,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y nasm qemu-system-x86 gcc-multilib
+      - name: Install pinned Rust toolchain for kernel host tests
+        run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-none --target x86_64-unknown-linux-gnu
       - name: Build disk image
         run: make
       - name: Boot in QEMU and verify serial output
