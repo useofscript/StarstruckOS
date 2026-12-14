@@ -3105,6 +3105,7 @@ static const char virtio_blk_writable_signature[] =
 enum virtio_blk_operation {
     VIRTIO_BLK_READ_SECTOR0,
     VIRTIO_BLK_SCRATCH_WRITE_CHECK,
+    VIRTIO_BLK_PARTITION_SCAN,
 };
 
 /*
@@ -3119,6 +3120,7 @@ static int run_virtio_blk_operation(
     const struct starstruck_virtio_probe_result *layout,
     enum virtio_blk_operation operation,
     uint8_t *sector,
+    struct starstruck_virtio_blk_partition_scan *scan,
     uint64_t *capacity,
     uint32_t *detail,
     uint32_t *status)
@@ -3174,6 +3176,9 @@ static int run_virtio_blk_operation(
     if (operation == VIRTIO_BLK_SCRATCH_WRITE_CHECK)
         *status = starstruck_rust_virtio_blk_scratch_write_check(&mmio, &queue_page,
             &request_page, VIRTIO_BLK_SCRATCH_TEST_SECTOR, capacity, detail);
+    else if (operation == VIRTIO_BLK_PARTITION_SCAN)
+        *status = starstruck_rust_virtio_blk_partition_scan(
+            &mmio, &queue_page, &request_page, scan, capacity, detail);
     else
         *status = starstruck_rust_virtio_blk_read_sector(
             &mmio, &queue_page, &request_page, 0U, sector, capacity, detail);
@@ -3220,6 +3225,53 @@ static void report_virtio_blk_failure(const char *what, uint32_t status, uint32_
     debug_write("\r\n");
 }
 
+/* Written by `make test-uefi` to block 0 of the read-only disk's first partition. */
+static const char virtio_blk_partition_marker[] = "STARSTRUCK SCRATCH PARTITION ONE";
+
+/*
+ * Reads the partition table of the read-only scratch disk through the Rust
+ * block layer, plus block 0 of its first partition. Reads only.
+ */
+static void scan_virtio_blk_partitions(
+    const struct virtio_probe_function *function,
+    const struct starstruck_virtio_probe_result *layout)
+{
+    struct starstruck_virtio_blk_partition_scan scan;
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+    size_t i;
+
+    scan.kind = 0U;
+    scan.count = 0U;
+    scan.first_lba = 0U;
+    scan.block_count = 0U;
+    for (i = 0U; i < STARSTRUCK_PARTITION_PREFIX_LEN; ++i)
+        scan.first_block_prefix[i] = 0U;
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_PARTITION_SCAN, 0, &scan,
+            &capacity, &detail, &status))
+        return;
+    if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure("partition scan", status, detail);
+        return;
+    }
+    debug_write("STARSTRUCKOS: virtio-blk partition table: ");
+    debug_write(scan.kind == STARSTRUCK_PARTITION_KIND_GPT ? "GPT" : "MBR");
+    debug_write("; partitions: ");
+    debug_write_u64(scan.count);
+    if (scan.count != 0U) {
+        debug_write("; first: LBA ");
+        debug_write_u64(scan.first_lba);
+        debug_write(", sectors ");
+        debug_write_u64(scan.block_count);
+        debug_write(sector_starts_with(scan.first_block_prefix, virtio_blk_partition_marker,
+                        sizeof(virtio_blk_partition_marker) - 1U)
+                ? "; partition marker verified"
+                : "; partition marker missing");
+    }
+    debug_write("; device reset\r\n");
+}
+
 /*
  * Reads sector 0 of one virtio-blk device, then resets it. If, and only if,
  * sector 0 carries the writable scratch signature, a second session writes a
@@ -3239,8 +3291,8 @@ static void exercise_virtio_blk_device(
 
     for (i = 0U; i < sizeof(sector); ++i)
         sector[i] = 0U;
-    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_READ_SECTOR0, sector, &capacity,
-            &detail, &status))
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_READ_SECTOR0, sector, 0,
+            &capacity, &detail, &status))
         return;
     if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
         report_virtio_blk_failure("read", status, detail);
@@ -3251,6 +3303,7 @@ static void exercise_virtio_blk_device(
     if (sector_starts_with(
             sector, virtio_blk_scratch_signature, sizeof(virtio_blk_scratch_signature) - 1U)) {
         debug_write("; scratch signature verified; device reset\r\n");
+        scan_virtio_blk_partitions(function, layout);
         return;
     }
     if (!sector_starts_with(
@@ -3260,8 +3313,8 @@ static void exercise_virtio_blk_device(
     }
     debug_write("; writable scratch signature verified; device reset\r\n");
 
-    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_SCRATCH_WRITE_CHECK, 0, &capacity,
-            &detail, &status))
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_SCRATCH_WRITE_CHECK, 0, 0,
+            &capacity, &detail, &status))
         return;
     if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
         report_virtio_blk_failure("scratch write", status, detail);

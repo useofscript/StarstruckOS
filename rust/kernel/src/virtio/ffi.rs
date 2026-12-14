@@ -21,6 +21,9 @@ use super::pci::{
     classify_device, decode_bar, parse_virtio_capabilities,
 };
 use crate::storage::block::BlockDevice;
+use crate::storage::partition::{
+    PartitionDevice, PartitionError, PartitionTable, TableKind, read_partition_table,
+};
 
 /// Reads one dword of the probed function's configuration space.
 ///
@@ -242,6 +245,32 @@ pub const BLK_READ_RESET_FAILED: u32 = 4;
 pub const BLK_NOT_SCRATCH: u32 = 5;
 /// Scratch write check only: the sector read back differs from the write.
 pub const BLK_VERIFY_MISMATCH: u32 = 6;
+/// Partition scan only: the disk has no acceptable partition table. The
+/// detail code says why (see `partition_error_code`).
+pub const BLK_PARTITION_INVALID: u32 = 7;
+
+/// Partition scan result: table kinds.
+pub const PARTITION_KIND_MBR: u32 = 1;
+pub const PARTITION_KIND_GPT: u32 = 2;
+
+/// Number of bytes of the first partition's first block that a partition scan
+/// copies out, so the caller can check a known marker.
+pub const PARTITION_PREFIX_LEN: usize = 32;
+
+/// What a read-only partition scan found.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VirtioBlkPartitionScanFfi {
+    /// `PARTITION_KIND_MBR` or `PARTITION_KIND_GPT`.
+    pub kind: u32,
+    /// Number of used partitions.
+    pub count: u32,
+    /// First LBA and size of the first partition (zero when there is none).
+    pub first_lba: u64,
+    pub block_count: u64,
+    /// Start of block 0 of the first partition, read through `PartitionDevice`.
+    pub first_block_prefix: [u8; PARTITION_PREFIX_LEN],
+}
 
 const DMA_PAGE_SIZE: usize = 4096;
 const POLL_LIMIT: u32 = 10_000_000;
@@ -269,6 +298,72 @@ const fn blk_error_code(error: BlkError) -> u32 {
 const DETAIL_PROTECTED_SECTOR: u32 = 15;
 /// Detail code for a transfer the block layer refused before any request.
 const DETAIL_BLOCK_LAYER: u32 = 16;
+
+/// Detail code for `BLK_PARTITION_INVALID`.
+const fn partition_error_code(error: PartitionError) -> u32 {
+    match error {
+        PartitionError::Io(_) => 1,
+        PartitionError::UnsupportedBlockSize => 2,
+        PartitionError::DeviceTooSmall => 3,
+        PartitionError::NoPartitionTable => 4,
+        PartitionError::InvalidMbrEntry => 5,
+        PartitionError::ExtendedPartitionUnsupported => 6,
+        PartitionError::InvalidProtectiveMbr => 7,
+        PartitionError::PartitionOutOfRange => 8,
+        PartitionError::OverlappingPartitions => 9,
+        PartitionError::TooManyPartitions => 10,
+        PartitionError::BadGptSignature => 11,
+        PartitionError::InvalidGptHeader => 12,
+        PartitionError::GptHeaderChecksum => 13,
+        PartitionError::InvalidGptEntryArray => 14,
+        PartitionError::GptEntryArrayChecksum => 15,
+        PartitionError::InvalidGptEntry => 16,
+        PartitionError::ArithmeticOverflow => 17,
+    }
+}
+
+fn summarize_partitions(table: &PartitionTable) -> VirtioBlkPartitionScanFfi {
+    let mut scan = VirtioBlkPartitionScanFfi {
+        kind: match table.kind() {
+            TableKind::Mbr => PARTITION_KIND_MBR,
+            TableKind::Gpt => PARTITION_KIND_GPT,
+        },
+        // At most `MAX_PARTITIONS`, so this always fits.
+        count: table.partitions().len() as u32,
+        ..VirtioBlkPartitionScanFfi::default()
+    };
+    if let Some(first) = table.partitions().first() {
+        scan.first_lba = first.first_lba;
+        scan.block_count = first.block_count;
+    }
+    scan
+}
+
+/// Read the partition table and block 0 of the first partition from any
+/// block device. Reads only; maps failures to `(status, detail)` codes.
+fn scan_partitions<D: BlockDevice>(
+    disk: &mut D,
+    io_detail: impl Fn(&D) -> u32,
+) -> Result<VirtioBlkPartitionScanFfi, (u32, u32)> {
+    let table = match read_partition_table(disk) {
+        Ok(table) => table,
+        Err(PartitionError::Io(_)) => return Err((BLK_READ_REQUEST_FAILED, io_detail(disk))),
+        Err(error) => return Err((BLK_PARTITION_INVALID, partition_error_code(error))),
+    };
+    let mut scan = summarize_partitions(&table);
+    if let Some(first) = table.partitions().first() {
+        let mut block = [0u8; SECTOR_SIZE];
+        let read = PartitionDevice::new(&mut *disk, first)
+            .map_err(|error| (BLK_PARTITION_INVALID, partition_error_code(error)))?
+            .read_blocks(0, 1, &mut block);
+        if read.is_err() {
+            return Err((BLK_READ_REQUEST_FAILED, io_detail(disk)));
+        }
+        scan.first_block_prefix
+            .copy_from_slice(&block[..PARTITION_PREFIX_LEN]);
+    }
+    Ok(scan)
+}
 
 fn dma_region(page: &VirtioDmaPageFfi) -> Option<DmaRegion> {
     if page.virt == 0
@@ -493,8 +588,58 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_scratch_write_check(
     }
 }
 
+/// Read the partition table of a virtio-blk disk through the generic block
+/// layer, and block 0 of its first partition, then reset the device. Reads
+/// only: this never writes to the disk.
+///
+/// # Safety
+/// As for [`starstruck_rust_virtio_blk_read_sector`]; `scan_out` must be null
+/// or point to a writable [`VirtioBlkPartitionScanFfi`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_virtio_blk_partition_scan(
+    mmio: *const VirtioBlkMmioFfi,
+    queue_page: *const VirtioDmaPageFfi,
+    request_page: *const VirtioDmaPageFfi,
+    scan_out: *mut VirtioBlkPartitionScanFfi,
+    capacity_out: *mut u64,
+    detail_out: *mut u32,
+) -> u32 {
+    if scan_out.is_null() {
+        if !detail_out.is_null() {
+            // SAFETY: caller guarantees a non-null `detail_out` is writable.
+            unsafe { detail_out.write(0) };
+        }
+        return BLK_READ_BAD_ARGUMENT;
+    }
+    let work = |device: &mut VirtioBlk<'_, MmioBlkTransport>, request_mem: DmaRegion| {
+        // SAFETY: the request page meets the driver's requirements.
+        let mut disk = unsafe { VirtioBlockDevice::new(device, request_mem) }
+            .map_err(|error| (BLK_READ_REQUEST_FAILED, blk_error_code(error)))?;
+        let detail = |disk: &VirtioBlockDevice<'_, '_, MmioBlkTransport>| {
+            disk.last_error().map_or(DETAIL_BLOCK_LAYER, blk_error_code)
+        };
+        let scan = scan_partitions(&mut disk, detail)?;
+        // SAFETY: caller guarantees `scan_out` is writable.
+        unsafe { scan_out.write(scan) };
+        Ok(())
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        blk_session(
+            mmio,
+            queue_page,
+            request_page,
+            capacity_out,
+            detail_out,
+            work,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
 
     struct Space {
@@ -661,6 +806,134 @@ mod tests {
             starstruck_rust_virtio_region_physical(0xFFFF_F00C, 0x000F_FFFF, 0, 0x2000, &mut out)
         };
         assert_eq!(ok, 0);
+    }
+
+    #[test]
+    fn partition_scan_abi_is_stable() {
+        assert_eq!(core::mem::size_of::<VirtioBlkPartitionScanFfi>(), 56);
+        assert_eq!(
+            core::mem::offset_of!(VirtioBlkPartitionScanFfi, first_lba),
+            8
+        );
+        assert_eq!(
+            core::mem::offset_of!(VirtioBlkPartitionScanFfi, first_block_prefix),
+            24
+        );
+    }
+
+    /// In-memory disk for the partition scan tests.
+    struct MemDisk(std::vec::Vec<u8>);
+
+    impl BlockDevice for MemDisk {
+        fn block_size_bytes(&self) -> u32 {
+            SECTOR_SIZE as u32
+        }
+
+        fn block_count(&self) -> u64 {
+            (self.0.len() / SECTOR_SIZE) as u64
+        }
+
+        fn read_blocks_impl(
+            &mut self,
+            range: crate::storage::block::BlockRange,
+            buffer: &mut [u8],
+        ) -> Result<(), crate::storage::block::BlockError> {
+            let start = range.byte_offset();
+            buffer.copy_from_slice(&self.0[start..start + range.byte_len()]);
+            Ok(())
+        }
+
+        fn write_blocks_impl(
+            &mut self,
+            _: crate::storage::block::BlockRange,
+            _: &[u8],
+        ) -> Result<(), crate::storage::block::BlockError> {
+            panic!("a partition scan must never write");
+        }
+    }
+
+    fn mbr_disk(entries: &[(u8, u32, u32)]) -> MemDisk {
+        let mut disk = MemDisk(std::vec![0u8; 64 * SECTOR_SIZE]);
+        for (slot, &(system_id, first, len)) in entries.iter().enumerate() {
+            let entry = &mut disk.0[446 + slot * 16..462 + slot * 16];
+            entry[4] = system_id;
+            entry[8..12].copy_from_slice(&first.to_le_bytes());
+            entry[12..16].copy_from_slice(&len.to_le_bytes());
+        }
+        disk.0[510] = 0x55;
+        disk.0[511] = 0xAA;
+        disk
+    }
+
+    #[test]
+    fn partition_scan_reports_the_first_partition_and_its_first_block() {
+        let mut disk = mbr_disk(&[(0x83, 8, 4), (0x0C, 20, 10)]);
+        disk.0[8 * SECTOR_SIZE..8 * SECTOR_SIZE + 6].copy_from_slice(b"MARKER");
+        let scan = scan_partitions(&mut disk, |_| 0).unwrap();
+        assert_eq!(scan.kind, PARTITION_KIND_MBR);
+        assert_eq!(scan.count, 2);
+        assert_eq!((scan.first_lba, scan.block_count), (8, 4));
+        assert_eq!(&scan.first_block_prefix[..6], b"MARKER");
+        assert!(scan.first_block_prefix[6..].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn partition_scan_handles_empty_and_invalid_tables() {
+        let mut disk = mbr_disk(&[]);
+        let scan = scan_partitions(&mut disk, |_| 0).unwrap();
+        assert_eq!(
+            (scan.kind, scan.count, scan.first_lba),
+            (PARTITION_KIND_MBR, 0, 0)
+        );
+
+        let mut disk = MemDisk(std::vec![0u8; 64 * SECTOR_SIZE]);
+        assert_eq!(
+            scan_partitions(&mut disk, |_| 0),
+            Err((BLK_PARTITION_INVALID, 4))
+        );
+        let mut disk = mbr_disk(&[(0x83, 60, 10)]);
+        assert_eq!(
+            scan_partitions(&mut disk, |_| 0),
+            Err((BLK_PARTITION_INVALID, 8))
+        );
+    }
+
+    #[test]
+    fn partition_scan_rejects_bad_arguments() {
+        let mut detail = 99u32;
+        let mut scan = VirtioBlkPartitionScanFfi::default();
+        let page = VirtioDmaPageFfi {
+            virt: 0x1000,
+            phys: 0x1000,
+        };
+        // SAFETY: every pointer is valid or null; nothing is dereferenced
+        // before the arguments are rejected.
+        unsafe {
+            assert_eq!(
+                starstruck_rust_virtio_blk_partition_scan(
+                    ptr::null(),
+                    &page,
+                    &page,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut detail,
+                ),
+                BLK_READ_BAD_ARGUMENT
+            );
+            assert_eq!(detail, 0);
+            assert_eq!(
+                starstruck_rust_virtio_blk_partition_scan(
+                    ptr::null(),
+                    &page,
+                    &page,
+                    &mut scan,
+                    ptr::null_mut(),
+                    &mut detail,
+                ),
+                BLK_READ_BAD_ARGUMENT
+            );
+        }
+        assert_eq!(scan, VirtioBlkPartitionScanFfi::default());
     }
 
     #[test]

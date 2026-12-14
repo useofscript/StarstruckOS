@@ -35,7 +35,7 @@ jobs:
       - name: Install UEFI toolchain and emulator
         run: |
           sudo apt-get update
-          sudo apt-get install -y gnu-efi gcc nasm make qemu-system-x86 ovmf dosfstools mtools
+          sudo apt-get install -y gnu-efi gcc nasm make qemu-system-x86 ovmf dosfstools mtools fdisk
       - name: Install pinned Rust toolchain for xstate policy
         run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-none
       - name: Test x86-64 syscall dispatcher write contract
