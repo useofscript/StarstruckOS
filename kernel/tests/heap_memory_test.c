@@ -4,6 +4,98 @@
 
 #include "heap_memory.h"
 
+/* Heap-memory tests exercise the range allocator and PMM/VMM primitives only.
+ * Stub task/context symbols referenced by the monolithic Rust host archive. */
+uint32_t starstruck_x64_xstate_mode = 0U;
+uint32_t starstruck_x64_xstate_area_size = 512U;
+uint64_t starstruck_x64_xstate_mask = 3U;
+
+void rust_eh_personality(void)
+{
+}
+
+void starstruck_x64_task_start(void)
+{
+}
+
+void starstruck_x64_task_context_switch_asm(void *current, const void *next)
+{
+    (void)current;
+    (void)next;
+}
+
+int starstruck_x64_task_context_initialize(
+    void *context, uint64_t stack_base, uint64_t stack_size,
+    void (*entry)(void), void *argument, void (*on_exit)(void))
+{
+    (void)context;
+    (void)stack_base;
+    (void)stack_size;
+    (void)entry;
+    (void)argument;
+    (void)on_exit;
+    return 1;
+}
+
+int starstruck_x64_task_context_valid(const void *context)
+{
+    (void)context;
+    return 1;
+}
+
+int starstruck_kernel_stack_validate(const void *stack, const void *ranges)
+{
+    (void)stack;
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_kernel_stack_reserve(void *stack, void *ranges, uint64_t pages)
+{
+    (void)stack;
+    (void)ranges;
+    (void)pages;
+    return 1;
+}
+
+int starstruck_kernel_stack_release(void *stack, void *ranges)
+{
+    (void)stack;
+    (void)ranges;
+    return 1;
+}
+
+void starstruck_kernel_stack_backing_init(void *backing)
+{
+    (void)backing;
+}
+
+int starstruck_kernel_stack_backing_validate(const void *backing, const void *ranges)
+{
+    (void)backing;
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_kernel_stack_backing_reserve(
+    void *backing, void *ranges, void *pmm, void *vmm, uint64_t pages)
+{
+    (void)backing;
+    (void)ranges;
+    (void)pmm;
+    (void)vmm;
+    (void)pages;
+    return 1;
+}
+
+int starstruck_kernel_stack_backing_release(void *backing, void *ranges, void *pmm, void *vmm)
+{
+    (void)backing;
+    (void)ranges;
+    (void)pmm;
+    (void)vmm;
+    return 1;
+}
 static int expect(int condition, const char *message)
 {
     if (!condition) {
