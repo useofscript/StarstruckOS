@@ -8,6 +8,8 @@ int starstruck_x64_user_process_can_enter(
     struct starstruck_x64_scheduler *scheduler,
     struct starstruck_x64_user_process *process)
 {
+    const struct starstruck_x64_user_process_state *state =
+        starstruck_x64_user_process_state_const(process);
     struct starstruck_x64_scheduler_task *task;
     uint64_t stack_end;
     uint64_t expected_rsp0;
@@ -23,13 +25,14 @@ int starstruck_x64_user_process_can_enter(
     task = scheduler->current;
     if (task->id != scheduler->current_task_id ||
         task->user_process != process || task->address_space == NULL ||
-        !starstruck_x64_user_process_is_bound_to(process, scheduler, task->id) ||
-        starstruck_x64_user_process_address_space(process) !=
-            task->address_space ||
-        task->address_space->execution_bindings == 0U ||
+        state->scheduler != scheduler ||
+        state->scheduler_task_id != task->id ||
+        state->task_bound != 1U ||
+        state->address_space != task->address_space ||
+        state->address_space->execution_bindings == 0U ||
         scheduler->active_cr3 !=
-            task->address_space->vmm.root_physical_address ||
-        !starstruck_address_space_validate(task->address_space) ||
+            state->address_space->vmm.root_physical_address ||
+        !starstruck_address_space_validate(state->address_space) ||
         !starstruck_x64_user_process_matches_snapshot(
             process, &task->user_process_snapshot) ||
         !starstruck_x64_user_process_validate(process) ||
@@ -88,13 +91,12 @@ static uint64_t user_process_scheduler_entry(void *argument)
     struct starstruck_x64_user_process *process =
         (struct starstruck_x64_user_process *)argument;
 
-    struct starstruck_x64_scheduler *scheduler =
-        starstruck_x64_user_process_bound_scheduler(process);
-
-    if (process == NULL || scheduler == NULL)
+    if (process == NULL ||
+        starstruck_x64_user_process_state(process)->scheduler == NULL)
         __builtin_trap();
 
-    starstruck_x64_user_process_enter(scheduler, process);
+    starstruck_x64_user_process_enter(
+        starstruck_x64_user_process_state(process)->scheduler, process);
 }
 
 int starstruck_x64_user_process_schedule(

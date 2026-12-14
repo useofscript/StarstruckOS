@@ -126,7 +126,6 @@ static void test_prepare_and_destroy(void)
     assert(fake_space.reference_count == 2U);
     assert(starstruck_x64_user_process_state(&process)->initialized == 1U);
     assert(starstruck_x64_user_process_is_prepared(&process));
-    assert(starstruck_x64_user_process_bound_scheduler(&process) == NULL);
     assert(starstruck_x64_user_process_address_space(&process) == &fake_space);
     assert(starstruck_x64_user_process_is_unbound(&process));
     assert(!starstruck_x64_user_process_is_bound_to(
@@ -156,8 +155,6 @@ static void test_prepare_and_destroy(void)
             (struct starstruck_x64_scheduler *)(uintptr_t)0x1000U;
         assert(starstruck_x64_user_process_bind_task(&process, fake_scheduler, 42U));
         assert(starstruck_x64_user_process_state(&process)->task_bound == 1U);
-        assert(starstruck_x64_user_process_bound_scheduler(&process) ==
-               fake_scheduler);
         assert(!starstruck_x64_user_process_adopt_owned_stack(&process));
         assert(starstruck_x64_user_process_state(&process)->owns_stack == 0U);
         assert(fake_space.execution_bindings == 1U);
@@ -174,7 +171,6 @@ static void test_prepare_and_destroy(void)
         assert(starstruck_x64_user_process_unbind_task(
             &process, fake_scheduler, 42U));
         assert(fake_space.execution_bindings == 0U);
-        assert(starstruck_x64_user_process_bound_scheduler(&process) == NULL);
         assert(starstruck_x64_user_process_validate(&process));
     }
     assert(!starstruck_x64_user_process_prepare(
@@ -186,7 +182,6 @@ static void test_prepare_and_destroy(void)
     assert(!starstruck_x64_user_process_is_prepared(&process));
     assert(!starstruck_x64_user_process_adopt_owned_stack(&process));
     assert(!starstruck_x64_user_process_is_prepared(NULL));
-    assert(starstruck_x64_user_process_bound_scheduler(NULL) == NULL);
     assert(!starstruck_x64_user_process_adopt_owned_stack(NULL));
     assert(!starstruck_x64_user_process_destroy(&process));
 }

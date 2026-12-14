@@ -197,15 +197,6 @@ int starstruck_x64_user_process_is_prepared(
     return process != NULL && CSTATE(process)->initialized != 0U;
 }
 
-struct starstruck_x64_scheduler *starstruck_x64_user_process_bound_scheduler(
-    const struct starstruck_x64_user_process *process)
-{
-    if (!starstruck_x64_user_process_validate(process) ||
-        CSTATE(process)->task_bound != 1U)
-        return NULL;
-    return CSTATE(process)->scheduler;
-}
-
 int starstruck_x64_user_process_adopt_owned_stack(
     struct starstruck_x64_user_process *process)
 {

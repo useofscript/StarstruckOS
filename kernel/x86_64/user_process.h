@@ -101,9 +101,6 @@ int starstruck_x64_user_process_is_unbound(
  */
 int starstruck_x64_user_process_is_prepared(
     const struct starstruck_x64_user_process *process);
-/* Scheduler of a validated, task-bound process; NULL otherwise. */
-struct starstruck_x64_scheduler *starstruck_x64_user_process_bound_scheduler(
-    const struct starstruck_x64_user_process *process);
 
 /*
  * Record that a prepared, unbound process owns the standard two-page stack at

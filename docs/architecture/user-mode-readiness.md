@@ -49,10 +49,10 @@ implemented and covered by host tests plus a UEFI smoke test:
      storage; its layout lives in `user_process_state.h`, which only
      `user_process.c`, `user_entry.c` and host tests may include
      (`make test-x64-user-process-private` enforces this). Launch code uses
-     `starstruck_x64_user_process_is_prepared`,
-     `starstruck_x64_user_process_adopt_owned_stack` and
-     `starstruck_x64_user_process_bound_scheduler` instead of touching
-     fields. Kernel code can still write the bytes through a raw pointer, so
+     `starstruck_x64_user_process_is_prepared` and
+     `starstruck_x64_user_process_adopt_owned_stack` instead of touching
+     fields. The descriptor's size is unchanged and the entry preflight still
+     reads fields directly, so this adds no memory or hot-path cost. Kernel code can still write the bytes through a raw pointer, so
      the snapshot comparison stays as the detection layer.
    - Still to do before CPL3: define pinning for all user pages referenced by
      the initial frame or future execution metadata.
