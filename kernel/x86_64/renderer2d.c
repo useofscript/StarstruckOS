@@ -90,7 +90,56 @@ int starstruck_renderer2d_init(
     renderer->pixels = (volatile uint32_t *)pixels;
     renderer->info = info;
     renderer->mapped_bytes = mapped_bytes;
+    renderer->clip_active = 0U;
     return 1;
+}
+
+void starstruck_renderer2d_set_clip(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height)
+{
+    int64_t x0 = x, y0 = y, x1, y1;
+    if (renderer == NULL || renderer->info == NULL) return;
+    x1 = x0 + (int64_t)width;
+    y1 = y0 + (int64_t)height;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > renderer->info->width) x1 = renderer->info->width;
+    if (y1 > renderer->info->height) y1 = renderer->info->height;
+    /* An empty clip is still a clip: nothing draws until it is cleared. */
+    if (x1 < x0) x1 = x0;
+    if (y1 < y0) y1 = y0;
+    renderer->clip_left = (int32_t)x0;
+    renderer->clip_top = (int32_t)y0;
+    renderer->clip_right = (int32_t)x1;
+    renderer->clip_bottom = (int32_t)y1;
+    renderer->clip_active = 1U;
+}
+
+void starstruck_renderer2d_clear_clip(struct starstruck_renderer2d *renderer)
+{
+    if (renderer != NULL) renderer->clip_active = 0U;
+}
+
+/* Fast skips for loops that draw one column or row at a time. */
+static int column_clipped(const struct starstruck_renderer2d *renderer, uint32_t x)
+{
+    return renderer->clip_active != 0U &&
+        ((int64_t)x < renderer->clip_left || (int64_t)x >= renderer->clip_right);
+}
+
+static int row_clipped(const struct starstruck_renderer2d *renderer, uint32_t y)
+{
+    return renderer->clip_active != 0U &&
+        ((int64_t)y < renderer->clip_top || (int64_t)y >= renderer->clip_bottom);
+}
+
+static int inside_clip(
+    const struct starstruck_renderer2d *renderer, int32_t x, int32_t y)
+{
+    return renderer->clip_active == 0U ||
+        (x >= renderer->clip_left && x < renderer->clip_right &&
+         y >= renderer->clip_top && y < renderer->clip_bottom);
 }
 
 int starstruck_renderer2d_present_rows(
@@ -134,7 +183,7 @@ void starstruck_renderer2d_pixel(
     uint64_t offset;
     if (renderer == NULL || renderer->pixels == NULL || x < 0 || y < 0 ||
         (uint32_t)x >= renderer->info->width ||
-        (uint32_t)y >= renderer->info->height)
+        (uint32_t)y >= renderer->info->height || !inside_clip(renderer, x, y))
         return;
     offset = (uint64_t)(uint32_t)y * renderer->info->pixels_per_scanline +
         (uint32_t)x;
@@ -158,6 +207,12 @@ static int clip_rectangle(
     if (y0 < 0) y0 = 0;
     if (x1 > renderer->info->width) x1 = renderer->info->width;
     if (y1 > renderer->info->height) y1 = renderer->info->height;
+    if (renderer->clip_active != 0U) {
+        if (x0 < renderer->clip_left) x0 = renderer->clip_left;
+        if (y0 < renderer->clip_top) y0 = renderer->clip_top;
+        if (x1 > renderer->clip_right) x1 = renderer->clip_right;
+        if (y1 > renderer->clip_bottom) y1 = renderer->clip_bottom;
+    }
     if (x0 >= x1 || y0 >= y1) return 0;
     *left = (int32_t)x0;
     *top = (int32_t)y0;
@@ -248,7 +303,7 @@ static int pixel_offset(
 {
     uint64_t value;
     if (x < 0 || y < 0 || (uint32_t)x >= renderer->info->width ||
-        (uint32_t)y >= renderer->info->height)
+        (uint32_t)y >= renderer->info->height || !inside_clip(renderer, x, y))
         return 0;
     value = (uint64_t)(uint32_t)y * renderer->info->pixels_per_scanline +
         (uint32_t)x;
@@ -635,13 +690,16 @@ static void draw_night_wallpaper(
     uint32_t x, y, i, seed = 0x5EED2026U, stars;
 
     for (y = 0U; y < horizon; ++y) {
-        uint32_t rgb = y < horizon / 2U
+        uint32_t rgb;
+        if (row_clipped(renderer, y)) continue;
+        rgb = y < horizon / 2U
             ? lerp_rgb(0x040920U, 0x0C1F4AU, y, horizon / 2U)
             : lerp_rgb(0x0C1F4AU, 0x1F5A7EU, y - horizon / 2U, horizon - horizon / 2U);
         starstruck_renderer2d_fill(renderer, 0, (int32_t)y, width, 1U, rgb);
     }
     for (y = horizon; y < height; ++y)
-        starstruck_renderer2d_fill(renderer, 0, (int32_t)y, width, 1U,
+        if (!row_clipped(renderer, y))
+            starstruck_renderer2d_fill(renderer, 0, (int32_t)y, width, 1U,
             lerp_rgb(0x0C2643U, 0x02060EU, y - horizon, height - horizon));
 
     /* Aurora: rays of light rising from a wavy base, green turning violet. */
@@ -654,6 +712,7 @@ static void draw_night_wallpaper(
             triangle_wave(x, 9U, height / 80U + 1U);
         uint32_t peak = 40U + triangle_wave(x, width / 3U + 1U, 70U) + (hash_byte(x / 3U) & 15U);
         uint32_t r;
+        if (column_clipped(renderer, x)) continue;
         if (base >= horizon) base = horizon - 1U;
         for (r = 0U; r < ray && r <= base; ++r) {
             uint32_t alpha = peak * (ray - r) / ray;
@@ -692,11 +751,13 @@ static void draw_night_wallpaper(
         uint32_t shade = i == 0U ? 0x223D63U : 0x0B162AU;
         uint32_t lit = i == 0U ? 0x3E6592U : 0x1A2C48U;
         for (x = 0U; x < width; ++x) {
-            uint32_t h = ridge_height(x, width, height, i), r;
-            uint32_t ahead = ridge_height(x + 12U, width, height, i);
-            uint32_t behind = ridge_height(x >= 12U ? x - 12U : 0U, width, height, i);
+            uint32_t h, r, ahead, behind, rock;
+            if (column_clipped(renderer, x)) continue;
+            h = ridge_height(x, width, height, i);
+            ahead = ridge_height(x + 12U, width, height, i);
+            behind = ridge_height(x >= 12U ? x - 12U : 0U, width, height, i);
             /* Slopes that face the moon (to the right) catch its light. */
-            uint32_t rock = ahead < behind ? lit : shade;
+            rock = ahead < behind ? lit : shade;
             if (h > horizon - 10U) h = horizon - 10U;
             starstruck_renderer2d_fill(renderer, (int32_t)x, (int32_t)(horizon - h),
                 1U, h, rock);
