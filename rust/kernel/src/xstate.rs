@@ -78,6 +78,16 @@ pub const fn supports_x87_sse(capabilities: &XstateCapabilities) -> bool {
         && capabilities.maximum_area_size >= XSAVE_MINIMUM_AREA_SIZE
 }
 
+/// Validate the only XCR0 combinations currently supported by the kernel.
+///
+/// The kernel deliberately enables either x87/SSE or x87/SSE/AVX. Other
+/// processor state components remain disabled until task-state preservation
+/// and interrupt handling explicitly support them.
+pub const fn valid_xcr0_selection(mask: u64, supported_xcr0: u64) -> bool {
+    (mask == XCR0_LEGACY || mask == (XCR0_LEGACY | XCR0_AVX))
+        && mask & supported_xcr0 == mask
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum XstateMode {
     Fxsave,
@@ -332,6 +342,18 @@ mod tests {
             select_configuration(&caps, &input).unwrap(),
             XstateConfiguration::fxsave()
         );
+    }
+
+    #[test]
+    fn validates_only_supported_legacy_and_avx_xcr0_masks() {
+        assert!(valid_xcr0_selection(XCR0_LEGACY, XCR0_LEGACY));
+        assert!(valid_xcr0_selection(
+            XCR0_LEGACY | XCR0_AVX,
+            XCR0_LEGACY | XCR0_AVX
+        ));
+        assert!(!valid_xcr0_selection(XCR0_X87, XCR0_LEGACY));
+        assert!(!valid_xcr0_selection(XCR0_LEGACY | XCR0_AVX, XCR0_LEGACY));
+        assert!(!valid_xcr0_selection(XCR0_LEGACY | (1 << 5), u64::MAX));
     }
 
     #[test]
