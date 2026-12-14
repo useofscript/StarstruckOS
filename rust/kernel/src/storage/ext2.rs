@@ -33,7 +33,9 @@
 //! from the bitmaps and keep the group and superblock free counts in step;
 //! the matching `free_*` calls give them back.
 //! [`Ext2FileSystem::create_file`] makes a new file, with the directory
-//! entry as the commit point.
+//! entry as the commit point; [`Ext2FileSystem::replace_file`] and
+//! [`Ext2FileSystem::delete_file`] commit with one small write to the entry
+//! too, and free the old blocks only after that.
 
 use super::block::BlockDevice;
 use super::fs::{
@@ -92,10 +94,21 @@ const INODE_FLAG_EXTENTS: u32 = 0x0008_0000;
 const INODE_FLAG_INLINE_DATA: u32 = 0x1000_0000;
 const INODE_FLAGS_UNSUPPORTED: u32 =
     INODE_FLAG_COMPRESSED | INODE_FLAG_EXTENTS | INODE_FLAG_INLINE_DATA;
+/// Files that may not be changed or removed (`chattr +i`, `chattr +a`).
+const INODE_FLAG_IMMUTABLE: u32 = 0x0000_0010;
+const INODE_FLAG_APPEND_ONLY: u32 = 0x0000_0020;
+/// Plain attribute flags a replaced file keeps: secure deletion, undelete,
+/// synchronous updates, no dump and no access time.
+const INODE_FLAGS_KEPT: u32 = 0x01 | 0x02 | 0x08 | 0x40 | 0x80;
+/// Superblock: the resize inode's reserved descriptor blocks follow the
+/// group descriptor table.
+const COMPAT_RESIZE_INODE: u32 = 0x0010;
+const SB_RESERVED_GDT_BLOCKS: u64 = 206;
 
 const MODE_TYPE_MASK: u16 = 0xF000;
 const MODE_DIRECTORY: u16 = 0x4000;
 const MODE_REGULAR: u16 = 0x8000;
+const MODE_PERMISSIONS: u16 = 0x0FFF;
 /// Permissions of a new file: read and write for the owner, read for the
 /// rest (`rw-r--r--`).
 const NEW_FILE_PERMISSIONS: u16 = 0o644;
@@ -108,7 +121,10 @@ const INODE_LINKS: usize = 26;
 const INODE_SECTORS: u64 = 28;
 const INODE_FLAGS: u64 = 32;
 const INODE_BLOCKS: u64 = 40;
+const INODE_FILE_ACL: usize = 104;
 const INODE_SIZE_HIGH: usize = 108;
+/// Owner, group and the three times, which a replaced file keeps.
+const INODE_KEPT_RANGES: [(usize, usize); 4] = [(2, 4), (8, 20), (24, 26), (120, 124)];
 
 /// Bytes a directory entry for a name of `name_len` bytes takes.
 const fn entry_len(name_len: usize) -> u64 {
@@ -217,6 +233,74 @@ enum Slot {
     Split { at: u64, used: u16, record: u16 },
     /// No room: the directory grows by one block.
     Append,
+}
+
+/// A directory entry header, checked to stay inside its block.
+#[derive(Clone, Copy, Debug)]
+struct RawEntry {
+    /// Byte offset of the entry on the device.
+    at: u64,
+    number: u32,
+    record: u64,
+    /// 0 for an unused entry.
+    name_len: usize,
+}
+
+/// A named entry found in a directory.
+#[derive(Clone, Copy, Debug)]
+struct EntryAt {
+    at: u64,
+    /// The entry just before it in the same block, if any.
+    previous: Option<u64>,
+    number: u32,
+}
+
+/// A regular file about to lose a name, checked before anything changes.
+struct Doomed {
+    number: u32,
+    inode: Inode,
+    raw: [u8; INODE_READ_LEN],
+    links: u16,
+    /// Blocks in its map (data and indirect), when this is its last name.
+    blocks: u64,
+}
+
+/// What a new file of a given size needs.
+#[derive(Clone, Copy, Debug)]
+struct FilePlan {
+    size: u64,
+    data_blocks: u64,
+    map_blocks: u64,
+    /// `i_blocks`: 512-byte units.
+    sectors: u64,
+}
+
+impl FilePlan {
+    const fn blocks(&self) -> u64 {
+        self.data_blocks + self.map_blocks
+    }
+}
+
+/// Inode fields of a new file: `rw-r--r--`, owner root, times of 0.
+const fn new_file_fields() -> [u8; INODE_READ_LEN] {
+    let mut raw = [0u8; INODE_READ_LEN];
+    let mode = NEW_FILE_PERMISSIONS.to_le_bytes();
+    raw[0] = mode[0];
+    raw[1] = mode[1];
+    raw
+}
+
+/// The fields of `old` a replacement keeps: permissions, owner, times and
+/// plain attribute flags. Everything else is zero.
+fn kept_fields(old: &[u8; INODE_READ_LEN]) -> [u8; INODE_READ_LEN] {
+    let mut raw = [0u8; INODE_READ_LEN];
+    raw[0..2].copy_from_slice(&(le_u16(old, 0) & MODE_PERMISSIONS).to_le_bytes());
+    for (start, end) in INODE_KEPT_RANGES {
+        raw[start..end].copy_from_slice(&old[start..end]);
+    }
+    let flags = le_u32(old, INODE_FLAGS as usize) & INODE_FLAGS_KEPT;
+    raw[INODE_FLAGS as usize..][..4].copy_from_slice(&flags.to_le_bytes());
+    raw
 }
 
 /// Blocks handed out one at a time from batches of `allocate`, so no list
@@ -946,6 +1030,14 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
     /// A bit already clear, or a count that would pass the group's size,
     /// means damage.
     fn release(&mut self, kind: Bitmap, number: u32) -> Result<(), FsError> {
+        let group = self.clear_bit(kind, number)?;
+        self.add_free(kind, group, 1)?;
+        self.add_total_free(kind, 1)
+    }
+
+    /// Clear `number`'s bit and return its group. The counts are left to
+    /// the caller.
+    fn clear_bit(&mut self, kind: Bitmap, number: u32) -> Result<u64, FsError> {
         let (group, bit) = self.locate(kind, number)?;
         let bitmap = self.bitmap_offset(kind, group)?;
         let mut byte = [0u8; 1];
@@ -956,22 +1048,31 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         }
         byte[0] &= !mask;
         self.write_bytes(bitmap + bit / 8, &byte)?;
+        Ok(group)
+    }
+
+    /// Raise group `group`'s free count of `kind` by `freed`.
+    fn add_free(&mut self, kind: Bitmap, group: u64, freed: u64) -> Result<(), FsError> {
         let at = self.free_count_offset(kind, group);
-        let count = self.read_u16(at)?;
-        if u64::from(count) >= self.group_bits(kind, group) {
+        let count = u64::from(self.read_u16(at)?) + freed;
+        if count > self.group_bits(kind, group) {
             return Err(FsError::NeedsCheck);
         }
-        self.write_u16(at, count + 1)?;
+        self.write_u16(at, count as u16)
+    }
+
+    /// Raise the superblock's free count of `kind` by `freed`.
+    fn add_total_free(&mut self, kind: Bitmap, freed: u64) -> Result<(), FsError> {
         let at = Self::total_free_offset(kind);
-        let total = self.read_u32(at)?;
+        let total = u64::from(self.read_u32(at)?) + freed;
         let limit = match kind {
             Bitmap::Blocks => self.blocks_count,
             Bitmap::Inodes => u64::from(self.inodes_count),
         };
-        if u64::from(total) >= limit {
+        if total > limit {
             return Err(FsError::NeedsCheck);
         }
-        self.write_u32(at, total + 1)
+        self.write_u32(at, total as u32)
     }
 
     /// Allocate `out.len()` free blocks, lowest first, and flush. The
@@ -1085,7 +1186,109 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         let dir = self.directory_inode(&dir_node)?;
         let dir_number = u32::try_from(dir_node.id).map_err(|_| FsError::Corrupt)?;
 
-        let size = data.len() as u64;
+        let plan = self.plan_file(data.len() as u64)?;
+
+        let slot = self.find_slot(&dir, name)?;
+        let dir_blocks = if slot == Slot::Append {
+            if dir.size + self.block_size > u64::from(u32::MAX) {
+                return Err(FsError::NoSpace);
+            }
+            1 + self.missing_indirect(&dir.blocks, dir.size / self.block_size)?
+        } else {
+            0
+        };
+        let blocks = plan.blocks() + dir_blocks;
+        if blocks > 0 {
+            self.check_room(Bitmap::Blocks, blocks)?;
+        }
+        self.check_room(Bitmap::Inodes, 1)?;
+
+        self.guarded(|fs| {
+            let mut pool = BlockPool::new(blocks);
+            let number = fs.build_file(data, &plan, &mut pool, &new_file_fields())?;
+            fs.add_entry(dir_number, &dir, slot, name, number, &mut pool, dir_blocks)?;
+            if pool.remaining() != 0 {
+                return Err(FsError::Corrupt);
+            }
+            Ok(())
+        })
+    }
+
+    /// Replace the contents of the regular file at `path` with `data`.
+    ///
+    /// The new contents go into a new inode with new blocks, built exactly
+    /// as [`Self::create_file`] builds one (flushed twice), keeping the old
+    /// file's permissions, owner, times and plain attribute flags. The
+    /// commit point is one 4-byte write: the directory entry's inode number
+    /// (flushed). Only then does the old inode lose this name: if it has
+    /// other hard links its link count drops by one, otherwise it is erased
+    /// (flushed) and its blocks and inode are freed (flushed). A crash
+    /// leaves the file with its complete old or complete new contents; the
+    /// only other damage is leaked blocks or an inode no entry names, which
+    /// `e2fsck` repairs. As with a new file, the file's number (its
+    /// [`Node`] id) changes.
+    ///
+    /// Every check happens before the first write, including room for the
+    /// whole new file next to the old one and a full walk of the old
+    /// file's block map (see [`Self::delete_file`]). The file must not be
+    /// immutable or append-only, or have an extended attribute block.
+    pub fn replace_file(&mut self, path: &[u8], data: &[u8]) -> Result<(), FsError> {
+        self.require_writable()?;
+        let (entry, doomed) = self.find_file(path)?;
+        let plan = self.plan_file(data.len() as u64)?;
+        if plan.blocks() > 0 {
+            self.check_room(Bitmap::Blocks, plan.blocks())?;
+        }
+        self.check_room(Bitmap::Inodes, 1)?;
+        let kept = kept_fields(&doomed.raw);
+
+        self.guarded(|fs| {
+            let mut pool = BlockPool::new(plan.blocks());
+            let number = fs.build_file(data, &plan, &mut pool, &kept)?;
+            if pool.remaining() != 0 {
+                return Err(FsError::Corrupt);
+            }
+            // Commit: the entry names the new inode.
+            fs.write_u32(entry.at, number)?;
+            fs.sync()?;
+            fs.drop_link(&doomed)
+        })
+    }
+
+    /// Delete the regular file at `path`.
+    ///
+    /// The commit point is one small write to the directory: the entry
+    /// before it in the same block takes over its room (a 2-byte record
+    /// length), or, for the first entry of a block, its inode number
+    /// becomes 0 (flushed). The removed name is then wiped from the block.
+    /// If the file has other hard links, its link count drops by one and
+    /// nothing else changes. Otherwise its inode is erased (flushed), and
+    /// only then are its blocks and inode freed (flushed). A crash leaves
+    /// the file whole or gone; the only other damage is leaked blocks or a
+    /// leaked inode, which `e2fsck` gives back. The file's data blocks are
+    /// freed, not overwritten.
+    ///
+    /// Before anything is written, the whole block map is walked: every
+    /// block must be inside the volume, marked in use, not part of the
+    /// superblock, group descriptors or its group's bitmaps and inode table
+    /// (the same check Linux's ext2 makes), and the count must match the
+    /// inode's own. A damaged file is refused unchanged. Directories are
+    /// refused with `NotAFile`; symbolic links and other special files,
+    /// immutable or append-only files, and files with an extended attribute
+    /// block with `Unsupported`.
+    pub fn delete_file(&mut self, path: &[u8]) -> Result<(), FsError> {
+        self.require_writable()?;
+        let (entry, doomed) = self.find_file(path)?;
+        self.guarded(|fs| {
+            fs.remove_entry(entry)?;
+            fs.drop_link(&doomed)
+        })
+    }
+
+    /// Sizes and block counts for a new file of `size` bytes. Files of
+    /// 2 GiB or more need `large_file`; files too big for the block map or
+    /// the 32-bit sector count are `Unsupported`.
+    fn plan_file(&self, size: u64) -> Result<FilePlan, FsError> {
         if size > i32::MAX as u64 && self.ro_compat & RO_COMPAT_LARGE_FILE == 0 {
             return Err(FsError::Unsupported);
         }
@@ -1097,114 +1300,372 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         if sectors > u64::from(u32::MAX) {
             return Err(FsError::Unsupported);
         }
-
-        let slot = self.find_slot(&dir, name)?;
-        let dir_blocks = if slot == Slot::Append {
-            if dir.size + self.block_size > u64::from(u32::MAX) {
-                return Err(FsError::NoSpace);
-            }
-            1 + self.missing_indirect(&dir.blocks, dir.size / self.block_size)?
-        } else {
-            0
-        };
-        let blocks = data_blocks + map_blocks + dir_blocks;
-        if blocks > 0 {
-            self.check_room(Bitmap::Blocks, blocks)?;
-        }
-        self.check_room(Bitmap::Inodes, 1)?;
-
-        self.guarded(|fs| {
-            let mut pool = BlockPool::new(blocks);
-            let mut pointers = [0u32; 15];
-            let bs = fs.block_size;
-            for logical in 0..data_blocks {
-                let block = fs.attach_new(&mut pointers, logical, &mut pool)?;
-                let start = (logical * bs) as usize;
-                let chunk = &data[start..data.len().min(start + bs as usize)];
-                let at = fs.block_offset(u64::from(block))?;
-                fs.write_bytes(at, chunk)?;
-                fs.zero_bytes(at + chunk.len() as u64, bs - chunk.len() as u64)?;
-            }
-            if pool.remaining() != dir_blocks {
-                return Err(FsError::Corrupt);
-            }
-            let mut number = [0u32; 1];
-            fs.allocate(Bitmap::Inodes, &mut number)?;
-            let number = number[0];
-            // The data, block map and bitmaps are durable before the inode
-            // points at them.
-            fs.sync()?;
-            fs.write_file_inode(number, size, &pointers, sectors)?;
-            // The inode is complete before an entry names it.
-            fs.sync()?;
-            fs.add_entry(dir_number, &dir, slot, name, number, &mut pool, dir_blocks)?;
-            if pool.remaining() != 0 {
-                return Err(FsError::Corrupt);
-            }
-            Ok(())
+        Ok(FilePlan {
+            size,
+            data_blocks,
+            map_blocks,
+            sectors,
         })
     }
 
-    /// Check that `name` is not in `dir` and find room for an entry holding
-    /// it, first fit. Reads only.
-    fn find_slot(&mut self, dir: &Inode, name: &[u8]) -> Result<Slot, FsError> {
+    /// Write `data` into new blocks from `pool` (zero-padded to the block
+    /// end, indirect blocks zeroed first), allocate an inode, flush, write
+    /// the inode in full from `fields`, and flush. Nothing names the inode
+    /// yet. Returns its number.
+    fn build_file(
+        &mut self,
+        data: &[u8],
+        plan: &FilePlan,
+        pool: &mut BlockPool,
+        fields: &[u8; INODE_READ_LEN],
+    ) -> Result<u32, FsError> {
+        let mut pointers = [0u32; 15];
+        let bs = self.block_size;
+        for logical in 0..plan.data_blocks {
+            let block = self.attach_new(&mut pointers, logical, pool)?;
+            let start = (logical * bs) as usize;
+            let chunk = &data[start..data.len().min(start + bs as usize)];
+            let at = self.block_offset(u64::from(block))?;
+            self.write_bytes(at, chunk)?;
+            self.zero_bytes(at + chunk.len() as u64, bs - chunk.len() as u64)?;
+        }
+        let mut number = [0u32; 1];
+        self.allocate(Bitmap::Inodes, &mut number)?;
+        let number = number[0];
+        // The data, block map and bitmaps are durable before the inode
+        // points at them.
+        self.sync()?;
+        self.write_file_inode(number, plan, &pointers, fields)?;
+        // The inode is complete before an entry names it.
+        self.sync()?;
+        Ok(number)
+    }
+
+    /// Refuse a directory this driver cannot walk or change.
+    fn check_dir(&self, dir: &Inode) -> Result<(), FsError> {
         if dir.flags & INODE_FLAGS_UNSUPPORTED != 0 {
             return Err(FsError::Unsupported);
         }
         if !dir.size.is_multiple_of(self.block_size) {
             return Err(FsError::Corrupt);
         }
+        Ok(())
+    }
+
+    /// The entry header at byte `position` of directory `dir`, checked to
+    /// stay inside its block, with a sane name length if it is in use.
+    fn dir_entry(&mut self, dir: &Inode, position: u64) -> Result<RawEntry, FsError> {
+        let block = self.map_block(dir, position / self.block_size)?;
+        if block == 0 {
+            return Err(FsError::Corrupt);
+        }
+        let at = self.block_offset(u64::from(block))? + position % self.block_size;
+        let mut header = [0u8; 8];
+        self.read_bytes(at, &mut header)?;
+        let number = le_u32(&header, 0);
+        let record = u64::from(le_u16(&header, 4));
+        if record < 8
+            || !record.is_multiple_of(4)
+            || position % self.block_size + record > self.block_size
+        {
+            return Err(FsError::Corrupt);
+        }
+        let mut name_len = 0;
+        if number != 0 {
+            name_len = if self.typed_entries {
+                usize::from(header[6])
+            } else {
+                usize::from(le_u16(&header, 6))
+            };
+            if name_len == 0 || name_len > MAX_NAME_LEN || entry_len(name_len) > record {
+                return Err(FsError::Corrupt);
+            }
+        }
+        Ok(RawEntry {
+            at,
+            number,
+            record,
+            name_len,
+        })
+    }
+
+    /// Whether the in-use entry `entry` holds `name`.
+    fn entry_named(&mut self, entry: &RawEntry, name: &[u8]) -> Result<bool, FsError> {
+        if entry.number == 0 || entry.name_len != name.len() {
+            return Ok(false);
+        }
+        let mut stored = [0u8; MAX_NAME_LEN];
+        let stored = &mut stored[..entry.name_len];
+        self.read_bytes(entry.at + 8, stored)?;
+        Ok(stored == name)
+    }
+
+    /// Check that `name` is not in `dir` and find room for an entry holding
+    /// it, first fit. Reads only.
+    fn find_slot(&mut self, dir: &Inode, name: &[u8]) -> Result<Slot, FsError> {
+        self.check_dir(dir)?;
         let need = entry_len(name.len());
         let mut slot = None;
         let mut position = 0;
         while position < dir.size {
-            let block = self.map_block(dir, position / self.block_size)?;
-            if block == 0 {
-                return Err(FsError::Corrupt);
-            }
-            let at = self.block_offset(u64::from(block))? + position % self.block_size;
-            let mut header = [0u8; 8];
-            self.read_bytes(at, &mut header)?;
-            let number = le_u32(&header, 0);
-            let record = le_u16(&header, 4);
-            let record_len = u64::from(record);
-            if record_len < 8
-                || !record_len.is_multiple_of(4)
-                || position % self.block_size + record_len > self.block_size
-            {
-                return Err(FsError::Corrupt);
-            }
-            if number == 0 {
-                if slot.is_none() && record_len >= need {
-                    slot = Some(Slot::Unused { at });
+            let entry = self.dir_entry(dir, position)?;
+            if entry.number == 0 {
+                if slot.is_none() && entry.record >= need {
+                    slot = Some(Slot::Unused { at: entry.at });
                 }
             } else {
-                let name_len = if self.typed_entries {
-                    usize::from(header[6])
-                } else {
-                    usize::from(le_u16(&header, 6))
-                };
-                if name_len == 0 || name_len > MAX_NAME_LEN || entry_len(name_len) > record_len {
-                    return Err(FsError::Corrupt);
-                }
-                let mut stored = [0u8; MAX_NAME_LEN];
-                let stored = &mut stored[..name_len];
-                self.read_bytes(at + 8, stored)?;
-                if stored == name {
+                if self.entry_named(&entry, name)? {
                     return Err(FsError::AlreadyExists);
                 }
-                let used = entry_len(name_len);
-                if slot.is_none() && record_len - used >= need {
+                let used = entry_len(entry.name_len);
+                if slot.is_none() && entry.record - used >= need {
                     slot = Some(Slot::Split {
-                        at,
+                        at: entry.at,
                         used: used as u16,
-                        record,
+                        record: entry.record as u16,
                     });
                 }
             }
-            position += record_len;
+            position += entry.record;
         }
         Ok(slot.unwrap_or(Slot::Append))
+    }
+
+    /// The in-use entry for `name` in `dir`, if any. Reads only.
+    fn find_entry(&mut self, dir: &Inode, name: &[u8]) -> Result<Option<EntryAt>, FsError> {
+        self.check_dir(dir)?;
+        let mut position = 0;
+        let mut previous = None;
+        while position < dir.size {
+            if position.is_multiple_of(self.block_size) {
+                previous = None;
+            }
+            let entry = self.dir_entry(dir, position)?;
+            if self.entry_named(&entry, name)? {
+                return Ok(Some(EntryAt {
+                    at: entry.at,
+                    previous,
+                    number: entry.number,
+                }));
+            }
+            previous = Some(entry.at);
+            position += entry.record;
+        }
+        Ok(None)
+    }
+
+    /// The entry and regular file at `path`, checked for removal. Reads
+    /// only.
+    fn find_file(&mut self, path: &[u8]) -> Result<(EntryAt, Doomed), FsError> {
+        let (parent, name) = split_path(path)?;
+        if name.contains(&0) {
+            return Err(FsError::InvalidPath);
+        }
+        let dir_node = self.lookup(parent)?;
+        let dir = self.directory_inode(&dir_node)?;
+        let entry = self.find_entry(&dir, name)?.ok_or(FsError::NotFound)?;
+        let doomed = self.doomed_file(entry.number)?;
+        Ok((entry, doomed))
+    }
+
+    /// Check that inode `number` is a regular file this driver can take a
+    /// name from, and, if this is its last name, that its whole block map
+    /// can be freed. Reads only.
+    fn doomed_file(&mut self, number: u32) -> Result<Doomed, FsError> {
+        let inode = self.read_inode(number)?;
+        match inode.kind {
+            InodeKind::File => {}
+            InodeKind::Directory => return Err(FsError::NotAFile),
+            InodeKind::Other => return Err(FsError::Unsupported),
+        }
+        let blocked = INODE_FLAGS_UNSUPPORTED | INODE_FLAG_IMMUTABLE | INODE_FLAG_APPEND_ONLY;
+        if inode.flags & blocked != 0 {
+            return Err(FsError::Unsupported);
+        }
+        let mut raw = [0u8; INODE_READ_LEN];
+        let at = self.inode_offset(number)?;
+        self.read_bytes(at, &mut raw)?;
+        if le_u32(&raw, INODE_FILE_ACL) != 0 {
+            return Err(FsError::Unsupported);
+        }
+        // Reserved inodes and inodes not in use are refused here too.
+        if !self.is_marked(Bitmap::Inodes, number)? {
+            return Err(FsError::Corrupt);
+        }
+        let links = le_u16(&raw, INODE_LINKS);
+        if links == 0 {
+            return Err(FsError::Corrupt);
+        }
+        let mut blocks = 0;
+        if links == 1 {
+            let sectors_per_block = self.block_size / SECTOR_SIZE as u64;
+            let sectors = u64::from(le_u32(&raw, INODE_SECTORS as usize));
+            if !sectors.is_multiple_of(sectors_per_block) {
+                return Err(FsError::Corrupt);
+            }
+            blocks = sectors / sectors_per_block;
+            let walked = self.walk_map(&inode.blocks, blocks, &mut |fs, block| {
+                if !fs.is_marked(Bitmap::Blocks, block)? || fs.in_system_zone(block)? {
+                    return Err(FsError::Corrupt);
+                }
+                Ok(())
+            })?;
+            if walked != blocks {
+                return Err(FsError::Corrupt);
+            }
+        }
+        Ok(Doomed {
+            number,
+            inode,
+            raw,
+            links,
+            blocks,
+        })
+    }
+
+    /// Call `visit` on every block of the map `pointers` (data and
+    /// indirect blocks), each indirect block before the ones it lists, and
+    /// return how many there were. More than `limit` is `Corrupt`, which
+    /// bounds the walk.
+    fn walk_map(
+        &mut self,
+        pointers: &[u32; 15],
+        limit: u64,
+        visit: &mut dyn FnMut(&mut Self, u32) -> Result<(), FsError>,
+    ) -> Result<u64, FsError> {
+        let mut count = 0;
+        for (slot, &block) in pointers.iter().enumerate() {
+            if block != 0 {
+                let depth = slot.saturating_sub(DIRECT_BLOCKS as usize - 1);
+                self.walk_tree(block, depth, limit, &mut count, visit)?;
+            }
+        }
+        Ok(count)
+    }
+
+    /// Visit `block` and, `depth` levels down, every block it lists.
+    fn walk_tree(
+        &mut self,
+        block: u32,
+        depth: usize,
+        limit: u64,
+        count: &mut u64,
+        visit: &mut dyn FnMut(&mut Self, u32) -> Result<(), FsError>,
+    ) -> Result<(), FsError> {
+        *count += 1;
+        if *count > limit {
+            return Err(FsError::Corrupt);
+        }
+        visit(self, block)?;
+        if depth == 0 {
+            return Ok(());
+        }
+        // A sector of pointers at a time, so visits that write elsewhere
+        // do not reload this block for every entry.
+        let start = self.block_offset(u64::from(block))?;
+        let mut chunk = [0u8; SECTOR_SIZE];
+        for part in 0..self.block_size / SECTOR_SIZE as u64 {
+            self.read_bytes(start + part * SECTOR_SIZE as u64, &mut chunk)?;
+            for pointer in chunk.as_chunks::<4>().0 {
+                let child = u32::from_le_bytes(*pointer);
+                if child != 0 {
+                    self.walk_tree(child, depth - 1, limit, count, visit)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `block` holds the superblock, the group descriptor table or
+    /// its reserved growth blocks, or its own group's bitmaps or inode
+    /// table: blocks no file may own.
+    fn in_system_zone(&mut self, block: u32) -> Result<bool, FsError> {
+        let block = u64::from(block);
+        let mut table_end = self.first_data_block
+            + 1
+            + (self.groups * GROUP_DESCRIPTOR_SIZE).div_ceil(self.block_size);
+        if self.compat & COMPAT_RESIZE_INODE != 0 {
+            table_end += u64::from(self.read_u16(SUPERBLOCK_OFFSET + SB_RESERVED_GDT_BLOCKS)?);
+        }
+        if block < table_end {
+            return Ok(true);
+        }
+        let (group, _) = self.locate(Bitmap::Blocks, block as u32)?;
+        let descriptor = self.descriptor_offset(group);
+        let block_bitmap = u64::from(self.read_u32(descriptor + GD_BLOCK_BITMAP)?);
+        let inode_bitmap = u64::from(self.read_u32(descriptor + GD_INODE_BITMAP)?);
+        let table = u64::from(self.read_u32(descriptor + GD_INODE_TABLE)?);
+        let table_blocks =
+            (u64::from(self.inodes_per_group) * self.inode_size).div_ceil(self.block_size);
+        Ok(block == block_bitmap
+            || block == inode_bitmap
+            || (table..table + table_blocks).contains(&block))
+    }
+
+    /// Remove `entry` from its directory: the commit point of a deletion,
+    /// one write inside one sector, flushed. The removed bytes are then
+    /// wiped (they are spare room by now), unflushed.
+    fn remove_entry(&mut self, entry: EntryAt) -> Result<(), FsError> {
+        let record = u64::from(self.read_u16(entry.at + 4)?);
+        match entry.previous {
+            Some(previous) => {
+                let previous_record = u64::from(self.read_u16(previous + 4)?);
+                if previous + previous_record != entry.at {
+                    return Err(FsError::Corrupt);
+                }
+                // Both lie in one block of at most 4 KiB.
+                self.write_u16(previous + 4, (previous_record + record) as u16)?;
+                self.sync()?;
+                self.zero_bytes(entry.at, record)
+            }
+            None => {
+                self.write_u32(entry.at, 0)?;
+                self.sync()?;
+                // Keep the record length; clear the name length, type and
+                // name.
+                self.zero_bytes(entry.at + 6, record - 6)
+            }
+        }
+    }
+
+    /// Take one name away from `doomed`, whose entry is already gone. The
+    /// last name erases the inode (flushed) and then frees its blocks and
+    /// the inode itself (flushed).
+    fn drop_link(&mut self, doomed: &Doomed) -> Result<(), FsError> {
+        let at = self.inode_offset(doomed.number)?;
+        if doomed.links > 1 {
+            self.write_u16(at + INODE_LINKS as u64, doomed.links - 1)?;
+            return self.sync();
+        }
+        // Nothing points at the blocks once the inode is erased; its block
+        // map is still in hand, and the indirect blocks keep their contents.
+        self.zero_bytes(at, self.inode_size)?;
+        self.sync()?;
+        // Group counts change once per run of blocks in one group.
+        let mut run: Option<(u64, u64)> = None;
+        let freed = self.walk_map(&doomed.inode.blocks, doomed.blocks, &mut |fs, block| {
+            let group = fs.clear_bit(Bitmap::Blocks, block)?;
+            run = match run {
+                Some((current, count)) if current == group => Some((group, count + 1)),
+                Some((current, count)) => {
+                    fs.add_free(Bitmap::Blocks, current, count)?;
+                    Some((group, 1))
+                }
+                None => Some((group, 1)),
+            };
+            Ok(())
+        })?;
+        if let Some((group, count)) = run {
+            self.add_free(Bitmap::Blocks, group, count)?;
+        }
+        if freed != doomed.blocks {
+            return Err(FsError::Corrupt);
+        }
+        if freed > 0 {
+            self.add_total_free(Bitmap::Blocks, freed)?;
+        }
+        self.release(Bitmap::Inodes, doomed.number)?;
+        self.sync()
     }
 
     /// How many indirect blocks must be added before logical block
@@ -1275,25 +1736,27 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         self.zero_bytes(start, self.block_size)
     }
 
-    /// Write a new regular file's inode in full.
+    /// Write a new regular file's inode in full: `fields` (permissions,
+    /// owner, times, flags) plus its size, one link and its block map.
     fn write_file_inode(
         &mut self,
         number: u32,
-        size: u64,
+        plan: &FilePlan,
         pointers: &[u32; 15],
-        sectors: u64,
+        fields: &[u8; INODE_READ_LEN],
     ) -> Result<(), FsError> {
         let at = self.inode_offset(number)?;
-        let mut raw = [0u8; INODE_READ_LEN];
-        raw[0..2].copy_from_slice(&(MODE_REGULAR | NEW_FILE_PERMISSIONS).to_le_bytes());
-        raw[INODE_SIZE as usize..][..4].copy_from_slice(&(size as u32).to_le_bytes());
+        let mut raw = *fields;
+        let mode = MODE_REGULAR | (le_u16(fields, 0) & MODE_PERMISSIONS);
+        raw[0..2].copy_from_slice(&mode.to_le_bytes());
+        raw[INODE_SIZE as usize..][..4].copy_from_slice(&(plan.size as u32).to_le_bytes());
         raw[INODE_LINKS..][..2].copy_from_slice(&1u16.to_le_bytes());
-        raw[INODE_SECTORS as usize..][..4].copy_from_slice(&(sectors as u32).to_le_bytes());
+        raw[INODE_SECTORS as usize..][..4].copy_from_slice(&(plan.sectors as u32).to_le_bytes());
         for (i, pointer) in pointers.iter().enumerate() {
             raw[INODE_BLOCKS as usize + i * 4..][..4].copy_from_slice(&pointer.to_le_bytes());
         }
         if self.large_sizes {
-            raw[INODE_SIZE_HIGH..][..4].copy_from_slice(&((size >> 32) as u32).to_le_bytes());
+            raw[INODE_SIZE_HIGH..][..4].copy_from_slice(&((plan.size >> 32) as u32).to_le_bytes());
         }
         self.write_bytes(at, &raw)?;
         // Larger inodes: no extra fields (`i_extra_isize` 0), as ext2 does.
@@ -1698,6 +2161,7 @@ pub(crate) mod tests {
             let raw = self.inode_bytes(number);
             put_u16(raw, 0, mode);
             put_u32(raw, 4, size as u32);
+            put_u16(raw, 26, 1);
             put_u32(raw, 108, (size >> 32) as u32);
             for (i, &pointer) in pointers.iter().enumerate() {
                 put_u32(raw, 40 + i * 4, pointer);
@@ -1726,8 +2190,11 @@ pub(crate) mod tests {
 
         fn add_file_with(&mut self, dir: u32, name: &[u8], data: &[u8], sparse: bool) -> u32 {
             let number = self.next();
+            let start = self.next_block;
             let pointers = self.store(data, sparse);
+            let sectors = (self.next_block - start) * (self.block_size / 512);
             self.set_inode(number, MODE_REGULAR | 0o644, data.len() as u64, &pointers);
+            put_u32(self.inode_bytes(number), 28, sectors as u32);
             self.link(dir, number, name, FT_FILE);
             number
         }
@@ -1806,13 +2273,19 @@ pub(crate) mod tests {
                 let record = le_u16(&content, last + 4) as usize + pad;
                 put_u16(&mut content, last + 4, record as u16);
                 content.resize(content.len() + pad, 0);
+                let start = self.next_block;
                 let pointers = self.store(&content, false);
+                let sectors = (self.next_block - start) * (self.block_size / 512);
                 self.set_inode(
                     *dir,
                     MODE_DIRECTORY | 0o755,
                     content.len() as u64,
                     &pointers,
                 );
+                let subdirs = entries.iter().filter(|e| e.2 == FT_DIR).count();
+                let raw = self.inode_bytes(*dir);
+                put_u32(raw, 28, sectors as u32);
+                put_u16(raw, 26, 2 + subdirs as u16);
             }
             self.write_bitmaps(dirs.len() as u64);
             self.bytes
@@ -2638,9 +3111,8 @@ pub(crate) mod tests {
         let root_size = inode_field(&bytes, ROOT_INODE, 4);
         assert_eq!(root_size, 14 * 1024);
         assert_ne!(inode_field(&bytes, ROOT_INODE, 40 + 12 * 4), 0);
-        // 13 added directory blocks and the indirect block, in 512-byte
-        // units (the test image leaves the root's own count at 0).
-        assert_eq!(inode_field(&bytes, ROOT_INODE, 28), 14 * 2);
+        // 14 directory blocks and the indirect block, in 512-byte units.
+        assert_eq!(inode_field(&bytes, ROOT_INODE, 28), 15 * 2);
         let mut fs = reopen(&bytes);
         let listed = list(&mut fs, b"/");
         assert_eq!(listed.len(), names.len());
@@ -2805,5 +3277,384 @@ pub(crate) mod tests {
         let mut fs = writable(full);
         fs.create_file(b"/new.bin", b"").unwrap();
         assert_eq!(fs.read_inode(ROOT_INODE).unwrap().size, 2048);
+    }
+
+    // ---- Replacing and deleting ----
+
+    fn free_totals(bytes: &[u8]) -> (u32, u32) {
+        let sb = SUPERBLOCK_OFFSET as usize;
+        (
+            le_u32(bytes, sb + SB_FREE_BLOCKS as usize),
+            le_u32(bytes, sb + SB_FREE_INODES as usize),
+        )
+    }
+
+    fn names(fs: &mut Ext2FileSystem<Disk>, path: &[u8]) -> Vec<Vec<u8>> {
+        list(fs, path).into_iter().map(|entry| entry.0).collect()
+    }
+
+    /// The bytes of a single-group 1 KiB test image's directory block
+    /// `index` of inode `dir`.
+    fn dir_block(bytes: &[u8], dir: u32, index: usize) -> &[u8] {
+        let block = inode_field(bytes, dir, 40 + index * 4) as usize;
+        &bytes[block * 1024..(block + 1) * 1024]
+    }
+
+    const SHAPES: [usize; 7] = [
+        0,
+        1,
+        1024,
+        12 * 1024,
+        12 * 1024 + 1,
+        268 * 1024,
+        268 * 1024 + 5,
+    ];
+
+    #[test]
+    fn deletes_files_of_every_block_map_shape() {
+        let mut image = Image::new(1024, 2048);
+        let mut numbers = Vec::new();
+        for (i, &size) in SHAPES.iter().enumerate() {
+            let name = std::format!("gone-{i}");
+            numbers.push(image.add_file(ROOT_INODE, name.as_bytes(), &pattern(size)));
+        }
+        image.add_file(ROOT_INODE, b"kept.txt", b"kept");
+        let original = image.finish();
+        let freed: u32 = numbers
+            .iter()
+            .map(|&n| inode_field(&original, n, 28) / 2)
+            .sum();
+        let mut fs = writable(original.clone());
+        for i in 0..SHAPES.len() {
+            let path = std::format!("/gone-{i}");
+            fs.delete_file(path.as_bytes()).unwrap();
+        }
+        fs.end_writes().unwrap();
+        let bytes = fs.into_device().image().to_vec();
+        assert_eq!(state(&bytes), STATE_VALID);
+        assert!(counts_match(&bytes));
+        let (blocks, inodes) = free_totals(&original);
+        assert_eq!(
+            free_totals(&bytes),
+            (blocks + freed, inodes + SHAPES.len() as u32)
+        );
+        for &number in &numbers {
+            for field in [0, 4, 26, 28, 40, 88, 92] {
+                assert_eq!(inode_field(&bytes, number, field), 0, "erased inode");
+            }
+        }
+        let root = dir_block(&bytes, ROOT_INODE, 0);
+        assert!(!root.windows(5).any(|w| w == b"gone-"), "names wiped");
+        let mut fs = reopen(&bytes);
+        assert_eq!(names(&mut fs, b"/"), [b"kept.txt".to_vec()]);
+        assert_eq!(read_all(&mut fs, b"/kept.txt"), b"kept");
+    }
+
+    #[test]
+    fn removed_entries_merge_into_the_one_before_or_become_unused() {
+        // 250-byte names take 260-byte entries: three to a block, so the
+        // root spans several blocks.
+        let long = |i: u8| {
+            let mut name = vec![b'n'; 250];
+            name[0] = b'a' + i;
+            name
+        };
+        let mut image = Image::new(1024, 512);
+        for i in 0..6 {
+            image.add_file(ROOT_INODE, &long(i), &[i; 10]);
+        }
+        let original = image.finish();
+        // Block 0: ".", "..", a, b, c. Block 1: d (first), e, f.
+        let block0 = dir_block(&original, ROOT_INODE, 0).to_vec();
+        let block1 = dir_block(&original, ROOT_INODE, 1).to_vec();
+        assert_eq!(block1[8], b'd');
+        let b_at = 24 + 260;
+        assert_eq!(block0[b_at + 8], b'b');
+        let a_record = le_u16(&block0, 24 + 4);
+        let b_record = le_u16(&block0, b_at + 4);
+        let d_record = le_u16(&block1, 4);
+
+        let mut fs = writable(original);
+        let mut path = vec![b'/'];
+        path.extend_from_slice(&long(1));
+        fs.delete_file(&path).unwrap();
+        path.truncate(1);
+        path.extend_from_slice(&long(3));
+        fs.delete_file(&path).unwrap();
+        fs.end_writes().unwrap();
+        let bytes = fs.into_device().image().to_vec();
+        assert!(counts_match(&bytes));
+
+        // "b" merged into "a", and its bytes are wiped.
+        let block0 = dir_block(&bytes, ROOT_INODE, 0);
+        assert_eq!(le_u16(block0, 24 + 4), a_record + b_record);
+        assert!(
+            block0[b_at..b_at + usize::from(b_record)]
+                .iter()
+                .all(|&b| b == 0)
+        );
+        // "d", first in its block, is now unused, with its record length.
+        let block1 = dir_block(&bytes, ROOT_INODE, 1);
+        assert_eq!(le_u32(block1, 0), 0);
+        assert_eq!(le_u16(block1, 4), d_record);
+        assert!(block1[6..usize::from(d_record)].iter().all(|&b| b == 0));
+
+        let mut fs = reopen(&bytes);
+        let left = names(&mut fs, b"/");
+        assert_eq!(left, [long(0), long(2), long(4), long(5)]);
+        for i in [0, 2, 4, 5] {
+            let mut path = vec![b'/'];
+            path.extend_from_slice(&long(i));
+            assert_eq!(read_all(&mut fs, &path), [i; 10]);
+        }
+    }
+
+    #[test]
+    fn hard_links_lose_one_name_at_a_time() {
+        let mut image = Image::new(1024, 512);
+        let number = image.add_file(ROOT_INODE, b"one", &pattern(5000));
+        image.link(ROOT_INODE, number, b"two", FT_FILE);
+        put_u16(image.inode_bytes(number), 26, 2);
+        let original = image.finish();
+        let mut fs = writable(original.clone());
+        fs.delete_file(b"/one").unwrap();
+        fs.end_writes().unwrap();
+        let bytes = fs.into_device().image().to_vec();
+        assert_eq!(free_totals(&bytes), free_totals(&original));
+        assert_eq!(inode_field(&bytes, number, 26) & 0xFFFF, 1);
+        let mut fs = reopen(&bytes);
+        assert_eq!(fs.lookup(b"/one"), Err(FsError::NotFound));
+        assert_eq!(read_all(&mut fs, b"/two"), pattern(5000));
+
+        let mut fs = writable(bytes);
+        fs.delete_file(b"/two").unwrap();
+        fs.end_writes().unwrap();
+        let bytes = fs.into_device().image().to_vec();
+        assert!(counts_match(&bytes));
+        let (blocks, inodes) = free_totals(&original);
+        assert_eq!(free_totals(&bytes), (blocks + 5, inodes + 1));
+    }
+
+    #[test]
+    fn replaces_files_keeping_permissions_owner_and_times() {
+        let mut image = Image::new(1024, 2048);
+        let old = image.add_file(ROOT_INODE, b"notes.txt", &pattern(3000));
+        let raw = image.inode_bytes(old);
+        put_u16(raw, 0, MODE_REGULAR | 0o600);
+        put_u16(raw, 2, 1000);
+        put_u32(raw, 16, 1_234_567);
+        put_u16(raw, 24, 100);
+        put_u32(raw, 32, 0x40);
+        image.add_file(ROOT_INODE, b"other", b"other");
+        let original = image.finish();
+        let mut bytes = original.clone();
+        let mut sizes = SHAPES.to_vec();
+        sizes.push(3000);
+        for size in sizes {
+            let before = free_totals(&bytes);
+            let mut fs = reopen(&bytes);
+            let old = fs.lookup(b"/notes.txt").unwrap().id as u32;
+            let old_blocks = inode_field(&bytes, old, 28) / 2;
+            let mut fs = writable(bytes);
+            let data: Vec<u8> = pattern(size).into_iter().map(|b| b ^ 0x5A).collect();
+            fs.replace_file(b"/notes.txt", &data).unwrap();
+            fs.end_writes().unwrap();
+            bytes = fs.into_device().image().to_vec();
+            assert!(counts_match(&bytes), "{size}");
+            let mut fs = reopen(&bytes);
+            assert_eq!(read_all(&mut fs, b"/notes.txt"), data, "{size}");
+            assert_eq!(read_all(&mut fs, b"/other"), b"other");
+            assert_eq!(names(&mut fs, b"/").len(), 2);
+            let new = fs.lookup(b"/notes.txt").unwrap().id as u32;
+            assert_ne!(new, old);
+            assert_eq!(inode_field(&bytes, old, 0), 0, "old inode erased");
+            assert_eq!(inode_field(&bytes, new, 0) & 0xFFFF, 0x8180);
+            assert_eq!(inode_field(&bytes, new, 2) & 0xFFFF, 1000);
+            assert_eq!(inode_field(&bytes, new, 16), 1_234_567);
+            assert_eq!(inode_field(&bytes, new, 24) & 0xFFFF, 100);
+            assert_eq!(inode_field(&bytes, new, 32), 0x40);
+            let new_blocks = inode_field(&bytes, new, 28) / 2;
+            assert_eq!(
+                free_totals(&bytes),
+                (before.0 + old_blocks - new_blocks, before.1)
+            );
+        }
+    }
+
+    #[test]
+    fn replacing_one_hard_link_leaves_the_other_name_alone() {
+        let mut image = Image::new(1024, 512);
+        let number = image.add_file(ROOT_INODE, b"one", b"shared");
+        image.link(ROOT_INODE, number, b"two", FT_FILE);
+        put_u16(image.inode_bytes(number), 26, 2);
+        let mut fs = writable(image.finish());
+        fs.replace_file(b"/one", b"mine").unwrap();
+        fs.end_writes().unwrap();
+        let bytes = fs.into_device().image().to_vec();
+        assert!(counts_match(&bytes));
+        assert_eq!(inode_field(&bytes, number, 26) & 0xFFFF, 1);
+        let mut fs = reopen(&bytes);
+        assert_eq!(read_all(&mut fs, b"/one"), b"mine");
+        assert_eq!(read_all(&mut fs, b"/two"), b"shared");
+    }
+
+    #[test]
+    fn refuses_bad_deletions_and_replacements_without_writing() {
+        let mut image = Image::grouped(1024, 512, 128, true, 256);
+        image.add_file(ROOT_INODE, b"a.txt", &pattern(3000));
+        image.add_dir(ROOT_INODE, b"docs");
+        image.add_symlink(ROOT_INODE, b"link");
+        let flagged = |image: &mut Image, name: &[u8], flags: u32| {
+            let number = image.add_file(ROOT_INODE, name, b"data");
+            put_u32(image.inode_bytes(number), 32, flags);
+        };
+        flagged(&mut image, b"frozen", INODE_FLAG_IMMUTABLE);
+        flagged(&mut image, b"append", INODE_FLAG_APPEND_ONLY);
+        let number = image.add_file(ROOT_INODE, b"xattr", b"data");
+        put_u32(image.inode_bytes(number), INODE_FILE_ACL, 300);
+        let number = image.add_file(ROOT_INODE, b"miscount", b"data");
+        put_u32(image.inode_bytes(number), 28, 4);
+        // A file claiming a block of the inode table.
+        let table = image.inode_table as u32;
+        let number = image.add_file(ROOT_INODE, b"table", b"data");
+        put_u32(image.inode_bytes(number), 40, table + 1);
+        // A file claiming a block the bitmap shows free.
+        let number = image.add_file(ROOT_INODE, b"freeblock", b"data");
+        put_u32(image.inode_bytes(number), 40, 500);
+        // An entry naming an inode the bitmap shows free.
+        image.set_inode(60, MODE_REGULAR | 0o644, 0, &[]);
+        image.link(ROOT_INODE, 60, b"ghost", FT_FILE);
+        let original = image.finish();
+
+        let mut fs = recording(original.clone());
+        assert_eq!(fs.delete_file(b"/a.txt"), Err(FsError::ReadOnly));
+        assert_eq!(fs.replace_file(b"/a.txt", b"x"), Err(FsError::ReadOnly));
+        fs.begin_writes().unwrap();
+        let before = writes(fs.device.ops());
+        let cases: [(&[u8], FsError); 15] = [
+            (b"/docs", FsError::NotAFile),
+            (b"/missing", FsError::NotFound),
+            (b"/docs/missing", FsError::NotFound),
+            (b"/a.txt/x", FsError::NotADirectory),
+            (b"/bad\0name", FsError::InvalidPath),
+            (b"/", FsError::InvalidPath),
+            (b"/docs/..", FsError::InvalidPath),
+            (b"/link", FsError::Unsupported),
+            (b"/frozen", FsError::Unsupported),
+            (b"/append", FsError::Unsupported),
+            (b"/xattr", FsError::Unsupported),
+            (b"/miscount", FsError::Corrupt),
+            (b"/table", FsError::Corrupt),
+            (b"/freeblock", FsError::Corrupt),
+            (b"/ghost", FsError::Corrupt),
+        ];
+        for (path, error) in cases {
+            assert_eq!(fs.delete_file(path), Err(error), "delete {path:?}");
+            assert_eq!(
+                fs.replace_file(path, b"new"),
+                Err(error),
+                "replace {path:?}"
+            );
+            assert!(fs.is_writable());
+        }
+        // The new contents must fit next to the old ones.
+        assert_eq!(
+            fs.replace_file(b"/a.txt", &vec![1u8; 600 * 1024]),
+            Err(FsError::NoSpace)
+        );
+        assert!(fs.is_writable());
+        assert_eq!(writes(fs.device.ops()), before);
+        fs.end_writes().unwrap();
+        let mut fs = reopen(fs.device.image());
+        assert_eq!(read_all(&mut fs, b"/a.txt"), pattern(3000));
+    }
+
+    /// Run `change` on `base` and check every crash state: `/target.bin`
+    /// reads as `old` or as `new` (`None`: absent), both happen, and the
+    /// other files are untouched.
+    fn check_change_crashes(
+        base: &[u8],
+        old: &[u8],
+        new: Option<&[u8]>,
+        change: impl FnOnce(&mut Ext2FileSystem<RecordingDevice>),
+    ) {
+        let mut fs = writable(base.to_vec());
+        change(&mut fs);
+        fs.end_writes().unwrap();
+        let device = fs.into_device();
+        assert!(counts_match(device.image()));
+        let (mut before, mut after) = (0, 0);
+        let checked = for_each_crash_state(base, device.ops(), 1 << 12, |_, image| {
+            assert_eq!(state(image) & STATE_ERROR, 0);
+            if state(image) & STATE_VALID != 0 {
+                assert!(counts_match(image));
+            }
+            let mut fs = reopen(image);
+            assert_eq!(read_all(&mut fs, b"/a.txt"), pattern(3000));
+            assert_eq!(read_all(&mut fs, b"/docs/b.bin"), pattern(20_000));
+            let now = match fs.lookup(b"/target.bin") {
+                Ok(_) => Some(read_all(&mut fs, b"/target.bin")),
+                Err(FsError::NotFound) => None,
+                Err(error) => panic!("{error:?}"),
+            };
+            if now.as_deref() == Some(old) {
+                before += 1;
+            } else if now.as_deref() == new {
+                after += 1;
+            } else {
+                panic!("torn file: {:?} bytes", now.map(|n| n.len()));
+            }
+        });
+        assert!(checked > 0 && before > 0 && after > 0);
+    }
+
+    fn with_target(data: &[u8]) -> Vec<u8> {
+        let mut fs = writable(two_groups());
+        fs.create_file(b"/target.bin", data).unwrap();
+        fs.end_writes().unwrap();
+        fs.into_device().image().to_vec()
+    }
+
+    #[test]
+    fn a_crash_while_deleting_leaves_the_file_whole_or_gone() {
+        // The entry merges into the one before it.
+        let old = pattern(15_000);
+        let base = with_target(&old);
+        check_change_crashes(&base, &old, None, |fs| {
+            fs.delete_file(b"/target.bin").unwrap();
+        });
+
+        // The entry is the first of its block and becomes unused.
+        let mut fs = writable(two_groups());
+        let mut filler = 0;
+        while fs.read_inode(ROOT_INODE).unwrap().size == 1024 {
+            let path = std::format!("/filler-{filler:03}-{}", "x".repeat(60));
+            fs.create_file(path.as_bytes(), b"").unwrap();
+            filler += 1;
+        }
+        // The last filler opened the second block; swap it for the target.
+        let last = std::format!("/filler-{:03}-{}", filler - 1, "x".repeat(60));
+        fs.delete_file(last.as_bytes()).unwrap();
+        fs.create_file(b"/target.bin", &old).unwrap();
+        fs.end_writes().unwrap();
+        let base = fs.into_device().image().to_vec();
+        let second = inode_field(&base, ROOT_INODE, 44) as usize * 1024;
+        assert_eq!(&base[second + 8..second + 18], b"target.bin");
+        check_change_crashes(&base, &old, None, |fs| {
+            fs.delete_file(b"/target.bin").unwrap();
+        });
+    }
+
+    #[test]
+    fn a_crash_while_replacing_leaves_the_old_or_new_contents() {
+        let old = pattern(15_000);
+        let base = with_target(&old);
+        let new: Vec<u8> = pattern(2000).into_iter().map(|b| !b).collect();
+        check_change_crashes(&base, &old, Some(&new), |fs| {
+            fs.replace_file(b"/target.bin", &new).unwrap();
+        });
+        check_change_crashes(&base, &old, Some(b""), |fs| {
+            fs.replace_file(b"/target.bin", b"").unwrap();
+        });
     }
 }
