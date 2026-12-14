@@ -1007,16 +1007,18 @@ static int desktop_explorer_click(
         starstruck_explorer_rename_active != 0U ||
         starstruck_explorer_delete_pending != 0U)
         return 0;
-    if (pointer->x < window->x + 150 ||
-        pointer->x >= window->x + (int32_t)window->width - 18)
+    if (pointer->x < window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 132 ||
+        pointer->x >= window->x + (int32_t)window->width -
+            STARSTRUCK_DESKTOP_WINDOW_BODY_X)
         return 0;
-    relative_y = (int64_t)pointer->y - ((int64_t)window->y + 104);
+    relative_y = (int64_t)pointer->y -
+        ((int64_t)window->y + STARSTRUCK_DESKTOP_WINDOW_BODY_Y + 34);
     if (relative_y < 0)
         return 0;
     row = (uint32_t)(relative_y / 18);
     if (row == 0U) {
-        if (pointer->x >= window->x + 278 &&
-            pointer->x < window->x + 378) {
+        if (pointer->x >= window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 260 &&
+            pointer->x < window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 360) {
             unsigned int attempt;
             for (attempt = 0U; attempt < 64U; ++attempt) {
                 unsigned int value = starstruck_explorer_new_item_id++;
@@ -1035,7 +1037,7 @@ static int desktop_explorer_click(
             set_terminal_status("CANNOT CREATE FOLDER", 20U);
             return 1;
         }
-        if (pointer->x >= window->x + 378) {
+        if (pointer->x >= window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 360) {
             unsigned int attempt;
             for (attempt = 0U; attempt < 64U; ++attempt) {
                 unsigned int value = starstruck_explorer_new_item_id++;
@@ -1079,13 +1081,13 @@ static int desktop_explorer_click(
     }
 
     if (row == 8U) {
-        if (pointer->x >= window->x + 338 &&
-            pointer->x < window->x + 380)
+        if (pointer->x >= window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 320 &&
+            pointer->x < window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 362)
             return starstruck_explorer_page_move(
                 &starstruck_explorer_page,
                 starstruck_explorer_entry_count, -1);
-        if (pointer->x >= window->x + 435 &&
-            pointer->x < window->x + 490)
+        if (pointer->x >= window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 417 &&
+            pointer->x < window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 472)
             return starstruck_explorer_page_move(
                 &starstruck_explorer_page,
                 starstruck_explorer_entry_count, 1);
@@ -1626,10 +1628,11 @@ static int desktop_store_click(
     int64_t relative_y;
     enum starstruck_desktop_app app;
 
-    if (pointer->x < window->x + 26 ||
-        pointer->x >= window->x + 252)
+    if (pointer->x < window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 8 ||
+        pointer->x >= window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 234)
         return 0;
-    relative_y = (int64_t)pointer->y - ((int64_t)window->y + 118);
+    relative_y = (int64_t)pointer->y -
+        ((int64_t)window->y + STARSTRUCK_DESKTOP_WINDOW_BODY_Y + 48);
     if (relative_y < 0 || relative_y >= 90)
         return 0;
     switch ((unsigned int)(relative_y / 30)) {
@@ -2022,8 +2025,10 @@ static void desktop_keyboard_event(
         }
         if (event->ascii == '\b') {
             struct starstruck_pointer_state up_click = starstruck_pointer;
-            up_click.x = starstruck_desktop_manager_state.window.x + 200;
-            up_click.y = starstruck_desktop_manager_state.window.y + 105;
+            up_click.x = starstruck_desktop_manager_state.window.x +
+                STARSTRUCK_DESKTOP_WINDOW_BODY_X + 182;
+            up_click.y = starstruck_desktop_manager_state.window.y +
+                STARSTRUCK_DESKTOP_WINDOW_BODY_Y + 35;
             if (starstruck_explorer_current_path[0] == '/' &&
                 starstruck_explorer_current_path[1] != '\0') {
                 (void)desktop_explorer_click(&up_click);
@@ -2035,8 +2040,10 @@ static void desktop_keyboard_event(
         if (event->ascii == '\n' && visible != 0U &&
             starstruck_explorer_selected_row < visible) {
             struct starstruck_pointer_state open_click = starstruck_pointer;
-            open_click.x = starstruck_desktop_manager_state.window.x + 160;
-            open_click.y = starstruck_desktop_manager_state.window.y + 105 +
+            open_click.x = starstruck_desktop_manager_state.window.x +
+                STARSTRUCK_DESKTOP_WINDOW_BODY_X + 142;
+            open_click.y = starstruck_desktop_manager_state.window.y +
+                STARSTRUCK_DESKTOP_WINDOW_BODY_Y + 35 +
                 (int32_t)(starstruck_explorer_selected_row + 1U) * 18;
             if (desktop_explorer_click(&open_click)) {
                 starstruck_explorer_selected_row = 0U;
@@ -3133,10 +3140,15 @@ struct virtio_blk_file_target {
     const char *marker; /* expected start of the file */
 };
 
-/* FAT12 in the second partition, ext2 in the third. */
+/*
+ * FAT12 in the second partition, ext2 in the third, exFAT in the fourth. The
+ * exFAT file is stored as /Starstruck/Hello.txt, so its lookup also checks
+ * that names match regardless of case.
+ */
 static const struct virtio_blk_file_target virtio_blk_file_targets[] = {
     { STARSTRUCK_FS_KIND_FAT, "FAT read", "/STARSTRUCK/HELLO.TXT", "STARSTRUCK FAT FILE MARKER" },
     { STARSTRUCK_FS_KIND_EXT2, "ext2 read", "/starstruck/hello.txt", "STARSTRUCK EXT2 FILE MARKER" },
+    { STARSTRUCK_FS_KIND_EXFAT, "exFAT read", "/starstruck/hello.txt", "STARSTRUCK EXFAT FILE MARKER" },
 };
 
 /*
@@ -3394,6 +3406,8 @@ static void read_virtio_blk_file(
     }
     if (job.result.format == STARSTRUCK_FORMAT_EXT2) {
         debug_write("STARSTRUCKOS: virtio-blk ext2");
+    } else if (job.result.format == STARSTRUCK_FORMAT_EXFAT) {
+        debug_write("STARSTRUCKOS: virtio-blk exFAT");
     } else {
         debug_write("STARSTRUCKOS: virtio-blk FAT");
         debug_write_u64(job.result.format);

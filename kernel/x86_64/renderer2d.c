@@ -431,43 +431,113 @@ static void circle(
     }
 }
 
+/*
+ * One glassy caption button: a light top half and a deeper bottom half,
+ * like the Aero buttons in the mockup, with a thin dark outline.
+ */
+static void draw_caption_button(struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    uint32_t top, uint32_t bottom)
+{
+    uint32_t half = height / 2U;
+    starstruck_renderer2d_round_rect(renderer, x, y, width, height, 4U,
+        0x0A1E3CU, 130U);
+    starstruck_renderer2d_round_rect(renderer, x + 1, y + 1,
+        width - 2U, height - 2U, 3U, bottom, 235U);
+    starstruck_renderer2d_round_rect(renderer, x + 1, y + 1,
+        width - 2U, half - 1U, 3U, top, 235U);
+    starstruck_renderer2d_blend(renderer, x + 2, y + 1, width - 4U, 1U,
+        0xFFFFFFU, 220U);
+}
+
+/* Frame, title bar and caption buttons shared by every glass window. */
+static void draw_window_chrome(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    const char *title)
+{
+    const uint32_t bar = STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT;
+    const uint32_t frame = STARSTRUCK_DESKTOP_WINDOW_FRAME;
+    const uint32_t cap_w = STARSTRUCK_DESKTOP_CAPTION_WIDTH;
+    const uint32_t close_w = STARSTRUCK_DESKTOP_CAPTION_CLOSE_WIDTH;
+    const uint32_t cap_h = STARSTRUCK_DESKTOP_CAPTION_HEIGHT;
+    const int32_t gap = (int32_t)STARSTRUCK_DESKTOP_CAPTION_GAP;
+    int32_t close_x, max_x, min_x, cap_y, gx, gy, i;
+    /*
+     * Glass frame: soft shadow, blur only the slim title bar (the body
+     * covers the rest, so blurring it would be wasted work), a pale blue
+     * tint, then a sheen that fades down the title bar and a bright top edge.
+     */
+    starstruck_renderer2d_round_rect(renderer, x + 4, y + 6,
+        width, height, 12U, 0x163B55U, 80U);
+    starstruck_renderer2d_frost(renderer, x, y, width, bar, 5U);
+    starstruck_renderer2d_round_rect(renderer, x, y,
+        width, height, 10U, 0x9FD4F5U, 175U);
+    for (i = 0; i < 14; ++i)
+        starstruck_renderer2d_blend(renderer, x + 6, y + 2 + i,
+            width - 12U, 1U, 0xFFFFFFU, (uint8_t)(90 - i * 6));
+    starstruck_renderer2d_round_rect(renderer, x + 2, y + 1,
+        width - 4U, 1U, 1U, 0xFFFFFFU, 230U);
+
+    /* Title: dark navy with a white line under it so it reads on glass. */
+    starstruck_renderer2d_text(renderer, x + 10, y + 12,
+        title != NULL ? title : "STARSTRUCKOS", 0xFFFFFFU, 1U);
+    starstruck_renderer2d_text(renderer, x + 10, y + 11,
+        title != NULL ? title : "STARSTRUCKOS", 0x10304CU, 1U);
+
+    /* Caption buttons, in the same spots desktop_layout.c hit-tests. */
+    close_x = x + (int32_t)width - (int32_t)frame - (int32_t)close_w;
+    max_x = close_x - gap - (int32_t)cap_w;
+    min_x = max_x - gap - (int32_t)cap_w;
+    cap_y = y + STARSTRUCK_DESKTOP_CAPTION_TOP;
+    draw_caption_button(renderer, min_x, cap_y, cap_w, cap_h,
+        0xF2F8FFU, 0xB6D3F0U);
+    draw_caption_button(renderer, max_x, cap_y, cap_w, cap_h,
+        0xF2F8FFU, 0xB6D3F0U);
+    /* Close is wider and red, with a faint warm glow, as on Windows 7. */
+    starstruck_renderer2d_round_rect(renderer, close_x - 2, cap_y - 2,
+        close_w + 4U, cap_h + 4U, 6U, 0xFF5A3CU, 30U);
+    draw_caption_button(renderer, close_x, cap_y, close_w, cap_h,
+        0xFFB5A4U, 0xE0412FU);
+    /* Minimize: a short bar near the bottom. */
+    starstruck_renderer2d_fill(renderer, min_x + 9, cap_y + 11,
+        8U, 2U, 0x163352U);
+    /* Maximize: a hollow square with a thicker top edge. */
+    starstruck_renderer2d_fill(renderer, max_x + 9, cap_y + 5, 9U, 2U, 0x163352U);
+    starstruck_renderer2d_fill(renderer, max_x + 9, cap_y + 12, 9U, 1U, 0x163352U);
+    starstruck_renderer2d_fill(renderer, max_x + 9, cap_y + 5, 1U, 8U, 0x163352U);
+    starstruck_renderer2d_fill(renderer, max_x + 17, cap_y + 5, 1U, 8U, 0x163352U);
+    /* Close: a white X, two pixels thick. */
+    gx = close_x + (int32_t)close_w / 2 - 4;
+    gy = cap_y + 5;
+    for (i = 0; i < 8; ++i) {
+        starstruck_renderer2d_fill(renderer, gx + i, gy + i, 2U, 1U, 0xFFFFFFU);
+        starstruck_renderer2d_fill(renderer, gx + 7 - i, gy + i, 2U, 1U, 0xFFFFFFU);
+    }
+}
+
 void starstruck_renderer2d_aero_window(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height,
     const char *title)
 {
-    int32_t controls_y;
     if (renderer == NULL || renderer->info == NULL ||
         width < 180U || height < 120U)
         return;
-
-    starstruck_renderer2d_round_rect(renderer, x + 5, y + 8,
-        width, height, 15U, 0x163B55U, 85U);
-    starstruck_renderer2d_round_rect(renderer, x, y,
-        width, height, 14U, 0xD8F4FFU, 205U);
-    starstruck_renderer2d_round_rect(renderer, x + 3, y + 31,
-        width - 6U, height - 34U, 10U, 0xF8FDFFU, 215U);
-    starstruck_renderer2d_round_rect(renderer, x + 3, y + 3,
-        width - 6U, 38U, 11U, 0x68B5E6U, 178U);
-    starstruck_renderer2d_fill(renderer, x + 4, y + 25,
-        width - 8U, 14U, 0x68B5E6U);
-    starstruck_renderer2d_fill(renderer, x + 8, y + 5,
-        width - 16U, 2U, 0xFFFFFFU);
-    starstruck_renderer2d_text(renderer, x + 16, y + 14,
-        title != NULL ? title : "STARSTRUCKOS", 0xFFFFFFU, 1U);
-
-    controls_y = y + 20;
-    circle(renderer, x + (int32_t)width - 22, controls_y, 7U, 0xD94B50U, 255U);
-    circle(renderer, x + (int32_t)width - 44, controls_y, 7U, 0xE7B94EU, 255U);
-    circle(renderer, x + (int32_t)width - 66, controls_y, 7U, 0x65C58AU, 255U);
-
-    starstruck_renderer2d_text(renderer, x + 24, y + 70,
+    draw_window_chrome(renderer, x, y, width, height, title);
+    starstruck_renderer2d_round_rect(renderer,
+        x + STARSTRUCK_DESKTOP_WINDOW_BODY_X,
+        y + STARSTRUCK_DESKTOP_WINDOW_BODY_Y,
+        width - STARSTRUCK_DESKTOP_WINDOW_FRAME * 2U,
+        height - STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT -
+            STARSTRUCK_DESKTOP_WINDOW_FRAME, 6U, 0xF8FDFFU, 235U);
+    starstruck_renderer2d_text(renderer, x + 20, y + 48,
         "WELCOME TO STARSTRUCKOS", 0x28658BU, 2U);
-    starstruck_renderer2d_text(renderer, x + 24, y + 104,
+    starstruck_renderer2d_text(renderer, x + 20, y + 76,
         "AERO GLASS DESKTOP PREVIEW", 0x477B96U, 1U);
-    starstruck_renderer2d_round_rect(renderer, x + 24, y + 150,
-        width - 48U, 42U, 8U, 0xC4E8F6U, 105U);
-    starstruck_renderer2d_text(renderer, x + 38, y + 166,
+    starstruck_renderer2d_round_rect(renderer, x + 20, y + 100,
+        width - 40U, 36U, 8U, 0xC4E8F6U, 105U);
+    starstruck_renderer2d_text(renderer, x + 32, y + 114,
         "FILE EXPLORER  BROWSER  TERMINAL  STORE", 0x376E8BU, 1U);
 }
 
@@ -948,12 +1018,15 @@ void starstruck_renderer2d_app_window(
     uint8_t browser_address_focus)
 {
     const char *title = "STARSTRUCKOS";
-    int32_t body_x = x + 18;
-    int32_t body_y = y + 70;
-    uint32_t body_width = width > 36U ? width - 36U : 0U;
-    uint32_t body_height = height > 88U ? height - 88U : 0U;
+    int32_t body_x = x + STARSTRUCK_DESKTOP_WINDOW_BODY_X;
+    int32_t body_y = y + STARSTRUCK_DESKTOP_WINDOW_BODY_Y;
+    uint32_t body_width = width > STARSTRUCK_DESKTOP_WINDOW_FRAME * 2U ?
+        width - STARSTRUCK_DESKTOP_WINDOW_FRAME * 2U : 0U;
+    uint32_t body_height = height > STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT +
+        STARSTRUCK_DESKTOP_WINDOW_FRAME ? height -
+        STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT - STARSTRUCK_DESKTOP_WINDOW_FRAME : 0U;
 
-    if (renderer == 0 || width < 180U || height < 120U)
+    if (renderer == 0 || renderer->info == 0 || width < 180U || height < 120U)
         return;
 
     switch (app_id) {
@@ -964,14 +1037,17 @@ void starstruck_renderer2d_app_window(
     default: break;
     }
 
-    starstruck_renderer2d_aero_window(
-        renderer, x, y, width, height, title);
-    if (app_id == 0U)
+    if (app_id == 0U) {
+        starstruck_renderer2d_aero_window(
+            renderer, x, y, width, height, title);
         return;
+    }
+    /* Chrome only: the app paints its own body, so skip the welcome text. */
+    draw_window_chrome(renderer, x, y, width, height, title);
 
     starstruck_renderer2d_round_rect(
         renderer, body_x, body_y, body_width, body_height,
-        8U, 0xEAF5FAU, 238U);
+        6U, 0xEAF5FAU, 238U);
 
     if (app_id == 1U) {
         starstruck_renderer2d_round_rect(

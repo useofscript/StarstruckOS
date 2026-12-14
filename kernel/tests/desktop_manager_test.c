@@ -55,7 +55,7 @@ int main(void)
         STARSTRUCK_DESKTOP_APP_BROWSER));
 
     /* Maximize and restore update the window geometry. */
-    press_at(&manager, &layout, 834, 275);
+    press_at(&manager, &layout, 840, 270);
     assert(manager.maximized == 1U);
     assert(manager.window.x == 16 && manager.window.y == 16);
     assert(manager.window.width == 1248U && manager.window.height == 708U);
@@ -82,8 +82,8 @@ int main(void)
     assert(manager.dragging == 0U);
 
     /* Minimize hides the window; dock activation restores it. */
-    press_at(&manager, &layout, manager.window.x + manager.window.width - 44,
-             manager.window.y + 20);
+    press_at(&manager, &layout, manager.window.x + manager.window.width - 92,
+             manager.window.y + 14);
     assert(manager.window_visible == 0U && manager.minimized == 1U);
     press_at(&manager, &layout, 620, 760);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_BROWSER);

@@ -15,7 +15,7 @@ static unsigned int failures;
 } while (0)
 
 #define HDR 64u
-#define ENT 128u
+#define ENT 160u
 #define SIG 64u
 
 static void put_u16(uint8_t *p, uint16_t v)
@@ -49,8 +49,8 @@ static void set_entry(uint8_t *buf, unsigned int index, uint32_t role,
     memset(e, 0, ENT);
     put_u32(e, role);
     put_u64(e + 8, size);
-    memset(e + 16, hash_fill, 32);
-    memcpy(e + 48, path, strlen(path));
+    memset(e + 16, hash_fill, 64);
+    memcpy(e + 80, path, strlen(path));
 }
 
 /* Builds a valid manifest with `count` entries (1..3); returns its size. */
@@ -105,7 +105,7 @@ static void test_valid(void)
     struct starstruck_boot_manifest m;
     const struct starstruck_boot_manifest_entry *kernel;
     const struct starstruck_boot_manifest_entry *recovery;
-    uint8_t hash[32];
+    uint8_t hash[64];
     const size_t size = build(buf, 3);
 
     CHECK(starstruck_boot_manifest_parse(buf, size, &m) ==
@@ -123,7 +123,7 @@ static void test_valid(void)
     recovery = starstruck_boot_manifest_find(&m, STARSTRUCK_BOOT_MANIFEST_ROLE_RECOVERY);
     CHECK(kernel != NULL && kernel->image_size == 123456u);
     CHECK(kernel != NULL && strcmp(kernel->path, "\\EFI\\STARSTRUCK\\KERNEL.ELF") == 0);
-    CHECK(recovery != NULL && recovery->sha256[0] == 0x22);
+    CHECK(recovery != NULL && recovery->sha512[0] == 0x22);
     CHECK(starstruck_boot_manifest_find(&m, 99u) == NULL);
     CHECK(starstruck_boot_manifest_find(NULL, 1u) == NULL);
 
@@ -141,7 +141,7 @@ static void test_valid(void)
           STARSTRUCK_BOOT_MANIFEST_OK);
     CHECK(starstruck_boot_manifest_check_image(kernel, 123455u, hash) ==
           STARSTRUCK_BOOT_MANIFEST_ERR_IMAGE_MISMATCH);
-    hash[31] ^= 1u;
+    hash[63] ^= 1u;
     CHECK(starstruck_boot_manifest_check_image(kernel, 123456u, hash) ==
           STARSTRUCK_BOOT_MANIFEST_ERR_IMAGE_MISMATCH);
     CHECK(starstruck_boot_manifest_check_image(NULL, 1u, hash) ==
@@ -286,12 +286,12 @@ static void test_paths(void)
     long_path[STARSTRUCK_BOOT_MANIFEST_PATH_SIZE - 1u] = 'A';
     long_path[STARSTRUCK_BOOT_MANIFEST_PATH_SIZE] = '\0';
     size = build(buf, 1);
-    memcpy(entry_at(buf, 0) + 48, long_path, STARSTRUCK_BOOT_MANIFEST_PATH_SIZE);
+    memcpy(entry_at(buf, 0) + 80, long_path, STARSTRUCK_BOOT_MANIFEST_PATH_SIZE);
     CHECK(parse(buf, size) == STARSTRUCK_BOOT_MANIFEST_ERR_PATH);
 
     /* Hidden bytes after the terminating NUL are rejected. */
     size = build(buf, 1);
-    entry_at(buf, 0)[48 + 79] = 'X';
+    entry_at(buf, 0)[80 + 79] = 'X';
     CHECK(parse(buf, size) == STARSTRUCK_BOOT_MANIFEST_ERR_PATH);
 }
 

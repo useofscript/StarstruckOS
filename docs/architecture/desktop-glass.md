@@ -84,6 +84,18 @@ the darker glass of the taskbar, so it stays readable over any wallpaper.
   links and the Shut down button. They appear when the features behind them
   exist, so nothing in the menu is a dead button.
 
+### 2.1.2 App windows
+
+- Title bar 28 px, with the app's name on the left in dark navy and the
+  caption buttons on the right: minimize (26 x 18), maximize (26 x 18) and
+  close (40 x 18, red), 2 px apart, as on Windows. Clicking the title bar
+  drags the window; maximize fills the screen down to 16 px above the shelf.
+- A 4 px glass frame surrounds the white app body, so apps get almost the
+  whole window instead of sitting inside a wide border.
+- Not built yet: double-click to maximize, keyboard shortcuts (Alt+F4,
+  Win+Up/Down), resizing from the edges, a right-click menu on the title
+  bar, and hover and pressed states on the buttons.
+
 ### 2.2 Wallpaper
 
 The default wallpaper is a night scene: deep blue sky, an aurora curtain,
@@ -171,8 +183,12 @@ Each item is one small pull request with host tests, in this order:
    then the drawn night wallpaper and the taskbar's sheen and rim light.
 2. Back buffer for the desktop renderer, with row-level copies to the screen.
 3. Cached quarter-resolution wallpaper blur and sampling from it.
-4. Glass window frames: blurred caption bar and borders, caption buttons with
-   gloss, the close-button glow; update `aero_window` and `app_window`.
+4. Done (first pass): glass window frames. A slim 28 px blurred title bar,
+   a 4 px glass frame, and Windows-style caption buttons in the usual order
+   (minimize, maximize, then a wider red close with a faint glow). Only the
+   title bar is blurred, about 520 x 28 pixels per redraw, since the app body
+   covers the rest. The app body is the `WINDOW_BODY_X/Y` offset in
+   `desktop_layout.h`, and `kernel.c` maps clicks inside apps from it.
 5. Done (first pass): start orb and start menu (apps on white, the user on
    glass), using the desktop manager's app IDs. Search, places and Shut down
    wait for the features behind them.

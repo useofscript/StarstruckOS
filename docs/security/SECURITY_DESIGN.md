@@ -94,7 +94,7 @@ UEFI firmware (Secure Boot db)
 | key ID | Which pinned key signed it |
 | release ID and build ID | Shown in the boot menu and logs |
 | security version number (SVN) | Anti-rollback, see §4.4 |
-| per-image entries: role, path, size, SHA-256 | Bind each file to the signature |
+| per-image entries: role, path, size, SHA-512 | Bind each file to the signature |
 | signature | Ed25519 over everything above |
 
 Parsing rules: fixed maximum size, fixed maximum entries, no duplicate roles, paths limited to the ESP and with no `..`, all sizes and offsets overflow-checked. The parser is pure C (or Rust) with host tests, separate from the crypto call.
@@ -117,9 +117,11 @@ Parsing rules: fixed maximum size, fixed maximum entries, no duplicate roles, pa
 
 The legacy BIOS path is never treated as verified.
 
-### 4.6 Cryptography decision (to make before code)
+### 4.6 Cryptography decision
 
-Needed: Ed25519 verification and SHA-256 in the freestanding UEFI loader (C today) and later in Rust user space and the updater. Candidates: a small, audited C library such as Monocypher, or a maintained Rust crate built for `no_std`. The choice goes in a short decision record with: audit status, licence, size, constant-time properties, and how it is pinned and updated. Signing keys are never stored in the repository; CI uses a separate throwaway test key.
+Decided Dec 14, 2026: Monocypher 4.0.3 for Ed25519 and SHA-512. See [CRYPTO_DECISION.md](CRYPTO_DECISION.md).
+
+Needed: Ed25519 verification and a hash function in the freestanding UEFI loader (C today) and later in Rust user space and the updater. Candidates: a small, audited C library such as Monocypher, or a maintained Rust crate built for `no_std`. The choice goes in a short decision record with: audit status, licence, size, constant-time properties, and how it is pinned and updated. Signing keys are never stored in the repository; CI uses a separate throwaway test key.
 
 ### 4.7 Optional measured boot
 
@@ -210,7 +212,7 @@ Small steps, each with host tests, none touching other areas' code unless agreed
 
 1. This document and the threat model.
 2. **Boot manifest format and parser** in `boot/state/` (pure C, no crypto), with malformed-input host tests. Done Dec 14, 2026: see [BOOT_MANIFEST.md](BOOT_MANIFEST.md).
-3. **Cryptography decision record** (§4.6).
+3. **Cryptography decision record** (§4.6). Done Dec 14, 2026: see [CRYPTO_DECISION.md](CRYPTO_DECISION.md), with the signature and hash checks in `boot/state/boot_verify.{h,c}`.
 4. **Signature and hash verification** wired into the UEFI loader behind a policy flag, with a CI test key; OVMF tests for valid, tampered, and rolled-back manifests.
 5. **Trial-boot state machine** (pure logic over the existing boot-state record): attempt counting, revert decision, SVN raise rule, with host tests.
 6. Wire boot-state reads/writes to storage once the protected area exists.
