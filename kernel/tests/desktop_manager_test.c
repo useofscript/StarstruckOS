@@ -37,7 +37,7 @@ int main(void)
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
 
     /* Dock slot 2 opens the terminal target. */
-    press_at(&manager, &layout, 670, 730);
+    press_at(&manager, &layout, 660, 760);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
     assert(manager.window_visible == 1U);
     assert(layout.has_window == 1U);
@@ -58,7 +58,7 @@ int main(void)
     press_at(&manager, &layout, 834, 275);
     assert(manager.maximized == 1U);
     assert(manager.window.x == 16 && manager.window.y == 16);
-    assert(manager.window.width == 1248U && manager.window.height == 668U);
+    assert(manager.window.width == 1248U && manager.window.height == 708U);
     press_at(&manager, &layout, 1198, 36);
     assert(manager.maximized == 0U);
     assert(manager.window.x == 380 && manager.window.y == 255);
@@ -85,28 +85,28 @@ int main(void)
     press_at(&manager, &layout, manager.window.x + manager.window.width - 44,
              manager.window.y + 20);
     assert(manager.window_visible == 0U && manager.minimized == 1U);
-    press_at(&manager, &layout, 614, 730);
+    press_at(&manager, &layout, 620, 760);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_BROWSER);
     assert(manager.window_visible == 1U && manager.minimized == 0U);
 
     /* The orb opens the start menu; a second press closes it again. */
-    press_at(&manager, &layout, 500, 729);
+    press_at(&manager, &layout, 530, 760);
     assert(layout.start_menu_open == 1U);
-    press_at(&manager, &layout, 500, 729);
+    press_at(&manager, &layout, 530, 760);
     assert(layout.start_menu_open == 0U);
 
     /* A start menu row launches its app and closes the menu. */
-    press_at(&manager, &layout, 500, 729);
-    press_at(&manager, &layout, 500, 530);
+    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, 540, 650);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
     assert(manager.window_visible == 1U);
 
     /* Empty menu space keeps it open; a click outside only closes it. */
-    press_at(&manager, &layout, 500, 729);
-    press_at(&manager, &layout, 800, 450);
+    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, 800, 600);
     assert(layout.start_menu_open == 1U);
-    press_at(&manager, &layout, 670, 730);
+    press_at(&manager, &layout, 660, 760);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
 

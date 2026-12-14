@@ -10,15 +10,18 @@ int main(void)
 
     assert(starstruck_desktop_layout_init(&layout, 1280U, 800U));
     assert(layout.has_shelf == 1U && layout.has_window == 1U);
-    /* Orb (44) + gap (16) + five icons, centred: orb at 478, icons from 538. */
+    /* Orb (36) + gap (10) + five icons, centred: orb at 517, icons from 563. */
     assert(layout.has_orb == 1U && layout.has_start_menu == 1U);
-    assert(layout.orb.x == 478 && layout.orb.y == 707);
-    assert(layout.orb.width == 44U && layout.orb.height == 44U);
-    assert(layout.shelf.width == 388U && layout.shelf.x == 446);
-    assert(layout.dock[0].x == 538 && layout.dock[4].x == 762);
-    assert(starstruck_desktop_hit_test(&layout, 670, 730) ==
+    /* A slim shelf: 48 tall, 12 above the bottom, icons 4 below its top. */
+    assert(layout.shelf.y == 740 && layout.shelf.height == 48U);
+    assert(layout.dock[0].y == 744 && layout.dock[0].width == 32U);
+    assert(layout.orb.x == 517 && layout.orb.y == 741);
+    assert(layout.orb.width == 36U && layout.orb.height == 36U);
+    assert(layout.shelf.width == 294U && layout.shelf.x == 493);
+    assert(layout.dock[0].x == 563 && layout.dock[4].x == 731);
+    assert(starstruck_desktop_hit_test(&layout, 660, 760) ==
            STARSTRUCK_DESKTOP_HIT_DOCK_2);
-    assert(starstruck_desktop_hit_test(&layout, 500, 729) ==
+    assert(starstruck_desktop_hit_test(&layout, 530, 760) ==
            STARSTRUCK_DESKTOP_HIT_START_ORB);
     /* The shelf stays inside the screen and around the whole group. */
     assert(layout.shelf.x < layout.orb.x &&
@@ -39,34 +42,39 @@ int main(void)
 
     /* Start menu: above the shelf, starting just left of the orb. */
     assert(layout.start_menu_open == 0U);
-    assert(layout.start_menu.x == 470 && layout.start_menu.y == 352);
-    assert(layout.start_menu.width == 400U && layout.start_menu.height == 340U);
-    assert(layout.start_items[0].x == 490 && layout.start_items[0].y == 434);
-    assert(layout.start_items[3].y == 572);
+    assert(layout.start_menu.x == 509 && layout.start_menu.y == 492);
+    assert(layout.start_menu.width == 360U && layout.start_menu.height == 240U);
+    assert(layout.start_items[0].x == 527 && layout.start_items[0].y == 558);
+    assert(layout.start_items[3].y == 672);
     /* Closed, the menu's spot belongs to the window underneath. */
-    assert(starstruck_desktop_hit_test(&layout, 500, 450) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 520) ==
            STARSTRUCK_DESKTOP_HIT_WINDOW_BODY);
+    assert(starstruck_desktop_hit_test(&layout, 540, 570) ==
+           STARSTRUCK_DESKTOP_HIT_NONE);
     assert(starstruck_desktop_layout_set_start_menu_open(&layout, 1U));
-    assert(starstruck_desktop_hit_test(&layout, 500, 450) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 570) ==
            STARSTRUCK_DESKTOP_HIT_START_ITEM_0);
-    assert(starstruck_desktop_hit_test(&layout, 500, 480) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 610) ==
            STARSTRUCK_DESKTOP_HIT_START_ITEM_1);
-    assert(starstruck_desktop_hit_test(&layout, 500, 530) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 650) ==
            STARSTRUCK_DESKTOP_HIT_START_ITEM_2);
-    assert(starstruck_desktop_hit_test(&layout, 500, 590) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 690) ==
            STARSTRUCK_DESKTOP_HIT_START_ITEM_3);
-    /* The gap between two rows, and the right column, are menu body. */
-    assert(starstruck_desktop_hit_test(&layout, 500, 477) ==
+    /* The search pill, the gap between two rows and the right column are
+     * menu body. */
+    assert(starstruck_desktop_hit_test(&layout, 540, 520) ==
            STARSTRUCK_DESKTOP_HIT_START_MENU);
-    assert(starstruck_desktop_hit_test(&layout, 800, 450) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 594) ==
+           STARSTRUCK_DESKTOP_HIT_START_MENU);
+    assert(starstruck_desktop_hit_test(&layout, 800, 600) ==
            STARSTRUCK_DESKTOP_HIT_START_MENU);
     /* The orb and the dock still answer while the menu is open. */
-    assert(starstruck_desktop_hit_test(&layout, 500, 729) ==
+    assert(starstruck_desktop_hit_test(&layout, 530, 760) ==
            STARSTRUCK_DESKTOP_HIT_START_ORB);
-    assert(starstruck_desktop_hit_test(&layout, 670, 730) ==
+    assert(starstruck_desktop_hit_test(&layout, 660, 760) ==
            STARSTRUCK_DESKTOP_HIT_DOCK_2);
     assert(starstruck_desktop_layout_set_start_menu_open(&layout, 0U));
-    assert(starstruck_desktop_hit_test(&layout, 500, 450) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 520) ==
            STARSTRUCK_DESKTOP_HIT_WINDOW_BODY);
     assert(!starstruck_desktop_layout_set_start_menu_open(0, 1U));
 
@@ -74,10 +82,10 @@ int main(void)
     assert(starstruck_desktop_layout_init(&layout, 640U, 400U));
     assert(starstruck_desktop_hit_test(&layout, 208, 330) ==
            STARSTRUCK_DESKTOP_HIT_WINDOW_BODY);
-    /* A short screen gets a shorter menu that still clears the shelf. */
-    assert(layout.has_start_menu == 1U);
-    assert(layout.start_menu.height == 284U && layout.start_menu.y == 8);
-    assert(layout.start_menu.x == 150);
+    /* The smallest screen with a menu still fits it whole above the shelf. */
+    assert(layout.has_start_menu == 1U && layout.shelf.y == 340);
+    assert(layout.start_menu.height == 240U && layout.start_menu.y == 92);
+    assert(layout.start_menu.x == 189);
     assert(layout.start_items[3].y + (int32_t)layout.start_items[3].height <=
            layout.start_menu.y + (int32_t)layout.start_menu.height);
 
@@ -90,7 +98,7 @@ int main(void)
     assert(starstruck_desktop_layout_init(&layout, 320U, 200U));
     assert(layout.has_shelf == 1U && layout.has_window == 0U);
     assert(layout.has_orb == 0U && layout.has_start_menu == 0U);
-    assert(starstruck_desktop_hit_test(&layout, 48, 110) ==
+    assert(starstruck_desktop_hit_test(&layout, 70, 150) ==
            STARSTRUCK_DESKTOP_HIT_DOCK_0);
     assert(!starstruck_desktop_layout_init(&layout, 79U, 200U));
     assert(!starstruck_desktop_layout_init(&layout, 200U, 79U));

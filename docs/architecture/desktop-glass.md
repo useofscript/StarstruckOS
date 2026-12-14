@@ -52,10 +52,16 @@ the darker glass of the taskbar, so it stays readable over any wallpaper.
 
 - One full-width bar on the bottom edge. The orb and pinned apps form one
   group centred on the screen; the group stays centred as apps are added.
-- Each app slot is 64 px wide: the icon tile, a hover highlight (a lighter
+- Sizes are kept slim (Script found the first pass "too bulky", with too
+  much headroom). The shelf is 48 px tall and sits 12 px above the bottom
+  edge, with 24 px of glass either side of the group. Icon tiles are 32 px
+  with 10 px gaps; the orb is 36 px. The mockup's taskbar is 62 px because it
+  also shows hover boxes and running glows; the OS will grow to match only
+  when those are built.
+- Each app slot holds the icon tile, a hover highlight (a lighter
   glass square behind it), a glow on the floor for running apps, and the
   reflection below the floor line.
-- The renderer today draws the start orb (44 px, left of the icons) and the
+- The renderer today draws the start orb (36 px, left of the icons) and the
   five pinned tiles as one centred group on a glass shelf. The sizes live in
   `desktop_layout.h` and both `desktop_layout.c` and the renderer use them, so
   clicks land where things are drawn. Screens narrower than 420 px keep the
@@ -64,13 +70,14 @@ the darker glass of the taskbar, so it stays readable over any wallpaper.
 
 ### 2.1.1 Start menu
 
-- The orb opens a 400 x 340 glass panel just above the shelf, starting next
+- The orb opens a 360 x 240 glass panel just above the shelf, starting next
   to the orb (moved left to stay on screen; shorter on short screens). A
   second press on the orb, or any click outside the panel, closes it; that
   click does nothing else. Clicks on the panel's empty space keep it open.
 - Top: a white search pill. Left: a white pane with a PINNED list of the four
   working apps (Files, Browser, Terminal, App Store), each a row with a colour
-  tile, the name and a short note. A row launches its app and closes the menu.
+  tile, the name and a short note, on 38 px rows. A row launches its app and
+  closes the menu. The panel is only as tall as its rows need.
   Right: a darker glass column with the user's avatar and name.
 - Not built yet, though the mockup shows them: typing to search, the
   Photos, Music, Settings and Recovery tiles, the Recent list, the places
@@ -105,8 +112,8 @@ All drawing today is software rendering into the GOP framebuffer
 - The rectangle is clipped to the screen and both corners are checked against
   the mapped framebuffer size before any pixel is touched.
 
-Cost today: the taskbar is about 330 x 64 pixels, so one blur is roughly
-21,000 pixels x 2 passes. That is small next to the full-screen wallpaper
+Cost today: the taskbar is about 294 x 48 pixels, so one blur is roughly
+14,000 pixels x 2 passes; the open start menu adds 360 x 240, about 86,000. That is small next to the full-screen wallpaper
 redraw the desktop already does.
 
 ### 3.2 Reflection (`starstruck_renderer2d_reflect`)

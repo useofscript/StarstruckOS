@@ -9,20 +9,30 @@
  * Shared taskbar and start menu geometry. The renderer draws with the same
  * numbers so what you see and what you can click always line up.
  */
-#define STARSTRUCK_DESKTOP_ICON_SIZE 40U
-#define STARSTRUCK_DESKTOP_ICON_GAP 16U
-#define STARSTRUCK_DESKTOP_ORB_SIZE 44U
+#define STARSTRUCK_DESKTOP_ICON_SIZE 32U
+#define STARSTRUCK_DESKTOP_ICON_GAP 10U
+#define STARSTRUCK_DESKTOP_ORB_SIZE 36U
 /* Narrower screens keep the old five-icon shelf with no start orb. */
 #define STARSTRUCK_DESKTOP_ORB_MIN_WIDTH 420U
+/*
+ * The glass taskbar ("shelf"). It sits SHELF_MARGIN pixels above the bottom
+ * of the screen. Icons stand ICON_TOP pixels below its top edge and the orb
+ * ORB_TOP pixels below it; SHELF_PAD is the glass left and right of them.
+ */
+#define STARSTRUCK_DESKTOP_SHELF_HEIGHT 48U
+#define STARSTRUCK_DESKTOP_SHELF_MARGIN 12U
+#define STARSTRUCK_DESKTOP_SHELF_PAD 24U
+#define STARSTRUCK_DESKTOP_ICON_TOP 4
+#define STARSTRUCK_DESKTOP_ORB_TOP 1
 #define STARSTRUCK_DESKTOP_START_ITEMS 4U
-#define STARSTRUCK_DESKTOP_START_MENU_WIDTH 400U
-#define STARSTRUCK_DESKTOP_START_MENU_HEIGHT 340U
+#define STARSTRUCK_DESKTOP_START_MENU_WIDTH 360U
+#define STARSTRUCK_DESKTOP_START_MENU_HEIGHT 240U
 /* Start menu rows: left pane, below the search pill and the PINNED label. */
-#define STARSTRUCK_DESKTOP_START_ITEM_X 20
-#define STARSTRUCK_DESKTOP_START_ITEM_Y 82
-#define STARSTRUCK_DESKTOP_START_ITEM_STEP 46
-#define STARSTRUCK_DESKTOP_START_ITEM_WIDTH 220U
-#define STARSTRUCK_DESKTOP_START_ITEM_HEIGHT 40U
+#define STARSTRUCK_DESKTOP_START_ITEM_X 18
+#define STARSTRUCK_DESKTOP_START_ITEM_Y 66
+#define STARSTRUCK_DESKTOP_START_ITEM_STEP 38
+#define STARSTRUCK_DESKTOP_START_ITEM_WIDTH 196U
+#define STARSTRUCK_DESKTOP_START_ITEM_HEIGHT 34U
 
 enum starstruck_desktop_hit {
     STARSTRUCK_DESKTOP_HIT_NONE = 0,
