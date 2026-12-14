@@ -1639,6 +1639,21 @@ mod tests {
     }
 
     #[test]
+    fn file_write_creates_a_file_with_a_long_name() {
+        let mut disk = writable_fat_disk();
+        let written =
+            write_volume_file(&mut disk, b"/STARSTRUCK/Boot notes.txt", b"notes", |_| 0).unwrap();
+        assert_eq!(written.action, FILE_WRITE_CREATED);
+        assert_eq!(written.bytes_written, 5);
+        // Reads stop at the first FAT volume, so take the FAT12 one away.
+        disk.bytes[100 * SECTOR_SIZE..][..SECTOR_SIZE].fill(0);
+        assert_eq!(
+            &read_back(&mut disk, b"/starstruck/boot NOTES.txt")[..],
+            b"notes"
+        );
+    }
+
+    #[test]
     fn file_write_refusals_leave_the_disk_unchanged() {
         let mut disk = writable_fat_disk();
         let before = disk.bytes.clone();
@@ -1653,9 +1668,9 @@ mod tests {
             (b"/NOPE/BOOT.TXT", b"x", (BLK_FS_NOT_FOUND, 5)),
             (b"/STARSTRUCK", b"x", (BLK_FS_NOT_FOUND, 7)),
             (
-                b"/STARSTRUCK/a long name.txt",
+                b"/STARSTRUCK/trailing space ",
                 b"x",
-                (BLK_FS_WRITE_REFUSED, 3),
+                (BLK_READ_BAD_ARGUMENT, 8),
             ),
             (b"/STARSTRUCK/BAD?.TXT", b"x", (BLK_READ_BAD_ARGUMENT, 8)),
             (b"/../BOOT.TXT", b"x", (BLK_READ_BAD_ARGUMENT, 8)),

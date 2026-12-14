@@ -153,13 +153,43 @@ impl LongRun {
 }
 
 struct SlotScan {
-    /// Where a new short entry can go, if the directory has room.
-    free: Option<EntryPlace>,
+    /// The first slot of a run of reusable slots long enough for the new
+    /// entries, if the directory has one.
+    free: Option<u64>,
+    /// Reusable slots at the very end of the directory, when `free` is
+    /// `None`; new clusters continue this run.
+    tail: u64,
     /// The last cluster of a chained directory.
     last_cluster: u32,
-    /// Slots walked.
+    /// Slots in the directory.
     slots: u64,
 }
+
+/// The directory entries a new file needs: its long-name entries (none
+/// for a plain 8.3 name) in on-disk order, then its short entry.
+struct NewEntries {
+    raw: [[u8; DIR_ENTRY_SIZE]; LFN_MAX_ENTRIES + 1],
+    len: usize,
+}
+
+impl NewEntries {
+    fn as_slice(&self) -> &[[u8; DIR_ENTRY_SIZE]] {
+        &self.raw[..self.len]
+    }
+}
+
+/// A name that needs long-name entries, as UTF-16, and the 8.3 basis its
+/// short alias is made from.
+struct LongNewName {
+    units: [u16; LFN_MAX_ENTRIES * LFN_UNITS_PER_ENTRY],
+    len: usize,
+    base: [u8; 8],
+    base_len: usize,
+    ext: [u8; 3],
+}
+
+/// The highest numeric tail (`~999`) tried for a short alias.
+const MAX_ALIAS_TAIL: u32 = 999;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct EntryPlace {
@@ -720,69 +750,100 @@ impl<D: BlockDevice> FatFileSystem<D> {
 
     /// Create a new file at `path` holding `data`.
     ///
-    /// Only names that fit the 8.3 form (`NAME.EXT`, letters of one case
-    /// per part) are supported for now; any other valid name is
-    /// `Unsupported` until long-name entries can be written. Follows the
-    /// create ordering in the write-safety design: a full directory first
-    /// gets a zeroed cluster linked to its end, the data goes into newly
-    /// allocated clusters (flushed), and the one sector holding the new
-    /// short entry is the commit point (flushed). A crash leaves the file
-    /// either absent or complete; the only other damage is leaked clusters
-    /// or an empty extra directory cluster. Every check, including free
-    /// space, happens before the first write.
+    /// A name that fits the 8.3 form (`NAME.EXT`, letters of one case per
+    /// part) gets one short entry. Any other valid name gets long-name
+    /// (VFAT) entries holding it as UTF-16, followed by a short alias made
+    /// the usual way: uppercase, invalid characters as `_`, spaces and
+    /// extra dots dropped, and a numeric tail (`MYNOTE~1.TXT`) that no
+    /// other entry in the directory uses. Names with a trailing dot or a
+    /// leading or trailing space are `InvalidPath`, because other systems
+    /// strip them; so is a name that is not UTF-8. When `~1` to `~999`
+    /// are all taken, the creation is refused with `NoSpace`.
+    ///
+    /// Follows the create ordering in the write-safety design: a directory
+    /// without enough free slots in a row first gets zeroed clusters linked
+    /// to its end, the data goes into newly allocated clusters (flushed),
+    /// the long-name entries are written (flushed), and the one sector
+    /// holding the short entry is the commit point (flushed). A crash
+    /// leaves the file either absent or complete; the only other damage is
+    /// leaked clusters, empty extra directory clusters, or long-name
+    /// entries with no short entry, which no reader shows and the next
+    /// creation reuses. Every check, including free space, happens before
+    /// the first write.
     pub fn create_file(&mut self, path: &[u8], data: &[u8]) -> Result<(), FsError> {
         self.require_writable()?;
         let size = u32::try_from(data.len()).map_err(|_| FsError::Unsupported)?;
         let (parent, name) = split_path(path)?;
         let dir = self.lookup(parent)?;
         let location = self.dir_location(&dir)?;
+        let long = match encode_short_name(name) {
+            Ok(_) => None,
+            Err(FsError::Unsupported) => Some(encode_long_name(name)?),
+            Err(error) => return Err(error),
+        };
         let mut cursor = DirCursor::default();
         while let Some(entry) = self.read_dir(&dir, &mut cursor)? {
             if self.name_matches(entry.name(), name) {
                 return Err(FsError::AlreadyExists);
             }
         }
-        let (short, case) = encode_short_name(name)?;
-        let scan = self.scan_dir_slots(location, &short)?;
+        let (short, case) = match &long {
+            None => encode_short_name(name)?,
+            Some(long) => (self.short_alias(location, long)?, 0),
+        };
+        let need = long.as_ref().map_or(0, |long| long.entries()) as u64 + 1;
+        let scan = self.scan_dir_slots(location, &short, need)?;
 
         let clusters = u64::from(size).div_ceil(self.cluster_bytes()) as u32;
-        let extend = match (scan.free, location) {
-            (Some(_), _) => None,
+        let (start, extend) = match (scan.free, location) {
+            (Some(start), _) => (start, None),
             (None, DirLocation::FixedRoot) => return Err(FsError::NoSpace),
             (None, DirLocation::Chain(_)) => {
                 let per_cluster = self.cluster_bytes() / DIR_ENTRY_SIZE as u64;
-                if scan.slots + per_cluster > MAX_DIR_SLOTS {
+                let count = (need - scan.tail).div_ceil(per_cluster);
+                if scan.slots + count * per_cluster > MAX_DIR_SLOTS {
                     return Err(FsError::NoSpace);
                 }
-                Some(scan.last_cluster)
+                let count = NonZeroU32::new(count as u32).ok_or(FsError::Corrupt)?;
+                (scan.slots - scan.tail, Some((scan.last_cluster, count)))
             }
         };
-        let needed = clusters + u32::from(extend.is_some());
+        let needed = clusters + extend.map_or(0, |(_, count)| count.get());
         if needed != 0 && self.find_free(needed)?.is_none() {
             return Err(FsError::NoSpace);
         }
 
-        let result = self.commit_creation(scan.free, extend, &short, case, clusters, data);
+        let result = self.commit_creation(
+            location,
+            start,
+            extend,
+            long.as_ref(),
+            &short,
+            case,
+            clusters,
+            data,
+        );
         if result.is_err() {
             self.poison();
         }
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn commit_creation(
         &mut self,
-        free: Option<EntryPlace>,
-        extend: Option<u32>,
+        location: DirLocation,
+        start: u64,
+        extend: Option<(u32, NonZeroU32)>,
+        long: Option<&LongNewName>,
         short: &[u8; 11],
         case: u8,
         clusters: u32,
         data: &[u8],
     ) -> Result<(), FsError> {
-        let place = match (free, extend) {
-            (Some(place), _) => place,
-            (None, Some(last)) => self.extend_dir(last)?,
-            (None, None) => return Err(FsError::NoSpace),
-        };
+        if let Some((last, count)) = extend {
+            self.extend_dir(last, count)?;
+        }
         let first = match NonZeroU32::new(clusters) {
             Some(count) => {
                 let first = self.allocate_chain(count)?;
@@ -792,28 +853,93 @@ impl<D: BlockDevice> FatFileSystem<D> {
             }
             None => 0,
         };
+        let entries = new_entries(long, short, case, first, data.len() as u32);
+        self.write_dir_run(location, start, entries.as_slice())
+    }
+
+    /// Write `entries` into consecutive slots of a directory from `start`.
+    /// Every sector before the last is written and flushed first; the last
+    /// sector, which holds the final (short) entry, is the commit point and
+    /// is flushed too. Every slot must still be reusable.
+    fn write_dir_run(
+        &mut self,
+        location: DirLocation,
+        start: u64,
+        entries: &[[u8; DIR_ENTRY_SIZE]],
+    ) -> Result<(), FsError> {
+        let mut cursor = DirCursor {
+            position: start,
+            hint: 0,
+        };
         let mut sector = [0u8; SECTOR_SIZE];
-        self.device.read_blocks(place.lba, 1, &mut sector)?;
-        let raw = &mut sector[place.offset..place.offset + DIR_ENTRY_SIZE];
-        let reusable =
-            raw[0] == ENTRY_END || raw[0] == ENTRY_DELETED || raw[11] & 0x3F == ATTR_LONG_NAME;
-        if !reusable {
-            return Err(FsError::Corrupt);
+        let mut done = 0;
+        let mut past_end = false;
+        while done < entries.len() {
+            let lba = self
+                .dir_sector(location, &mut cursor, &mut sector)?
+                .ok_or(FsError::Corrupt)?;
+            let first_slot = (cursor.position % ENTRIES_PER_SECTOR) as usize;
+            let take = (ENTRIES_PER_SECTOR as usize - first_slot).min(entries.len() - done);
+            for (index, entry) in entries[done..done + take].iter().enumerate() {
+                let offset = (first_slot + index) * DIR_ENTRY_SIZE;
+                let raw = &mut sector[offset..offset + DIR_ENTRY_SIZE];
+                past_end |= raw[0] == ENTRY_END;
+                let reusable =
+                    past_end || raw[0] == ENTRY_DELETED || raw[11] & 0x3F == ATTR_LONG_NAME;
+                if !reusable {
+                    return Err(FsError::Corrupt);
+                }
+                raw.copy_from_slice(entry);
+            }
+            done += take;
+            if done == entries.len() && done != take {
+                // The long-name entries in earlier sectors reach the disk
+                // before the commit sector.
+                self.device.flush()?;
+            }
+            self.device.write_blocks(lba, 1, &sector)?;
+            cursor.position += take as u64;
         }
-        raw.fill(0);
-        raw[..11].copy_from_slice(short);
-        raw[11] = ATTR_ARCHIVE;
-        raw[12] = case;
-        // No wall clock yet: 1980-01-01, the earliest FAT date.
-        for date in [16, 18, 24] {
-            raw[date..date + 2].copy_from_slice(&FIRST_DATE.to_le_bytes());
-        }
-        raw[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
-        raw[26..28].copy_from_slice(&(first as u16).to_le_bytes());
-        raw[28..32].copy_from_slice(&(data.len() as u32).to_le_bytes());
-        self.device.write_blocks(place.lba, 1, &sector)?;
         self.device.flush()?;
         Ok(())
+    }
+
+    /// Pick the short alias for a long name: its basis with the lowest
+    /// numeric tail that no short entry in the directory uses.
+    fn short_alias(
+        &mut self,
+        location: DirLocation,
+        long: &LongNewName,
+    ) -> Result<[u8; 11], FsError> {
+        let mut used = [0u64; (MAX_ALIAS_TAIL as usize + 1).div_ceil(64)];
+        let mut cursor = DirCursor::default();
+        let mut sector = [0u8; SECTOR_SIZE];
+        while cursor.position < MAX_DIR_SLOTS {
+            let Some(_) = self.dir_sector(location, &mut cursor, &mut sector)? else {
+                break;
+            };
+            let offset = (cursor.position % ENTRIES_PER_SECTOR) as usize * DIR_ENTRY_SIZE;
+            let raw = &sector[offset..offset + DIR_ENTRY_SIZE];
+            if raw[0] == ENTRY_END {
+                break;
+            }
+            cursor.position += 1;
+            let live_short = raw[0] != ENTRY_DELETED
+                && raw[11] & 0x3F != ATTR_LONG_NAME
+                && raw[11] & ATTR_VOLUME_ID == 0;
+            if !live_short {
+                continue;
+            }
+            let mut short = [0u8; 11];
+            short.copy_from_slice(&raw[..11]);
+            if let Some(tail) = alias_tail(long, &short) {
+                used[tail as usize / 64] |= 1 << (tail % 64);
+            }
+        }
+        (1..=MAX_ALIAS_TAIL)
+            .find(|&tail| used[tail as usize / 64] & (1 << (tail % 64)) == 0)
+            .map(|tail| alias(long, tail))
+            .ok_or(FsError::NoSpace)
     }
 
     /// Delete the file at `path`.
@@ -929,67 +1055,99 @@ impl<D: BlockDevice> FatFileSystem<D> {
         Err(FsError::Corrupt)
     }
 
-    /// Add one zeroed cluster to the end of the directory chain whose last
-    /// cluster is `last`. The cluster is zeroed and flushed before it is
-    /// linked, so the directory never shows stale data. Returns its first
-    /// slot.
-    fn extend_dir(&mut self, last: u32) -> Result<EntryPlace, FsError> {
-        let cluster = self.allocate_chain(NonZeroU32::MIN)?;
+    /// Add `count` zeroed clusters to the end of the directory chain whose
+    /// last cluster is `last`. The clusters are zeroed and flushed before
+    /// they are linked, so the directory never shows stale data.
+    fn extend_dir(&mut self, last: u32, count: NonZeroU32) -> Result<(), FsError> {
+        let first = self.allocate_chain(count)?;
         let zero = [0u8; SECTOR_SIZE];
-        let lba = self.cluster_lba(cluster);
-        for sector in 0..u64::from(self.sectors_per_cluster) {
-            self.device.write_blocks(lba + sector, 1, &zero)?;
+        let mut cluster = first;
+        for index in 0..count.get() {
+            if index != 0 {
+                cluster = self.next_cluster(cluster)?.ok_or(FsError::Corrupt)?;
+            }
+            let lba = self.cluster_lba(cluster);
+            for sector in 0..u64::from(self.sectors_per_cluster) {
+                self.device.write_blocks(lba + sector, 1, &zero)?;
+            }
         }
         self.device.flush()?;
-        self.set_fat_entry(last, cluster)?;
+        self.set_fat_entry(last, first)?;
         self.write_back_fat()?;
         self.device.flush()?;
-        Ok(EntryPlace { lba, offset: 0 })
+        Ok(())
     }
 
-    /// Walk every slot of a directory: refuse `short` if a live entry
-    /// already uses it, and find the first slot a new short entry can take.
-    /// A free slot right after a live long-name entry is skipped, so an
-    /// orphan long name can never attach to the new entry; an orphan run
-    /// at the end of the directory is reused from its first slot.
+    /// Walk the slots of a directory: refuse `short` if a live entry
+    /// already uses it, and find the first run of `need` slots in a row
+    /// that new entries can take. Deleted slots and everything from the
+    /// end marker on are reusable. A deleted slot right after a live
+    /// long-name entry is not, so an orphan long name can never attach to
+    /// a new entry; an orphan run just before the end marker is reused
+    /// from its first slot. When no run is long enough, the reusable slots
+    /// at the end of the directory are counted so new clusters can extend
+    /// them.
     fn scan_dir_slots(
         &mut self,
         location: DirLocation,
         short: &[u8; 11],
+        need: u64,
     ) -> Result<SlotScan, FsError> {
         let mut cursor = DirCursor::default();
         let mut sector = [0u8; SECTOR_SIZE];
         let mut free = None;
-        let mut long_run = None;
+        // The current run of reusable slots, and of live long-name entries.
+        let mut run: Option<(u64, u64)> = None;
+        let mut long_run: Option<(u64, u64)> = None;
+        let mut past_end = false;
         while cursor.position < MAX_DIR_SLOTS {
-            let Some(lba) = self.dir_sector(location, &mut cursor, &mut sector)? else {
-                break;
-            };
-            let offset = (cursor.position % ENTRIES_PER_SECTOR) as usize * DIR_ENTRY_SIZE;
-            let raw = &sector[offset..offset + DIR_ENTRY_SIZE];
-            let place = EntryPlace { lba, offset };
-            if raw[0] == ENTRY_END {
-                free = free.or(long_run).or(Some(place));
-                long_run = None;
+            if past_end && free.is_some() {
                 break;
             }
+            let position = cursor.position;
+            let Some(_) = self.dir_sector(location, &mut cursor, &mut sector)? else {
+                break;
+            };
+            let offset = (position % ENTRIES_PER_SECTOR) as usize * DIR_ENTRY_SIZE;
+            let raw = &sector[offset..offset + DIR_ENTRY_SIZE];
             cursor.position += 1;
-            if raw[0] == ENTRY_DELETED {
-                if long_run.is_none() {
-                    free = free.or(Some(place));
+            let reusable = if past_end {
+                true
+            } else if raw[0] == ENTRY_END {
+                past_end = true;
+                if long_run.is_some() {
+                    run = long_run.take();
                 }
-                long_run = None;
+                true
+            } else if raw[0] == ENTRY_DELETED {
+                long_run.take().is_none()
             } else if raw[11] & 0x3F == ATTR_LONG_NAME {
-                long_run = long_run.or(Some(place));
+                long_run = Some(long_run.map_or((position, 1), |(at, len)| (at, len + 1)));
+                false
             } else {
                 if raw[11] & ATTR_VOLUME_ID == 0 && raw[..11] == short[..] {
                     return Err(FsError::AlreadyExists);
                 }
                 long_run = None;
+                false
+            };
+            if !reusable {
+                run = None;
+                continue;
+            }
+            let (at, len) = run.map_or((position, 1), |(at, len)| (at, len + 1));
+            run = Some((at, len));
+            if len >= need {
+                free = free.or(Some(at));
             }
         }
         Ok(SlotScan {
-            free: free.or(long_run),
+            free,
+            tail: if free.is_none() {
+                run.map_or(0, |(_, len)| len)
+            } else {
+                0
+            },
             last_cluster: cursor.hint as u32,
             slots: cursor.position,
         })
@@ -1422,9 +1580,9 @@ const fn valid_cluster(cluster: u32, cluster_count: u32) -> bool {
     cluster >= 2 && (cluster as u64) < cluster_count as u64 + 2
 }
 /// Encode `name` as an 8.3 short name and its lowercase flags. Characters
-/// that no FAT name may hold are `InvalidPath`; a valid name that needs a
-/// long-name entry (too long, several dots, spaces, mixed case, non-ASCII)
-/// is `Unsupported` for now.
+/// that no FAT name may hold are `InvalidPath`; a valid name that needs
+/// long-name entries (too long, several dots, a leading dot, spaces, mixed
+/// case, non-ASCII) is `Unsupported`.
 fn encode_short_name(name: &[u8]) -> Result<([u8; 11], u8), FsError> {
     if name
         .iter()
@@ -1437,10 +1595,10 @@ fn encode_short_name(name: &[u8]) -> Result<([u8; 11], u8), FsError> {
         None => (name, &name[name.len()..]),
     };
     let has_dot = base.len() != name.len();
-    if base.is_empty() || (has_dot && ext.is_empty()) {
+    if has_dot && ext.is_empty() {
         return Err(FsError::InvalidPath);
     }
-    if base.len() > 8 || ext.len() > 3 || ext.contains(&b'.') {
+    if base.is_empty() || base.len() > 8 || ext.len() > 3 || ext.contains(&b'.') {
         return Err(FsError::Unsupported);
     }
     let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'()-@^_`{}~".contains(&byte);
@@ -1473,6 +1631,162 @@ fn short_checksum(short: &[u8; 11]) -> u8 {
     short
         .iter()
         .fold(0u8, |sum, &byte| sum.rotate_right(1).wrapping_add(byte))
+}
+
+/// Check a name that needs long-name entries and encode it as UTF-16, with
+/// the 8.3 basis of its short alias. Names that are not UTF-8, or that
+/// start or end with a space or end with a dot, are `InvalidPath`.
+fn encode_long_name(name: &[u8]) -> Result<LongNewName, FsError> {
+    let text = core::str::from_utf8(name).map_err(|_| FsError::InvalidPath)?;
+    if text.starts_with(' ') || text.ends_with(' ') || text.ends_with('.') {
+        return Err(FsError::InvalidPath);
+    }
+    if text
+        .chars()
+        .any(|ch| (ch as u32) < 0x20 || "\"*/:<>?\\|\x7f".contains(ch))
+    {
+        return Err(FsError::InvalidPath);
+    }
+    let mut long = LongNewName {
+        units: [0; LFN_MAX_ENTRIES * LFN_UNITS_PER_ENTRY],
+        len: 0,
+        base: [b' '; 8],
+        base_len: 0,
+        ext: [b' '; 3],
+    };
+    for unit in text.encode_utf16() {
+        if long.len == MAX_NAME_LEN {
+            return Err(FsError::InvalidPath);
+        }
+        long.units[long.len] = unit;
+        long.len += 1;
+    }
+
+    // The basis: spaces and leading dots dropped, the base taken up to the
+    // last dot, other dots dropped, and characters a short name cannot
+    // hold replaced with `_`.
+    let text = text.trim_start_matches(['.', ' ']);
+    let (base, ext) = match text.rfind('.') {
+        Some(dot) => (&text[..dot], &text[dot + 1..]),
+        None => (text, ""),
+    };
+    let short_char = |ch: char| match ch {
+        'a'..='z' | 'A'..='Z' | '0'..='9' => ch.to_ascii_uppercase() as u8,
+        '!' | '#' | '$' | '%' | '&' | '\'' | '(' | ')' | '-' | '@' | '^' | '_' | '`' | '{'
+        | '}' | '~' => ch as u8,
+        _ => b'_',
+    };
+    for ch in base.chars().filter(|&ch| ch != ' ' && ch != '.').take(8) {
+        long.base[long.base_len] = short_char(ch);
+        long.base_len += 1;
+    }
+    for (slot, ch) in long.ext.iter_mut().zip(ext.chars().filter(|&ch| ch != ' ')) {
+        *slot = short_char(ch);
+    }
+    if long.base_len == 0 {
+        return Err(FsError::InvalidPath);
+    }
+    Ok(long)
+}
+
+impl LongNewName {
+    /// Long-name entries the name needs.
+    fn entries(&self) -> usize {
+        self.len.div_ceil(LFN_UNITS_PER_ENTRY)
+    }
+}
+
+/// The short alias `BASIS~N.EXT` for a long name: as much of the basis as
+/// fits in front of the tail.
+fn alias(long: &LongNewName, tail: u32) -> [u8; 11] {
+    let mut digits = [0u8; 4];
+    let mut count = 0;
+    let mut value = tail;
+    loop {
+        digits[count] = b'0' + (value % 10) as u8;
+        count += 1;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    let keep = long.base_len.min(8 - 1 - count);
+    let mut short = [b' '; 11];
+    short[..keep].copy_from_slice(&long.base[..keep]);
+    short[keep] = b'~';
+    for index in 0..count {
+        short[keep + 1 + index] = digits[count - 1 - index];
+    }
+    short[8..].copy_from_slice(&long.ext);
+    short
+}
+
+/// The numeric tail of `short` when it is an alias of `long`'s basis.
+fn alias_tail(long: &LongNewName, short: &[u8; 11]) -> Option<u32> {
+    if short[8..] != long.ext {
+        return None;
+    }
+    let base_end = short[..8].iter().rposition(|&byte| byte != b' ')? + 1;
+    let tilde = short[..base_end].iter().rposition(|&byte| byte == b'~')?;
+    let digits = &short[tilde + 1..base_end];
+    if digits.is_empty() || digits[0] == b'0' || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let tail = digits
+        .iter()
+        .fold(0u32, |value, &digit| value * 10 + u32::from(digit - b'0'));
+    (tail <= MAX_ALIAS_TAIL && alias(long, tail) == *short).then_some(tail)
+}
+
+/// Build the entries for a new file: long-name entries (last part first)
+/// when `long` is given, then the short entry.
+fn new_entries(
+    long: Option<&LongNewName>,
+    short: &[u8; 11],
+    case: u8,
+    first: u32,
+    size: u32,
+) -> NewEntries {
+    let mut entries = NewEntries {
+        raw: [[0; DIR_ENTRY_SIZE]; LFN_MAX_ENTRIES + 1],
+        len: 0,
+    };
+    if let Some(long) = long {
+        let parts = long.entries();
+        let checksum = short_checksum(short);
+        let offsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        for part in (0..parts).rev() {
+            let raw = &mut entries.raw[entries.len];
+            raw[0] = (part + 1) as u8 | if part + 1 == parts { LFN_LAST } else { 0 };
+            raw[11] = ATTR_LONG_NAME;
+            raw[13] = checksum;
+            for (slot, offset) in offsets.into_iter().enumerate() {
+                let index = part * LFN_UNITS_PER_ENTRY + slot;
+                // A 0 ends a name that does not fill its last entry; the
+                // rest is padded with 0xFFFF.
+                let unit = match index.cmp(&long.len) {
+                    core::cmp::Ordering::Less => long.units[index],
+                    core::cmp::Ordering::Equal => 0,
+                    core::cmp::Ordering::Greater => 0xFFFF,
+                };
+                raw[offset..offset + 2].copy_from_slice(&unit.to_le_bytes());
+            }
+            entries.len += 1;
+        }
+    }
+    let raw = &mut entries.raw[entries.len];
+    raw[..11].copy_from_slice(short);
+    raw[11] = ATTR_ARCHIVE;
+    raw[12] = case;
+    // No wall clock yet: 1980-01-01, the earliest FAT date.
+    for date in [16, 18, 24] {
+        raw[date..date + 2].copy_from_slice(&FIRST_DATE.to_le_bytes());
+    }
+    raw[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
+    raw[26..28].copy_from_slice(&(first as u16).to_le_bytes());
+    raw[28..32].copy_from_slice(&size.to_le_bytes());
+    entries.len += 1;
+    entries
 }
 
 /// Render an 8.3 entry as `NAME.EXT`, honouring the lowercase flags. Bytes
@@ -2727,24 +3041,26 @@ pub(crate) mod tests {
             assert_eq!(fs.create_file(b"/new.txt", b"x"), Err(FsError::ReadOnly));
             fs.begin_writes().unwrap();
             let before = writes(fs.device.ops());
-            let refused: [(&[u8], FsError); 17] = [
+            let refused: [(&[u8], FsError); 19] = [
                 (b"/ok.txt", FsError::AlreadyExists),
                 (b"/OK.TXT", FsError::AlreadyExists),
                 (b"/long name.txt", FsError::AlreadyExists),
+                (b"/LONG NAME.TXT", FsError::AlreadyExists),
                 (b"/longna~1.txt", FsError::AlreadyExists),
                 (b"/docs", FsError::AlreadyExists),
                 (b"/missing/a.txt", FsError::NotFound),
+                (b"/missing/A long name", FsError::NotFound),
                 (b"/ok.txt/a.txt", FsError::NotADirectory),
                 (b"/", FsError::InvalidPath),
                 (b"/a*b", FsError::InvalidPath),
+                (b"/a long*name", FsError::InvalidPath),
                 (b"/abc.", FsError::InvalidPath),
-                (b"/.hidden", FsError::InvalidPath),
+                (b"/a long name.", FsError::InvalidPath),
+                (b"/trailing space ", FsError::InvalidPath),
+                (b"/ leading space", FsError::InvalidPath),
+                (b"/not utf8 \xff", FsError::InvalidPath),
+                (b"/...", FsError::InvalidPath),
                 (b"/docs/..", FsError::InvalidPath),
-                (b"/averylongname.txt", FsError::Unsupported),
-                (b"/name.text", FsError::Unsupported),
-                (b"/Mixed.txt", FsError::Unsupported),
-                (b"/a b.txt", FsError::Unsupported),
-                (b"/a.b.c", FsError::Unsupported),
             ];
             for (path, error) in refused {
                 assert_eq!(fs.create_file(path, b"x"), Err(error), "{path:?}");
@@ -2754,6 +3070,179 @@ pub(crate) mod tests {
             assert_eq!(writes(fs.device.ops()), before);
             assert!(fs.is_writable());
         }
+    }
+
+    /// The short entries of a directory, in order, as stored.
+    fn aliases<D: BlockDevice>(fs: &mut FatFileSystem<D>, dir: &str) -> Vec<String> {
+        let node = fs.lookup(dir.as_bytes()).unwrap();
+        let mut cursor = DirCursor::default();
+        let mut out = Vec::new();
+        while let Some((_, place)) = fs.next_entry(&node, &mut cursor).unwrap() {
+            let mut sector = [0u8; SECTOR_SIZE];
+            fs.device.read_blocks(place.lba, 1, &mut sector).unwrap();
+            let short = &sector[place.offset..place.offset + 11];
+            out.push(String::from_utf8(short.to_vec()).unwrap());
+        }
+        out
+    }
+
+    #[test]
+    fn creates_files_with_long_names() {
+        let longest: String = (0..255).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        let thirteen = "Thirteen char";
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_file(root, b"MYNOTE~1TXT", None, &[10], b"taken");
+            image.add_dir(root, b"DOCS       ", None, &[20]);
+            let layout = image.layout();
+            let mut fs = writable(image.into_bytes());
+            let names = [
+                "My Notes.txt",
+                "My notes 2.txt",
+                "averylongname.txt",
+                "name.text",
+                "Mixed.txt",
+                "a.b.c",
+                ".hidden",
+                "Caf\u{e9} men\u{fc} [1]+2.txt",
+                thirteen,
+            ];
+            for name in names {
+                let path = std::format!("/{name}");
+                fs.create_file(path.as_bytes(), name.as_bytes()).unwrap();
+            }
+            let path = std::format!("/docs/{longest}");
+            fs.create_file(path.as_bytes(), b"longest").unwrap();
+            assert_eq!(
+                fs.create_file(b"/MY NOTES.TXT", b"x"),
+                Err(FsError::AlreadyExists)
+            );
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+            let bytes = device.image();
+
+            let mut fs = reader(bytes);
+            let root_node = fs.root();
+            let mut expected = std::vec!["MYNOTE~1.TXT", "DOCS"];
+            expected.extend(names);
+            assert_eq!(list(&mut fs, &root_node), expected);
+            assert_eq!(
+                aliases(&mut fs, "/"),
+                [
+                    "MYNOTE~1TXT",
+                    "DOCS       ",
+                    "MYNOTE~2TXT",
+                    "MYNOTE~3TXT",
+                    "AVERYL~1TXT",
+                    "NAME~1  TEX",
+                    "MIXED~1 TXT",
+                    "AB~1    C  ",
+                    "HIDDEN~1   ",
+                    "CAF_ME~1TXT",
+                    "THIRTE~1   ",
+                ]
+            );
+            for name in names {
+                let path = std::format!("/{}", name.to_ascii_uppercase());
+                assert_eq!(read_all(&mut fs, &path), name.as_bytes(), "{name}");
+            }
+            let docs = fs.lookup(b"/docs").unwrap();
+            assert_eq!(list(&mut fs, &docs), [longest.as_str()]);
+            assert_eq!(
+                read_all(&mut fs, &std::format!("/DOCS/{longest}")),
+                b"longest"
+            );
+            // 20 long-name entries and the short entry fill slots 2 to 22.
+            assert_eq!(fs.chain_length(20).unwrap(), 2);
+            assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
+        }
+    }
+
+    #[test]
+    fn a_long_name_extends_a_full_directory_by_several_clusters() {
+        let long: String = (0..200).map(|i| (b'A' + (i % 26) as u8) as char).collect();
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_dir(root, b"DOCS       ", None, &[20]);
+            image.fill_free_clusters(200);
+            let mut fs = writable(image.into_bytes());
+            for index in 0..14 {
+                let name = std::format!("/docs/f{index}");
+                fs.create_file(name.as_bytes(), b"").unwrap();
+            }
+            // 16 long-name entries and a short entry: two new clusters.
+            let path = std::format!("/docs/{long}");
+            fs.create_file(path.as_bytes(), b"far").unwrap();
+            fs.create_file(b"/docs/after.txt", b"after").unwrap();
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+            let mut fs = reader(device.image());
+            assert_eq!(fs.chain_length(20).unwrap(), 3);
+            let docs = fs.lookup(b"/docs").unwrap();
+            let names = list(&mut fs, &docs);
+            assert_eq!(names.len(), 16);
+            assert_eq!(names[14], long);
+            assert_eq!(names[15], "after.txt");
+            assert_eq!(read_all(&mut fs, &path), b"far");
+        }
+    }
+
+    #[test]
+    fn a_long_name_reuses_deleted_runs_and_orphans_at_the_end() {
+        for kind in WRITABLE {
+            let mut deleted = short_entry(b"GONE    TXT", 0x20, 0, 0);
+            deleted[0] = ENTRY_DELETED;
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_file(root, b"A          ", None, &[10], b"a");
+            // One deleted slot is too short for "Two slots"; three are not.
+            image.append(root, deleted);
+            image.add_file(root, b"B          ", None, &[11], b"b");
+            for _ in 0..3 {
+                image.append(root, deleted);
+            }
+            image.add_file(root, b"C          ", None, &[12], b"c");
+            for entry in long_entries("Ghost file", b"GHOST   TXT") {
+                image.append(root, entry);
+            }
+            let mut fs = writable(image.into_bytes());
+            fs.create_file(b"/Two slots", b"2").unwrap();
+            fs.create_file(b"/Also two", b"3").unwrap();
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+            let mut fs = reader(device.image());
+            let root_node = fs.root();
+            assert_eq!(
+                list(&mut fs, &root_node),
+                ["A", "B", "Two slots", "C", "Also two"]
+            );
+        }
+    }
+
+    #[test]
+    fn short_aliases_count_up_and_shorten_the_basis() {
+        let long = encode_long_name("My Notes.txt".as_bytes()).unwrap();
+        assert_eq!(&alias(&long, 1), b"MYNOTE~1TXT");
+        assert_eq!(&alias(&long, 10), b"MYNOT~10TXT");
+        assert_eq!(&alias(&long, 999), b"MYNO~999TXT");
+        assert_eq!(alias_tail(&long, b"MYNOT~10TXT"), Some(10));
+        for other in [
+            b"MYNOTE~1TX ",
+            b"MYNOT~01TXT",
+            b"MYNOTE~ TXT",
+            b"MYNOTES TXT",
+            b"MYNOTX~1TXT",
+        ] {
+            assert_eq!(alias_tail(&long, other), None);
+        }
+        let short = encode_long_name("ab c".as_bytes()).unwrap();
+        assert_eq!(&alias(&short, 7), b"ABC~7      ");
+        assert_eq!(alias_tail(&short, b"ABC~7      "), Some(7));
+        assert_eq!(long.entries(), 1);
+        let name: String = (0..27).map(|_| 'x').collect();
+        assert_eq!(encode_long_name(name.as_bytes()).unwrap().entries(), 3);
     }
 
     #[test]
@@ -2862,8 +3351,15 @@ pub(crate) mod tests {
     #[test]
     fn a_crash_while_creating_leaves_no_file_or_the_whole_file() {
         for kind in WRITABLE {
-            // (directory, files already in it, size of the new file)
-            for (in_docs, existing, len) in [(false, 1, 2500), (true, 14, 1100), (true, 3, 0)] {
+            // (directory, files already in it, size of the new file, name)
+            let long = "Long name that needs a second cluster when the directory is full.txt";
+            for (in_docs, existing, len, name) in [
+                (false, 1, 2500, "new.bin"),
+                (true, 14, 1100, "new.bin"),
+                (true, 3, 0, "new.bin"),
+                (false, 13, 700, "A new file with a long name.bin"),
+                (true, 12, 300, long),
+            ] {
                 let mut image = Image::new(kind);
                 let root = image.root();
                 let layout = image.layout();
@@ -2880,7 +3376,12 @@ pub(crate) mod tests {
                 }
                 image.fill_free_clusters(200);
                 let base = image.into_bytes();
-                let path = if in_docs { "/docs/new.bin" } else { "/new.bin" };
+                let path = if in_docs {
+                    std::format!("/docs/{name}")
+                } else {
+                    std::format!("/{name}")
+                };
+                let path = path.as_str();
                 let data: Vec<u8> = (0..len).map(|i| (i * 13 + 5) as u8).collect();
 
                 let mut fs = writable(base.clone());
