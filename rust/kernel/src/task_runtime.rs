@@ -128,7 +128,8 @@ fn dependencies_valid(runtime: &TaskRuntime) -> bool {
 
     // SAFETY: The runtime stores the opaque allocator pointers supplied at initialization.
     unsafe {
-        starstruck_vrange_validate(runtime.ranges.cast()) != 0 && starstruck_pmm_validate(runtime.pmm) != 0
+        starstruck_vrange_validate(runtime.ranges.cast()) != 0
+            && starstruck_pmm_validate(runtime.pmm) != 0
     }
 }
 
