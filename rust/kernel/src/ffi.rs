@@ -1,9 +1,12 @@
 //! C ABI for xstate policy and bootstrap CPUID discovery.
 //!
-//! This module reads CPUID and applies pure policy, but does not modify CR0,
-//! CR4, XCR0, or any other privileged processor state.
+//! This module reads CPUID, applies pure policy, and exposes narrow privileged
+//! register operations with explicit capability and sequencing checks.
 
-use crate::xstate::{XstateCapabilities, XstateMode, XstateSelectionInput, select_configuration};
+use crate::xstate::{
+    XCR0_LEGACY, XstateCapabilities, XstateMode, XstateSelectionInput, select_configuration,
+    valid_xcr0_selection,
+};
 
 pub const FLAG_FXSR_SUPPORTED: u32 = 1 << 0;
 pub const FLAG_SSE_SUPPORTED: u32 = 1 << 1;
@@ -198,6 +201,170 @@ pub extern "C" fn starstruck_rust_xstate_read_enabled_area_size() -> u32 {
 
         // SAFETY: Leaf D is advertised and XSAVE is supported.
         core::arch::x86_64::__cpuid_count(0xD, 0).ebx
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        0
+    }
+}
+
+const CR0_MP: u64 = 1 << 1;
+const CR0_EM: u64 = 1 << 2;
+const CR0_NE: u64 = 1 << 5;
+const CR0_TS: u64 = 1 << 3;
+const CR4_OSFXSR: u64 = 1 << 9;
+const CR4_OSXMMEXCPT: u64 = 1 << 10;
+const CR4_OSXSAVE: u64 = 1 << 18;
+
+/// Configure the legacy x87/SSE execution baseline.
+///
+/// # Safety
+/// Must be called at CPL0 during bootstrap before task execution begins.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_xstate_prepare_legacy() -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let cr0: u64;
+        // SAFETY: The caller guarantees CPL0 execution.
+        unsafe { core::arch::asm!("mov {}, cr0", out(reg) cr0, options(nostack)) };
+        let cr0 = (cr0 & !(CR0_EM | CR0_TS)) | CR0_MP | CR0_NE;
+        // SAFETY: The caller guarantees CPL0 execution.
+        unsafe { core::arch::asm!("mov cr0, {}", in(reg) cr0, options(nostack)) };
+
+        let cr4: u64;
+        // SAFETY: The caller guarantees CPL0 execution.
+        unsafe { core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nostack)) };
+        let cr4 = (cr4 & !CR4_OSXSAVE) | CR4_OSFXSR | CR4_OSXMMEXCPT;
+        // SAFETY: The caller guarantees CPL0 execution.
+        unsafe { core::arch::asm!("mov cr4, {}", in(reg) cr4, options(nostack)) };
+        1
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        0
+    }
+}
+
+/// Enable CR4.OSXSAVE after verifying the CPU's legacy XSAVE capability.
+///
+/// # Safety
+/// Must be called at CPL0 during bootstrap before XSETBV or task execution.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_xstate_enable_osxsave() -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let basic = core::arch::x86_64::__cpuid_count(0, 0);
+        if basic.eax < 0xD {
+            return 0;
+        }
+        let leaf1 = core::arch::x86_64::__cpuid_count(1, 0);
+        if leaf1.ecx & CPUID_LEAF1_XSAVE == 0 {
+            return 0;
+        }
+        let leafd0 = core::arch::x86_64::__cpuid_count(0xD, 0);
+        let supported = (leafd0.eax as u64) | ((leafd0.edx as u64) << 32);
+        if supported & XCR0_LEGACY != XCR0_LEGACY
+            || leafd0.ecx < crate::xstate::XSAVE_MINIMUM_AREA_SIZE
+        {
+            return 0;
+        }
+
+        let cr4: u64;
+        // SAFETY: The caller guarantees CPL0 execution.
+        unsafe { core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nostack)) };
+        // SAFETY: The caller guarantees CPL0 execution and the hardware
+        // capability checks above establish that OSXSAVE can be enabled.
+        unsafe {
+            core::arch::asm!(
+                "mov cr4, {}",
+                in(reg) (cr4 | CR4_OSXSAVE),
+                options(nostack)
+            )
+        };
+        1
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        0
+    }
+}
+
+/// Disable CR4.OSXSAVE after the caller has restored the legacy XCR0 mask.
+///
+/// # Safety
+/// Must be called at CPL0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_xstate_disable_osxsave() -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let cr4: u64;
+        // SAFETY: The caller guarantees CPL0 execution.
+        unsafe { core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nostack)) };
+        // SAFETY: The caller guarantees CPL0 execution.
+        unsafe {
+            core::arch::asm!(
+                "mov cr4, {}",
+                in(reg) (cr4 & !CR4_OSXSAVE),
+                options(nostack)
+            )
+        };
+        1
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        0
+    }
+}
+
+/// Write a kernel-approved XCR0 mask after validating both capability reports.
+///
+/// # Safety
+/// Must be called at CPL0 with CR4.OSXSAVE enabled and before task execution.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_xstate_write_xcr0(mask: u64, supported_xcr0: u64) -> u32 {
+    if !valid_xcr0_selection(mask, supported_xcr0) {
+        return 0;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        let cr4: u64;
+        // SAFETY: The caller guarantees CPL0 execution.
+        unsafe { core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nostack)) };
+        if cr4 & CR4_OSXSAVE == 0 {
+            return 0;
+        }
+
+        let basic = core::arch::x86_64::__cpuid_count(0, 0);
+        if basic.eax < 0xD {
+            return 0;
+        }
+        let leaf1 = core::arch::x86_64::__cpuid_count(1, 0);
+        if leaf1.ecx & CPUID_LEAF1_XSAVE == 0 {
+            return 0;
+        }
+        let leafd0 = core::arch::x86_64::__cpuid_count(0xD, 0);
+        let hardware_supported = (leafd0.eax as u64) | ((leafd0.edx as u64) << 32);
+        if !valid_xcr0_selection(mask, hardware_supported) {
+            return 0;
+        }
+
+        // SAFETY: CPL0, OSXSAVE, and both hardware and caller capability masks
+        // have been validated for this exact legacy-or-AVX selection.
+        unsafe {
+            core::arch::asm!(
+                "xsetbv",
+                in("ecx") 0_u32,
+                in("eax") mask as u32,
+                in("edx") (mask >> 32) as u32,
+                options(nostack)
+            )
+        };
+        1
     }
 
     #[cfg(not(target_arch = "x86_64"))]
