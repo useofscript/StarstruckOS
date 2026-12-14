@@ -10,7 +10,7 @@ int starstruck_pci_config_address(
     uint8_t bus,
     uint8_t device,
     uint8_t function,
-    uint8_t offset,
+    uint16_t offset,
     uint32_t *address)
 {
     if (address == 0 || device > STARSTRUCK_PCI_MAX_DEVICE ||
