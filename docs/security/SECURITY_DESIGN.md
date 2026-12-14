@@ -209,7 +209,7 @@ These are the dependencies this design has on work outside security and recovery
 Small steps, each with host tests, none touching other areas' code unless agreed:
 
 1. This document and the threat model.
-2. **Boot manifest format and parser** in `boot/state/` (pure C, no crypto), with malformed-input host tests. Fits now: the loader already has similar bounded parsers.
+2. **Boot manifest format and parser** in `boot/state/` (pure C, no crypto), with malformed-input host tests. Done Dec 14, 2026: see [BOOT_MANIFEST.md](BOOT_MANIFEST.md).
 3. **Cryptography decision record** (§4.6).
 4. **Signature and hash verification** wired into the UEFI loader behind a policy flag, with a CI test key; OVMF tests for valid, tampered, and rolled-back manifests.
 5. **Trial-boot state machine** (pure logic over the existing boot-state record): attempt counting, revert decision, SVN raise rule, with host tests.

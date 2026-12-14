@@ -100,7 +100,7 @@ Status key: **Present** = in source and tested; **Partial** = some parts exist; 
 
 | Threat | Mitigation | Status |
 |---|---|---|
-| Tampered kernel on the ESP | Signature check against a pinned key before handoff | **Planned** (structure checks only today) |
+| Tampered kernel on the ESP | Signed boot manifest listing each image's size and hash, checked against a pinned key before handoff | **Partial**: manifest format checker exists ([BOOT_MANIFEST.md](BOOT_MANIFEST.md)); no signature check or hashing yet, and the loader does not use it |
 | Malformed kernel image or config crashes the loader | Bounded ELF64, PE, config, and memory-map parsers with host tests | Present |
 | Rollback to an old, vulnerable signed kernel | Security version number (SVN) in the signed manifest, minimum SVN in protected state | Planned |
 | Forged boot-state record forces recovery or hides failures | CRC-checked, versioned A/B record; never read a partial record as success | Partial (validator present, not wired to storage) |
