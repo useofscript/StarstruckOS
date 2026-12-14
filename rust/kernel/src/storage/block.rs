@@ -41,6 +41,8 @@ pub enum BlockError {
     OutOfRange,
     BufferLengthMismatch,
     DeviceIo,
+    /// The device or view does not accept writes.
+    ReadOnly,
 }
 
 /// Validate a transfer against device geometry before accessing a backend.

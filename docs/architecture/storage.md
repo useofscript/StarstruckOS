@@ -39,6 +39,9 @@ The desktop currently uses a bounded, kernel-owned RAM filesystem. Its contents 
 
 ### Phase C: safe volume access
 
+Status: read-only partition discovery is implemented in `rust/kernel/src/storage/partition.rs` and host-tested. It reads only through the block-device contract, uses fixed stack buffers, and accepts 512-byte blocks only. It parses up to four MBR primary partitions (extended partitions and hybrid MBRs are refused) and GPT through the primary header and entry array, with both CRC32 checksums, the usable range, the entry-array bounds (at most 128 entries of 128, 256 or 512 bytes) and partition overlap checked. At most 16 used partitions are accepted. The GPT backup header is not read yet. `PartitionDevice` exposes one validated partition as a read-only block device with partition-relative block numbers. It is not yet called at boot.
+
+
 - Parse partition tables read-only and expose only validated partition slices.
 - Implement read-only filesystem mounting and directory/file reads.
 - Add malformed-image, truncated-image, integer-overflow, cyclic-chain, and out-of-volume tests.
