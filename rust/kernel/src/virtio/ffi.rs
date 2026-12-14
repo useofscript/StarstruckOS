@@ -408,6 +408,7 @@ const fn fs_error_code(error: FsError) -> u32 {
         FsError::ReadOnly => 10,
         FsError::NeedsCheck => 11,
         FsError::NoSpace => 12,
+        FsError::AlreadyExists => 13,
     }
 }
 
