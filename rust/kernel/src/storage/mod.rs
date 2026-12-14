@@ -3,12 +3,14 @@
 pub mod block;
 #[cfg(test)]
 pub(crate) mod crash;
+pub mod exfat;
 pub mod ext2;
 pub mod fat;
 pub mod fs;
 pub mod partition;
 
 pub use block::{BlockDevice, BlockError, BlockRange, validate_transfer};
+pub use exfat::ExfatFileSystem;
 pub use ext2::Ext2FileSystem;
 pub use fat::{FatFileSystem, FatType};
 pub use fs::{DirCursor, DirEntry, FileSystem, FsError, Node, NodeKind};
