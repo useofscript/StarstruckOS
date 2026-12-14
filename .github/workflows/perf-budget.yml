@@ -1,0 +1,54 @@
+name: Low-end performance budget
+
+# Boots the kernel on the Celeron-class reference machine (QEMU, no AVX,
+# 2 cores, 2 GiB) under -icount and fails when idle RAM or boot time goes
+# over the budgets in scripts/perf-budget.json.
+# See docs/architecture/performance-budget.md.
+
+on:
+  push:
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**"]
+  pull_request:
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  perf-budget:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Initialize SHA-256 repository and fetch source
+        env:
+          SOURCE_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        run: |
+          git init --object-format=sha256 "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$GITHUB_WORKSPACE" fetch --depth=1 origin "refs/heads/${SOURCE_REF}"
+          git -C "$GITHUB_WORKSPACE" checkout --detach FETCH_HEAD
+      - name: Remove unrelated Microsoft package feed from hosted runner
+        run: |
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && grep -q 'packages.microsoft.com' "$source"; then
+              if [ "$source" = /etc/apt/sources.list ]; then
+                sudo sed -i '/packages.microsoft.com/d' "$source"
+              else
+                sudo rm -f "$source"
+              fi
+            fi
+          done
+      - name: Install UEFI toolchain and emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnu-efi gcc nasm make qemu-system-x86 ovmf dosfstools mtools
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-none
+      - name: Record toolchain versions
+        run: |
+          gcc --version | head -n 1
+          ld --version | head -n 1
+          qemu-system-x86_64 --version | head -n 1
+          dpkg-query -W ovmf
+      - name: Check low-end idle RAM and boot-time budgets
+        run: make test-perf-budget

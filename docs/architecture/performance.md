@@ -72,6 +72,8 @@ The current 32-bit BIOS loader is a bootstrap experiment, not the final platform
 
 ## Measurement gates
 
+The first enforced gate is the low-end performance budget (`make test-perf-budget`, see `performance-budget.md`): idle RAM and boot time on a Celeron-class QEMU machine, checked in CI.
+
 Every performance-sensitive subsystem needs a reproducible benchmark before optimization and after changes. Track at least:
 
 | Area | Measurements |

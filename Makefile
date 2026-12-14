@@ -27,7 +27,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-pci test-boot-abi test-boot-state test-crash-record test-recovery-validate test-boot-manifest \
-        uefi-app test-uefi test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-frame-metadata test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-address-space test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-interrupts test-x64-syscall-gate test-x64-syscall-entry test-x64-syscall-dispatch test-x64-syscall-args test-x64-exception-policy test-x64-user-fault test-x64-user-iret-frame test-x64-user-range test-x64-user-process test-x64-user-process-launch test-x64-user-process-elf-launch test-x64-user-stack test-x64-user-elf test-x64-xstate test-x64-boot-metadata test-x64-keyboard test-x64-ps2 test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-explorer-paging test-x64-task-manager test-x64-task-context test-x64-task-runtime test-x64-scheduler test-x64-kernel-stack test-x64-kernel-stack-backing test-x64-vfs test-x64-terminal-output audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-perf-budget test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-frame-metadata test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-address-space test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-interrupts test-x64-syscall-gate test-x64-syscall-entry test-x64-syscall-dispatch test-x64-syscall-args test-x64-exception-policy test-x64-user-fault test-x64-user-iret-frame test-x64-user-range test-x64-user-process test-x64-user-process-launch test-x64-user-process-elf-launch test-x64-user-stack test-x64-user-elf test-x64-xstate test-x64-boot-metadata test-x64-keyboard test-x64-ps2 test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-explorer-paging test-x64-task-manager test-x64-task-context test-x64-task-runtime test-x64-scheduler test-x64-kernel-stack test-x64-kernel-stack-backing test-x64-vfs test-x64-terminal-output audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -819,6 +819,33 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	python3 scripts/test-uefi-keyboard.py --ovmf-code "$$OVMF_CODE" \
 		--ovmf-vars $(BUILD)/OVMF_VARS_KEYBOARD.fd --esp $(BUILD)/uefi-esp.img \
 		--debug-log $(BUILD)/uefi-keyboard-debug.log
+
+# Low-end performance budget: boot on the Celeron-class reference machine
+# described in scripts/perf-budget.json (no AVX, 2 cores, 2 GiB) under QEMU
+# -icount and fail if idle RAM or boot time goes over budget. Kept separate
+# from test-uefi, which needs '-cpu max' for its AVX isolation smoke.
+# See docs/architecture/performance-budget.md.
+test-perf-budget: uefi-app $(BUILD)/uefi-test-kernel.elf
+	@command -v mkfs.vfat >/dev/null
+	@command -v mcopy >/dev/null
+	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
+	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
+	OVMF_VARS=""; \
+	case "$$OVMF_CODE" in *4M*) OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_VARS_4M.fd' | sort | head -n 1)" ;; esac; \
+	if [ -z "$$OVMF_VARS" ]; then OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_VARS.fd' | sort | head -n 1)"; fi; \
+	if [ -z "$$OVMF_VARS" ]; then echo "OVMF variables image not found"; exit 1; fi; \
+	MENU_TIMEOUT="$$(python3 -c 'import json; print(int(json.load(open("scripts/perf-budget.json"))["machine"]["boot_menu_timeout_seconds"]))')"; \
+	sed "s/^timeout=.*/timeout=$$MENU_TIMEOUT/" boot/uefi/starstruck.conf > $(BUILD)/perf-budget.conf; \
+	truncate -s 0 $(BUILD)/perf-budget-esp.img; \
+	truncate -s 64M $(BUILD)/perf-budget-esp.img; \
+	mkfs.vfat $(BUILD)/perf-budget-esp.img >/dev/null; \
+	mmd -i $(BUILD)/perf-budget-esp.img ::/EFI ::/EFI/BOOT ::/EFI/STARSTRUCK; \
+	mcopy -i $(BUILD)/perf-budget-esp.img $(BUILD)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
+	mcopy -i $(BUILD)/perf-budget-esp.img $(BUILD)/perf-budget.conf ::/EFI/STARSTRUCK/starstruck.conf; \
+	mcopy -i $(BUILD)/perf-budget-esp.img $(BUILD)/uefi-test-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
+	python3 scripts/perf-budget.py --ovmf-code "$$OVMF_CODE" --ovmf-vars "$$OVMF_VARS" \
+		--esp $(BUILD)/perf-budget-esp.img --budget scripts/perf-budget.json \
+		--log-dir $(BUILD)/perf-budget
 
 audio-assets:
 	./scripts/build-audio.sh
