@@ -55,10 +55,27 @@ the darker glass of the taskbar, so it stays readable over any wallpaper.
 - Each app slot is 64 px wide: the icon tile, a hover highlight (a lighter
   glass square behind it), a glow on the floor for running apps, and the
   reflection below the floor line.
-- The renderer today draws the five pinned tiles centred on a glass shelf.
-  `desktop_layout.c` uses the same geometry, so clicks land where icons are
-  drawn. The orb, running glow and hover highlight come later (build order
-  steps 5 and 6) and must update both files together.
+- The renderer today draws the start orb (44 px, left of the icons) and the
+  five pinned tiles as one centred group on a glass shelf. The sizes live in
+  `desktop_layout.h` and both `desktop_layout.c` and the renderer use them, so
+  clicks land where things are drawn. Screens narrower than 420 px keep the
+  five tiles with no orb. The running glow and hover highlight come later
+  (build order step 6) and must update both files together.
+
+### 2.1.1 Start menu
+
+- The orb opens a 400 x 340 glass panel just above the shelf, starting next
+  to the orb (moved left to stay on screen; shorter on short screens). A
+  second press on the orb, or any click outside the panel, closes it; that
+  click does nothing else. Clicks on the panel's empty space keep it open.
+- Top: a white search pill. Left: a white pane with a PINNED list of the four
+  working apps (Files, Browser, Terminal, App Store), each a row with a colour
+  tile, the name and a short note. A row launches its app and closes the menu.
+  Right: a darker glass column with the user's avatar and name.
+- Not built yet, though the mockup shows them: typing to search, the
+  Photos, Music, Settings and Recovery tiles, the Recent list, the places
+  links and the Shut down button. They appear when the features behind them
+  exist, so nothing in the menu is a dead button.
 
 ### 2.2 Wallpaper
 
@@ -149,8 +166,9 @@ Each item is one small pull request with host tests, in this order:
 3. Cached quarter-resolution wallpaper blur and sampling from it.
 4. Glass window frames: blurred caption bar and borders, caption buttons with
    gloss, the close-button glow; update `aero_window` and `app_window`.
-5. Start orb and start menu (two columns: apps on white, places on glass),
-   matching the mockup and the existing desktop manager's app IDs.
+5. Done (first pass): start orb and start menu (apps on white, the user on
+   glass), using the desktop manager's app IDs. Search, places and Shut down
+   wait for the features behind them.
 6. Taskbar running-app glow and hover highlight, driven by the desktop
    manager's state.
 7. Damage tracking in the compositor so only changed areas are redrawn.

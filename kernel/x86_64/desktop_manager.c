@@ -61,6 +61,15 @@ static enum starstruck_desktop_app app_for_hit(enum starstruck_desktop_hit hit)
         return STARSTRUCK_DESKTOP_APP_TERMINAL;
     case STARSTRUCK_DESKTOP_HIT_DOCK_3:
         return STARSTRUCK_DESKTOP_APP_STORE;
+    /* The start menu lists the same four apps, in the same order. */
+    case STARSTRUCK_DESKTOP_HIT_START_ITEM_0:
+        return STARSTRUCK_DESKTOP_APP_FILE_EXPLORER;
+    case STARSTRUCK_DESKTOP_HIT_START_ITEM_1:
+        return STARSTRUCK_DESKTOP_APP_BROWSER;
+    case STARSTRUCK_DESKTOP_HIT_START_ITEM_2:
+        return STARSTRUCK_DESKTOP_APP_TERMINAL;
+    case STARSTRUCK_DESKTOP_HIT_START_ITEM_3:
+        return STARSTRUCK_DESKTOP_APP_STORE;
     default:
         return STARSTRUCK_DESKTOP_APP_NONE;
     }
@@ -130,6 +139,26 @@ int starstruck_desktop_manager_handle_pointer(
 
     hit = starstruck_desktop_hit_test(layout, pointer->x, pointer->y);
     app = app_for_hit(hit);
+
+    if (layout->start_menu_open != 0U) {
+        /*
+         * While the start menu is open every click belongs to it: a row
+         * launches its app, and a click anywhere else just closes the menu,
+         * the way Windows does. Clicks inside the menu's empty space keep
+         * it open.
+         */
+        if (hit == STARSTRUCK_DESKTOP_HIT_START_MENU)
+            return 1;
+        starstruck_desktop_layout_set_start_menu_open(layout, 0U);
+        if (hit >= STARSTRUCK_DESKTOP_HIT_START_ITEM_0 &&
+            hit <= STARSTRUCK_DESKTOP_HIT_START_ITEM_3)
+            (void)starstruck_desktop_manager_launch_app(manager, layout, app);
+        return 1;
+    }
+
+    if (hit == STARSTRUCK_DESKTOP_HIT_START_ORB)
+        return starstruck_desktop_layout_set_start_menu_open(layout, 1U);
+
     if (app != STARSTRUCK_DESKTOP_APP_NONE)
         return starstruck_desktop_manager_launch_app(manager, layout, app);
 

@@ -37,7 +37,7 @@ int main(void)
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
 
     /* Dock slot 2 opens the terminal target. */
-    press_at(&manager, &layout, 640, 730);
+    press_at(&manager, &layout, 670, 730);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
     assert(manager.window_visible == 1U);
     assert(layout.has_window == 1U);
@@ -85,9 +85,30 @@ int main(void)
     press_at(&manager, &layout, manager.window.x + manager.window.width - 44,
              manager.window.y + 20);
     assert(manager.window_visible == 0U && manager.minimized == 1U);
-    press_at(&manager, &layout, 584, 730);
+    press_at(&manager, &layout, 614, 730);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_BROWSER);
     assert(manager.window_visible == 1U && manager.minimized == 0U);
+
+    /* The orb opens the start menu; a second press closes it again. */
+    press_at(&manager, &layout, 500, 729);
+    assert(layout.start_menu_open == 1U);
+    press_at(&manager, &layout, 500, 729);
+    assert(layout.start_menu_open == 0U);
+
+    /* A start menu row launches its app and closes the menu. */
+    press_at(&manager, &layout, 500, 729);
+    press_at(&manager, &layout, 500, 530);
+    assert(layout.start_menu_open == 0U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
+    assert(manager.window_visible == 1U);
+
+    /* Empty menu space keeps it open; a click outside only closes it. */
+    press_at(&manager, &layout, 500, 729);
+    press_at(&manager, &layout, 800, 450);
+    assert(layout.start_menu_open == 1U);
+    press_at(&manager, &layout, 670, 730);
+    assert(layout.start_menu_open == 0U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
 
     /* Close removes the active app; invalid pointers are rejected. */
     press_at(&manager, &layout, manager.window.x + manager.window.width - 22,

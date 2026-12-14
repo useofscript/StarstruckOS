@@ -20,9 +20,11 @@ int starstruck_desktop_layout_init(
     uint32_t height)
 {
     uint32_t i;
-    uint32_t dock_width = 40U;
-    uint32_t dock_gap = 16U;
+    uint32_t dock_width = STARSTRUCK_DESKTOP_ICON_SIZE;
+    uint32_t dock_gap = STARSTRUCK_DESKTOP_ICON_GAP;
     uint32_t dock_total = dock_width * 5U + dock_gap * 4U;
+    uint32_t group_total;
+    uint32_t group_start;
     uint32_t dock_start;
     uint32_t shelf_width;
 
@@ -41,9 +43,23 @@ int starstruck_desktop_layout_init(
         layout->dock[i] = (struct starstruck_desktop_rect){0};
     for (i = 0U; i < 3U; ++i)
         layout->controls[i] = (struct starstruck_desktop_rect){0};
+    layout->has_orb = 0U;
+    layout->has_start_menu = 0U;
+    layout->start_menu_open = 0U;
+    layout->orb = (struct starstruck_desktop_rect){0};
+    layout->start_menu = (struct starstruck_desktop_rect){0};
+    for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i)
+        layout->start_items[i] = (struct starstruck_desktop_rect){0};
 
     if (width >= 320U && height >= 160U) {
-        shelf_width = 328U;
+        /*
+         * The start orb sits left of the five icons and the whole group is
+         * centred on the shelf, with 32 pixels of glass either side.
+         */
+        group_total = dock_total;
+        if (width >= STARSTRUCK_DESKTOP_ORB_MIN_WIDTH)
+            group_total += STARSTRUCK_DESKTOP_ORB_SIZE + dock_gap;
+        shelf_width = group_total + 64U;
         if (shelf_width > width - 24U)
             shelf_width = width - 24U;
         layout->shelf.x = (int32_t)((width - shelf_width) / 2U);
@@ -52,7 +68,17 @@ int starstruck_desktop_layout_init(
         layout->shelf.height = 64U;
         layout->has_shelf = 1U;
 
-        dock_start = (width - dock_total) / 2U;
+        group_start = (width - group_total) / 2U;
+        dock_start = group_start;
+        if (width >= STARSTRUCK_DESKTOP_ORB_MIN_WIDTH) {
+            /* The orb floats a little higher than the icons, like Aero's. */
+            layout->orb.x = (int32_t)group_start;
+            layout->orb.y = layout->shelf.y + 7;
+            layout->orb.width = STARSTRUCK_DESKTOP_ORB_SIZE;
+            layout->orb.height = STARSTRUCK_DESKTOP_ORB_SIZE;
+            layout->has_orb = 1U;
+            dock_start += STARSTRUCK_DESKTOP_ORB_SIZE + dock_gap;
+        }
         for (i = 0U; i < STARSTRUCK_DESKTOP_DOCK_SLOTS; ++i) {
             layout->dock[i].x =
                 (int32_t)(dock_start + i * (dock_width + dock_gap));
@@ -89,6 +115,46 @@ int starstruck_desktop_layout_init(
         layout->has_window = 1U;
     }
 
+    if (layout->has_orb != 0U && width >= 640U && height >= 400U) {
+        int64_t menu_x = (int64_t)layout->orb.x - 8;
+        int64_t max_x = (int64_t)width - STARSTRUCK_DESKTOP_START_MENU_WIDTH - 8;
+        uint32_t menu_height = STARSTRUCK_DESKTOP_START_MENU_HEIGHT;
+
+        if (menu_x > max_x)
+            menu_x = max_x;
+        if (menu_x < 8)
+            menu_x = 8;
+        /* Sit just above the shelf; shrink on short screens. */
+        if ((uint32_t)layout->shelf.y < menu_height + 16U)
+            menu_height = (uint32_t)layout->shelf.y - 16U;
+        layout->start_menu.x = (int32_t)menu_x;
+        layout->start_menu.y = layout->shelf.y - 8 - (int32_t)menu_height;
+        layout->start_menu.width = STARSTRUCK_DESKTOP_START_MENU_WIDTH;
+        layout->start_menu.height = menu_height;
+        for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i) {
+            layout->start_items[i].x =
+                layout->start_menu.x + STARSTRUCK_DESKTOP_START_ITEM_X;
+            layout->start_items[i].y = layout->start_menu.y +
+                STARSTRUCK_DESKTOP_START_ITEM_Y +
+                (int32_t)i * STARSTRUCK_DESKTOP_START_ITEM_STEP;
+            layout->start_items[i].width = STARSTRUCK_DESKTOP_START_ITEM_WIDTH;
+            layout->start_items[i].height = STARSTRUCK_DESKTOP_START_ITEM_HEIGHT;
+        }
+        layout->has_start_menu = 1U;
+    }
+
+    return 1;
+}
+
+int starstruck_desktop_layout_set_start_menu_open(
+    struct starstruck_desktop_layout *layout,
+    uint8_t open)
+{
+    if (layout == 0)
+        return 0;
+    if (open != 0U && layout->has_start_menu == 0U)
+        return 0;
+    layout->start_menu_open = open != 0U ? 1U : 0U;
     return 1;
 }
 
@@ -101,6 +167,17 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
 
     if (layout == 0)
         return STARSTRUCK_DESKTOP_HIT_NONE;
+
+    /* An open start menu sits above everything, the window included. */
+    if (layout->start_menu_open != 0U && layout->has_start_menu != 0U) {
+        for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i) {
+            if (contains(&layout->start_items[i], x, y))
+                return (enum starstruck_desktop_hit)
+                    (STARSTRUCK_DESKTOP_HIT_START_ITEM_0 + i);
+        }
+        if (contains(&layout->start_menu, x, y))
+            return STARSTRUCK_DESKTOP_HIT_START_MENU;
+    }
 
     if (layout->has_window != 0U) {
         if (contains(&layout->controls[2], x, y))
@@ -116,6 +193,8 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
     }
 
     if (layout->has_shelf != 0U) {
+        if (layout->has_orb != 0U && contains(&layout->orb, x, y))
+            return STARSTRUCK_DESKTOP_HIT_START_ORB;
         for (i = 0U; i < STARSTRUCK_DESKTOP_DOCK_SLOTS; ++i) {
             if (contains(&layout->dock[i], x, y))
                 return (enum starstruck_desktop_hit)

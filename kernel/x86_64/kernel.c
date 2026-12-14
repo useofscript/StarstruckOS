@@ -1597,6 +1597,8 @@ static void desktop_redraw(void)
             starstruck_browser_content_length,
             starstruck_browser_address_focus);
     }
+    starstruck_renderer2d_start_menu(&starstruck_desktop_renderer,
+        &starstruck_desktop_layout_state);
     cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
 }
 
