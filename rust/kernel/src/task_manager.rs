@@ -127,9 +127,7 @@ pub unsafe extern "C" fn starstruck_rust_task_manager_init(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn starstruck_rust_task_manager_validate(
-    manager: *const TaskManager,
-) -> u32 {
+pub unsafe extern "C" fn starstruck_rust_task_manager_validate(manager: *const TaskManager) -> u32 {
     let Some(manager) = (unsafe { manager_ref(manager) }) else {
         return 0;
     };
@@ -268,10 +266,7 @@ pub unsafe extern "C" fn starstruck_rust_task_terminate_current(manager: *mut Ta
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn starstruck_rust_task_wake(
-    manager: *mut TaskManager,
-    task_id: u64,
-) -> u32 {
+pub unsafe extern "C" fn starstruck_rust_task_wake(manager: *mut TaskManager, task_id: u64) -> u32 {
     let Some(manager) = (unsafe { manager_mut(manager) }) else {
         return 0;
     };
@@ -310,10 +305,7 @@ pub unsafe extern "C" fn starstruck_rust_task_terminate(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn starstruck_rust_task_reap(
-    manager: *mut TaskManager,
-    task_id: u64,
-) -> u32 {
+pub unsafe extern "C" fn starstruck_rust_task_reap(manager: *mut TaskManager, task_id: u64) -> u32 {
     let Some(manager) = (unsafe { manager_mut(manager) }) else {
         return 0;
     };
@@ -366,17 +358,32 @@ mod tests {
             current_task_id: TASK_INVALID_ID,
             next_task_id: 1,
         };
-        manager.tasks[0] = Task { id: 1, state: TASK_READY };
-        manager.tasks[1] = Task { id: 2, state: TASK_READY };
-        manager.tasks[2] = Task { id: 3, state: TASK_READY };
+        manager.tasks[0] = Task {
+            id: 1,
+            state: TASK_READY,
+        };
+        manager.tasks[1] = Task {
+            id: 2,
+            state: TASK_READY,
+        };
+        manager.tasks[2] = Task {
+            id: 3,
+            state: TASK_READY,
+        };
         let excluded = [1, 2, 3];
         let mut selected = 99;
         // SAFETY: Both pointers refer to valid local values.
-        assert_eq!(unsafe {
-            starstruck_rust_task_schedule_next_excluding(
-                &mut manager, excluded.as_ptr(), excluded.len(), &mut selected,
-            )
-        }, 0);
+        assert_eq!(
+            unsafe {
+                starstruck_rust_task_schedule_next_excluding(
+                    &mut manager,
+                    excluded.as_ptr(),
+                    excluded.len(),
+                    &mut selected,
+                )
+            },
+            0
+        );
         assert_eq!(selected, TASK_INVALID_ID);
         assert_eq!(manager.round_robin_cursor, 2);
         assert!(validate(&manager));
@@ -391,7 +398,10 @@ mod tests {
             current_task_id: TASK_INVALID_ID,
             next_task_id: 2,
         };
-        manager.tasks[0] = Task { id: 1, state: u32::MAX };
+        manager.tasks[0] = Task {
+            id: 1,
+            state: u32::MAX,
+        };
         assert!(!validate(&manager));
     }
 }
