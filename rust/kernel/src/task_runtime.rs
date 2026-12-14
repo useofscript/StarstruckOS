@@ -7,7 +7,7 @@ use core::ffi::c_void;
 use core::mem::{align_of, offset_of, size_of};
 use core::ptr;
 
-use crate::kernel_stack::VirtualRangeAllocator;
+use crate::virtual_range::VirtualRangeAllocator;
 use crate::task_context::X64TaskContext;
 use crate::task_manager::{TASK_FREE, TASK_INVALID_ID, TASK_RUNNING, TASK_ZOMBIE, TaskManager};
 
