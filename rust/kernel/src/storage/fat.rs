@@ -954,13 +954,40 @@ impl<D: BlockDevice> FatFileSystem<D> {
     /// written, so a damaged file is refused unchanged. Directories are
     /// refused with `NotAFile`.
     pub fn delete_file(&mut self, path: &[u8]) -> Result<(), FsError> {
+        self.delete_entry(path, NodeKind::File)
+    }
+
+    /// Delete the empty directory at `path`.
+    ///
+    /// Uses the same ordering as [`Self::delete_file`]: the short entry is
+    /// marked deleted first (the commit point), then its other long-name
+    /// entries, and only then is the directory's chain freed. A directory
+    /// that still shows any entry other than `.` and `..` is refused with
+    /// `NotEmpty`, files are refused with `NotADirectory`, and the root
+    /// cannot be named. Its whole chain is walked before anything is
+    /// written, so a damaged directory is refused unchanged.
+    pub fn delete_dir(&mut self, path: &[u8]) -> Result<(), FsError> {
+        self.delete_entry(path, NodeKind::Directory)
+    }
+
+    fn delete_entry(&mut self, path: &[u8], kind: NodeKind) -> Result<(), FsError> {
         self.require_writable()?;
         let (node, place) = self.find_entry_place(path)?;
-        if node.kind != NodeKind::File {
-            return Err(FsError::NotAFile);
+        if node.kind != kind {
+            return Err(match kind {
+                NodeKind::File => FsError::NotAFile,
+                NodeKind::Directory => FsError::NotADirectory,
+            });
         }
-        // `entry_node` checked that a non-zero first cluster is in range.
+        // `entry_node` checked that a non-zero first cluster is in range,
+        // and that a directory has one.
         let first = node.id as u32;
+        if kind == NodeKind::Directory {
+            let mut cursor = DirCursor::default();
+            if self.next_entry(&node, &mut cursor)?.is_some() {
+                return Err(FsError::NotEmpty);
+            }
+        }
         if first != 0 {
             self.chain_length(first)?;
         }
@@ -3573,6 +3600,153 @@ pub(crate) mod tests {
             let root_node = fs.root();
             assert_eq!(list(&mut fs, &root_node), expected);
             for cluster in [10, 11, 12] {
+                assert_eq!(layout.entry(bytes, 0, cluster), 0);
+            }
+            assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
+            writable(bytes.to_vec());
+        }
+    }
+    #[test]
+    fn deletes_empty_directories_and_frees_their_chains() {
+        for kind in WRITABLE {
+            let mut deleted = short_entry(b"GONE    TXT", 0x20, 0, 0);
+            deleted[0] = ENTRY_DELETED;
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_file(root, b"KEEP    TXT", None, &[10], b"keep");
+            image.add_dir(root, b"EMPTY      ", None, &[20]);
+            // Two clusters holding only deleted entries and an orphan long
+            // name still count as empty.
+            image.add_dir(root, b"MYFOLD~1   ", Some("My Folder"), &[21, 22]);
+            for _ in 0..20 {
+                image.append(21, deleted);
+            }
+            for entry in long_entries("Ghost file", b"GHOST   TXT") {
+                image.append(21, entry);
+            }
+            image.add_dir(root, b"OUTER      ", None, &[23]);
+            image.add_dir(23, b"INNER      ", None, &[24]);
+            let layout = image.layout();
+            let mut fs = writable(image.into_bytes());
+            fs.delete_dir(b"/empty").unwrap();
+            fs.delete_dir(b"/MY FOLDER/").unwrap();
+            assert_eq!(fs.delete_dir(b"/outer"), Err(FsError::NotEmpty));
+            fs.delete_dir(b"/outer/inner").unwrap();
+            fs.delete_dir(b"/outer").unwrap();
+            // The freed slot and name can be used again.
+            fs.create_file(b"/empty", b"now a file").unwrap();
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+            let bytes = device.image();
+
+            let mut fs = reader(bytes);
+            let root_node = fs.root();
+            assert_eq!(list(&mut fs, &root_node), ["KEEP.TXT", "empty"]);
+            assert_eq!(read_all(&mut fs, "/empty"), b"now a file");
+            assert_eq!(read_all(&mut fs, "/keep.txt"), b"keep");
+            for cluster in [21, 22, 23, 24] {
+                assert_eq!(layout.entry(bytes, 0, cluster), 0, "cluster {cluster}");
+            }
+            assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
+        }
+    }
+
+    #[test]
+    fn refuses_bad_directory_deletions_without_writing() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_file(root, b"OK      TXT", None, &[10], b"ok");
+            image.add_dir(root, b"FULL       ", None, &[20]);
+            image.add_file(20, b"INNER   TXT", None, &[21], b"inner");
+            image.add_dir(root, b"NESTED     ", None, &[22]);
+            image.add_dir(22, b"CHILD      ", None, &[23]);
+            image.add_dir(root, b"LOOP       ", None, &[24, 25]);
+            image.set_fat(25, 24);
+            let mut fs = recording(image.into_bytes());
+            assert_eq!(fs.delete_dir(b"/nested/child"), Err(FsError::ReadOnly));
+            fs.begin_writes().unwrap();
+            let before = writes(fs.device.ops());
+            let refused: [(&[u8], FsError); 8] = [
+                (b"/full", FsError::NotEmpty),
+                (b"/nested", FsError::NotEmpty),
+                (b"/ok.txt", FsError::NotADirectory),
+                (b"/full/inner.txt", FsError::NotADirectory),
+                (b"/missing", FsError::NotFound),
+                (b"/", FsError::InvalidPath),
+                (b"/nested/..", FsError::InvalidPath),
+                (b"/loop", FsError::Corrupt),
+            ];
+            for (path, error) in refused {
+                assert_eq!(fs.delete_dir(path), Err(error), "{path:?}");
+            }
+            assert_eq!(fs.delete_file(b"/nested/child"), Err(FsError::NotAFile));
+            assert_eq!(writes(fs.device.ops()), before);
+            assert!(fs.is_writable());
+            assert_eq!(read_all(&mut fs, "/full/inner.txt"), b"inner");
+        }
+    }
+
+    /// Crash at every point of deleting a two-cluster directory with a long
+    /// name: it is still there (and empty) or gone, and nothing else
+    /// changes.
+    #[test]
+    fn a_crash_while_deleting_a_directory_leaves_it_intact_or_gone() {
+        for kind in WRITABLE {
+            let mut deleted = short_entry(b"GONE    TXT", 0x20, 0, 0);
+            deleted[0] = ENTRY_DELETED;
+            let mut image = Image::new(kind);
+            let root = image.root();
+            let layout = image.layout();
+            image.add_file(root, b"BEFORE  TXT", None, &[10], b"before");
+            let long = "An old folder with a long name";
+            image.add_dir(root, b"ANOLDF~1   ", Some(long), &[20, 21]);
+            for _ in 0..18 {
+                image.append(20, deleted);
+            }
+            image.add_file(root, b"AFTER   TXT", None, &[40], b"after");
+            if kind == FatType::Fat32 {
+                image.add_fsinfo();
+            }
+            let base = image.into_bytes();
+            let path = std::format!("/{long}");
+
+            let mut fs = writable(base.clone());
+            fs.delete_dir(path.as_bytes()).unwrap();
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+
+            let (mut saw_present, mut saw_gone) = (false, false);
+            for_each_crash_state(&base, device.ops(), 256, |point, bytes| {
+                let mut fs = reader(bytes);
+                let root_node = fs.root();
+                let names = list(&mut fs, &root_node);
+                if names.len() == 3 {
+                    assert_eq!(
+                        names,
+                        ["BEFORE.TXT", long, "AFTER.TXT"],
+                        "crash point {point}"
+                    );
+                    let dir = fs.lookup(path.as_bytes()).unwrap();
+                    assert!(list(&mut fs, &dir).is_empty(), "crash point {point}");
+                    saw_present = true;
+                } else {
+                    assert_eq!(names, ["BEFORE.TXT", "AFTER.TXT"], "crash point {point}");
+                    saw_gone = true;
+                }
+                assert_eq!(read_all(&mut fs, "/before.txt"), b"before");
+                assert_eq!(read_all(&mut fs, "/after.txt"), b"after");
+                if layout.entry(bytes, 0, 1) & layout.clean_bit() != 0 {
+                    assert!(
+                        layout.copies_agree_apart_from_state(bytes),
+                        "crash point {point}"
+                    );
+                }
+            });
+            assert!(saw_present && saw_gone);
+
+            let bytes = device.image();
+            for cluster in [20, 21] {
                 assert_eq!(layout.entry(bytes, 0, cluster), 0);
             }
             assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
