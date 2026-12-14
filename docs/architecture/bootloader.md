@@ -542,6 +542,8 @@ For the first live test, the kernel unmasks only IRQ0. The PIT channel-0 divisor
 
 The OVMF runtime test briefly enables maskable interrupts, waits for at least three timer ticks within a bounded spin loop, disables interrupts again, and masks both PICs. It fails the boot test if the expected ticks do not arrive or if any unexpected IRQ is observed. Host tests cover valid PIT frequencies, divisor bounds, rounding, and invalid arguments.
 
+**Rust port (Dec 2026):** the PIC remap and masks, the end-of-interrupt writes and the PIT divisor and start sequence now live in Rust (`rust/kernel/src/drivers/pic_pit.rs`), declared in `interrupts.h`; `kernel/x86_64/interrupts.c` is removed. `kernel.c` keeps the IRQ dispatch (which device each vector services) and calls the Rust functions for the port writes. Rust host tests check the exact port-write order against the old C sequence, and the divisor matched the old C on 23 million rates.
+
 **Current limits:** this is a legacy PIC/PIT bring-up path for early single-CPU testing, not the final interrupt architecture. Only IRQ0 is unmasked; keyboard and other device IRQs remain masked. There is no APIC/IOAPIC or MSI support, SMP routing, scheduler, preemption, interrupt-safe locking, or general device-driver dispatch yet. Global interrupts are enabled only during the bounded timer smoke test and are disabled immediately afterward.
 
 

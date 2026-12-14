@@ -91,7 +91,7 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 - Implement a bounded network driver and TCP/IP/DNS/TLS stack in separately testable layers.
 - Keep the local Browser explicit about offline/network capability until the full path is available.
 - Add input, display and audio driver contracts without putting device policy in the kernel hot path unnecessarily.
-  - Progress: the PS/2 keyboard queue and Set-1 decoder are ported to Rust (`rust/kernel/src/drivers/ps2_keyboard.rs`) behind the unchanged `keyboard.h` C ABI, and so are the i8042 controller and mouse probe (`drivers/ps2_controller.rs`), the mouse packet decoder (`drivers/ps2_mouse.rs`) and the pointer queue (`drivers/pointer.rs`). Next: PIC/PIT setup, then one shared input-event contract.
+  - Progress: the PS/2 keyboard queue and Set-1 decoder are ported to Rust (`rust/kernel/src/drivers/ps2_keyboard.rs`) behind the unchanged `keyboard.h` C ABI, and so are the i8042 controller and mouse probe (`drivers/ps2_controller.rs`), the mouse packet decoder (`drivers/ps2_mouse.rs`) and the pointer queue (`drivers/pointer.rs`), and the legacy PIC and PIT setup (`drivers/pic_pit.rs`). Next: one shared input-event contract.
 
 **Exit criteria:** network and storage functionality is tested in QEMU with fault injection and does not compromise boot, isolation or low-memory behavior.
 
