@@ -24,6 +24,7 @@ const XSTATE_AREA_SIZE: usize = 4096;
 struct AlignedXstateArea([u8; XSTATE_AREA_SIZE]);
 
 #[repr(C, align(64))]
+#[allow(dead_code)] // Callee-saved register slots are consumed by the assembly switch routine.
 pub struct X64TaskContext {
     rsp: u64,
     rip: u64,
