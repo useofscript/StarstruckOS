@@ -380,6 +380,52 @@ int main(void)
             assert(marked[i] == plain[i]);
     }
 
+    {
+        /*
+         * A back buffer frame is copied to the screen row by row: only the
+         * asked-for rows change, the padding past each row is left alone,
+         * and rows past the bottom are ignored.
+         */
+        static uint32_t screen_px[1024U], back_px[1024U]; /* one page each */
+        struct starstruck_framebuffer_info pad_fb =
+            info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_framebuffer_info other_fb;
+        struct starstruck_renderer2d screen, back, other;
+        uint32_t x, y;
+        pad_fb.width = 20U;
+        pad_fb.height = 10U;
+        pad_fb.pixels_per_scanline = 24U;
+        pad_fb.byte_size = sizeof(screen_px);
+        for (y = 0U; y < 10U; ++y)
+            for (x = 0U; x < 24U; ++x) {
+                back_px[y * 24U + x] = 0x00100000U + y * 24U + x;
+                screen_px[y * 24U + x] = 0xDEADBEEFU;
+            }
+        assert(starstruck_renderer2d_init(
+            &screen, screen_px, sizeof(screen_px), &pad_fb));
+        assert(starstruck_renderer2d_init(
+            &back, back_px, sizeof(back_px), &pad_fb));
+        assert(starstruck_renderer2d_present_rows(&screen, &back, 2U, 3U));
+        for (y = 0U; y < 10U; ++y)
+            for (x = 0U; x < 24U; ++x) {
+                int copied = y >= 2U && y < 5U && x < 20U;
+                assert(screen_px[y * 24U + x] ==
+                       (copied ? back_px[y * 24U + x] : 0xDEADBEEFU));
+            }
+        /* Asking for more rows than are left stops at the bottom. */
+        assert(starstruck_renderer2d_present_rows(&screen, &back, 8U, 100U));
+        assert(screen_px[9U * 24U + 19U] == back_px[9U * 24U + 19U]);
+        assert(screen_px[7U * 24U] == 0xDEADBEEFU);
+        assert(starstruck_renderer2d_present_rows(&screen, &back, 10U, 1U));
+        /* Screens of different shapes are refused. */
+        other_fb = pad_fb;
+        other_fb.pixels_per_scanline = 20U;
+        assert(starstruck_renderer2d_init(
+            &other, back_px, sizeof(back_px), &other_fb));
+        assert(!starstruck_renderer2d_present_rows(&screen, &other, 0U, 1U));
+        assert(!starstruck_renderer2d_present_rows(&screen, 0, 0U, 1U));
+    }
+
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
     assert(!starstruck_renderer2d_init(&renderer, buffer, 16U, &fb));
     assert(!starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), 0));

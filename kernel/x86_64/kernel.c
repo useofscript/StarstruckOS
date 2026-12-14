@@ -112,6 +112,9 @@ static struct starstruck_event_loop starstruck_event_loop_state;
 static struct starstruck_desktop_layout starstruck_desktop_layout_state;
 static struct starstruck_desktop_manager starstruck_desktop_manager_state;
 static struct starstruck_renderer2d starstruck_desktop_renderer;
+/* RAM copy of the screen the desktop draws into before showing a frame. */
+static struct starstruck_renderer2d starstruck_desktop_back_renderer;
+static uint8_t starstruck_desktop_back_ready;
 static struct starstruck_x64_task_context starstruck_bootstrap_context;
 static struct starstruck_task_runtime starstruck_task_runtime_state;
 static struct starstruck_x64_scheduler starstruck_scheduler_state;
@@ -887,6 +890,70 @@ static void test_kernel_heap_runtime(void)
 }
 
 
+/*
+ * Back buffer for the desktop (docs/architecture/desktop-glass.md 3.3).
+ * Each redraw is drawn into ordinary RAM and then copied to the screen in
+ * one pass, so the user never sees a half-drawn frame, and the blur and
+ * blending read cached RAM instead of slow video memory. It costs one
+ * screen's worth of RAM (about 4 MiB at 1280 x 800). If it cannot be set up
+ * the desktop keeps drawing straight to the screen as before.
+ */
+#define STARSTRUCK_DESKTOP_BACK_BUFFER_BASE 0x0000610000000000ULL
+#define STARSTRUCK_DESKTOP_BACK_BUFFER_MAX_BYTES (16ULL * 1024ULL * 1024ULL)
+
+static void desktop_back_buffer_init(void)
+{
+    struct starstruck_framebuffer_mapping mapping;
+    uint64_t pages, physical_base, i;
+    const uint64_t page_size = 4096ULL;
+
+    starstruck_desktop_back_ready = 0U;
+    if (starstruck_renderer_ready == 0U ||
+        starstruck_desktop_renderer.info == 0 ||
+        !starstruck_framebuffer_mapping_range(
+            starstruck_desktop_renderer.info, &mapping) ||
+        mapping.byte_size == 0U ||
+        mapping.byte_size > STARSTRUCK_DESKTOP_BACK_BUFFER_MAX_BYTES) {
+        debug_write("STARSTRUCKOS: desktop back buffer skipped\r\n");
+        return;
+    }
+    pages = (mapping.byte_size + page_size - 1U) / page_size;
+    if (!starstruck_pmm_alloc_contiguous(
+            &starstruck_physical_memory, pages, &physical_base)) {
+        debug_write("STARSTRUCKOS: desktop back buffer skipped (no memory)\r\n");
+        return;
+    }
+    for (i = 0U; i < pages; ++i) {
+        if (!starstruck_vmm_map_page(
+                &starstruck_virtual_memory, &starstruck_physical_memory,
+                physical_base + i * page_size,
+                STARSTRUCK_DESKTOP_BACK_BUFFER_BASE + i * page_size)) {
+            while (i > 0U) {
+                --i;
+                if (!starstruck_vmm_unmap_page(
+                        &starstruck_virtual_memory,
+                        &starstruck_physical_memory,
+                        physical_base + i * page_size,
+                        STARSTRUCK_DESKTOP_BACK_BUFFER_BASE + i * page_size))
+                    kernel_panic("unable to roll back desktop back buffer");
+            }
+            if (!starstruck_pmm_free_contiguous(
+                    &starstruck_physical_memory, physical_base, pages))
+                kernel_panic("unable to release desktop back buffer");
+            debug_write("STARSTRUCKOS: desktop back buffer skipped (map failed)\r\n");
+            return;
+        }
+    }
+    if (!starstruck_renderer2d_init(
+            &starstruck_desktop_back_renderer,
+            (volatile void *)(uintptr_t)STARSTRUCK_DESKTOP_BACK_BUFFER_BASE,
+            pages * page_size,
+            starstruck_desktop_renderer.info))
+        kernel_panic("unable to initialize desktop back buffer renderer");
+    starstruck_desktop_back_ready = 1U;
+    debug_write("STARSTRUCKOS: desktop back buffer ready\r\n");
+}
+
 static void cursor_restore_background(void)
 {
     uint32_t row, column;
@@ -1577,6 +1644,10 @@ static void browser_navigate(void)
 
 static void desktop_redraw(void)
 {
+    /* Draw into the back buffer when there is one, else straight on screen. */
+    struct starstruck_renderer2d *target = starstruck_desktop_back_ready != 0U ?
+        &starstruck_desktop_back_renderer : &starstruck_desktop_renderer;
+
     if (starstruck_renderer_ready == 0U ||
         starstruck_desktop_manager_ready == 0U)
         return;
@@ -1592,14 +1663,14 @@ static void desktop_redraw(void)
             starstruck_explorer_selected_row = STARSTRUCK_EXPLORER_PAGE_SIZE - 1U;
     }
     starstruck_renderer2d_desktop_background_taskbar(
-        &starstruck_desktop_renderer,
+        target,
         starstruck_desktop_manager_running_mask(
             &starstruck_desktop_manager_state),
         starstruck_desktop_manager_focused_slot(
             &starstruck_desktop_manager_state));
     if (starstruck_desktop_manager_state.window_visible != 0U) {
         starstruck_renderer2d_app_window(
-            &starstruck_desktop_renderer,
+            target,
             starstruck_desktop_manager_state.window.x,
             starstruck_desktop_manager_state.window.y,
             starstruck_desktop_manager_state.window.width,
@@ -1625,8 +1696,13 @@ static void desktop_redraw(void)
             starstruck_browser_content_length,
             starstruck_browser_address_focus);
     }
-    starstruck_renderer2d_start_menu(&starstruck_desktop_renderer,
+    starstruck_renderer2d_start_menu(target,
         &starstruck_desktop_layout_state);
+    if (target != &starstruck_desktop_renderer &&
+        !starstruck_renderer2d_present_rows(
+            &starstruck_desktop_renderer, target, 0U,
+            starstruck_desktop_renderer.info->height))
+        kernel_panic("unable to show the desktop back buffer");
     cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
 }
 
@@ -2793,6 +2869,8 @@ static __attribute__((noreturn)) void start_desktop_session(
                 starstruck_desktop_manager_init(
                     &starstruck_desktop_manager_state,
                     &starstruck_desktop_layout_state);
+        if (starstruck_desktop_manager_ready != 0U)
+            desktop_back_buffer_init();
         starstruck_desktop_redraw_pending = 1U;
     } else {
         if (!starstruck_pointer_state_init(&starstruck_pointer, 640U, 400U))
