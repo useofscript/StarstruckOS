@@ -1,6 +1,8 @@
 //! Storage primitives that are independent of any physical device or filesystem.
 
 pub mod block;
+#[cfg(test)]
+pub(crate) mod crash;
 pub mod ext2;
 pub mod fat;
 pub mod fs;

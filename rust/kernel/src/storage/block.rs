@@ -43,6 +43,9 @@ pub enum BlockError {
     DeviceIo,
     /// The device or view does not accept writes.
     ReadOnly,
+    /// The device cannot promise that completed writes are durable, so
+    /// callers that depend on write ordering must not write to it.
+    FlushUnsupported,
 }
 
 /// Validate a transfer against device geometry before accessing a backend.
@@ -148,6 +151,17 @@ pub trait BlockDevice {
         )?;
         self.write_blocks_impl(range, buffer)
     }
+
+    /// Make every write that completed before this call durable.
+    ///
+    /// Returns `Ok` only once those writes would survive a power loss. A
+    /// filesystem calls this between steps whose order matters (see
+    /// `docs/architecture/storage-write-safety.md`). Devices that cannot
+    /// promise this keep the default, which refuses with
+    /// [`BlockError::FlushUnsupported`] so ordering is never silently lost.
+    fn flush(&mut self) -> Result<(), BlockError> {
+        Err(BlockError::FlushUnsupported)
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +174,7 @@ mod tests {
     struct MemoryDevice {
         bytes: [u8; BLOCK_SIZE * BLOCK_COUNT],
         fail_io: bool,
+        flushes: u32,
     }
 
     impl MemoryDevice {
@@ -167,6 +182,7 @@ mod tests {
             Self {
                 bytes: [0; BLOCK_SIZE * BLOCK_COUNT],
                 fail_io: false,
+                flushes: 0,
             }
         }
     }
@@ -207,6 +223,46 @@ mod tests {
             self.bytes[start..end].copy_from_slice(buffer);
             Ok(())
         }
+
+        fn flush(&mut self) -> Result<(), BlockError> {
+            if self.fail_io {
+                return Err(BlockError::DeviceIo);
+            }
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+
+    /// A device that keeps the default `flush`.
+    struct NoFlushDevice;
+
+    impl BlockDevice for NoFlushDevice {
+        fn block_size_bytes(&self) -> u32 {
+            BLOCK_SIZE as u32
+        }
+
+        fn block_count(&self) -> u64 {
+            1
+        }
+
+        fn read_blocks_impl(&mut self, _: BlockRange, _: &mut [u8]) -> Result<(), BlockError> {
+            Ok(())
+        }
+
+        fn write_blocks_impl(&mut self, _: BlockRange, _: &[u8]) -> Result<(), BlockError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn flush_is_refused_unless_the_device_supports_it() {
+        assert_eq!(NoFlushDevice.flush(), Err(BlockError::FlushUnsupported));
+        let mut device = MemoryDevice::new();
+        assert_eq!(device.flush(), Ok(()));
+        assert_eq!(device.flushes, 1);
+        device.fail_io = true;
+        assert_eq!(device.flush(), Err(BlockError::DeviceIo));
+        assert_eq!(device.flushes, 1);
     }
 
     #[test]

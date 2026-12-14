@@ -357,6 +357,7 @@ const fn blk_error_code(error: BlkError) -> u32 {
         BlkError::ShortTransfer => 12,
         BlkError::DeviceStatus(_) => 13,
         BlkError::ReadOnly => 14,
+        BlkError::FlushUnsupported => 17,
     }
 }
 
@@ -717,12 +718,13 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_read_sector(
     }
 }
 
-/// Write the test pattern to `sector` of a disposable scratch disk, read it
-/// back and compare; then write and verify the next two sectors through the
-/// generic [`BlockDevice`] layer; then reset the device.
+/// Write the test pattern to `sector` of a disposable scratch disk, flush,
+/// read it back and compare; then write, flush and verify the next two
+/// sectors through the generic [`BlockDevice`] layer; then reset the device.
 ///
-/// Nothing is written unless the device is writable and its sector 0 starts
-/// with the writable scratch signature ([`BLK_NOT_SCRATCH`] otherwise);
+/// Nothing is written unless the device is writable, can flush, and its
+/// sector 0 starts with the writable scratch signature ([`BLK_NOT_SCRATCH`]
+/// otherwise);
 /// sector 0 is never written. Returns one of the `BLK_*` codes.
 ///
 /// # Safety
@@ -765,6 +767,9 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_scratch_write_check(
             )
         };
         if disk.write_blocks(first, 2, &expected).is_err() {
+            return Err(block_failure(&disk));
+        }
+        if disk.flush().is_err() {
             return Err(block_failure(&disk));
         }
         let mut back = [0u8; 2 * SECTOR_SIZE];

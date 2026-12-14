@@ -57,7 +57,8 @@ Status: `storage/ext2.rs` reads ext2, and ext3 volumes whose journal is clean, t
 ### Phase D: controlled persistence
 
 - Add write support with flush semantics, metadata ordering, and crash-consistency tests.
-  - Design: `docs/architecture/storage-write-safety.md` sets the write ordering, crash invariants and tests for FAT writes. Not implemented yet.
+  - Design: `docs/architecture/storage-write-safety.md` sets the write ordering, crash invariants and tests for FAT writes.
+  - Status: `BlockDevice::flush` is in the block contract (refused by default with `FlushUnsupported`), the virtio-blk driver negotiates `VIRTIO_BLK_F_FLUSH` and implements it, and the boot test flushes the writable scratch disk in QEMU. `storage/crash.rs` records writes and flushes in host tests and rebuilds every image a crash could leave. No filesystem writes yet.
 - Add an explicit user-data volume and mount policy.
 - Keep system files and recovery metadata separate from user-writable data.
 - Add atomic replacement or journaling before allowing ordinary application writes.
