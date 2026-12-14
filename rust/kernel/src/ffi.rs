@@ -13,6 +13,23 @@ pub const FLAG_XSAVE_SUPPORTED: u32 = 1 << 3;
 pub const MODE_FXSAVE: u32 = 0;
 pub const MODE_XSAVE: u32 = 1;
 
+const CPUID_LEAF1_XSAVE: u32 = 1 << 26;
+const CPUID_LEAF1_AVX: u32 = 1 << 28;
+const CPUID_LEAF1_FXSR: u32 = 1 << 24;
+const CPUID_LEAF1_SSE: u32 = 1 << 25;
+const CPUID_LEAFD_AVX: u64 = 1 << 2;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct XstateHardwareFacts {
+    pub flags: u32,
+    pub maximum_basic_leaf: u32,
+    pub supported_xcr0: u64,
+    pub maximum_area_size: u32,
+    pub avx_component_size: u32,
+    pub avx_component_offset: u32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct XstateSelectionFfiInput {
@@ -86,4 +103,111 @@ pub unsafe extern "C" fn starstruck_rust_xstate_select(
     // SAFETY: The caller guarantees a valid writable output pointer.
     unsafe { output.write(result) };
     1
+}
+
+
+/// Discover xstate-related CPUID facts on the bootstrap processor.
+///
+/// Returns 1 and writes the result when the required CPUID leaves are
+/// available. Returns 0 for a null output pointer or a missing leaf 1.
+///
+/// # Safety
+/// The output pointer must reference a valid, properly aligned writable
+/// XstateHardwareFacts structure for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_xstate_discover(
+    output: *mut XstateHardwareFacts,
+) -> u32 {
+    if output.is_null() {
+        return 0;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: CPUID leaf 0 is always available in long mode.
+        let basic = unsafe { core::arch::x86_64::__cpuid_count(0, 0) };
+        if basic.eax < 1 {
+            return 0;
+        }
+
+        // SAFETY: The maximum basic leaf advertises leaf 1 support.
+        let leaf1 = unsafe { core::arch::x86_64::__cpuid_count(1, 0) };
+        let mut facts = XstateHardwareFacts {
+            flags: 0,
+            maximum_basic_leaf: basic.eax,
+            supported_xcr0: 0,
+            maximum_area_size: 0,
+            avx_component_size: 0,
+            avx_component_offset: 0,
+        };
+
+        if leaf1.edx & CPUID_LEAF1_FXSR != 0 {
+            facts.flags |= FLAG_FXSR_SUPPORTED;
+        }
+        if leaf1.edx & CPUID_LEAF1_SSE != 0 {
+            facts.flags |= FLAG_SSE_SUPPORTED;
+        }
+        if leaf1.ecx & CPUID_LEAF1_AVX != 0 {
+            facts.flags |= FLAG_AVX_CPU_SUPPORTED;
+        }
+        if leaf1.ecx & CPUID_LEAF1_XSAVE != 0 {
+            facts.flags |= FLAG_XSAVE_SUPPORTED;
+        }
+
+        if facts.maximum_basic_leaf >= 0xD
+            && facts.flags & FLAG_XSAVE_SUPPORTED != 0
+        {
+            // SAFETY: CPUID leaf D is advertised and XSAVE is supported.
+            let leafd0 = unsafe { core::arch::x86_64::__cpuid_count(0xD, 0) };
+            facts.supported_xcr0 =
+                (leafd0.eax as u64) | ((leafd0.edx as u64) << 32);
+            facts.maximum_area_size = leafd0.ecx;
+
+            if facts.flags & FLAG_AVX_CPU_SUPPORTED != 0
+                && facts.supported_xcr0 & CPUID_LEAFD_AVX != 0
+            {
+                // SAFETY: The AVX state component is advertised in leaf D.
+                let leafd2 = unsafe { core::arch::x86_64::__cpuid_count(0xD, 2) };
+                facts.avx_component_size = leafd2.eax;
+                facts.avx_component_offset = leafd2.ebx;
+            }
+        }
+
+        // SAFETY: The caller guarantees a valid writable output pointer.
+        unsafe { output.write(facts) };
+        1
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        0
+    }
+}
+
+/// Read CPUID leaf D's enabled xstate area size after the caller has selected
+/// XCR0 and enabled CR4.OSXSAVE. This function does not modify CPU state.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_xstate_read_enabled_area_size() -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: CPUID leaf 0 is always available in long mode.
+        let basic = unsafe { core::arch::x86_64::__cpuid_count(0, 0) };
+        if basic.eax < 0xD {
+            return 0;
+        }
+
+        // SAFETY: Leaf 1 is available because basic.eax >= 0xD.
+        let leaf1 = unsafe { core::arch::x86_64::__cpuid_count(1, 0) };
+        if leaf1.ecx & CPUID_LEAF1_XSAVE == 0 {
+            return 0;
+        }
+
+        // SAFETY: Leaf D is advertised and XSAVE is supported.
+        unsafe { core::arch::x86_64::__cpuid_count(0xD, 0) }.ebx
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        0
+    }
 }
