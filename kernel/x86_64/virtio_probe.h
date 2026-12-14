@@ -66,6 +66,8 @@ uint32_t starstruck_rust_virtio_pci_probe(
 #define STARSTRUCK_VIRTIO_BLK_FS_INVALID 8U
 /* File read: no such volume (detail 0), or no file at the path (detail set). */
 #define STARSTRUCK_VIRTIO_BLK_FS_NOT_FOUND 9U
+/* File write only: the volume refused the write (full, needs a check, not 8.3). */
+#define STARSTRUCK_VIRTIO_BLK_FS_WRITE_REFUSED 10U
 
 #define STARSTRUCK_PARTITION_KIND_MBR 1U
 #define STARSTRUCK_PARTITION_KIND_GPT 2U
@@ -109,6 +111,20 @@ struct starstruck_virtio_blk_file_read {
 
 _Static_assert(sizeof(struct starstruck_virtio_blk_file_read) == 88,
     "virtio-blk file read ABI");
+
+#define STARSTRUCK_FILE_WRITE_MAX_DATA 512U
+#define STARSTRUCK_FILE_WRITE_CREATED 1U
+#define STARSTRUCK_FILE_WRITE_REPLACED 2U
+
+struct starstruck_virtio_blk_file_write {
+    uint32_t partition_index; /* 0-based slot in the partition table */
+    uint32_t format;          /* 16 or 32 */
+    uint32_t action;          /* STARSTRUCK_FILE_WRITE_* */
+    uint32_t bytes_written;   /* also read back through a fresh mount */
+};
+
+_Static_assert(sizeof(struct starstruck_virtio_blk_file_write) == 16,
+    "virtio-blk file write ABI");
 
 struct starstruck_virtio_blk_mmio {
     uint64_t common;
@@ -187,6 +203,25 @@ uint32_t starstruck_rust_virtio_blk_file_read(
     const uint8_t *path,
     size_t path_len,
     struct starstruck_virtio_blk_file_read *result_out,
+    uint64_t *capacity_out,
+    uint32_t *detail_out);
+
+/*
+ * Creates or replaces the file at `path` (8.3 names) with `data` (at most
+ * STARSTRUCK_FILE_WRITE_MAX_DATA bytes) on the first FAT16 or FAT32 volume,
+ * reads it back through a fresh mount, then resets the device. Writes only
+ * if the device is writable, can flush, and sector 0 starts with the
+ * writable scratch signature. Returns a STARSTRUCK_VIRTIO_BLK_* code.
+ */
+uint32_t starstruck_rust_virtio_blk_file_write(
+    const struct starstruck_virtio_blk_mmio *mmio,
+    const struct starstruck_virtio_dma_page *queue_page,
+    const struct starstruck_virtio_dma_page *request_page,
+    const uint8_t *path,
+    size_t path_len,
+    const uint8_t *data,
+    size_t data_len,
+    struct starstruck_virtio_blk_file_write *result_out,
     uint64_t *capacity_out,
     uint32_t *detail_out);
 

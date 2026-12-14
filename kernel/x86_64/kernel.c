@@ -3057,8 +3057,12 @@ static const char virtio_blk_scratch_signature[] = "STARSTRUCK VIRTIO-BLK SCRATC
 static const char virtio_blk_writable_signature[] =
     "STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK";
 
-/* The scratch write check writes here; sector 0 keeps the signature. */
-#define VIRTIO_BLK_SCRATCH_TEST_SECTOR 1U
+/*
+ * The raw scratch write check writes here and to the next two sectors:
+ * past the GPT (sectors 1-33) and before the first partition (sector 2048)
+ * of the writable scratch disk. Sector 0 keeps the signature.
+ */
+#define VIRTIO_BLK_SCRATCH_TEST_SECTOR 40U
 
 /* A file that `make test-uefi` puts on one volume of the read-only scratch disk. */
 struct virtio_blk_file_target {
@@ -3074,9 +3078,16 @@ static const struct virtio_blk_file_target virtio_blk_file_targets[] = {
     { STARSTRUCK_FS_KIND_EXT2, "ext2 read", "/starstruck/hello.txt", "STARSTRUCK EXT2 FILE MARKER" },
 };
 
+/* The file the kernel writes to the FAT16 volume of the writable scratch disk. */
+static const struct virtio_blk_file_target virtio_blk_boot_file = {
+    STARSTRUCK_FS_KIND_FAT, "FAT write", "/STARSTRUCK/BOOT.TXT",
+    "STARSTRUCK BOOT WRITE MARKER\nWritten by the Rust FAT writer at boot.\n"
+};
+
 struct virtio_blk_file_job {
     const struct virtio_blk_file_target *target;
     struct starstruck_virtio_blk_file_read result;
+    struct starstruck_virtio_blk_file_write written;
 };
 
 static size_t virtio_blk_string_length(const char *text)
@@ -3093,6 +3104,7 @@ enum virtio_blk_operation {
     VIRTIO_BLK_SCRATCH_WRITE_CHECK,
     VIRTIO_BLK_PARTITION_SCAN,
     VIRTIO_BLK_FILE_READ,
+    VIRTIO_BLK_FILE_WRITE,
 };
 
 /*
@@ -3171,6 +3183,13 @@ static int run_virtio_blk_operation(
         *status = starstruck_rust_virtio_blk_file_read(&mmio, &queue_page, &request_page,
             file_job->target->kind, (const uint8_t *)file_job->target->path,
             virtio_blk_string_length(file_job->target->path), &file_job->result, capacity,
+            detail);
+    else if (operation == VIRTIO_BLK_FILE_WRITE)
+        *status = starstruck_rust_virtio_blk_file_write(&mmio, &queue_page, &request_page,
+            (const uint8_t *)file_job->target->path,
+            virtio_blk_string_length(file_job->target->path),
+            (const uint8_t *)file_job->target->marker,
+            virtio_blk_string_length(file_job->target->marker), &file_job->written, capacity,
             detail);
     else
         *status = starstruck_rust_virtio_blk_read_sector(
@@ -3326,10 +3345,48 @@ static void read_virtio_blk_file(
 }
 
 /*
+ * Creates (or replaces) a known file on the FAT16 volume of the writable
+ * scratch disk through the Rust block, partition and FAT layers, which read
+ * it back through a fresh mount. Rust re-checks the writable signature.
+ */
+static void write_virtio_blk_boot_file(
+    const struct virtio_probe_function *function,
+    const struct starstruck_virtio_probe_result *layout)
+{
+    struct virtio_blk_file_job job;
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+
+    job.target = &virtio_blk_boot_file;
+    job.written.partition_index = 0U;
+    job.written.format = 0U;
+    job.written.action = 0U;
+    job.written.bytes_written = 0U;
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_FILE_WRITE, 0, 0, &job,
+            &capacity, &detail, &status))
+        return;
+    if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure(job.target->label, status, detail);
+        return;
+    }
+    debug_write("STARSTRUCKOS: virtio-blk FAT");
+    debug_write_u64(job.written.format);
+    debug_write(" volume on partition ");
+    debug_write_u64((uint64_t)job.written.partition_index + 1U);
+    debug_write(job.written.action == STARSTRUCK_FILE_WRITE_CREATED ? "; created " : "; replaced ");
+    debug_write(job.target->path);
+    debug_write(": ");
+    debug_write_u64(job.written.bytes_written);
+    debug_write(" bytes written, flushed and read back; device reset\r\n");
+}
+
+/*
  * Reads sector 0 of one virtio-blk device, then resets it. If, and only if,
  * sector 0 carries the writable scratch signature, a second session writes a
- * test pattern to sector 1 and reads it back (Rust re-checks the signature
- * and refuses read-only devices). Any other disk is left untouched. Under
+ * test pattern to three sectors and reads it back, and a third writes a file
+ * to its FAT16 volume (Rust re-checks the signature each time and refuses
+ * read-only devices). Any other disk is left untouched. Under
  * QEMU both disks are disposable images created by `make test-uefi`.
  */
 static void exercise_virtio_blk_device(
@@ -3374,11 +3431,18 @@ static void exercise_virtio_blk_device(
         return;
     if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
         report_virtio_blk_failure("scratch write", status, detail);
+        /* Still ask for the file write: Rust must refuse it on its own. */
+        write_virtio_blk_boot_file(function, layout);
         return;
     }
-    debug_write("STARSTRUCKOS: virtio-blk scratch sector 1 written, flushed, read back and "
-                "verified; block layer sectors 2-3 written, flushed and verified; device "
-                "reset\r\n");
+    debug_write("STARSTRUCKOS: virtio-blk scratch sector ");
+    debug_write_u64(VIRTIO_BLK_SCRATCH_TEST_SECTOR);
+    debug_write(" written, flushed, read back and verified; block layer sectors ");
+    debug_write_u64(VIRTIO_BLK_SCRATCH_TEST_SECTOR + 1U);
+    debug_write("-");
+    debug_write_u64(VIRTIO_BLK_SCRATCH_TEST_SECTOR + 2U);
+    debug_write(" written, flushed and verified; device reset\r\n");
+    write_virtio_blk_boot_file(function, layout);
 }
 
 static void exercise_virtio_blk_devices(const struct virtio_probe_summary *summary)

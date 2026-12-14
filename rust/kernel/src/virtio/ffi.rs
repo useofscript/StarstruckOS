@@ -259,6 +259,10 @@ pub const BLK_FS_INVALID: u32 = 8;
 /// (detail 0), or the volume has no file at the path (detail is an
 /// `fs_error_code`).
 pub const BLK_FS_NOT_FOUND: u32 = 9;
+/// File write only: the volume was found but refused the write, for example
+/// because it is full, needs a check, or the name is not a plain 8.3 name.
+/// The detail code says why (see `fs_error_code`).
+pub const BLK_FS_WRITE_REFUSED: u32 = 10;
 
 /// File read: which format to look for.
 pub const FS_KIND_FAT: u32 = 1;
@@ -272,6 +276,13 @@ pub const FORMAT_EXT2: u32 = 2;
 pub const FILE_READ_MAX_PATH: usize = 256;
 /// Number of bytes from the start of the file that a file read copies out.
 pub const FILE_READ_PREFIX_LEN: usize = 64;
+
+/// Most bytes a file write accepts from the caller.
+pub const FILE_WRITE_MAX_DATA: usize = 512;
+
+/// File write result: what happened to the file.
+pub const FILE_WRITE_CREATED: u32 = 1;
+pub const FILE_WRITE_REPLACED: u32 = 2;
 
 /// Partition scan result: table kinds.
 pub const PARTITION_KIND_MBR: u32 = 1;
@@ -336,6 +347,20 @@ impl Default for VirtioBlkFileReadFfi {
             data: [0; FILE_READ_PREFIX_LEN],
         }
     }
+}
+
+/// What a file write did.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VirtioBlkFileWriteFfi {
+    /// Slot of the partition holding the volume in its table (0-based).
+    pub partition_index: u32,
+    /// 16 or 32.
+    pub format: u32,
+    /// `FILE_WRITE_CREATED` or `FILE_WRITE_REPLACED`.
+    pub action: u32,
+    /// Bytes written, and read back through a fresh read-only mount.
+    pub bytes_written: u32,
 }
 
 const DMA_PAGE_SIZE: usize = 4096;
@@ -565,6 +590,114 @@ fn read_volume_file<D: BlockDevice>(
             Ok(None) => continue,
             Err(Ok(FsError::Io(_))) => return Err((BLK_READ_REQUEST_FAILED, io_detail(disk))),
             Err(Ok(error)) => return Err(fs_failure(error)),
+            Err(Err(failure)) => return Err(failure),
+        }
+    }
+    Err((BLK_FS_NOT_FOUND, 0))
+}
+
+/// Map a filesystem error from a write that is not an I/O failure to
+/// `(status, detail)`.
+const fn fs_write_failure(error: FsError) -> (u32, u32) {
+    let status = match error {
+        FsError::NotFound | FsError::NotADirectory | FsError::NotAFile => BLK_FS_NOT_FOUND,
+        FsError::InvalidPath | FsError::PathTooDeep => BLK_READ_BAD_ARGUMENT,
+        FsError::Corrupt | FsError::NotThisFormat => BLK_FS_INVALID,
+        _ => BLK_FS_WRITE_REFUSED,
+    };
+    (status, fs_error_code(error))
+}
+
+/// Create or replace one file on a writable FAT volume, then mark the volume
+/// clean again. The volume is marked clean even when the change is refused,
+/// so a refusal leaves it as it was; a failure part way leaves the volume
+/// marked dirty, which is what makes the next mount refuse writes until it is
+/// checked.
+fn change_fat_file<D: BlockDevice>(
+    fs: &mut FatFileSystem<D>,
+    path: &[u8],
+    data: &[u8],
+) -> Result<u32, FsError> {
+    fs.begin_writes()?;
+    let change = match fs.lookup(path) {
+        Ok(node) if node.kind == NodeKind::File => {
+            fs.replace_file(path, data).map(|()| FILE_WRITE_REPLACED)
+        }
+        Ok(_) => Err(FsError::NotAFile),
+        Err(FsError::NotFound) => fs.create_file(path, data).map(|()| FILE_WRITE_CREATED),
+        Err(error) => Err(error),
+    };
+    let ended = fs.end_writes();
+    let action = change?;
+    ended?;
+    Ok(action)
+}
+
+/// Read the file at `path` back through a fresh read-only mount and check
+/// that it holds exactly `data`.
+fn verify_fat_file<D: BlockDevice>(device: D, path: &[u8], data: &[u8]) -> Result<bool, FsError> {
+    let mut fs = FatFileSystem::mount(device)?;
+    let node = fs.lookup(path)?;
+    if node.kind != NodeKind::File || node.size != data.len() as u64 {
+        return Ok(false);
+    }
+    let mut back = [0u8; FILE_WRITE_MAX_DATA];
+    let read = fs.read(&node, 0, &mut back[..data.len()])?;
+    Ok(read == data.len() && back[..read] == *data)
+}
+
+/// Find the first partition holding a FAT16 or FAT32 volume and create the
+/// file at `path` with `data`, or replace it if it is already there; then
+/// read it back through a fresh read-only mount. Partitions in other formats,
+/// and FAT12 volumes (which the writer does not support), are skipped.
+///
+/// Writes go only to blocks inside that partition. The caller decides
+/// whether the disk may be written at all.
+fn write_volume_file<D: BlockDevice>(
+    disk: &mut D,
+    path: &[u8],
+    data: &[u8],
+    io_detail: impl Fn(&D) -> u32,
+) -> Result<VirtioBlkFileWriteFfi, (u32, u32)> {
+    if data.len() > FILE_WRITE_MAX_DATA {
+        return Err((BLK_READ_BAD_ARGUMENT, 0));
+    }
+    let table = match read_partition_table(disk) {
+        Ok(table) => table,
+        Err(PartitionError::Io(_)) => return Err((BLK_READ_REQUEST_FAILED, io_detail(disk))),
+        Err(error) => return Err((BLK_PARTITION_INVALID, partition_error_code(error))),
+    };
+    for partition in table.partitions() {
+        let outcome = (|| {
+            let device = PartitionDevice::new_writable(&mut *disk, partition)
+                .map_err(|error| Err((BLK_PARTITION_INVALID, partition_error_code(error))))?;
+            let Some(mut fs) = mounted(FatFileSystem::mount(device))? else {
+                return Ok(None);
+            };
+            let format = match fs.fat_type() {
+                FatType::Fat12 => return Ok(None),
+                FatType::Fat16 => 16,
+                FatType::Fat32 => 32,
+            };
+            let action = change_fat_file(&mut fs, path, data).map_err(Ok)?;
+            let device = PartitionDevice::new(fs.into_device().into_parent(), partition)
+                .map_err(|error| Err((BLK_PARTITION_INVALID, partition_error_code(error))))?;
+            if !verify_fat_file(device, path, data).map_err(Ok)? {
+                return Err(Err((BLK_VERIFY_MISMATCH, 0)));
+            }
+            Ok(Some(VirtioBlkFileWriteFfi {
+                partition_index: partition.table_index,
+                format,
+                action,
+                // At most `FILE_WRITE_MAX_DATA`, so this always fits.
+                bytes_written: data.len() as u32,
+            }))
+        })();
+        match outcome {
+            Ok(Some(result)) => return Ok(result),
+            Ok(None) => continue,
+            Err(Ok(FsError::Io(_))) => return Err((BLK_READ_REQUEST_FAILED, io_detail(disk))),
+            Err(Ok(error)) => return Err(fs_write_failure(error)),
             Err(Err(failure)) => return Err(failure),
         }
     }
@@ -895,6 +1028,93 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_file_read(
             disk.last_error().map_or(DETAIL_BLOCK_LAYER, blk_error_code)
         };
         let result = read_volume_file(&mut disk, kind, path, detail)?;
+        // SAFETY: caller guarantees `result_out` is writable.
+        unsafe { result_out.write(result) };
+        Ok(())
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        blk_session(
+            mmio,
+            queue_page,
+            request_page,
+            capacity_out,
+            detail_out,
+            work,
+        )
+    }
+}
+
+/// Create or replace the file at `path` (bytes, `/`-separated, 8.3 names)
+/// with `data` on the first FAT16 or FAT32 volume of a disposable scratch
+/// disk, read it back through a fresh mount, then reset the device.
+///
+/// Nothing is written unless the device is writable, can flush, and its
+/// sector 0 starts with the writable scratch signature ([`BLK_NOT_SCRATCH`]
+/// otherwise). Writes stay inside the chosen partition and follow the FAT
+/// write order in `docs/architecture/storage-write-safety.md`. Returns one of
+/// the `BLK_*` codes.
+///
+/// # Safety
+/// As for [`starstruck_rust_virtio_blk_read_sector`]; `path` must point to
+/// `path_len` readable bytes, `data` to `data_len` readable bytes (or be null
+/// with `data_len` 0), and `result_out` must point to a writable
+/// [`VirtioBlkFileWriteFfi`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_virtio_blk_file_write(
+    mmio: *const VirtioBlkMmioFfi,
+    queue_page: *const VirtioDmaPageFfi,
+    request_page: *const VirtioDmaPageFfi,
+    path: *const u8,
+    path_len: usize,
+    data: *const u8,
+    data_len: usize,
+    result_out: *mut VirtioBlkFileWriteFfi,
+    capacity_out: *mut u64,
+    detail_out: *mut u32,
+) -> u32 {
+    let arguments_ok = !result_out.is_null()
+        && !path.is_null()
+        && path_len != 0
+        && path_len <= FILE_READ_MAX_PATH
+        && data_len <= FILE_WRITE_MAX_DATA
+        && (data_len == 0 || !data.is_null());
+    if !arguments_ok {
+        if !detail_out.is_null() {
+            // SAFETY: caller guarantees a non-null `detail_out` is writable.
+            unsafe { detail_out.write(0) };
+        }
+        return BLK_READ_BAD_ARGUMENT;
+    }
+    // Copy the arguments first so nothing below reads caller memory again.
+    let mut path_copy = [0u8; FILE_READ_MAX_PATH];
+    // SAFETY: checked non-null; the caller guarantees `path_len` readable
+    // bytes, and `path_len` fits the local buffer.
+    path_copy[..path_len].copy_from_slice(unsafe { core::slice::from_raw_parts(path, path_len) });
+    let path = &path_copy[..path_len];
+    let mut data_copy = [0u8; FILE_WRITE_MAX_DATA];
+    if data_len != 0 {
+        // SAFETY: checked non-null; the caller guarantees `data_len` readable
+        // bytes, and `data_len` fits the local buffer.
+        data_copy[..data_len]
+            .copy_from_slice(unsafe { core::slice::from_raw_parts(data, data_len) });
+    }
+    let data = &data_copy[..data_len];
+    let work = |device: &mut VirtioBlk<'_, MmioBlkTransport>, request_mem: DmaRegion| {
+        // SAFETY: the request page meets the driver's requirements.
+        unsafe { device.require_writable_scratch(request_mem) }.map_err(|error| match error {
+            ScratchError::Blk(error) => (BLK_READ_REQUEST_FAILED, blk_error_code(error)),
+            ScratchError::NotScratch => (BLK_NOT_SCRATCH, 0),
+            ScratchError::ProtectedSector => (BLK_READ_BAD_ARGUMENT, DETAIL_PROTECTED_SECTOR),
+            ScratchError::VerifyMismatch => (BLK_VERIFY_MISMATCH, 0),
+        })?;
+        // SAFETY: as above.
+        let mut disk = unsafe { VirtioBlockDevice::new(device, request_mem) }
+            .map_err(|error| (BLK_READ_REQUEST_FAILED, blk_error_code(error)))?;
+        let detail = |disk: &VirtioBlockDevice<'_, '_, MmioBlkTransport>| {
+            disk.last_error().map_or(DETAIL_BLOCK_LAYER, blk_error_code)
+        };
+        let result = write_volume_file(&mut disk, path, data, detail)?;
         // SAFETY: caller guarantees `result_out` is writable.
         unsafe { result_out.write(result) };
         Ok(())
@@ -1333,6 +1553,192 @@ mod tests {
             assert_eq!((status, detail), (BLK_READ_BAD_ARGUMENT, 0));
         }
         assert_eq!(result, VirtioBlkFileReadFfi::default());
+    }
+
+    /// A GPT disk with a FAT12 volume in its first partition (which the
+    /// writer must skip) and a FAT16 volume with an empty `/STARSTRUCK`
+    /// directory in its second, as the writable QEMU scratch disk is built.
+    fn writable_fat_disk() -> crate::storage::partition::tests::Disk {
+        use crate::storage::fat::tests::Image;
+        use crate::storage::partition::tests::Gpt;
+
+        let mut fat12 = Image::new(FatType::Fat12);
+        let root = fat12.root();
+        fat12.add_dir(root, b"STARST~1   ", Some("STARSTRUCK"), &[2]);
+        let fat12 = fat12.into_bytes();
+        let mut fat16 = Image::new(FatType::Fat16);
+        let root = fat16.root();
+        fat16.add_dir(root, b"STARST~1   ", Some("STARSTRUCK"), &[2]);
+        let fat16 = fat16.into_bytes();
+
+        let mut disk = Gpt::new(12000)
+            .entry(0, 100, 100 + 2047)
+            .entry(1, 2200, 2200 + 8191)
+            .build();
+        disk.bytes[100 * SECTOR_SIZE..][..fat12.len()].copy_from_slice(&fat12);
+        disk.bytes[2200 * SECTOR_SIZE..][..fat16.len()].copy_from_slice(&fat16);
+        disk.allow_writes();
+        disk
+    }
+
+    const FAT16_BLOCKS: core::ops::Range<usize> = 2200..2200 + 8192;
+
+    fn read_back(disk: &mut crate::storage::partition::tests::Disk, path: &[u8]) -> Vec<u8> {
+        let result = read_volume_file(disk, VolumeKind::Fat, path, |_| 0).unwrap();
+        result.data[..result.bytes_read as usize].to_vec()
+    }
+
+    use std::vec::Vec;
+
+    #[test]
+    fn file_write_creates_then_replaces_inside_the_fat16_partition() {
+        let mut disk = writable_fat_disk();
+        let before = disk.bytes.clone();
+
+        let result =
+            write_volume_file(&mut disk, b"/STARSTRUCK/BOOT.TXT", b"first boot", |_| 0).unwrap();
+        assert_eq!(
+            result,
+            VirtioBlkFileWriteFfi {
+                partition_index: 1,
+                format: 16,
+                action: FILE_WRITE_CREATED,
+                bytes_written: 10,
+            }
+        );
+        // The FAT12 volume comes first, so a read finds the FAT16 file only
+        // through the second partition: check the bytes directly instead.
+        let fat16 = &disk.bytes[FAT16_BLOCKS.start * SECTOR_SIZE..FAT16_BLOCKS.end * SECTOR_SIZE];
+        assert!(fat16.windows(10).any(|w| w == b"first boot"));
+
+        let longer = [b'x'; FILE_WRITE_MAX_DATA];
+        let result = write_volume_file(&mut disk, b"/starstruck/boot.txt", &longer, |_| 0).unwrap();
+        assert_eq!(
+            (result.action, result.bytes_written),
+            (FILE_WRITE_REPLACED, FILE_WRITE_MAX_DATA as u32)
+        );
+
+        // Nothing outside the FAT16 partition changed.
+        for lba in 0..12000 {
+            if FAT16_BLOCKS.contains(&lba) {
+                continue;
+            }
+            let range = lba * SECTOR_SIZE..(lba + 1) * SECTOR_SIZE;
+            assert_eq!(disk.bytes[range.clone()], before[range], "block {lba}");
+        }
+        // The volume is clean again: FAT[1] keeps both state bits.
+        let fat = (FAT16_BLOCKS.start + 1) * SECTOR_SIZE;
+        assert_eq!(&disk.bytes[fat + 2..fat + 4], &[0xFF, 0xFF]);
+
+        // With the FAT12 volume gone, a plain read finds the new contents.
+        disk.bytes[100 * SECTOR_SIZE..][..SECTOR_SIZE].fill(0);
+        assert_eq!(
+            read_back(&mut disk, b"/STARSTRUCK/BOOT.TXT")[..],
+            longer[..64]
+        );
+    }
+
+    #[test]
+    fn file_write_refusals_leave_the_disk_unchanged() {
+        let mut disk = writable_fat_disk();
+        let before = disk.bytes.clone();
+        let too_long = [0u8; FILE_WRITE_MAX_DATA + 1];
+        type Case<'a> = (&'a [u8], &'a [u8], (u32, u32));
+        let cases: [Case<'_>; 6] = [
+            (
+                b"/STARSTRUCK/BOOT.TXT",
+                &too_long,
+                (BLK_READ_BAD_ARGUMENT, 0),
+            ),
+            (b"/NOPE/BOOT.TXT", b"x", (BLK_FS_NOT_FOUND, 5)),
+            (b"/STARSTRUCK", b"x", (BLK_FS_NOT_FOUND, 7)),
+            (
+                b"/STARSTRUCK/a long name.txt",
+                b"x",
+                (BLK_FS_WRITE_REFUSED, 3),
+            ),
+            (b"/STARSTRUCK/BAD?.TXT", b"x", (BLK_READ_BAD_ARGUMENT, 8)),
+            (b"/../BOOT.TXT", b"x", (BLK_READ_BAD_ARGUMENT, 8)),
+        ];
+        for (path, data, expected) in cases {
+            assert_eq!(
+                write_volume_file(&mut disk, path, data, |_| 0),
+                Err(expected),
+                "{}",
+                std::string::String::from_utf8_lossy(path)
+            );
+            assert!(
+                disk.bytes == before,
+                "{}",
+                std::string::String::from_utf8_lossy(path)
+            );
+        }
+
+        // A volume that was not shut down cleanly is not written at all.
+        let fat = (FAT16_BLOCKS.start + 1) * SECTOR_SIZE;
+        disk.bytes[fat + 3] &= 0x7F;
+        let before = disk.bytes.clone();
+        let writes = disk.writes;
+        assert_eq!(
+            write_volume_file(&mut disk, b"/STARSTRUCK/BOOT.TXT", b"x", |_| 0),
+            Err((BLK_FS_WRITE_REFUSED, 11))
+        );
+        assert_eq!(disk.writes, writes);
+        assert!(disk.bytes == before);
+
+        // With only a FAT12 volume left, there is nothing to write to.
+        disk.bytes[FAT16_BLOCKS.start * SECTOR_SIZE..][..SECTOR_SIZE].fill(0);
+        assert_eq!(
+            write_volume_file(&mut disk, b"/STARSTRUCK/BOOT.TXT", b"x", |_| 0),
+            Err((BLK_FS_NOT_FOUND, 0))
+        );
+        assert_eq!(disk.writes, writes);
+    }
+
+    #[test]
+    fn file_write_rejects_bad_arguments() {
+        let page = VirtioDmaPageFfi {
+            virt: 0x1000,
+            phys: 0x1000,
+        };
+        let mut result = VirtioBlkFileWriteFfi::default();
+        let long = [b'A'; FILE_READ_MAX_PATH + 1];
+        let big = [0u8; FILE_WRITE_MAX_DATA + 1];
+        let path = b"/A.TXT";
+        let cases: [(*const u8, usize, *const u8, usize, bool); 6] = [
+            (ptr::null(), 4, b"x".as_ptr(), 1, true),
+            (path.as_ptr(), 0, b"x".as_ptr(), 1, true),
+            (long.as_ptr(), long.len(), b"x".as_ptr(), 1, true),
+            (path.as_ptr(), path.len(), ptr::null(), 1, true),
+            (path.as_ptr(), path.len(), big.as_ptr(), big.len(), true),
+            (path.as_ptr(), path.len(), b"x".as_ptr(), 1, false),
+        ];
+        for (path, path_len, data, data_len, with_result) in cases {
+            let mut detail = 99u32;
+            let out = if with_result {
+                &mut result as *mut VirtioBlkFileWriteFfi
+            } else {
+                ptr::null_mut()
+            };
+            // SAFETY: every pointer is valid or null; nothing is dereferenced
+            // before the arguments are rejected.
+            let status = unsafe {
+                starstruck_rust_virtio_blk_file_write(
+                    ptr::null(),
+                    &page,
+                    &page,
+                    path,
+                    path_len,
+                    data,
+                    data_len,
+                    out,
+                    ptr::null_mut(),
+                    &mut detail,
+                )
+            };
+            assert_eq!((status, detail), (BLK_READ_BAD_ARGUMENT, 0));
+        }
+        assert_eq!(result, VirtioBlkFileWriteFfi::default());
     }
 
     #[test]

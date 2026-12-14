@@ -369,6 +369,33 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         if sector >= self.capacity_sectors {
             return Err(BlkError::SectorOutOfRange.into());
         }
+        // SAFETY: forwarded from the caller.
+        unsafe { self.require_writable_scratch(request_mem) }?;
+        let pattern = write_test_pattern(sector);
+        // SAFETY: forwarded from the caller.
+        unsafe { self.write_sector(request_mem, sector, &pattern) }?;
+        // SAFETY: forwarded from the caller.
+        unsafe { self.flush(request_mem) }?;
+        let mut back = [0u8; SECTOR_SIZE];
+        // SAFETY: forwarded from the caller.
+        unsafe { self.read_sector(request_mem, sector, &mut back) }?;
+        if back != pattern {
+            return Err(ScratchError::VerifyMismatch);
+        }
+        Ok(())
+    }
+
+    /// Succeed only if this is a disposable scratch disk that may be written:
+    /// sector 0 starts with [`WRITABLE_SCRATCH_SIGNATURE`], the device is not
+    /// read-only, and it can flush. Reads sector 0 and writes nothing.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::read_sector`].
+    pub unsafe fn require_writable_scratch(
+        &mut self,
+        request_mem: DmaRegion,
+    ) -> Result<(), ScratchError> {
         let mut first = [0u8; SECTOR_SIZE];
         // SAFETY: forwarded from the caller.
         unsafe { self.read_sector(request_mem, 0, &mut first) }?;
@@ -380,17 +407,6 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         }
         if !self.flush_supported {
             return Err(BlkError::FlushUnsupported.into());
-        }
-        let pattern = write_test_pattern(sector);
-        // SAFETY: forwarded from the caller.
-        unsafe { self.write_sector(request_mem, sector, &pattern) }?;
-        // SAFETY: forwarded from the caller.
-        unsafe { self.flush(request_mem) }?;
-        let mut back = [0u8; SECTOR_SIZE];
-        // SAFETY: forwarded from the caller.
-        unsafe { self.read_sector(request_mem, sector, &mut back) }?;
-        if back != pattern {
-            return Err(ScratchError::VerifyMismatch);
         }
         Ok(())
     }
