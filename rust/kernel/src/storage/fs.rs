@@ -160,6 +160,23 @@ pub trait FileSystem {
     }
 }
 
+/// Split a path into its parent directory and last component.
+pub(crate) fn split_path(path: &[u8]) -> Result<(&[u8], &[u8]), FsError> {
+    let end = path
+        .iter()
+        .rposition(|&byte| byte != b'/')
+        .map_or(0, |i| i + 1);
+    let trimmed = &path[..end];
+    let (parent, name) = match trimmed.iter().rposition(|&byte| byte == b'/') {
+        Some(slash) => (&trimmed[..slash], &trimmed[slash + 1..]),
+        None => (&trimmed[..0], trimmed),
+    };
+    if name.is_empty() || name == b"." || name == b".." || name.len() > MAX_NAME_LEN {
+        return Err(FsError::InvalidPath);
+    }
+    Ok((parent, name))
+}
+
 fn find_entry<F: FileSystem + ?Sized>(
     fs: &mut F,
     dir: &Node,

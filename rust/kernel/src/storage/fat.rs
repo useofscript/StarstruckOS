@@ -29,7 +29,9 @@
 use core::num::NonZeroU32;
 
 use super::block::BlockDevice;
-use super::fs::{DirCursor, DirEntry, FileSystem, FsError, MAX_NAME_LEN, Node, NodeKind};
+use super::fs::{
+    DirCursor, DirEntry, FileSystem, FsError, MAX_NAME_LEN, Node, NodeKind, split_path,
+};
 
 const SECTOR_SIZE: usize = 512;
 const DIR_ENTRY_SIZE: usize = 32;
@@ -1652,23 +1654,6 @@ impl<D: BlockDevice> FatFileSystem<D> {
         }
         Ok(copied)
     }
-}
-
-/// Split a path into its parent directory and last component.
-fn split_path(path: &[u8]) -> Result<(&[u8], &[u8]), FsError> {
-    let end = path
-        .iter()
-        .rposition(|&byte| byte != b'/')
-        .map_or(0, |i| i + 1);
-    let trimmed = &path[..end];
-    let (parent, name) = match trimmed.iter().rposition(|&byte| byte == b'/') {
-        Some(slash) => (&trimmed[..slash], &trimmed[slash + 1..]),
-        None => (&trimmed[..0], trimmed),
-    };
-    if name.is_empty() || name == b"." || name == b".." || name.len() > MAX_NAME_LEN {
-        return Err(FsError::InvalidPath);
-    }
-    Ok((parent, name))
 }
 
 const fn valid_cluster(cluster: u32, cluster_count: u32) -> bool {
