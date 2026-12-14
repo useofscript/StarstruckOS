@@ -188,6 +188,16 @@ struct LongNewName {
     ext: [u8; 3],
 }
 
+/// What a new entry holds.
+#[derive(Clone, Copy)]
+enum NewContent<'a> {
+    File(&'a [u8]),
+    /// An empty directory whose `..` names `parent` (0 for the root).
+    Directory {
+        parent: u32,
+    },
+}
+
 /// The highest numeric tail (`~999`) tried for a short alias.
 const MAX_ALIAS_TAIL: u32 = 999;
 
@@ -771,8 +781,25 @@ impl<D: BlockDevice> FatFileSystem<D> {
     /// creation reuses. Every check, including free space, happens before
     /// the first write.
     pub fn create_file(&mut self, path: &[u8], data: &[u8]) -> Result<(), FsError> {
+        self.create_entry(path, Some(data))
+    }
+
+    /// Create a new, empty directory at `path`.
+    ///
+    /// Names follow the same rules as [`Self::create_file`], and so does
+    /// the ordering: the directory's one cluster is written with its `.`
+    /// and `..` entries and zeroed (flushed) before the sector holding its
+    /// short entry commits it. A crash leaves the directory absent or
+    /// complete and empty; the only other damage is a leaked cluster or
+    /// the invisible leftovers `create_file` can leave.
+    pub fn create_dir(&mut self, path: &[u8]) -> Result<(), FsError> {
+        self.create_entry(path, None)
+    }
+
+    /// Create a file holding `data`, or a directory when `data` is `None`.
+    fn create_entry(&mut self, path: &[u8], data: Option<&[u8]>) -> Result<(), FsError> {
         self.require_writable()?;
-        let size = u32::try_from(data.len()).map_err(|_| FsError::Unsupported)?;
+        let size = u32::try_from(data.map_or(0, <[u8]>::len)).map_err(|_| FsError::Unsupported)?;
         let (parent, name) = split_path(path)?;
         let dir = self.lookup(parent)?;
         let location = self.dir_location(&dir)?;
@@ -794,7 +821,16 @@ impl<D: BlockDevice> FatFileSystem<D> {
         let need = long.as_ref().map_or(0, |long| long.entries()) as u64 + 1;
         let scan = self.scan_dir_slots(location, &short, need)?;
 
-        let clusters = u64::from(size).div_ceil(self.cluster_bytes()) as u32;
+        let clusters = match data {
+            Some(_) => u64::from(size).div_ceil(self.cluster_bytes()) as u32,
+            None => 1,
+        };
+        // A new directory's `..` names its parent's first cluster, or 0 for
+        // the root (FAT32 included).
+        let parent_cluster = match location {
+            DirLocation::Chain(cluster) if cluster != self.root_cluster => cluster,
+            _ => 0,
+        };
         let (start, extend) = match (scan.free, location) {
             (Some(start), _) => (start, None),
             (None, DirLocation::FixedRoot) => return Err(FsError::NoSpace),
@@ -813,6 +849,12 @@ impl<D: BlockDevice> FatFileSystem<D> {
             return Err(FsError::NoSpace);
         }
 
+        let content = match data {
+            Some(data) => NewContent::File(data),
+            None => NewContent::Directory {
+                parent: parent_cluster,
+            },
+        };
         let result = self.commit_creation(
             location,
             start,
@@ -821,7 +863,7 @@ impl<D: BlockDevice> FatFileSystem<D> {
             &short,
             case,
             clusters,
-            data,
+            content,
         );
         if result.is_err() {
             self.poison();
@@ -839,7 +881,7 @@ impl<D: BlockDevice> FatFileSystem<D> {
         short: &[u8; 11],
         case: u8,
         clusters: u32,
-        data: &[u8],
+        content: NewContent<'_>,
     ) -> Result<(), FsError> {
         if let Some((last, count)) = extend {
             self.extend_dir(last, count)?;
@@ -847,14 +889,41 @@ impl<D: BlockDevice> FatFileSystem<D> {
         let first = match NonZeroU32::new(clusters) {
             Some(count) => {
                 let first = self.allocate_chain(count)?;
-                self.write_chain_data(first, data)?;
+                match content {
+                    NewContent::File(data) => self.write_chain_data(first, data)?,
+                    NewContent::Directory { parent } => self.write_new_dir(first, parent)?,
+                }
                 self.device.flush()?;
                 first
             }
             None => 0,
         };
-        let entries = new_entries(long, short, case, first, data.len() as u32);
+        let (attributes, size) = match content {
+            NewContent::File(data) => (ATTR_ARCHIVE, data.len() as u32),
+            NewContent::Directory { .. } => (ATTR_DIRECTORY, 0),
+        };
+        let entries = new_entries(long, short, case, attributes, first, size);
         self.write_dir_run(location, start, entries.as_slice())
+    }
+
+    /// Fill the one cluster of a new directory: `.` and `..` in its first
+    /// sector, zeros everywhere else.
+    fn write_new_dir(&mut self, cluster: u32, parent: u32) -> Result<(), FsError> {
+        let lba = self.cluster_lba(cluster);
+        let mut sector = [0u8; SECTOR_SIZE];
+        for (index, (name, target)) in [(b".          ", cluster), (b"..         ", parent)]
+            .into_iter()
+            .enumerate()
+        {
+            let raw = &mut sector[index * DIR_ENTRY_SIZE..(index + 1) * DIR_ENTRY_SIZE];
+            fill_short_entry(raw, name, 0, ATTR_DIRECTORY, target, 0);
+        }
+        self.device.write_blocks(lba, 1, &sector)?;
+        sector.fill(0);
+        for index in 1..u64::from(self.sectors_per_cluster) {
+            self.device.write_blocks(lba + index, 1, &sector)?;
+        }
+        Ok(())
     }
 
     /// Write `entries` into consecutive slots of a directory from `start`.
@@ -1771,6 +1840,7 @@ fn new_entries(
     long: Option<&LongNewName>,
     short: &[u8; 11],
     case: u8,
+    attributes: u8,
     first: u32,
     size: u32,
 ) -> NewEntries {
@@ -1801,9 +1871,29 @@ fn new_entries(
             entries.len += 1;
         }
     }
-    let raw = &mut entries.raw[entries.len];
+    fill_short_entry(
+        &mut entries.raw[entries.len],
+        short,
+        case,
+        attributes,
+        first,
+        size,
+    );
+    entries.len += 1;
+    entries
+}
+
+/// Fill a zeroed 32-byte short entry.
+fn fill_short_entry(
+    raw: &mut [u8],
+    short: &[u8; 11],
+    case: u8,
+    attributes: u8,
+    first: u32,
+    size: u32,
+) {
     raw[..11].copy_from_slice(short);
-    raw[11] = ATTR_ARCHIVE;
+    raw[11] = attributes;
     raw[12] = case;
     // No wall clock yet: 1980-01-01, the earliest FAT date.
     for date in [16, 18, 24] {
@@ -1812,8 +1902,6 @@ fn new_entries(
     raw[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
     raw[26..28].copy_from_slice(&(first as u16).to_le_bytes());
     raw[28..32].copy_from_slice(&size.to_le_bytes());
-    entries.len += 1;
-    entries
 }
 
 /// Render an 8.3 entry as `NAME.EXT`, honouring the lowercase flags. Bytes
@@ -3749,6 +3837,161 @@ pub(crate) mod tests {
             for cluster in [20, 21] {
                 assert_eq!(layout.entry(bytes, 0, cluster), 0);
             }
+            assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
+            writable(bytes.to_vec());
+        }
+    }
+    /// The first cluster that the `.` and `..` entries of `dir` name.
+    fn dot_entries<D: BlockDevice>(fs: &mut FatFileSystem<D>, dir: &str) -> (u32, u32) {
+        let node = fs.lookup(dir.as_bytes()).unwrap();
+        let mut sector = [0u8; SECTOR_SIZE];
+        let lba = fs.cluster_lba(node.id as u32);
+        fs.device.read_blocks(lba, 1, &mut sector).unwrap();
+        assert_eq!(&sector[..11], b".          ");
+        assert_eq!(&sector[32..43], b"..         ");
+        assert_eq!(sector[11] & ATTR_DIRECTORY, ATTR_DIRECTORY);
+        (
+            fs.entry_cluster(&sector[..32]),
+            fs.entry_cluster(&sector[32..64]),
+        )
+    }
+
+    #[test]
+    fn creates_directories_with_dot_entries() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_file(root, b"OK      TXT", None, &[10], b"ok");
+            image.fill_free_clusters(200);
+            let layout = image.layout();
+            let mut fs = writable(image.into_bytes());
+            fs.create_dir(b"/docs").unwrap();
+            fs.create_dir(b"/My Projects/").unwrap();
+            fs.create_dir(b"/my projects/Star OS").unwrap();
+            fs.create_file(b"/My Projects/Star OS/plan.txt", b"plan")
+                .unwrap();
+            fs.create_dir(b"/temp").unwrap();
+            fs.delete_dir(b"/temp").unwrap();
+            for (path, error) in [
+                (&b"/docs"[..], FsError::AlreadyExists),
+                (b"/OK.TXT", FsError::AlreadyExists),
+                (b"/ok.txt/inside", FsError::NotADirectory),
+                (b"/missing/inside", FsError::NotFound),
+                (b"/", FsError::InvalidPath),
+                (b"/bad*name", FsError::InvalidPath),
+            ] {
+                assert_eq!(fs.create_dir(path), Err(error), "{path:?}");
+            }
+            assert_eq!(fs.delete_dir(b"/my projects"), Err(FsError::NotEmpty));
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+            let bytes = device.image();
+
+            let mut fs = reader(bytes);
+            let root_node = fs.root();
+            assert_eq!(list(&mut fs, &root_node), ["OK.TXT", "docs", "My Projects"]);
+            let docs = fs.lookup(b"/docs").unwrap();
+            assert!(list(&mut fs, &docs).is_empty());
+            let projects = fs.lookup(b"/my projects").unwrap();
+            assert_eq!(list(&mut fs, &projects), ["Star OS"]);
+            let star = fs.lookup(b"/my projects/star os").unwrap();
+            assert_eq!(read_all(&mut fs, "/My Projects/Star OS/plan.txt"), b"plan");
+            // `..` of a directory in the root is 0, on FAT32 too.
+            assert_eq!(dot_entries(&mut fs, "/docs"), (docs.id as u32, 0));
+            assert_eq!(
+                dot_entries(&mut fs, "/my projects"),
+                (projects.id as u32, 0)
+            );
+            assert_eq!(
+                dot_entries(&mut fs, "/my projects/star os"),
+                (star.id as u32, projects.id as u32)
+            );
+            assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
+        }
+    }
+
+    #[test]
+    fn a_new_directory_needs_a_free_cluster() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_dir(root, b"DOCS       ", None, &[20]);
+            let mut fs = recording(image.into_bytes());
+            fs.begin_writes().unwrap();
+            let free = (2..fs.cluster_count() + 2)
+                .filter(|&cluster| fs.fat_entry(cluster).unwrap() == 0)
+                .count() as u32;
+            // Fill every free cluster with one file.
+            let filler = vec![7u8; free as usize * SECTOR_SIZE];
+            fs.create_file(b"/docs/filler", &filler).unwrap();
+            let before = writes(fs.device.ops());
+            assert_eq!(fs.create_dir(b"/docs/more"), Err(FsError::NoSpace));
+            assert_eq!(writes(fs.device.ops()), before);
+            assert!(fs.is_writable());
+        }
+    }
+
+    /// Crash at every point of creating a long-named directory in a full
+    /// directory: it is absent, or present and empty, and nothing else
+    /// changes.
+    #[test]
+    fn a_crash_while_creating_a_directory_leaves_none_or_an_empty_one() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            let layout = image.layout();
+            image.add_dir(root, b"DOCS       ", None, &[20]);
+            image.add_file(root, b"OTHER   TXT", None, &[40], b"other file");
+            // 14 files fill DOCS, so the new entries need a new cluster.
+            for index in 0..14u32 {
+                let short = std::format!("E{index:<7}TXT");
+                let short: [u8; 11] = short.as_bytes().try_into().unwrap();
+                image.add_file(20, &short, None, &[60 + index], b"e");
+            }
+            if kind == FatType::Fat32 {
+                image.add_fsinfo();
+            }
+            image.fill_free_clusters(200);
+            let base = image.into_bytes();
+            let path = "/docs/A brand new folder";
+
+            let mut fs = writable(base.clone());
+            fs.create_dir(path.as_bytes()).unwrap();
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+
+            let (mut saw_absent, mut saw_present) = (false, false);
+            for_each_crash_state(&base, device.ops(), 256, |point, bytes| {
+                let mut fs = reader(bytes);
+                let docs = fs.lookup(b"/docs").unwrap();
+                let names = list(&mut fs, &docs);
+                match fs.lookup(path.as_bytes()) {
+                    Err(FsError::NotFound) => saw_absent = true,
+                    Ok(node) => {
+                        assert_eq!(node.kind, NodeKind::Directory);
+                        assert!(list(&mut fs, &node).is_empty(), "crash point {point}");
+                        assert_eq!(
+                            dot_entries(&mut fs, path),
+                            (node.id as u32, docs.id as u32),
+                            "crash point {point}"
+                        );
+                        saw_present = true;
+                    }
+                    Err(error) => panic!("crash point {point}: {error:?}"),
+                }
+                let others = names.iter().filter(|name| name.starts_with('E')).count();
+                assert_eq!(others, 14, "crash point {point}");
+                assert_eq!(read_all(&mut fs, "/other.txt"), b"other file");
+                if layout.entry(bytes, 0, 1) & layout.clean_bit() != 0 {
+                    assert!(
+                        layout.copies_agree_apart_from_state(bytes),
+                        "crash point {point}"
+                    );
+                }
+            });
+            assert!(saw_absent && saw_present);
+
+            let bytes = device.image();
             assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
             writable(bytes.to_vec());
         }
