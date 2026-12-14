@@ -242,6 +242,17 @@ int main(void)
         assert(buffer[32U * 64U + 12U] == 0U);
         assert(buffer[19U * 64U + 12U] == 0x0000FF00U);
 
+        /* The fade is squared, so half-way down it is well under half. */
+        for (i = 0U; i < 64U * 48U; ++i) buffer[i] = 0U;
+        starstruck_renderer2d_fill(&renderer, 10, 10, 8U, 10U, 0xFFFFFFU);
+        starstruck_renderer2d_reflect(&renderer, 10, 20, 8U, 22, 10U, 200U);
+        assert((buffer[22U * 64U + 12U] & 255U) == 0xC8U);
+        assert((buffer[27U * 64U + 12U] & 255U) != 0U);
+        assert((buffer[27U * 64U + 12U] & 255U) < 0x40U);
+        assert((buffer[26U * 64U + 12U] & 255U) >
+            (buffer[27U * 64U + 12U] & 255U));
+        for (i = 0U; i < 64U * 48U; ++i) buffer[i] = 0U;
+
         /* Overlap, zero sizes and off-screen rows are refused or clipped. */
         starstruck_renderer2d_reflect(&renderer, 10, 20, 8U, 15, 4U, 200U);
         assert(buffer[15U * 64U + 12U] == 0U);
