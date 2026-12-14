@@ -20,10 +20,7 @@ const _: () = assert!(size_of::<KernelStack>() == 32);
 const _: () = assert!(size_of::<KernelStackBacking>() == 624);
 
 unsafe extern "C" {
-    fn starstruck_kernel_stack_validate(
-        stack: *const KernelStack,
-        ranges: *const c_void,
-    ) -> i32;
+    fn starstruck_kernel_stack_validate(stack: *const KernelStack, ranges: *const c_void) -> i32;
     fn starstruck_kernel_stack_reserve(
         stack: *mut KernelStack,
         ranges: *mut c_void,
@@ -46,9 +43,7 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-unsafe fn backing_ref<'a>(
-    backing: *const KernelStackBacking,
-) -> Option<&'a KernelStackBacking> {
+unsafe fn backing_ref<'a>(backing: *const KernelStackBacking) -> Option<&'a KernelStackBacking> {
     if backing.is_null() || !(backing as usize).is_multiple_of(align_of::<KernelStackBacking>()) {
         return None;
     }
@@ -56,9 +51,7 @@ unsafe fn backing_ref<'a>(
     Some(unsafe { &*backing })
 }
 
-unsafe fn backing_mut<'a>(
-    backing: *mut KernelStackBacking,
-) -> Option<&'a mut KernelStackBacking> {
+unsafe fn backing_mut<'a>(backing: *mut KernelStackBacking) -> Option<&'a mut KernelStackBacking> {
     if backing.is_null() || !(backing as usize).is_multiple_of(align_of::<KernelStackBacking>()) {
         return None;
     }
