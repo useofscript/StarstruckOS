@@ -92,7 +92,8 @@ fn find_index(manager: &TaskManager, task_id: u64) -> Option<usize> {
 }
 
 unsafe fn manager_ref<'a>(manager: *const TaskManager) -> Option<&'a TaskManager> {
-    if manager.is_null() || !(manager as usize).is_multiple_of(core::mem::align_of::<TaskManager>()) {
+    if manager.is_null() || !(manager as usize).is_multiple_of(core::mem::align_of::<TaskManager>())
+    {
         return None;
     }
     // SAFETY: The C ABI contract requires a readable manager object.
@@ -151,7 +152,8 @@ pub unsafe extern "C" fn starstruck_rust_task_create(
     manager: *mut TaskManager,
     task_id_out: *mut u64,
 ) -> u32 {
-    if task_id_out.is_null() || !(task_id_out as usize).is_multiple_of(core::mem::align_of::<u64>()) {
+    if task_id_out.is_null() || !(task_id_out as usize).is_multiple_of(core::mem::align_of::<u64>())
+    {
         return 0;
     }
     let task_id = {
