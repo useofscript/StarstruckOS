@@ -618,11 +618,86 @@ static void draw_night_wallpaper(
     }
 }
 
+/*
+ * The start orb: a glossy blue glass ball with a white star, like the Aero
+ * orb. Colour runs from a deep rim to a bright core lit from below, then a
+ * soft white gloss covers the top half. Integer maths only.
+ */
+static void draw_start_orb(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t size)
+{
+    int32_t radius = (int32_t)(size / 2U);
+    int32_t cx = x + radius, cy = y + radius;
+    int64_t r2 = (int64_t)radius * radius;
+    int32_t dx, dy, d;
+
+    circle(renderer, cx + 1, cy + 3, (uint32_t)radius, 0x061A33U, 90U);
+    for (dy = -radius; dy <= radius; ++dy) {
+        for (dx = -radius; dx <= radius; ++dx) {
+            int64_t dist = (int64_t)dx * dx + (int64_t)dy * dy;
+            int64_t glow_dy = (int64_t)dy - radius / 2;
+            int64_t glow = (int64_t)dx * dx + glow_dy * glow_dy;
+            uint32_t rgb;
+            if (dist > r2) continue;
+            /* Rim to core: 0..255 as the distance shrinks. */
+            rgb = lerp_rgb(0x0B3F86U, 0x3C9BE8U,
+                (uint32_t)(255 - (dist * 255) / r2), 255U);
+            /* Light coming up through the bottom of the ball. */
+            if (glow < r2 / 2)
+                rgb = lerp_rgb(rgb, 0x8EE6FFU,
+                    (uint32_t)(((r2 / 2 - glow) * 200) / (r2 / 2)), 255U);
+            starstruck_renderer2d_pixel(renderer, cx + dx, cy + dy, rgb);
+        }
+    }
+    /* Dark rim so the ball stands out against the light glass. */
+    for (dy = -radius; dy <= radius; ++dy) {
+        for (dx = -radius; dx <= radius; ++dx) {
+            int64_t dist = (int64_t)dx * dx + (int64_t)dy * dy;
+            int64_t inner = (int64_t)(radius - 2) * (radius - 2);
+            if (dist <= r2 && dist > inner)
+                starstruck_renderer2d_blend(renderer, cx + dx, cy + dy,
+                    1U, 1U, 0x08305EU, 150U);
+        }
+    }
+    /* Gloss: an ellipse over the top half that fades as it goes down. */
+    for (dy = 0; dy < radius - 2; ++dy) {
+        int32_t row = cy - radius + 3 + dy;
+        int64_t ry = (int64_t)(radius - 3) - dy;
+        int64_t limit = r2 - (ry * ry * 5) / 4;
+        int32_t half = 0;
+        while ((int64_t)(half + 1) * (half + 1) <= limit && half < radius - 4)
+            ++half;
+        if (half > 2)
+            starstruck_renderer2d_blend(renderer, cx - half + 2, row,
+                (uint32_t)(half * 2 - 4), 1U, 0xFFFFFFU,
+                (uint8_t)(150 - (dy * 130) / (radius - 2)));
+    }
+    /* A four-point star, the StarstruckOS mark. */
+    for (d = 0; d <= radius / 2; ++d) {
+        int32_t thick = (radius / 2 - d) / 4;
+        uint8_t alpha = (uint8_t)(255 - (d * 120) / (radius / 2 + 1));
+        int32_t t;
+        for (t = -thick; t <= thick; ++t) {
+            starstruck_renderer2d_blend(renderer, cx + d, cy + 2 + t, 1U, 1U, 0xFFFFFFU, alpha);
+            starstruck_renderer2d_blend(renderer, cx - d, cy + 2 + t, 1U, 1U, 0xFFFFFFU, alpha);
+            if (d != 0) {
+                starstruck_renderer2d_blend(renderer, cx + t, cy + 2 + d, 1U, 1U, 0xFFFFFFU, alpha);
+                starstruck_renderer2d_blend(renderer, cx + t, cy + 2 - d, 1U, 1U, 0xFFFFFFU, alpha);
+            }
+        }
+    }
+    circle(renderer, cx, cy + 2, 2U, 0xFFFFFFU, 255U);
+}
+
 static void draw_aero_background(
     struct starstruck_renderer2d *renderer, int preview_window)
 {
     uint32_t width, height, shelf_width, shelf_x, shelf_y;
-    uint32_t icon_size = 40U, gap = 16U, total;
+    uint32_t icon_size = STARSTRUCK_DESKTOP_ICON_SIZE;
+    uint32_t gap = STARSTRUCK_DESKTOP_ICON_GAP;
+    uint32_t total, group_total, group_x, icons_x;
+    int has_orb;
     uint32_t colors[5] = {0xE5B84BU,0x4A9EE8U,0x27465FU,0x65B97DU,0x899BAFU};
     uint32_t i;
     if (renderer == NULL || renderer->info == NULL) return;
@@ -640,7 +715,11 @@ static void draw_aero_background(
             "STARSTRUCKOS", 0xFFFFFFU, 1U);
         return;
     }
-    shelf_width = icon_size * 5U + gap * 6U + 32U;
+    /* Same geometry as desktop_layout.c, so clicks land on what is drawn. */
+    total = icon_size * 5U + gap * 4U;
+    has_orb = width >= STARSTRUCK_DESKTOP_ORB_MIN_WIDTH;
+    group_total = total + (has_orb ? STARSTRUCK_DESKTOP_ORB_SIZE + gap : 0U);
+    shelf_width = group_total + 64U;
     if (shelf_width > width - 24U) shelf_width = width - 24U;
     shelf_x = (width - shelf_width) / 2U;
     shelf_y = height > 112U ? height - 100U : height / 2U;
@@ -672,10 +751,18 @@ static void draw_aero_background(
         (int32_t)shelf_y + 51, shelf_width - 24U, 11U, 0xFFFFFFU, 36U);
     starstruck_renderer2d_blend(renderer, (int32_t)shelf_x + 12,
         (int32_t)shelf_y + 51, shelf_width - 24U, 1U, 0xFFFFFFU, 150U);
-    total = icon_size * 5U + gap * 4U;
-    shelf_x = (width - total) / 2U;
+    group_x = (width - group_total) / 2U;
+    icons_x = group_x;
+    if (has_orb) {
+        draw_start_orb(renderer, (int32_t)group_x, (int32_t)(shelf_y + 7U),
+            STARSTRUCK_DESKTOP_ORB_SIZE);
+        starstruck_renderer2d_reflect(renderer, (int32_t)group_x,
+            (int32_t)(shelf_y + 7U + STARSTRUCK_DESKTOP_ORB_SIZE),
+            STARSTRUCK_DESKTOP_ORB_SIZE, (int32_t)(shelf_y + 53U), 9U, 96U);
+        icons_x += STARSTRUCK_DESKTOP_ORB_SIZE + gap;
+    }
     for (i = 0U; i < 5U; ++i) {
-        uint32_t ix = shelf_x + i * (icon_size + gap);
+        uint32_t ix = icons_x + i * (icon_size + gap);
         uint32_t iy = shelf_y + 10U;
         starstruck_renderer2d_round_rect(renderer, (int32_t)ix,
             (int32_t)iy, icon_size, icon_size, 9U, 0xFFFFFFU, 210U);
@@ -696,8 +783,8 @@ static void draw_aero_background(
             (int32_t)(shelf_y + 53U), 9U, 96U);
     }
     /* Soften the reflections a little, as glass would; radius 1 is cheap. */
-    starstruck_renderer2d_frost(renderer, (int32_t)shelf_x,
-        (int32_t)(shelf_y + 53U), total, 9U, 1U);
+    starstruck_renderer2d_frost(renderer, (int32_t)group_x,
+        (int32_t)(shelf_y + 53U), group_total, 9U, 1U);
 
     if (preview_window != 0) {
         if (width >= 640U && height >= 400U) {
@@ -722,6 +809,101 @@ void starstruck_renderer2d_desktop_background(
     struct starstruck_renderer2d *renderer)
 {
     draw_aero_background(renderer, 0);
+}
+
+void starstruck_renderer2d_start_menu(
+    struct starstruck_renderer2d *renderer,
+    const struct starstruck_desktop_layout *layout)
+{
+    static const char *const names[STARSTRUCK_DESKTOP_START_ITEMS] = {
+        "FILES", "BROWSER", "TERMINAL", "APP STORE"
+    };
+    static const char *const notes[STARSTRUCK_DESKTOP_START_ITEMS] = {
+        "BROWSE YOUR FILES", "OPEN WEB PAGES", "RUN COMMANDS", "GET MORE APPS"
+    };
+    static const uint32_t colors[STARSTRUCK_DESKTOP_START_ITEMS] = {
+        0xE5B84BU, 0x4A9EE8U, 0x27465FU, 0x65B97DU
+    };
+    int32_t x, y, column_x, avatar_x, avatar_y;
+    uint32_t width, height, pane_height, column_width, i;
+
+    if (renderer == NULL || renderer->info == NULL || layout == NULL ||
+        layout->start_menu_open == 0U || layout->has_start_menu == 0U)
+        return;
+    x = layout->start_menu.x;
+    y = layout->start_menu.y;
+    width = layout->start_menu.width;
+    height = layout->start_menu.height;
+    if (width < 280U || height < 120U) return;
+    pane_height = height - 66U;
+    column_width = width - 268U;
+    column_x = x + 256;
+
+    /*
+     * Glass panel, built like the taskbar: shadow, blur what is behind,
+     * a light blue tint, then a sheen that fades down from the top edge.
+     */
+    starstruck_renderer2d_round_rect(renderer, x + 5, y + 8,
+        width, height, 16U, 0x0A2440U, 90U);
+    starstruck_renderer2d_frost(renderer, x, y, width, height, 6U);
+    starstruck_renderer2d_round_rect(renderer, x, y, width, height, 14U,
+        0x7FB8E0U, 120U);
+    for (i = 0U; i < 40U; ++i)
+        starstruck_renderer2d_blend(renderer, x + 8, y + 3 + (int32_t)i,
+            width - 16U, 1U, 0xFFFFFFU, (uint8_t)(70U * (40U - i) / 40U));
+    starstruck_renderer2d_round_rect(renderer, x + 2, y + 2,
+        width - 4U, 2U, 1U, 0xFFFFFFU, 210U);
+
+    /* Search pill (a picture for now; typing to search comes later). */
+    starstruck_renderer2d_round_rect(renderer, x + 16, y + 14,
+        width - 32U, 30U, 15U, 0xFFFFFFU, 225U);
+    circle(renderer, x + 34, y + 28, 6U, 0x6A8399U, 255U);
+    circle(renderer, x + 34, y + 28, 4U, 0xFFFFFFU, 255U);
+    starstruck_renderer2d_fill(renderer, x + 38, y + 32, 2U, 2U, 0x6A8399U);
+    starstruck_renderer2d_fill(renderer, x + 40, y + 34, 2U, 2U, 0x6A8399U);
+    starstruck_renderer2d_text(renderer, x + 50, y + 26,
+        "SEARCH APPS AND FILES", 0x7C93A6U, 1U);
+
+    /* Left: white pane with the pinned apps. Rows match desktop_layout.c. */
+    starstruck_renderer2d_round_rect(renderer, x + 12, y + 54,
+        236U, pane_height, 10U, 0xFAFDFFU, 240U);
+    starstruck_renderer2d_text(renderer, x + 26, y + 66,
+        "PINNED", 0x2F5E80U, 1U);
+    for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i) {
+        const struct starstruck_desktop_rect *item = &layout->start_items[i];
+        if (item->height == 0U ||
+            (int64_t)item->y + item->height > (int64_t)y + height)
+            continue;
+        starstruck_renderer2d_round_rect(renderer, item->x + 6, item->y + 6,
+            28U, 28U, 7U, colors[i], 255U);
+        starstruck_renderer2d_round_rect(renderer, item->x + 6, item->y + 6,
+            28U, 14U, 7U, 0xFFFFFFU, 80U);
+        starstruck_renderer2d_text(renderer, item->x + 44, item->y + 10,
+            names[i], 0x1B3A52U, 1U);
+        starstruck_renderer2d_text(renderer, item->x + 44, item->y + 24,
+            notes[i], 0x7A93A8U, 1U);
+        if (i + 1U < STARSTRUCK_DESKTOP_START_ITEMS)
+            starstruck_renderer2d_blend(renderer, item->x + 44,
+                item->y + (int32_t)item->height + 2,
+                item->width - 52U, 1U, 0x9FC3DCU, 110U);
+    }
+
+    /* Right: a darker glass column for the person who is signed in. */
+    starstruck_renderer2d_round_rect(renderer, column_x, y + 54,
+        column_width, pane_height, 10U, 0x0E2C4AU, 120U);
+    avatar_x = column_x + (int32_t)(column_width / 2U);
+    avatar_y = y + 92;
+    circle(renderer, avatar_x, avatar_y, 24U, 0xFFFFFFU, 200U);
+    circle(renderer, avatar_x, avatar_y, 21U, 0x4A9EE8U, 255U);
+    circle(renderer, avatar_x, avatar_y - 6, 14U, 0xFFFFFFU, 45U);
+    starstruck_renderer2d_text(renderer, avatar_x - 5, avatar_y - 7,
+        "S", 0xFFFFFFU, 2U);
+    starstruck_renderer2d_text(renderer, avatar_x - 18, avatar_y + 34,
+        "SCRIPT", 0xFFFFFFU, 1U);
+    starstruck_renderer2d_blend(renderer, column_x + 14, avatar_y + 52,
+        column_width - 28U, 1U, 0xFFFFFFU, 70U);
+    starstruck_renderer2d_text(renderer, avatar_x - 36,
+        y + (int32_t)height - 30, "STARSTRUCKOS", 0xB9DDF4U, 1U);
 }
 
 void starstruck_renderer2d_app_window(

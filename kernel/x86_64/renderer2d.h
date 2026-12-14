@@ -7,6 +7,7 @@
 #include "vfs.h"
 #include "terminal_output.h"
 #include "boot_info.h"
+#include "desktop_layout.h"
 
 /* Largest box-blur radius; bounds the per-line ring buffer on the stack. */
 #define STARSTRUCK_RENDERER2D_MAX_BLUR_RADIUS 8U
@@ -84,6 +85,10 @@ void starstruck_renderer2d_app_window(
     const char *browser_content,
     size_t browser_content_length,
     uint8_t browser_address_focus);
+/* Draws the open start menu at the layout's rectangles; no-op when closed. */
+void starstruck_renderer2d_start_menu(
+    struct starstruck_renderer2d *renderer,
+    const struct starstruck_desktop_layout *layout);
 void starstruck_renderer2d_aero_window(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height,

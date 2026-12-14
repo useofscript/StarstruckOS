@@ -161,6 +161,62 @@ int main(void)
     }
 
     {
+        /*
+         * Start orb and start menu land exactly on the layout's rectangles,
+         * so what is drawn is what can be clicked.
+         */
+        static uint32_t menu_buffer[640U * 400U], first[640U * 400U];
+        struct starstruck_framebuffer_info menu_fb =
+            info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_desktop_layout layout;
+        uint32_t pixel, i;
+        menu_fb.width = 640U;
+        menu_fb.height = 400U;
+        menu_fb.pixels_per_scanline = 640U;
+        menu_fb.byte_size = sizeof(menu_buffer);
+        assert(starstruck_renderer2d_init(
+            &renderer, menu_buffer, sizeof(menu_buffer), &menu_fb));
+        assert(starstruck_desktop_layout_init(&layout, 640U, 400U));
+        assert(layout.has_orb == 1U && layout.has_start_menu == 1U);
+        starstruck_renderer2d_desktop_background(&renderer);
+        /* Inside the orb, beside the star: glassy blue. */
+        pixel = menu_buffer[(uint32_t)(layout.orb.y + 30) * 640U +
+                            (uint32_t)(layout.orb.x + 12)];
+        assert((pixel & 0xFFU) > ((pixel >> 16) & 0xFFU));
+        assert((pixel & 0xFFU) > 0x60U);
+        /* The centre of the star is white. */
+        assert(menu_buffer[(uint32_t)(layout.orb.y + 24) * 640U +
+                           (uint32_t)(layout.orb.x + 22)] == 0x00FFFFFFU);
+
+        /* A closed menu draws nothing. */
+        for (i = 0U; i < 640U * 400U; ++i) first[i] = menu_buffer[i];
+        starstruck_renderer2d_start_menu(&renderer, &layout);
+        for (i = 0U; i < 640U * 400U; ++i) assert(menu_buffer[i] == first[i]);
+
+        assert(starstruck_desktop_layout_set_start_menu_open(&layout, 1U));
+        starstruck_renderer2d_start_menu(&renderer, &layout);
+        /* The white apps pane on the left... */
+        pixel = menu_buffer[(uint32_t)(layout.start_menu.y + 60) * 640U +
+                            (uint32_t)(layout.start_menu.x + 150)];
+        assert((pixel & 0xFFU) > 0xE0U && ((pixel >> 16) & 0xFFU) > 0xE0U);
+        /* ...each row's icon tile in its app colour... */
+        pixel = menu_buffer[(uint32_t)(layout.start_items[0].y + 28) * 640U +
+                            (uint32_t)(layout.start_items[0].x + 20)];
+        assert(((pixel >> 16) & 0xFFU) > (pixel & 0xFFU));
+        pixel = menu_buffer[(uint32_t)(layout.start_items[1].y + 28) * 640U +
+                            (uint32_t)(layout.start_items[1].x + 20)];
+        assert((pixel & 0xFFU) > ((pixel >> 16) & 0xFFU));
+        /* ...and the darker glass column on the right, under the avatar. */
+        pixel = menu_buffer[(uint32_t)(layout.start_menu.y + 200) * 640U +
+                            (uint32_t)(layout.start_menu.x + 270)];
+        assert(((pixel >> 16) & 0xFFU) < 0xA0U);
+        /* Nothing is drawn outside the menu and its shadow. */
+        assert(menu_buffer[5U * 640U + 5U] == first[5U * 640U + 5U]);
+        assert(menu_buffer[(uint32_t)(layout.shelf.y + 30) * 640U + 600U] ==
+               first[(uint32_t)(layout.shelf.y + 30) * 640U + 600U]);
+    }
+
+    {
         /* Night wallpaper: the same picture on every redraw, at odd sizes too. */
         static uint32_t first[641U * 401U + 1024U], second[641U * 401U + 1024U];
         struct starstruck_framebuffer_info night = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
