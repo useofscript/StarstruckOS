@@ -8,9 +8,7 @@ use core::mem::{align_of, offset_of, size_of};
 use core::ptr;
 
 use crate::task_context::X64TaskContext;
-use crate::task_manager::{
-    TaskManager, TASK_FREE, TASK_INVALID_ID, TASK_RUNNING, TASK_ZOMBIE,
-};
+use crate::task_manager::{TASK_FREE, TASK_INVALID_ID, TASK_RUNNING, TASK_ZOMBIE, TaskManager};
 
 const TASK_RUNTIME_MAX_COUNT: usize = 32;
 const KERNEL_STACK_MIN_PAGES: u64 = 4;
@@ -129,8 +127,7 @@ fn dependencies_valid(runtime: &TaskRuntime) -> bool {
 
     // SAFETY: The runtime stores the opaque allocator pointers supplied at initialization.
     unsafe {
-        starstruck_vrange_validate(runtime.ranges) != 0
-            && starstruck_pmm_validate(runtime.pmm) != 0
+        starstruck_vrange_validate(runtime.ranges) != 0 && starstruck_pmm_validate(runtime.pmm) != 0
     }
 }
 
@@ -268,9 +265,7 @@ pub unsafe extern "C" fn starstruck_rust_task_runtime_init(
 /// A non-null runtime pointer must reference readable, 64-byte-aligned storage
 /// for a fully initialized TaskRuntime.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn starstruck_rust_task_runtime_validate(
-    runtime: *const TaskRuntime,
-) -> u32 {
+pub unsafe extern "C" fn starstruck_rust_task_runtime_validate(runtime: *const TaskRuntime) -> u32 {
     let Some(runtime) = (unsafe { runtime_ref(runtime) }) else {
         return 0;
     };
