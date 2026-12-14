@@ -79,6 +79,9 @@ pub fn validate_transfer(
     let byte_len = block_size
         .checked_mul(usize::try_from(block_count).map_err(|_| BlockError::ArithmeticOverflow)?)
         .ok_or(BlockError::ArithmeticOverflow)?;
+    byte_offset
+        .checked_add(byte_len)
+        .ok_or(BlockError::ArithmeticOverflow)?;
     if buffer_len != byte_len {
         return Err(BlockError::BufferLengthMismatch);
     }
@@ -234,6 +237,16 @@ mod tests {
         assert_eq!(validate_transfer(512, 4, 4, 1, 512), Err(BlockError::OutOfRange));
         assert_eq!(
             validate_transfer(512, u64::MAX, u64::MAX, 1, 512),
+            Err(BlockError::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn rejects_byte_range_end_overflow() {
+        let block_size = u32::MAX;
+        let lba = u64::MAX / u64::from(block_size);
+        assert_eq!(
+            validate_transfer(block_size, u64::MAX, lba, 1, block_size as usize),
             Err(BlockError::ArithmeticOverflow)
         );
     }
