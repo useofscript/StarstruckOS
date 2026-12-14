@@ -13,7 +13,7 @@ StarstruckOS aims to be the best operating system for Windows and Linux users wh
 - **Easy to use:** a simple desktop that people coming from Windows or Linux can pick up without relearning everything, with Windows program support as a long-term goal (P7).
 - **Light on memory:** the system itself should leave as much RAM as possible for the user's own programs.
 - **Fast:** get the best possible performance from the user's system, proven with published, repeatable measurements (rule 3 and P6), not claimed in advance.
-- **Private:** user data is never sold, the system collects no telemetry, and nothing identifies the user unless they choose to share it.
+- **Private:** user data is never sold, no account is required, and nothing about the user leaves the device unless they choose to share it (see `docs/architecture/privacy.md`).
 - **Secure:** isolation, least privilege and safe recovery are built in from the start.
 
 These are goals that guide every decision in this roadmap. They do not describe what the OS can do today; section 1 does that.
