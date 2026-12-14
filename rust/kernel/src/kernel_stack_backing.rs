@@ -181,7 +181,7 @@ fn release(
 pub unsafe extern "C" fn starstruck_rust_kernel_stack_backing_init(
     backing: *mut KernelStackBacking,
 ) {
-    if let Some(backing) = (unsafe { backing_mut(backing) }) {
+    if let Some(backing) = unsafe { backing_mut(backing) } {
         clear_backing(backing);
     }
 }
