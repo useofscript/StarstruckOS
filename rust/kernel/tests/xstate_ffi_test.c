@@ -79,6 +79,61 @@ int starstruck_kernel_stack_backing_release(void *backing, void *ranges, void *p
     return 1;
 }
 
+/* The stack-backing Rust module retains C virtual-stack and PMM/VMM primitives. */
+int starstruck_kernel_stack_validate(const void *stack, const void *ranges)
+{
+    (void)stack;
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_kernel_stack_reserve(void *stack, void *ranges, uint64_t pages)
+{
+    (void)stack;
+    (void)ranges;
+    (void)pages;
+    return 1;
+}
+
+int starstruck_kernel_stack_release(void *stack, void *ranges)
+{
+    (void)stack;
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_pmm_alloc_page(void *pmm, uint64_t *physical_address_out)
+{
+    (void)pmm;
+    (void)physical_address_out;
+    return 1;
+}
+
+int starstruck_pmm_free_page(void *pmm, uint64_t physical_address)
+{
+    (void)pmm;
+    (void)physical_address;
+    return 1;
+}
+
+int starstruck_vmm_map_page(void *vmm, void *pmm, uint64_t physical_address, uint64_t virtual_address)
+{
+    (void)vmm;
+    (void)pmm;
+    (void)physical_address;
+    (void)virtual_address;
+    return 1;
+}
+
+int starstruck_vmm_unmap_page(void *vmm, void *pmm, uint64_t physical_address, uint64_t virtual_address)
+{
+    (void)vmm;
+    (void)pmm;
+    (void)physical_address;
+    (void)virtual_address;
+    return 1;
+}
+
 int starstruck_x64_task_context_initialize(
     void *context, uint64_t stack_base, uint64_t stack_size,
     void (*entry)(void), void *argument, void (*on_exit)(void))
