@@ -55,6 +55,8 @@ This is an EFI application smoke test, not yet a kernel loader. ELF64 loading, E
 
 ## Roadmap
 
+For the verified implementation status, prioritized milestones, and acceptance criteria, see the [detailed development roadmap](docs/ROADMAP.md).
+
 - [x] Define a from-scratch BIOS boot chain and freestanding kernel scaffold.
 - [x] Add COM1 serial diagnostics and BIOS QEMU boot smoke tests.
 - [x] Define boot ABI, boot-state, crash-record, and recovery-validation contracts.
