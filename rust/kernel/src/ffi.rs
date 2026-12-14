@@ -4,8 +4,8 @@
 //! register operations with explicit capability and sequencing checks.
 
 use crate::xstate::{
-    XCR0_LEGACY, XstateCapabilities, XstateMode, XstateSelectionInput,
-    select_configuration, valid_xcr0_selection,
+    XCR0_LEGACY, XstateCapabilities, XstateMode, XstateSelectionInput, select_configuration,
+    valid_xcr0_selection,
 };
 
 pub const FLAG_FXSR_SUPPORTED: u32 = 1 << 0;
@@ -209,7 +209,6 @@ pub extern "C" fn starstruck_rust_xstate_read_enabled_area_size() -> u32 {
     }
 }
 
-
 const CR0_MP: u64 = 1 << 1;
 const CR0_EM: u64 = 1 << 2;
 const CR0_NE: u64 = 1 << 5;
@@ -326,10 +325,7 @@ pub unsafe extern "C" fn starstruck_rust_xstate_disable_osxsave() -> u32 {
 /// # Safety
 /// Must be called at CPL0 with CR4.OSXSAVE enabled and before task execution.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn starstruck_rust_xstate_write_xcr0(
-    mask: u64,
-    supported_xcr0: u64,
-) -> u32 {
+pub unsafe extern "C" fn starstruck_rust_xstate_write_xcr0(mask: u64, supported_xcr0: u64) -> u32 {
     if !valid_xcr0_selection(mask, supported_xcr0) {
         return 0;
     }
