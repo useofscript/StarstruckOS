@@ -7,6 +7,7 @@ use core::ffi::c_void;
 use core::mem::{align_of, offset_of, size_of};
 use core::ptr;
 
+use crate::kernel_stack::VirtualRangeAllocator;
 use crate::task_context::X64TaskContext;
 use crate::task_manager::{TASK_FREE, TASK_INVALID_ID, TASK_RUNNING, TASK_ZOMBIE, TaskManager};
 
@@ -69,7 +70,7 @@ const _: () = assert!(size_of::<TaskRuntime>() == 158336);
 const _: () = assert!(align_of::<TaskRuntime>() == 64);
 
 unsafe extern "C" {
-    fn starstruck_vrange_validate(ranges: *const c_void) -> i32;
+    fn starstruck_vrange_validate(ranges: *const VirtualRangeAllocator) -> i32;
     fn starstruck_pmm_validate(pmm: *const c_void) -> i32;
     fn starstruck_kernel_stack_backing_init(backing: *mut KernelStackBacking);
     fn starstruck_kernel_stack_backing_validate(
@@ -127,7 +128,7 @@ fn dependencies_valid(runtime: &TaskRuntime) -> bool {
 
     // SAFETY: The runtime stores the opaque allocator pointers supplied at initialization.
     unsafe {
-        starstruck_vrange_validate(runtime.ranges) != 0 && starstruck_pmm_validate(runtime.pmm) != 0
+        starstruck_vrange_validate(runtime.ranges.cast()) != 0 && starstruck_pmm_validate(runtime.pmm) != 0
     }
 }
 
