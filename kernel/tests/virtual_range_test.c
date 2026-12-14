@@ -3,6 +3,12 @@
 
 #include "virtual_range.h"
 
+_Static_assert(sizeof(struct starstruck_vrange) == 16U, "virtual range ABI size changed");
+_Static_assert(sizeof(struct starstruck_vrange_allocator) == 6192U,
+               "virtual range allocator ABI size changed");
+_Static_assert(offsetof(struct starstruck_vrange_allocator, allocated_ranges) == 2048U,
+               "virtual range allocation offset changed");
+
 /* This test covers only the virtual range allocator. Stub unrelated symbols
  * referenced by other modules in the monolithic Rust host archive. */
 uint32_t starstruck_x64_xstate_mode = 0U;
