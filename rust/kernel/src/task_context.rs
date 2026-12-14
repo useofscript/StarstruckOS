@@ -9,8 +9,7 @@ use core::ptr;
 
 use crate::ffi::{MODE_FXSAVE, MODE_XSAVE};
 use crate::xstate::{
-    XCR0_AVX, XCR0_LEGACY, XSAVE_LEGACY_AREA_SIZE, XSAVE_MINIMUM_AREA_SIZE,
-    XSTATE_MAX_AREA_SIZE,
+    XCR0_AVX, XCR0_LEGACY, XSAVE_LEGACY_AREA_SIZE, XSAVE_MINIMUM_AREA_SIZE, XSTATE_MAX_AREA_SIZE,
 };
 
 const TASK_CONTEXT_STACK_MINIMUM: u64 = 4096;
@@ -64,17 +63,11 @@ unsafe extern "C" {
 fn xstate_configuration_valid() -> bool {
     // SAFETY: The C globals are initialized once during bootstrap and remain
     // stable while task contexts are prepared or validated.
-    let mode = unsafe {
-        ptr::read_volatile(ptr::addr_of!(starstruck_x64_xstate_mode))
-    };
+    let mode = unsafe { ptr::read_volatile(ptr::addr_of!(starstruck_x64_xstate_mode)) };
     // SAFETY: Same immutable-after-bootstrap configuration contract.
-    let area_size = unsafe {
-        ptr::read_volatile(ptr::addr_of!(starstruck_x64_xstate_area_size))
-    };
+    let area_size = unsafe { ptr::read_volatile(ptr::addr_of!(starstruck_x64_xstate_area_size)) };
     // SAFETY: Same immutable-after-bootstrap configuration contract.
-    let mask = unsafe {
-        ptr::read_volatile(ptr::addr_of!(starstruck_x64_xstate_mask))
-    };
+    let mask = unsafe { ptr::read_volatile(ptr::addr_of!(starstruck_x64_xstate_mask)) };
 
     if mode == MODE_FXSAVE {
         return area_size == XSAVE_LEGACY_AREA_SIZE;
@@ -138,9 +131,7 @@ pub unsafe extern "C" fn starstruck_rust_task_context_prepare_current(
 /// # Safety
 /// The context pointer must reference a readable, initialized context object.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn starstruck_rust_task_context_valid(
-    context: *const X64TaskContext,
-) -> u32 {
+pub unsafe extern "C" fn starstruck_rust_task_context_valid(context: *const X64TaskContext) -> u32 {
     if context.is_null() || (context as usize & 0x3F) != 0 || !xstate_configuration_valid() {
         return 0;
     }
