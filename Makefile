@@ -109,6 +109,32 @@ test-boot-manifest: | $(BUILD)
 		nm -u $(BUILD)/boot_manifest_freestanding.o; \
 		echo "boot_manifest.c must not depend on outside symbols"; exit 1; fi
 
+MONOCYPHER_SRCS := third_party/monocypher/monocypher.c \
+                   third_party/monocypher/monocypher-ed25519.c
+
+.PHONY: test-boot-verify
+test: test-boot-verify
+test-boot-verify: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -Iboot/state -Ithird_party/monocypher \
+		boot/state/boot_manifest.c boot/state/boot_verify.c $(MONOCYPHER_SRCS) \
+		boot/tests/boot_verify_test.c -o $(BUILD)/boot_verify_test
+	$(BUILD)/boot_verify_test
+	$(CC) $(UEFI_CFLAGS) -Ithird_party/monocypher -c boot/state/boot_verify.c \
+		-o $(BUILD)/boot_verify_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -c third_party/monocypher/monocypher.c \
+		-o $(BUILD)/monocypher_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -c third_party/monocypher/monocypher-ed25519.c \
+		-o $(BUILD)/monocypher_ed25519_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -c boot/state/boot_manifest.c \
+		-o $(BUILD)/boot_manifest_uefi_freestanding.o
+	$(LD) -r -o $(BUILD)/boot_verify_combined.o $(BUILD)/boot_verify_freestanding.o \
+		$(BUILD)/monocypher_freestanding.o $(BUILD)/monocypher_ed25519_freestanding.o \
+		$(BUILD)/boot_manifest_uefi_freestanding.o
+	@if nm -u $(BUILD)/boot_verify_combined.o | grep -q .; then \
+		nm -u $(BUILD)/boot_verify_combined.o; \
+		echo "boot verification must not depend on outside symbols"; exit 1; fi
+
 $(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/frame_metadata.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
 

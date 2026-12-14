@@ -9,7 +9,7 @@
  *
  * The boot manifest is a small file on the EFI System Partition that lists
  * the kernel, optional initrd and recovery image, each with its exact size
- * and SHA-256 hash, plus a security version number (SVN) for anti-rollback
+ * and SHA-512 hash, plus a security version number (SVN) for anti-rollback
  * and an Ed25519 signature over everything before the signature.
  * See docs/security/BOOT_MANIFEST.md and docs/security/SECURITY_DESIGN.md §4.
  *
@@ -26,12 +26,12 @@
 #define STARSTRUCK_BOOT_MANIFEST_MAGIC 0x4D425353u /* "SSBM" little-endian */
 #define STARSTRUCK_BOOT_MANIFEST_VERSION 1u
 #define STARSTRUCK_BOOT_MANIFEST_HEADER_SIZE 64u
-#define STARSTRUCK_BOOT_MANIFEST_ENTRY_SIZE 128u
+#define STARSTRUCK_BOOT_MANIFEST_ENTRY_SIZE 160u
 #define STARSTRUCK_BOOT_MANIFEST_MAX_ENTRIES 4u
 #define STARSTRUCK_BOOT_MANIFEST_SIGNATURE_SIZE 64u
 #define STARSTRUCK_BOOT_MANIFEST_KEY_ID_SIZE 8u
 #define STARSTRUCK_BOOT_MANIFEST_BUILD_ID_SIZE 16u
-#define STARSTRUCK_BOOT_MANIFEST_SHA256_SIZE 32u
+#define STARSTRUCK_BOOT_MANIFEST_SHA512_SIZE 64u
 #define STARSTRUCK_BOOT_MANIFEST_PATH_SIZE 80u
 /* Largest image any entry may describe: 512 MiB. */
 #define STARSTRUCK_BOOT_MANIFEST_MAX_IMAGE_SIZE (UINT64_C(512) << 20)
@@ -70,7 +70,7 @@ enum starstruck_boot_manifest_result {
 struct starstruck_boot_manifest_entry {
     uint32_t role;
     uint64_t image_size;
-    uint8_t sha256[STARSTRUCK_BOOT_MANIFEST_SHA256_SIZE];
+    uint8_t sha512[STARSTRUCK_BOOT_MANIFEST_SHA512_SIZE];
     /* NUL-terminated ESP path such as "\EFI\STARSTRUCK\KERNEL.ELF". */
     char path[STARSTRUCK_BOOT_MANIFEST_PATH_SIZE];
 };
@@ -110,13 +110,13 @@ const struct starstruck_boot_manifest_entry *starstruck_boot_manifest_find(
     uint32_t role);
 
 /*
- * Compares a loaded image's size and SHA-256 (computed by the caller) with
+ * Compares a loaded image's size and SHA-512 (computed by the caller) with
  * a manifest entry. The hash comparison takes the same time whether or not
  * the hashes match.
  */
 enum starstruck_boot_manifest_result starstruck_boot_manifest_check_image(
     const struct starstruck_boot_manifest_entry *entry,
     uint64_t image_size,
-    const uint8_t sha256[STARSTRUCK_BOOT_MANIFEST_SHA256_SIZE]);
+    const uint8_t sha512[STARSTRUCK_BOOT_MANIFEST_SHA512_SIZE]);
 
 #endif

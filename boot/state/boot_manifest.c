@@ -9,7 +9,7 @@
  *   6  u16 header_size      64
  *   8  u32 total_size       whole file, signature included
  *  12  u16 entry_count      1..4
- *  14  u16 entry_size       128
+ *  14  u16 entry_size       160
  *  16  u32 flags            must be 0
  *  20  u32 reserved         must be 0
  *  24  u8  key_id[8]
@@ -18,12 +18,12 @@
  *  40  u64 release_id
  *  48  u8  build_id[16]
  *
- * Entry, 128 bytes, entry_count times:
+ * Entry, 160 bytes, entry_count times:
  *   0  u32 role
  *   4  u32 flags            must be 0
  *   8  u64 image_size       1..512 MiB
- *  16  u8  sha256[32]
- *  48  char path[80]        NUL-terminated, NUL-padded
+ *  16  u8  sha512[64]
+ *  80  char path[80]        NUL-terminated, NUL-padded
  *
  * Signature, 64 bytes: Ed25519 over every byte before it.
  */
@@ -45,8 +45,8 @@
 #define ENT_ROLE 0u
 #define ENT_FLAGS 4u
 #define ENT_IMAGE_SIZE 8u
-#define ENT_SHA256 16u
-#define ENT_PATH 48u
+#define ENT_SHA512 16u
+#define ENT_PATH 80u
 
 _Static_assert(HDR_BUILD_ID + STARSTRUCK_BOOT_MANIFEST_BUILD_ID_SIZE ==
                STARSTRUCK_BOOT_MANIFEST_HEADER_SIZE,
@@ -179,8 +179,8 @@ static enum starstruck_boot_manifest_result parse_entry(
 
     entry->role = role;
     entry->image_size = image_size;
-    copy_bytes(entry->sha256, raw + ENT_SHA256,
-               STARSTRUCK_BOOT_MANIFEST_SHA256_SIZE);
+    copy_bytes(entry->sha512, raw + ENT_SHA512,
+               STARSTRUCK_BOOT_MANIFEST_SHA512_SIZE);
     copy_bytes((uint8_t *)entry->path, raw + ENT_PATH,
                STARSTRUCK_BOOT_MANIFEST_PATH_SIZE);
     return STARSTRUCK_BOOT_MANIFEST_OK;
@@ -307,15 +307,15 @@ const struct starstruck_boot_manifest_entry *starstruck_boot_manifest_find(
 enum starstruck_boot_manifest_result starstruck_boot_manifest_check_image(
     const struct starstruck_boot_manifest_entry *entry,
     uint64_t image_size,
-    const uint8_t sha256[STARSTRUCK_BOOT_MANIFEST_SHA256_SIZE])
+    const uint8_t sha512[STARSTRUCK_BOOT_MANIFEST_SHA512_SIZE])
 {
     uint8_t difference = 0u;
     size_t i;
 
-    if (entry == NULL || sha256 == NULL)
+    if (entry == NULL || sha512 == NULL)
         return STARSTRUCK_BOOT_MANIFEST_ERR_ARGUMENT;
-    for (i = 0; i < STARSTRUCK_BOOT_MANIFEST_SHA256_SIZE; ++i)
-        difference |= (uint8_t)(entry->sha256[i] ^ sha256[i]);
+    for (i = 0; i < STARSTRUCK_BOOT_MANIFEST_SHA512_SIZE; ++i)
+        difference |= (uint8_t)(entry->sha512[i] ^ sha512[i]);
     if (difference != 0u || entry->image_size != image_size)
         return STARSTRUCK_BOOT_MANIFEST_ERR_IMAGE_MISMATCH;
     return STARSTRUCK_BOOT_MANIFEST_OK;
