@@ -4,6 +4,51 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/* Task-context tests do not exercise the resource-owning task runtime. */
+int starstruck_vrange_validate(const void *ranges)
+{
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_pmm_validate(const void *pmm)
+{
+    (void)pmm;
+    return 1;
+}
+
+void starstruck_kernel_stack_backing_init(void *backing)
+{
+    (void)backing;
+}
+
+int starstruck_kernel_stack_backing_validate(const void *backing, const void *ranges)
+{
+    (void)backing;
+    (void)ranges;
+    return 1;
+}
+
+int starstruck_kernel_stack_backing_reserve(
+    void *backing, void *ranges, void *pmm, void *vmm, uint64_t stack_pages)
+{
+    (void)backing;
+    (void)ranges;
+    (void)pmm;
+    (void)vmm;
+    (void)stack_pages;
+    return 1;
+}
+
+int starstruck_kernel_stack_backing_release(void *backing, void *ranges, void *pmm, void *vmm)
+{
+    (void)backing;
+    (void)ranges;
+    (void)pmm;
+    (void)vmm;
+    return 1;
+}
+
 static struct starstruck_x64_task_context main_context;
 static struct starstruck_x64_task_context worker_context;
 static uint8_t worker_stack[16U * 1024U] __attribute__((aligned(4096)));
