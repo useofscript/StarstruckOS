@@ -92,7 +92,7 @@ fn find_index(manager: &TaskManager, task_id: u64) -> Option<usize> {
 }
 
 unsafe fn manager_ref<'a>(manager: *const TaskManager) -> Option<&'a TaskManager> {
-    if manager.is_null() || (manager as usize) % core::mem::align_of::<TaskManager>() != 0 {
+    if manager.is_null() || manager as usize & (core::mem::align_of::<TaskManager>() - 1) != 0 {
         return None;
     }
     // SAFETY: The C ABI contract requires a readable manager object.
@@ -107,6 +107,10 @@ unsafe fn manager_mut<'a>(manager: *mut TaskManager) -> Option<&'a mut TaskManag
     Some(unsafe { &mut *manager })
 }
 
+/// Initialize the fixed-capacity registry.
+///
+/// # Safety
+/// A non-null manager pointer must reference writable, aligned storage for a `TaskManager`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn starstruck_rust_task_manager_init(
     manager: *mut TaskManager,
@@ -126,6 +130,10 @@ pub unsafe extern "C" fn starstruck_rust_task_manager_init(
     1
 }
 
+/// Validate the registry's layout-independent lifecycle invariants.
+///
+/// # Safety
+/// A non-null manager pointer must reference readable, aligned storage for a `TaskManager`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn starstruck_rust_task_manager_validate(manager: *const TaskManager) -> u32 {
     let Some(manager) = (unsafe { manager_ref(manager) }) else {
@@ -134,12 +142,16 @@ pub unsafe extern "C" fn starstruck_rust_task_manager_validate(manager: *const T
     u32::from(validate(manager))
 }
 
+/// Allocate a monotonic task ID and mark its slot READY.
+///
+/// # Safety
+/// The manager must be exclusively writable. `task_id_out` must reference a separate, writable, aligned `u64`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn starstruck_rust_task_create(
     manager: *mut TaskManager,
     task_id_out: *mut u64,
 ) -> u32 {
-    if task_id_out.is_null() || (task_id_out as usize) % core::mem::align_of::<u64>() != 0 {
+    if task_id_out.is_null() || task_id_out as usize & (core::mem::align_of::<u64>() - 1) != 0 {
         return 0;
     }
     let task_id = {
@@ -171,6 +183,14 @@ pub unsafe extern "C" fn starstruck_rust_task_create(
     1
 }
 
+/// Select the next READY task in round-robin order, skipping excluded IDs.
+///
+/// # Safety
+/// The manager must be exclusively writable. A nonzero exclusion count requires a readable array of that many IDs. The output must be a separate, writable, aligned `u64`.
+/// Select the next READY task in round-robin order.
+///
+/// # Safety
+/// The manager must be exclusively writable and the output must reference a separate, writable, aligned `u64`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn starstruck_rust_task_schedule_next_excluding(
     manager: *mut TaskManager,
@@ -183,7 +203,7 @@ pub unsafe extern "C" fn starstruck_rust_task_schedule_next_excluding(
         || excluded_count > TASK_MAX_COUNT
         || (excluded_count != 0
             && (excluded_task_ids.is_null()
-                || (excluded_task_ids as usize) % core::mem::align_of::<u64>() != 0))
+                || excluded_task_ids as usize & (core::mem::align_of::<u64>() - 1) != 0))
     {
         return 0;
     }
@@ -252,24 +272,44 @@ unsafe fn transition_current(manager: *mut TaskManager, next_state: u32) -> u32 
     1
 }
 
+/// Move the current RUNNING task back to READY.
+///
+/// # Safety
+/// The manager pointer must reference an exclusively writable, valid `TaskManager`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn starstruck_rust_task_yield_current(manager: *mut TaskManager) -> u32 {
     // SAFETY: The caller supplies an exclusive manager pointer.
     unsafe { transition_current(manager, TASK_READY) }
 }
 
+/// Move the current RUNNING task to BLOCKED.
+///
+/// # Safety
+/// The manager pointer must reference an exclusively writable, valid `TaskManager`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn starstruck_rust_task_block_current(manager: *mut TaskManager) -> u32 {
     // SAFETY: The caller supplies an exclusive manager pointer.
     unsafe { transition_current(manager, TASK_BLOCKED) }
 }
 
+/// Move the current RUNNING task to ZOMBIE.
+///
+/// # Safety
+/// The manager pointer must reference an exclusively writable, valid `TaskManager`.
+/// Mark a non-running READY or BLOCKED task as ZOMBIE.
+///
+/// # Safety
+/// The manager pointer must reference an exclusively writable, valid `TaskManager`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn starstruck_rust_task_terminate_current(manager: *mut TaskManager) -> u32 {
     // SAFETY: The caller supplies an exclusive manager pointer.
     unsafe { transition_current(manager, TASK_ZOMBIE) }
 }
 
+/// Move a BLOCKED task to READY.
+///
+/// # Safety
+/// The manager pointer must reference an exclusively writable, valid `TaskManager`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn starstruck_rust_task_wake(manager: *mut TaskManager, task_id: u64) -> u32 {
     let Some(manager) = (unsafe { manager_mut(manager) }) else {
@@ -309,6 +349,10 @@ pub unsafe extern "C" fn starstruck_rust_task_terminate(
     1
 }
 
+/// Release a ZOMBIE task's registry slot.
+///
+/// # Safety
+/// The manager pointer must reference an exclusively writable, valid `TaskManager`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn starstruck_rust_task_reap(manager: *mut TaskManager, task_id: u64) -> u32 {
     let Some(manager) = (unsafe { manager_mut(manager) }) else {
@@ -327,6 +371,10 @@ pub unsafe extern "C" fn starstruck_rust_task_reap(manager: *mut TaskManager, ta
     1
 }
 
+/// Find a registered task without changing lifecycle state.
+///
+/// # Safety
+/// A non-null manager pointer must reference readable, aligned storage for a `TaskManager`. The returned pointer is valid only while that manager remains alive and unmodified.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn starstruck_rust_task_find(
     manager: *const TaskManager,
