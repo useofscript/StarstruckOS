@@ -1,15 +1,21 @@
-//! C ABI for read-only virtio PCI discovery.
+//! C ABI for virtio PCI discovery and the first virtio-blk read.
 //!
 //! The C kernel walks the PCI bus and, for each function, asks Rust whether
 //! it is a virtio device and whether its capability list describes a usable
 //! modern register layout. Rust reads configuration space only through the
 //! callback the caller supplies, and never writes it.
+//!
+//! [`starstruck_rust_virtio_blk_read_sector`] drives one read-only request on
+//! a virtio-blk device whose registers and DMA pages the C side has mapped,
+//! and always resets the device before returning so no DMA stays active.
 
 use core::ffi::c_void;
+use core::ptr;
 
+use super::blk::{BlkError, DmaRegion, MmioBlkTransport, SECTOR_SIZE, VirtioBlk};
 use super::pci::{
-    PciConfigSpace, VirtioCapabilityError, VirtioDeviceKind, VirtioRegion, classify_device,
-    parse_virtio_capabilities,
+    BarKind, PciConfigSpace, VirtioCapabilityError, VirtioDeviceKind, VirtioRegion,
+    classify_device, decode_bar, parse_virtio_capabilities,
 };
 
 /// Reads one dword of the probed function's configuration space.
@@ -158,6 +164,207 @@ pub unsafe extern "C" fn starstruck_rust_virtio_pci_probe(
     status
 }
 
+/// Highest physical address bit a device region may reach (52-bit physical).
+const PHYSICAL_ADDRESS_LIMIT: u64 = 1 << 52;
+
+/// Resolve a virtio register region to a physical address.
+///
+/// `bar_low` and `bar_high` are the raw BAR register and the one after it
+/// (only used for a 64-bit BAR). Only memory BARs are accepted. Returns 1 and
+/// stores the address on success, 0 on any failure. Reads nothing itself.
+///
+/// # Safety
+///
+/// `physical_out` must be null or valid for a `u64` write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_virtio_region_physical(
+    bar_low: u32,
+    bar_high: u32,
+    region_offset: u32,
+    region_length: u32,
+    physical_out: *mut u64,
+) -> u32 {
+    if physical_out.is_null() || region_length == 0 {
+        return 0;
+    }
+    let base = match decode_bar(bar_low, bar_high) {
+        BarKind::Memory32 { address, .. } => u64::from(address),
+        BarKind::Memory64 { address, .. } => address,
+        _ => return 0,
+    };
+    let Some(start) = base.checked_add(u64::from(region_offset)) else {
+        return 0;
+    };
+    match start.checked_add(u64::from(region_length)) {
+        Some(end) if end <= PHYSICAL_ADDRESS_LIMIT => {
+            // SAFETY: checked non-null above; caller guarantees validity.
+            unsafe { physical_out.write(start) };
+            1
+        }
+        _ => 0,
+    }
+}
+
+/// Mapped register windows of one virtio-blk device.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirtioBlkMmioFfi {
+    pub common: u64,
+    pub notify: u64,
+    pub device: u64,
+    pub common_length: u32,
+    pub notify_length: u32,
+    pub device_length: u32,
+    pub notify_offset_multiplier: u32,
+}
+
+/// One page of DMA memory: its kernel pointer and its bus (physical) address.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirtioDmaPageFfi {
+    pub virt: u64,
+    pub phys: u64,
+}
+
+pub const BLK_READ_OK: u32 = 0;
+pub const BLK_READ_BAD_ARGUMENT: u32 = 1;
+pub const BLK_READ_INIT_FAILED: u32 = 2;
+pub const BLK_READ_REQUEST_FAILED: u32 = 3;
+/// The device could not be reset: DMA may still be active, so the caller
+/// must not reuse or release the DMA pages.
+pub const BLK_READ_RESET_FAILED: u32 = 4;
+
+const DMA_PAGE_SIZE: usize = 4096;
+const POLL_LIMIT: u32 = 10_000_000;
+
+const fn blk_error_code(error: BlkError) -> u32 {
+    match error {
+        BlkError::Transport(_) => 1,
+        BlkError::Queue(_) => 2,
+        BlkError::BadRegion => 3,
+        BlkError::QueueUnavailable => 4,
+        BlkError::QueueTooSmall => 5,
+        BlkError::NotifyOutOfRange => 6,
+        BlkError::DeviceConfigRead => 7,
+        BlkError::EmptyDisk => 8,
+        BlkError::SectorOutOfRange => 9,
+        BlkError::Timeout => 10,
+        BlkError::UnexpectedCompletion => 11,
+        BlkError::ShortTransfer => 12,
+        BlkError::DeviceStatus(_) => 13,
+    }
+}
+
+fn dma_region(page: &VirtioDmaPageFfi) -> Option<DmaRegion> {
+    if page.virt == 0
+        || page.phys == 0
+        || !page.virt.is_multiple_of(DMA_PAGE_SIZE as u64)
+        || !page.phys.is_multiple_of(DMA_PAGE_SIZE as u64)
+    {
+        return None;
+    }
+    Some(DmaRegion {
+        virt: page.virt as *mut u8,
+        phys: page.phys,
+        len: DMA_PAGE_SIZE,
+    })
+}
+
+/// Initialize a virtio-blk device, read one sector, and reset the device.
+///
+/// Returns one of the `BLK_READ_*` codes. On failure, `detail_out` (if not
+/// null) receives a non-zero code naming the driver error. The device is
+/// reset before returning whenever initialization got far enough to touch
+/// it; only [`BLK_READ_RESET_FAILED`] means that reset did not complete.
+///
+/// # Safety
+///
+/// `mmio` must describe uncached mappings of the device's common, notify and
+/// device-config windows. `queue_page` and `request_page` must each be a
+/// distinct, zeroed, page-aligned 4 KiB page that the device can reach at
+/// `phys` and the CPU at `virt`, used by nothing else during the call.
+/// `sector_out` must be valid for 512 bytes of writes, and `capacity_out` and
+/// `detail_out` must be null or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_virtio_blk_read_sector(
+    mmio: *const VirtioBlkMmioFfi,
+    queue_page: *const VirtioDmaPageFfi,
+    request_page: *const VirtioDmaPageFfi,
+    sector: u64,
+    sector_out: *mut u8,
+    capacity_out: *mut u64,
+    detail_out: *mut u32,
+) -> u32 {
+    let report = |detail: u32| {
+        if !detail_out.is_null() {
+            // SAFETY: caller guarantees a non-null `detail_out` is writable.
+            unsafe { detail_out.write(detail) };
+        }
+    };
+    report(0);
+    if mmio.is_null() || queue_page.is_null() || request_page.is_null() || sector_out.is_null() {
+        return BLK_READ_BAD_ARGUMENT;
+    }
+    // SAFETY: checked non-null; caller guarantees they point to valid values.
+    let (mmio, queue_page, request_page) = unsafe { (*mmio, *queue_page, *request_page) };
+    let (Some(queue_mem), Some(request_mem)) = (dma_region(&queue_page), dma_region(&request_page))
+    else {
+        return BLK_READ_BAD_ARGUMENT;
+    };
+    if queue_page.phys == request_page.phys {
+        return BLK_READ_BAD_ARGUMENT;
+    }
+    // SAFETY: the caller guarantees the windows are mapped with these lengths.
+    let transport = unsafe {
+        MmioBlkTransport::new(
+            mmio.common as *mut u8,
+            mmio.common_length as usize,
+            mmio.notify as *mut u8,
+            mmio.notify_length as usize,
+            mmio.notify_offset_multiplier,
+            mmio.device as *mut u8,
+            mmio.device_length as usize,
+        )
+    };
+    let Some(mut transport) = transport else {
+        return BLK_READ_BAD_ARGUMENT;
+    };
+    // SAFETY: the queue page meets `init`'s requirements (see above).
+    let mut device = match unsafe { VirtioBlk::init(&mut transport, queue_mem, POLL_LIMIT) } {
+        Ok(device) => device,
+        Err(error) => {
+            report(blk_error_code(error));
+            // `init` resets the device on its own failure paths; a reset that
+            // times out shows up as a transport error from negotiation.
+            return BLK_READ_INIT_FAILED;
+        }
+    };
+    if !capacity_out.is_null() {
+        // SAFETY: caller guarantees a non-null `capacity_out` is writable.
+        unsafe { capacity_out.write(device.capacity_sectors()) };
+    }
+    let mut data = [0u8; SECTOR_SIZE];
+    // SAFETY: the request page meets `read_sector`'s requirements.
+    let result = unsafe { device.read_sector(request_mem, sector, &mut data) };
+    if device.shutdown().is_err() {
+        report(blk_error_code(BlkError::Transport(
+            super::transport::TransportError::ResetTimeout,
+        )));
+        return BLK_READ_RESET_FAILED;
+    }
+    match result {
+        Ok(()) => {
+            // SAFETY: caller guarantees 512 writable bytes at `sector_out`.
+            unsafe { ptr::copy_nonoverlapping(data.as_ptr(), sector_out, SECTOR_SIZE) };
+            BLK_READ_OK
+        }
+        Err(error) => {
+            report(blk_error_code(error));
+            BLK_READ_REQUEST_FAILED
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +505,80 @@ mod tests {
     fn c_layout_is_stable() {
         assert_eq!(core::mem::size_of::<VirtioRegionFfi>(), 12);
         assert_eq!(core::mem::size_of::<VirtioPciProbeResult>(), 16 + 4 * 12);
+    }
+
+    #[test]
+    fn region_physical_accepts_memory_bars_only() {
+        let mut out = 0u64;
+        // 64-bit memory BAR at 0x8_0000_0000, region at +0x3000.
+        let ok = unsafe {
+            starstruck_rust_virtio_region_physical(0x0000_000C, 0x8, 0x3000, 0x1000, &mut out)
+        };
+        assert_eq!((ok, out), (1, 0x8_0000_3000));
+        // 32-bit memory BAR.
+        let ok =
+            unsafe { starstruck_rust_virtio_region_physical(0xFEBD_0000, 0, 0x10, 0x38, &mut out) };
+        assert_eq!((ok, out), (1, 0xFEBD_0010));
+        // I/O BARs, unassigned BARs, empty regions and null outputs fail.
+        for (low, high, len) in [(0xC001, 0, 4), (0, 0, 4), (0xFEBD_0000, 0, 0)] {
+            let ok = unsafe { starstruck_rust_virtio_region_physical(low, high, 0, len, &mut out) };
+            assert_eq!(ok, 0);
+        }
+        let ok = unsafe {
+            starstruck_rust_virtio_region_physical(0xFEBD_0000, 0, 0, 4, core::ptr::null_mut())
+        };
+        assert_eq!(ok, 0);
+        // A region past the 52-bit physical limit fails.
+        let ok = unsafe {
+            starstruck_rust_virtio_region_physical(0xFFFF_F00C, 0x000F_FFFF, 0, 0x2000, &mut out)
+        };
+        assert_eq!(ok, 0);
+    }
+
+    #[test]
+    fn blk_read_rejects_bad_arguments() {
+        let mmio = VirtioBlkMmioFfi::default();
+        let page = VirtioDmaPageFfi {
+            virt: 0x1000,
+            phys: 0x1000,
+        };
+        let unaligned = VirtioDmaPageFfi {
+            virt: 0x1008,
+            phys: 0x2000,
+        };
+        let mut sector = [0u8; 512];
+        let mut detail = 99u32;
+        let call = |q: &VirtioDmaPageFfi, r: &VirtioDmaPageFfi, out: *mut u8, d: *mut u32| unsafe {
+            starstruck_rust_virtio_blk_read_sector(&mmio, q, r, 0, out, core::ptr::null_mut(), d)
+        };
+        assert_eq!(
+            call(&page, &unaligned, sector.as_mut_ptr(), &mut detail),
+            BLK_READ_BAD_ARGUMENT
+        );
+        assert_eq!(detail, 0);
+        // The same page for queue and request is refused.
+        assert_eq!(
+            call(&page, &page, sector.as_mut_ptr(), &mut detail),
+            BLK_READ_BAD_ARGUMENT
+        );
+        assert_eq!(
+            call(&page, &page, core::ptr::null_mut(), core::ptr::null_mut()),
+            BLK_READ_BAD_ARGUMENT
+        );
+        // Unmapped (null) register windows are refused before any access.
+        let other = VirtioDmaPageFfi {
+            virt: 0x2000,
+            phys: 0x2000,
+        };
+        assert_eq!(
+            call(&page, &other, sector.as_mut_ptr(), &mut detail),
+            BLK_READ_BAD_ARGUMENT
+        );
+    }
+
+    #[test]
+    fn blk_ffi_struct_layouts_match_the_c_header() {
+        assert_eq!(core::mem::size_of::<VirtioBlkMmioFfi>(), 40);
+        assert_eq!(core::mem::size_of::<VirtioDmaPageFfi>(), 16);
     }
 }

@@ -3,6 +3,8 @@
 #define PTE_PRESENT 0x001ULL
 #define PTE_WRITE   0x002ULL
 #define PTE_USER    0x004ULL
+#define PTE_PWT     0x008ULL
+#define PTE_PCD     0x010ULL
 #define PTE_HUGE    0x080ULL
 #define PTE_ACCESSED 0x020ULL
 #define PTE_DIRTY    0x040ULL
@@ -570,6 +572,89 @@ int starstruck_vmm_unmap_page(
     if (!vmm_ready(vmm)) return 0;
     flags = mapping_lock_acquire(vmm);
     result = unmap_page_locked(vmm, pmm, physical_address, virtual_address);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
+static int physical_page_is_managed(
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address)
+{
+    size_t i;
+    for (i = 0U; i < pmm->managed_range_count; ++i) {
+        uint64_t base = pmm->managed_ranges[i].physical_base;
+        uint64_t pages = pmm->managed_ranges[i].page_count;
+        if (physical_address >= base &&
+            (physical_address - base) / STARSTRUCK_VMM_PAGE_SIZE < pages)
+            return 1;
+    }
+    return 0;
+}
+
+static int map_mmio_page_locked(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t *leaf;
+    if (!vmm_ready(vmm) || pmm == NULL || !valid_page(physical_address) ||
+        !valid_page(virtual_address) ||
+        physical_page_is_managed(pmm, physical_address) ||
+        !walk_to_leaf(vmm, virtual_address, 1, 0, &leaf) ||
+        (*leaf & PTE_PRESENT) != 0U)
+        return 0;
+    *leaf = physical_address | PTE_PRESENT | PTE_WRITE | PTE_PCD | PTE_PWT |
+        PTE_NX;
+    invalidate_page(virtual_address);
+    return 1;
+}
+
+int starstruck_vmm_map_mmio_page(
+    struct starstruck_vmm *vmm,
+    const struct starstruck_pmm *pmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t flags;
+    int result;
+    if (!vmm_ready(vmm)) return 0;
+    flags = mapping_lock_acquire(vmm);
+    result = map_mmio_page_locked(vmm, pmm, physical_address, virtual_address);
+    mapping_lock_release(vmm, flags);
+    return result;
+}
+
+static int unmap_mmio_page_locked(
+    struct starstruck_vmm *vmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t *leaf;
+    uint64_t expected;
+    if (!vmm_ready(vmm) || !valid_page(physical_address) ||
+        !valid_page(virtual_address))
+        return 0;
+    expected = physical_address | PTE_PRESENT | PTE_WRITE | PTE_PCD |
+        PTE_PWT | PTE_NX;
+    if (!walk_to_leaf(vmm, virtual_address, 0, 0, &leaf) ||
+        (*leaf & ~(PTE_ACCESSED | PTE_DIRTY)) != expected)
+        return 0;
+    *leaf = 0U;
+    invalidate_page(virtual_address);
+    return 1;
+}
+
+int starstruck_vmm_unmap_mmio_page(
+    struct starstruck_vmm *vmm,
+    uint64_t physical_address,
+    uint64_t virtual_address)
+{
+    uint64_t flags;
+    int result;
+    if (!vmm_ready(vmm)) return 0;
+    flags = mapping_lock_acquire(vmm);
+    result = unmap_mmio_page_locked(vmm, physical_address, virtual_address);
     mapping_lock_release(vmm, flags);
     return result;
 }

@@ -139,6 +139,66 @@ static void test_non_identity_mapping(void)
     free(physical);
 }
 
+static void test_mmio_mapping(void)
+{
+    uint8_t *physical = aligned_alloc(4096U, 2U * 4096U);
+    uint64_t *root = aligned_alloc(4096U, 4096U);
+    uint8_t *tables = aligned_alloc(4096U, 8U * 4096U);
+    struct starstruck_memory_map_entry map;
+    struct starstruck_pmm pmm;
+    struct starstruck_vmm vmm;
+    const uint64_t window = STARSTRUCK_VMM_MMIO_WINDOW_BASE;
+    /* A page-aligned address outside the PMM's managed RAM. */
+    const uint64_t device = 0x0000000FEBD00000ULL;
+    const uint64_t uncached_rw_nx =
+        0x001ULL | 0x002ULL | 0x008ULL | 0x010ULL | (1ULL << 63);
+    uint64_t page;
+
+    assert(physical != NULL && root != NULL && tables != NULL);
+    for (size_t i = 0U; i < 4096U; ++i) ((uint8_t *)root)[i] = 0U;
+    map.physical_base = (uint64_t)(uintptr_t)physical;
+    map.page_count = 2U;
+    map.type = STARSTRUCK_MEMORY_USABLE;
+    map.attributes = 0U;
+    assert(starstruck_pmm_init(&pmm, &map, 1U, NULL, 0U));
+    assert(starstruck_vmm_init(&vmm, (uint64_t)(uintptr_t)root, root,
+        (uint64_t)(uintptr_t)tables, tables, 8U));
+
+    /* Device pages map uncached, RW and NX. */
+    assert(starstruck_vmm_map_mmio_page(&vmm, &pmm, device, window));
+    assert(*leaf_for(root, window) == (device | uncached_rw_nx));
+    /* A second mapping at the same address is refused. */
+    assert(!starstruck_vmm_map_mmio_page(&vmm, &pmm, device, window));
+    /* Unmap must name the same physical page. */
+    assert(!starstruck_vmm_unmap_mmio_page(&vmm, device + 4096U, window));
+    *leaf_for(root, window) |= 0x020ULL | 0x040ULL;
+    assert(starstruck_vmm_unmap_mmio_page(&vmm, device, window));
+    assert(*leaf_for(root, window) == 0U);
+
+    /* RAM the PMM manages can never be mapped as MMIO, owned or free. */
+    assert(!starstruck_vmm_map_mmio_page(&vmm, &pmm,
+        (uint64_t)(uintptr_t)physical, window));
+    assert(starstruck_pmm_alloc_page(&pmm, &page));
+    assert(!starstruck_vmm_map_mmio_page(&vmm, &pmm, page, window));
+    /* Ordinary RAM mappings cannot be removed through the MMIO call. */
+    assert(starstruck_vmm_map_page(&vmm, &pmm, page, window));
+    assert(!starstruck_vmm_unmap_mmio_page(&vmm, page, window));
+    assert(starstruck_vmm_unmap_page(&vmm, &pmm, page, window));
+    assert(starstruck_pmm_free_page(&pmm, page));
+
+    /* Unaligned, null and non-canonical addresses are refused. */
+    assert(!starstruck_vmm_map_mmio_page(&vmm, &pmm, device + 8U, window));
+    assert(!starstruck_vmm_map_mmio_page(&vmm, &pmm, 0U, window));
+    assert(!starstruck_vmm_map_mmio_page(&vmm, &pmm, device,
+        STARSTRUCK_VMM_LOWER_CANONICAL_LIMIT));
+    assert(!starstruck_vmm_map_mmio_page(&vmm, NULL, device, window));
+    assert(starstruck_pmm_validate(&pmm));
+
+    free(tables);
+    free(root);
+    free(physical);
+}
+
 static void test_user_mapping_permissions(void)
 {
     uint8_t *physical = aligned_alloc(4096U, 4U * 4096U);
@@ -492,6 +552,7 @@ int main(void)
     test_alloc_zero_unmap_and_free();
     test_reject_unowned_and_invalid_pages();
     test_non_identity_mapping();
+    test_mmio_mapping();
     test_user_mapping_permissions();
     test_user_range_page_table_permissions();
     test_vmm_mapping_reference_lifecycle();

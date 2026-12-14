@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* Read-only virtio PCI discovery implemented in rust/kernel/src/virtio/ffi.rs. */
+/* Virtio PCI discovery implemented in rust/kernel/src/virtio/ffi.rs. */
 
 #define STARSTRUCK_VIRTIO_PROBE_NOT_VIRTIO 0U
 #define STARSTRUCK_VIRTIO_PROBE_OK 1U
@@ -41,5 +41,53 @@ uint32_t starstruck_rust_virtio_pci_probe(
     starstruck_virtio_config_read read,
     void *context,
     struct starstruck_virtio_probe_result *output);
+
+/*
+ * First virtio-blk read. Implemented in rust/kernel/src/virtio/ffi.rs.
+ * The caller maps the register windows (uncached) and two DMA pages; Rust
+ * negotiates, programs one queue, reads one sector and resets the device.
+ */
+
+#define STARSTRUCK_VIRTIO_BLK_READ_OK 0U
+#define STARSTRUCK_VIRTIO_BLK_READ_BAD_ARGUMENT 1U
+#define STARSTRUCK_VIRTIO_BLK_READ_INIT_FAILED 2U
+#define STARSTRUCK_VIRTIO_BLK_READ_REQUEST_FAILED 3U
+/* Reset did not complete: DMA may be live, so never release the DMA pages. */
+#define STARSTRUCK_VIRTIO_BLK_READ_RESET_FAILED 4U
+
+struct starstruck_virtio_blk_mmio {
+    uint64_t common;
+    uint64_t notify;
+    uint64_t device;
+    uint32_t common_length;
+    uint32_t notify_length;
+    uint32_t device_length;
+    uint32_t notify_offset_multiplier;
+};
+
+struct starstruck_virtio_dma_page {
+    uint64_t virt;
+    uint64_t phys;
+};
+
+_Static_assert(sizeof(struct starstruck_virtio_blk_mmio) == 40, "virtio-blk mmio ABI");
+_Static_assert(sizeof(struct starstruck_virtio_dma_page) == 16, "virtio dma page ABI");
+
+/* Decodes a memory BAR (no sizing) and returns region physical base; 1 on success. */
+uint32_t starstruck_rust_virtio_region_physical(
+    uint32_t bar_low,
+    uint32_t bar_high,
+    uint32_t region_offset,
+    uint32_t region_length,
+    uint64_t *physical_out);
+
+uint32_t starstruck_rust_virtio_blk_read_sector(
+    const struct starstruck_virtio_blk_mmio *mmio,
+    const struct starstruck_virtio_dma_page *queue_page,
+    const struct starstruck_virtio_dma_page *request_page,
+    uint64_t sector,
+    uint8_t *sector_out,
+    uint64_t *capacity_out,
+    uint32_t *detail_out);
 
 #endif
