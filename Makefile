@@ -19,6 +19,10 @@ UEFI_CFLAGS := -std=gnu11 -O2 -Wall -Wextra -Werror -ffreestanding \
                -fno-stack-protector -fno-stack-check -DEFI_FUNCTION_WRAPPER \
                -I/usr/include/efi -I/usr/include/efi/x86_64 \
                -I/usr/include/efi/protocol
+# Host tests that link the Rust archive without stubbing every C symbol the
+# rest of the archive calls: drop unused sections so only reachable code links.
+RUST_HOST_GC_LDFLAGS := -Wl,--gc-sections
+
 UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
@@ -276,8 +280,9 @@ test-x64-user-process-elf-launch: | $(BUILD)
 		-o $(BUILD)/x64_user_process_elf_launch_test
 	$(BUILD)/x64_user_process_elf_launch_test
 
-test-x64-keyboard: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/keyboard.c kernel/tests/keyboard_test.c -o $(BUILD)/x64_keyboard_test
+test-x64-keyboard: $(BUILD)/rust-kernel-host.a | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/tests/keyboard_test.c \
+		$(BUILD)/rust-kernel-host.a $(RUST_HOST_GC_LDFLAGS) -o $(BUILD)/x64_keyboard_test
 	$(BUILD)/x64_keyboard_test
 
 test-x64-mouse: | $(BUILD)
@@ -304,7 +309,7 @@ test-x64-xstate: | $(BUILD)
 		-o $(BUILD)/x64_xstate_test
 	$(BUILD)/x64_xstate_test
 
-$(BUILD)/rust-kernel-host.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
+$(BUILD)/rust-kernel-host.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs rust/kernel/src/drivers/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
 	cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu --release
 	cp rust/target/x86_64-unknown-linux-gnu/release/libstarstruck_kernel.a $@
 
@@ -373,16 +378,18 @@ test-x64-ps2: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/ps2.c kernel/tests/ps2_test.c -o $(BUILD)/x64_ps2_test
 	$(BUILD)/x64_ps2_test
 
-test-x64-terminal: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/keyboard.c kernel/x86_64/terminal.c kernel/tests/terminal_test.c -o $(BUILD)/x64_terminal_test
+test-x64-terminal: $(BUILD)/rust-kernel-host.a | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/terminal.c kernel/tests/terminal_test.c \
+		$(BUILD)/rust-kernel-host.a $(RUST_HOST_GC_LDFLAGS) -o $(BUILD)/x64_terminal_test
 	$(BUILD)/x64_terminal_test
 
 test-x64-terminal-output: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/terminal_output.c kernel/tests/terminal_output_test.c -o $(BUILD)/x64_terminal_output_test
 	$(BUILD)/x64_terminal_output_test
 
-test-x64-event-loop: | $(BUILD)
-	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/keyboard.c kernel/x86_64/terminal.c kernel/x86_64/mouse.c kernel/x86_64/pointer.c kernel/x86_64/event_loop.c kernel/tests/event_loop_test.c -o $(BUILD)/x64_event_loop_test
+test-x64-event-loop: $(BUILD)/rust-kernel-host.a | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/terminal.c kernel/x86_64/mouse.c kernel/x86_64/pointer.c kernel/x86_64/event_loop.c kernel/tests/event_loop_test.c \
+		$(BUILD)/rust-kernel-host.a $(RUST_HOST_GC_LDFLAGS) -o $(BUILD)/x64_event_loop_test
 	$(BUILD)/x64_event_loop_test
 
 test-x64-shell: | $(BUILD)
@@ -504,9 +511,6 @@ $(BUILD)/kernel64-heap.o: kernel/x86_64/heap.c kernel/x86_64/heap.h | $(BUILD)
 $(BUILD)/kernel64-interrupts.o: kernel/x86_64/interrupts.c kernel/x86_64/interrupts.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/kernel64-keyboard.o: kernel/x86_64/keyboard.c kernel/x86_64/keyboard.h | $(BUILD)
-	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
-
 $(BUILD)/kernel64-ps2.o: kernel/x86_64/ps2.c kernel/x86_64/ps2.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
@@ -564,7 +568,7 @@ $(BUILD)/kernel64-task-manager.o: kernel/x86_64/task_manager.c kernel/x86_64/tas
 $(BUILD)/kernel64-xstate.o: kernel/x86_64/xstate.c kernel/x86_64/xstate.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_XSTATE_FREESTANDING -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/rust-xstate.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
+$(BUILD)/rust-xstate.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs rust/kernel/src/drivers/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
 	cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-none --release
 	cp rust/target/x86_64-unknown-none/release/libstarstruck_kernel.a $@
 
@@ -630,8 +634,8 @@ $(BUILD)/kernel64-task-runtime.o: kernel/x86_64/task_runtime.c kernel/x86_64/tas
 $(BUILD)/kernel64-scheduler.o: kernel/x86_64/scheduler.c kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/task_runtime.h kernel/x86_64/tss.h kernel/x86_64/address_space.h kernel/x86_64/vmm.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_SCHEDULER_FREESTANDING -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/rust-xstate.a kernel/x86_64/linker.ld
-	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-keyboard.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/rust-xstate.a
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/rust-xstate.a kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-interrupts.o $(BUILD)/kernel64-ps2.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-ps2-mouse.o $(BUILD)/kernel64-mouse.o $(BUILD)/kernel64-pointer.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/rust-xstate.a
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
