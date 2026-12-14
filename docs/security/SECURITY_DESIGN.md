@@ -117,6 +117,8 @@ Parsing rules: fixed maximum size, fixed maximum entries, no duplicate roles, pa
 
 The legacy BIOS path is never treated as verified.
 
+The loader also enforces when built with `BOOT_REQUIRE_SIGNED=1`, so a test or release build can require signatures without Secure Boot. Until A/B slots exist (§5.3), a refused kernel is not started: the screen shows the reason and the loader goes to its existing diagnostics fallback instead of offering another entry.
+
 ### 4.6 Cryptography decision
 
 Decided Dec 14, 2026: Monocypher 4.0.3 for Ed25519 and SHA-512. See [CRYPTO_DECISION.md](CRYPTO_DECISION.md).
@@ -213,7 +215,7 @@ Small steps, each with host tests, none touching other areas' code unless agreed
 1. This document and the threat model.
 2. **Boot manifest format and parser** in `boot/state/` (pure C, no crypto), with malformed-input host tests. Done Dec 14, 2026: see [BOOT_MANIFEST.md](BOOT_MANIFEST.md).
 3. **Cryptography decision record** (§4.6). Done Dec 14, 2026: see [CRYPTO_DECISION.md](CRYPTO_DECISION.md), with the signature and hash checks in `boot/state/boot_verify.{h,c}`.
-4. **Signature and hash verification** wired into the UEFI loader behind a policy flag, with a CI test key; OVMF tests for valid, tampered, and rolled-back manifests.
+4. **Signature and hash verification** wired into the UEFI loader behind a policy flag, with a CI test key; OVMF tests for valid, tampered, and rolled-back manifests. Done Dec 14, 2026: see [BOOT_MANIFEST.md](BOOT_MANIFEST.md#what-the-loader-does). Fallback to a known-good entry or recovery after a refusal waits for step 5.
 5. **Trial-boot state machine** (pure logic over the existing boot-state record): attempt counting, revert decision, SVN raise rule, with host tests.
 6. Wire boot-state reads/writes to storage once the protected area exists.
 7. Credentials and handles, in step with kernel core's process work.

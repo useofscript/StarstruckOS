@@ -114,3 +114,5 @@ jobs:
         run: make uefi-app
       - name: Boot removable-media UEFI application under OVMF
         run: make test-uefi
+      - name: Boot signed, tampered and unsigned kernels with a require-signed loader
+        run: make test-uefi-signed-boot
