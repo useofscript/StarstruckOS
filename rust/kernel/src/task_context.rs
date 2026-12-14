@@ -144,12 +144,8 @@ fn context_valid_ref(context: &X64TaskContext) -> bool {
     }
 
     match context.flags {
-        flags if flags == (TASK_CONTEXT_PREPARED | TASK_CONTEXT_INITIAL) => {
-            context.rsp & 0xF == 8
-        }
-        flags if flags == (TASK_CONTEXT_PREPARED | TASK_CONTEXT_SAVED) => {
-            context.rsp & 0xF == 0
-        }
+        flags if flags == (TASK_CONTEXT_PREPARED | TASK_CONTEXT_INITIAL) => context.rsp & 0xF == 8,
+        flags if flags == (TASK_CONTEXT_PREPARED | TASK_CONTEXT_SAVED) => context.rsp & 0xF == 0,
         _ => false,
     }
 }
@@ -211,9 +207,7 @@ pub unsafe extern "C" fn starstruck_rust_task_context_initialize(
     let initial_rsp = stack_end - 8;
 
     // SAFETY: The caller guarantees a writable, aligned context object.
-    if unsafe {
-        starstruck_rust_task_context_prepare_current(context, stack_base, stack_size)
-    } == 0
+    if unsafe { starstruck_rust_task_context_prepare_current(context, stack_base, stack_size) } == 0
     {
         return 0;
     }
