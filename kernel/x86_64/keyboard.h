@@ -1,7 +1,18 @@
 #ifndef STARSTRUCK_X86_64_KEYBOARD_H
 #define STARSTRUCK_X86_64_KEYBOARD_H
 
+#include <stddef.h>
 #include <stdint.h>
+
+/*
+ * The PS/2 keyboard queue and Set-1 decoder are implemented in Rust
+ * (rust/kernel/src/drivers/ps2_keyboard.rs), which exports the functions
+ * below under these exact names. This header is the C ABI: the Rust
+ * structures mirror these layouts, and both sides check them at compile time.
+ *
+ * starstruck_keyboard_enqueue is the IRQ1 producer. The other functions are
+ * for the single foreground consumer.
+ */
 
 #define STARSTRUCK_KEYBOARD_QUEUE_SIZE 128U
 #define STARSTRUCK_KEYBOARD_MOD_SHIFT 0x01U
@@ -32,6 +43,17 @@ struct starstruck_keyboard {
     uint8_t extended_prefix;
     uint8_t pause_bytes_remaining;
 };
+
+_Static_assert(sizeof(struct starstruck_keyboard_event) == 5U,
+               "keyboard event layout must match the Rust driver");
+_Static_assert(offsetof(struct starstruck_keyboard, head) == 128U,
+               "keyboard layout must match the Rust driver");
+_Static_assert(offsetof(struct starstruck_keyboard, dropped_scancodes) == 132U,
+               "keyboard layout must match the Rust driver");
+_Static_assert(offsetof(struct starstruck_keyboard, left_shift_down) == 136U,
+               "keyboard layout must match the Rust driver");
+_Static_assert(sizeof(struct starstruck_keyboard) == 148U,
+               "keyboard layout must match the Rust driver");
 
 void starstruck_keyboard_init(struct starstruck_keyboard *keyboard);
 int starstruck_keyboard_enqueue(struct starstruck_keyboard *keyboard, uint8_t scancode);
