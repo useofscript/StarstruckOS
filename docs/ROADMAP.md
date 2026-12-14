@@ -1,0 +1,134 @@
+# StarstruckOS Roadmap
+
+**Status reviewed:** 2026-12-14  
+**Default branch:** `main`  
+**Direction:** Rust-first, x86-64, UEFI-first, privacy-first, low-memory, performance-measured.
+
+This roadmap is an implementation plan, not a claim that every listed subsystem is production-ready. Status is based on the repository's current source, build targets, tests, and architecture contracts. Emulator smoke tests do not establish hardware compatibility or release readiness.
+
+## 1. Verified baseline
+
+The current repository has advanced beyond the original BIOS bootstrap:
+
+| Subsystem | Verified repository state | Remaining boundary |
+|---|---|---|
+| Legacy BIOS | 16/32-bit experimental boot path and QEMU smoke test | Compatibility/demo path; not the primary architecture |
+| UEFI | x86-64 EFI application, configuration parsing, ELF staging, boot menu, memory-map handling, ExitBootServices and kernel handoff paths | OVMF-tested foundation; hardware and firmware matrix still required |
+| Kernel memory | PMM, VMM, address-space, heap, stack and frame-metadata components with host/runtime tests | Hardening, stress tests, fragmentation and pressure behavior |
+| Interrupts | IDT/ISR, exception diagnostics, TSS and interrupt tests | Complete fault policy, driver IRQ coverage and broader adversarial testing |
+| Execution | Task/context runtime, cooperative single-CPU scheduler, private address-space switching | Not preemptive or SMP; scheduler contract remains cooperative |
+| User execution | User-process preparation, ring-3 entry/IRETQ and syscall smoke-test targets exist | Not a complete general-purpose process, credential, or application runtime |
+| Graphics | GOP framebuffer handoff, software renderer, desktop/window-management components | No GPU acceleration, full display-driver stack or production compositor |
+| Built-in applications | Terminal, Explorer, local Browser shell and App Store catalog/launch actions | Browser has no internet networking; package installation is not implemented |
+| Filesystem | Bounded RAM-only VFS | No persistent block storage; current VFS is deliberately small and volatile |
+| Rust | Pinned toolchain, `no_std` kernel crate, Rust task/runtime/context and extended-state components linked into the kernel build | Kernel remains mixed C/Rust; migration is incremental |
+| Fyxa Sentinel | Recovery architecture and validation contracts | No independently bootable recovery image or autonomous repair engine |
+| Audio | Reproducible source-based system sound assets and staging scripts | No kernel audio driver or integrated sound server/session manager |
+
+The README's older technical-boundaries and roadmap sections do not fully reflect the current source tree. Keep this document as the detailed status ledger and update the README whenever a milestone changes what users can actually run.
+
+## 2. Non-negotiable engineering rules
+
+1. **Rust by default for new subsystems.** Use `no_std` Rust for kernel policy, memory/storage abstractions, process services, and native utilities. Keep assembly for exact CPU entry/context-switch instructions and retain C only at narrow, tested compatibility boundaries.
+2. **No mass rewrite.** Migrate one subsystem at a time. Preserve the C ABI until the Rust implementation passes equivalent host tests and QEMU/OVMF tests.
+3. **No unsupported speed claims.** Describe the project as Rust-first, lightweight and performance-focused. Do not claim it is the fastest OS until repeatable comparisons support that claim.
+4. **Measure memory honestly.** Keep 4 GiB as a practical full-desktop target and 8 GiB as a comfortable baseline, not a claim that more RAM is useless. Report kernel, process, graphics and reclaimable-cache use separately.
+5. **Keep Fyxa out of ring 0.** AI is optional user-space/recovery functionality, resource-limited and permission-controlled. Deterministic code validates and executes any approved operation.
+6. **Protect the known-good boot path.** Never test against a host physical disk. Use disposable QEMU images, bounded parsers, rollback, and failure-injection tests.
+7. **Small, mergeable PRs.** Branch from current `main`, keep one cohesive objective per PR, and merge only after conflict checks and required CI pass.
+
+## 3. Priority order
+
+### P0 — Build and test reliability
+
+- Make the pinned Rust toolchain checks explicit in CI: formatting, host-side unit tests where supported, and the freestanding `x86_64-unknown-none` build.
+- Ensure the PR workflow tests the exact PR head SHA, not a mutable branch name, and reports checkout failures distinctly from compiler/test failures.
+- Keep the complete `make test` and OVMF smoke test as required gates for kernel/boot changes.
+- Add a documented local one-command validation path and record the exact toolchain versions.
+
+**Exit criteria:** a clean PR checkout reproducibly builds the BIOS image, Rust kernel archive, UEFI application/kernel test image, and passes all host and emulator checks.
+
+### P1 — Persistent storage foundation (next subsystem)
+
+The RAM-only VFS is the largest immediate blocker for a usable OS: files disappear at reboot, the node/content limits are tiny, and package installation, user settings, logs and recovery records have nowhere durable to live.
+
+1. Define a Rust-first block-device contract with fixed logical-block size, capacity, checked LBA ranges, bounded buffers, and explicit I/O errors.
+2. Add host tests for range overflow, zero-length requests, unaligned buffers, device-capacity boundaries, and short/error transfers.
+3. Add a QEMU-only virtual block device backend and disposable disk-image test harness. Do not bind it to a host disk.
+4. Select and document the first on-disk filesystem format only after the block contract and crash-consistency requirements are reviewed.
+5. Implement mount/read/write/create/delete tests, metadata validation, and recovery from interrupted writes.
+6. Keep the existing RAM VFS available as an early-boot and recovery fallback until persistent storage is reliable.
+
+**Exit criteria:** QEMU can create a disposable disk image, boot StarstruckOS, write files, reboot, and read the same files back; corruption and interrupted-write tests fail safely without damaging unrelated sectors.
+
+### P2 — Rust-first kernel migration
+
+- Inventory each C subsystem, its callers, ABI, invariants, tests and hardware dependencies.
+- Port leaf-level bounded parsers and pure policy logic first.
+- Move storage metadata and filesystem validation into Rust before attempting driver or allocator rewrites.
+- Add narrow typed FFI wrappers and document every unsafe invariant.
+- Migrate one kernel subsystem per PR; retain the existing implementation until parity is demonstrated.
+
+**Exit criteria:** each migrated component has parity tests, documented FFI boundaries, no unexplained unsafe blocks, and passes the same QEMU runtime checks.
+
+### P3 — Process and service foundation
+
+- Complete ring-3 process lifecycle and syscall validation; distinguish smoke-test entry from supported process execution.
+- Add kernel-enforced credentials, authenticated local IPC, handle ownership and resource limits.
+- Add a deterministic service manager and per-service memory/CPU budgets.
+- Keep the desktop and ordinary applications unprivileged.
+- Implement the default-deny privileged broker before exposing administrative operations.
+
+**Exit criteria:** isolated unprivileged processes can launch, communicate through validated IPC, be terminated/reaped safely, and cannot access another process's memory or privileged operations.
+
+### P4 — Drivers and networking
+
+- Add a storage driver path suitable for QEMU first, then a documented hardware support matrix for NVMe and other devices.
+- Implement a bounded network driver and TCP/IP/DNS/TLS stack in separately testable layers.
+- Keep the local Browser explicit about offline/network capability until the full path is available.
+- Add input, display and audio driver contracts without putting device policy in the kernel hot path unnecessarily.
+
+**Exit criteria:** network and storage functionality is tested in QEMU with fault injection and does not compromise boot, isolation or low-memory behavior.
+
+### P5 — Fyxa Sentinel and secure updates
+
+- Build an independent, deterministic recovery environment before adding AI inference.
+- Persist boot-attempt state and crash records with checksums and protected storage.
+- Add known-good boot selection and transactional update/rollback.
+- Add typed, allowlisted repair plans with preview, explicit authorization, audit records and rollback.
+- Add CPU inference only as an optional user-space helper; GPU acceleration is optional, never a recovery dependency.
+
+**Exit criteria:** simulated failed boots enter recovery, diagnostics work without a model, and repairs cannot modify protected/user data outside the authorized transaction.
+
+### P6 — Desktop completion and performance validation
+
+- Complete the native application/service model and persistent user settings.
+- Add a production compositor/display path, robust text editing, and a network-capable browser only after the network stack is ready.
+- Integrate the existing sound theme through a user-space audio service; missing audio hardware must not block boot.
+- Publish reproducible benchmarks for boot-to-interactive time, idle/loaded RAM, input latency, frame pacing, scheduler latency, syscalls, storage and power.
+- Compare against named systems on equivalent hardware and publish scripts, build IDs, compiler versions, raw data, medians and tail distributions.
+
+**Exit criteria:** a documented supported-hardware release can boot, persist data, run isolated applications, recover from interrupted updates, and publish independently reproducible performance results.
+
+## 4. Immediate implementation sequence
+
+The next code milestone should be **P1.1: Rust block-device contract and host tests**. It is deliberately narrower than adding a filesystem or driver immediately. It creates a testable boundary for persistent storage without tying the kernel to one device or on-disk format.
+
+Suggested PR sequence:
+
+1. `storage: define checked Rust block-device contract`
+2. `storage: add host tests and fuzzable range validation`
+3. `storage: add QEMU virtual block-device test backend`
+4. `storage: implement and test first persistent filesystem`
+
+Do not start package installation, user-account persistence, or system-update transactions until the storage, process-isolation, privilege-broker and rollback prerequisites exist.
+
+## 5. Definition of done for every milestone
+
+- The change is isolated on a branch created from the latest `main`.
+- Interfaces, invariants, memory ownership and failure behavior are documented.
+- Host tests cover boundary and adversarial inputs.
+- QEMU/OVMF tests cover the real integration path where applicable.
+- The exact PR head passes required CI; merge conflicts are resolved before merge.
+- README and architecture docs accurately distinguish implemented behavior, tested behavior and future design.
+- No physical-host disk, firmware setting, voltage, clock or other irreversible host state is modified by automated tests.
