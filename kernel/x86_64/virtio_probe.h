@@ -62,9 +62,9 @@ uint32_t starstruck_rust_virtio_pci_probe(
 #define STARSTRUCK_VIRTIO_BLK_VERIFY_MISMATCH 6U
 /* Partition scan: no acceptable partition table; detail says why. */
 #define STARSTRUCK_VIRTIO_BLK_PARTITION_INVALID 7U
-/* FAT read: a FAT volume is damaged or unsupported; detail says why. */
+/* File read: a volume of the requested format is damaged; detail says why. */
 #define STARSTRUCK_VIRTIO_BLK_FS_INVALID 8U
-/* FAT read: no FAT volume (detail 0), or no file at the path (detail set). */
+/* File read: no such volume (detail 0), or no file at the path (detail set). */
 #define STARSTRUCK_VIRTIO_BLK_FS_NOT_FOUND 9U
 
 #define STARSTRUCK_PARTITION_KIND_MBR 1U
@@ -89,20 +89,26 @@ struct starstruck_virtio_blk_partition_scan {
 _Static_assert(sizeof(struct starstruck_virtio_blk_partition_scan) == 64,
     "virtio-blk partition scan ABI");
 
-#define STARSTRUCK_FAT_READ_MAX_PATH 256U
-#define STARSTRUCK_FAT_READ_PREFIX_LEN 64U
+/* File read: which format to look for. */
+#define STARSTRUCK_FS_KIND_FAT 1U
+#define STARSTRUCK_FS_KIND_EXT2 2U
+/* File read result `format` for ext2; FAT reports 12, 16 or 32. */
+#define STARSTRUCK_FORMAT_EXT2 2U
 
-struct starstruck_virtio_blk_fat_read {
+#define STARSTRUCK_FILE_READ_MAX_PATH 256U
+#define STARSTRUCK_FILE_READ_PREFIX_LEN 64U
+
+struct starstruck_virtio_blk_file_read {
     uint32_t partition_index; /* 0-based slot in the partition table */
-    uint32_t fat_type;        /* 12, 16 or 32 */
+    uint32_t format;          /* 12, 16 or 32 for FAT; STARSTRUCK_FORMAT_EXT2 */
     uint64_t file_size;
     uint32_t bytes_read;      /* bytes of `data` filled */
     uint32_t reserved;
-    uint8_t data[STARSTRUCK_FAT_READ_PREFIX_LEN];
+    uint8_t data[STARSTRUCK_FILE_READ_PREFIX_LEN];
 };
 
-_Static_assert(sizeof(struct starstruck_virtio_blk_fat_read) == 88,
-    "virtio-blk FAT read ABI");
+_Static_assert(sizeof(struct starstruck_virtio_blk_file_read) == 88,
+    "virtio-blk file read ABI");
 
 struct starstruck_virtio_blk_mmio {
     uint64_t common;
@@ -167,18 +173,20 @@ uint32_t starstruck_rust_virtio_blk_partition_scan(
     uint32_t *detail_out);
 
 /*
- * Finds the first FAT12/16/32 partition and copies the start of the file at
- * `path` (`/`-separated, case-insensitive, at most
- * STARSTRUCK_FAT_READ_MAX_PATH bytes) into `result_out`, then resets the
- * device. Never writes. Returns a STARSTRUCK_VIRTIO_BLK_* code.
+ * Finds the first partition holding a volume of `kind` (STARSTRUCK_FS_KIND_*:
+ * FAT12/16/32 or ext2) and copies the start of the file at `path`
+ * (`/`-separated, at most STARSTRUCK_FILE_READ_MAX_PATH bytes; FAT ignores
+ * ASCII case, ext2 does not) into `result_out`, then resets the device.
+ * Never writes. Returns a STARSTRUCK_VIRTIO_BLK_* code.
  */
-uint32_t starstruck_rust_virtio_blk_fat_read(
+uint32_t starstruck_rust_virtio_blk_file_read(
     const struct starstruck_virtio_blk_mmio *mmio,
     const struct starstruck_virtio_dma_page *queue_page,
     const struct starstruck_virtio_dma_page *request_page,
+    uint32_t kind,
     const uint8_t *path,
     size_t path_len,
-    struct starstruck_virtio_blk_fat_read *result_out,
+    struct starstruck_virtio_blk_file_read *result_out,
     uint64_t *capacity_out,
     uint32_t *detail_out);
 
