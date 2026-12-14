@@ -161,6 +161,34 @@ int main(void)
     }
 
     {
+        /* Night wallpaper: the same picture on every redraw, at odd sizes too. */
+        static uint32_t first[641U * 401U + 1024U], second[641U * 401U + 1024U];
+        struct starstruck_framebuffer_info night = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        uint32_t sizes[3][2] = {{641U, 401U}, {320U, 160U}, {100U, 90U}};
+        uint32_t s, i;
+        for (s = 0U; s < 3U; ++s) {
+            uint32_t count = sizes[s][0] * sizes[s][1];
+            night.width = sizes[s][0];
+            night.height = sizes[s][1];
+            night.pixels_per_scanline = sizes[s][0];
+            night.byte_size = (uint64_t)count * 4ULL;
+            for (i = 0U; i < count; ++i) { first[i] = 0U; second[i] = 0x00FF00FFU; }
+            assert(starstruck_renderer2d_init(&renderer, first, sizeof(first), &night));
+            starstruck_renderer2d_desktop_background(&renderer);
+            assert(starstruck_renderer2d_init(&renderer, second, sizeof(second), &night));
+            starstruck_renderer2d_desktop_background(&renderer);
+            for (i = 0U; i < count; ++i) assert(first[i] == second[i]);
+        }
+        /* Sky above, darker lake below the horizon at two thirds. */
+        night.width = 641U; night.height = 401U; night.pixels_per_scanline = 641U;
+        night.byte_size = 641ULL * 401ULL * 4ULL;
+        assert(starstruck_renderer2d_init(&renderer, first, sizeof(first), &night));
+        starstruck_renderer2d_desktop_background(&renderer);
+        assert((first[2U * 641U + 2U] & 0xFFU) > (first[2U * 641U + 2U] >> 16 & 0xFFU));
+        assert(first[395U * 641U + 2U] != first[2U * 641U + 2U]);
+    }
+
+    {
         /* Frosted glass: a flat colour stays flat, a bright dot spreads,
          * and nothing outside the rectangle changes. */
         uint32_t i, ring_sum = 0U;
