@@ -160,6 +160,70 @@ int main(void)
         assert(desktop_buffer[55U * 640U + 300U] == background_pixel);
     }
 
+    {
+        /* Frosted glass: a flat colour stays flat, a bright dot spreads,
+         * and nothing outside the rectangle changes. */
+        uint32_t i, ring_sum = 0U;
+        fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        assert(starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), &fb));
+        for (i = 0U; i < 64U * 48U; ++i) buffer[i] = 0x00404040U;
+        starstruck_renderer2d_frost(&renderer, 8, 8, 20U, 20U, 3U);
+        for (i = 0U; i < 64U * 48U; ++i) assert(buffer[i] == 0x00404040U);
+
+        for (i = 0U; i < 64U * 48U; ++i) buffer[i] = 0U;
+        buffer[18U * 64U + 18U] = 0x00FFFFFFU;
+        buffer[2U * 64U + 2U] = 0x00FFFFFFU; /* outside the rectangle */
+        starstruck_renderer2d_frost(&renderer, 10, 10, 16U, 16U, 2U);
+        assert(buffer[18U * 64U + 18U] != 0x00FFFFFFU);
+        assert(buffer[18U * 64U + 18U] != 0U);
+        assert(buffer[17U * 64U + 19U] != 0U);
+        assert(buffer[2U * 64U + 2U] == 0x00FFFFFFU);
+        assert(buffer[18U * 64U + 9U] == 0U);
+        assert(buffer[18U * 64U + 26U] == 0U);
+        assert(buffer[9U * 64U + 18U] == 0U);
+        for (i = 0U; i < 64U * 48U; ++i) ring_sum |= buffer[i] & 0xFF000000U;
+        assert(ring_sum == 0U);
+
+        /* Radius, clipping and empty input are bounded and safe. */
+        starstruck_renderer2d_frost(&renderer, -30, -30, UINT32_MAX, UINT32_MAX, 1000U);
+        starstruck_renderer2d_frost(&renderer, 0, 0, 1U, 1U, 4U);
+        starstruck_renderer2d_frost(&renderer, 70, 70, 4U, 4U, 2U);
+        starstruck_renderer2d_frost(&renderer, 4, 4, 0U, 4U, 2U);
+        starstruck_renderer2d_frost(&renderer, 4, 4, 4U, 4U, 0U);
+        starstruck_renderer2d_frost(0, 4, 4, 4U, 4U, 2U);
+    }
+
+    {
+        /* Reflection: the row just above the icon's bottom edge lands first,
+         * fully mirrored, and fades row by row. */
+        uint32_t i;
+        fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        assert(starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), &fb));
+        for (i = 0U; i < 64U * 48U; ++i) buffer[i] = 0U;
+        starstruck_renderer2d_fill(&renderer, 10, 10, 8U, 1U, 0xFF0000U);
+        starstruck_renderer2d_fill(&renderer, 10, 19, 8U, 1U, 0x00FF00U);
+        starstruck_renderer2d_reflect(&renderer, 10, 20, 8U, 22, 10U, 200U);
+        assert((buffer[22U * 64U + 12U] & 0x0000FF00U) != 0U);
+        assert((buffer[22U * 64U + 12U] & 0x00FF0000U) == 0U);
+        assert((buffer[31U * 64U + 12U] & 0x00FF0000U) != 0U);
+        assert((buffer[31U * 64U + 12U] & 0x00FF0000U) <
+            (0xC8U << 16));
+        assert((buffer[22U * 64U + 12U] >> 8 & 255U) == 0xC8U);
+        assert(buffer[22U * 64U + 9U] == 0U);
+        assert(buffer[22U * 64U + 18U] == 0U);
+        assert(buffer[32U * 64U + 12U] == 0U);
+        assert(buffer[19U * 64U + 12U] == 0x0000FF00U);
+
+        /* Overlap, zero sizes and off-screen rows are refused or clipped. */
+        starstruck_renderer2d_reflect(&renderer, 10, 20, 8U, 15, 4U, 200U);
+        assert(buffer[15U * 64U + 12U] == 0U);
+        starstruck_renderer2d_reflect(&renderer, 10, 20, 0U, 22, 4U, 200U);
+        starstruck_renderer2d_reflect(&renderer, 10, 20, 8U, 22, 0U, 200U);
+        starstruck_renderer2d_reflect(&renderer, -20, 3, 100U, 40, 30U, 255U);
+        starstruck_renderer2d_reflect(&renderer, 0, 48, 64U, INT32_MAX - 2, 30U, 255U);
+        starstruck_renderer2d_reflect(0, 0, 4, 4U, 8, 2U, 255U);
+    }
+
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
     assert(!starstruck_renderer2d_init(&renderer, buffer, 16U, &fb));
     assert(!starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), 0));

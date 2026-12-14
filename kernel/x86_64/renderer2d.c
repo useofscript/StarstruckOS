@@ -207,6 +207,132 @@ void starstruck_renderer2d_round_rect(
     }
 }
 
+static int pixel_offset(
+    const struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint64_t *offset)
+{
+    uint64_t value;
+    if (x < 0 || y < 0 || (uint32_t)x >= renderer->info->width ||
+        (uint32_t)y >= renderer->info->height)
+        return 0;
+    value = (uint64_t)(uint32_t)y * renderer->info->pixels_per_scanline +
+        (uint32_t)x;
+    if (value > (renderer->mapped_bytes / sizeof(uint32_t)) - 1U)
+        return 0;
+    *offset = value;
+    return 1;
+}
+
+/*
+ * One sliding-window box pass over `count` pixels that are `step` apart.
+ * The ring keeps the original colours the window still needs after they have
+ * been overwritten, so the pass is in place, allocation-free and costs the
+ * same for every radius.
+ */
+static void blur_line(
+    struct starstruck_renderer2d *renderer,
+    uint64_t start, uint64_t step, uint32_t count, uint32_t radius)
+{
+    uint32_t ring[STARSTRUCK_RENDERER2D_MAX_BLUR_RADIUS * 2U + 1U];
+    uint32_t window = radius * 2U + 1U;
+    uint32_t red = 0U, green = 0U, blue = 0U;
+    uint32_t i;
+    int64_t k;
+    for (k = -(int64_t)radius; k <= (int64_t)radius; ++k) {
+        uint64_t index = k < 0 ? 0U :
+            ((uint64_t)k >= count ? count - 1U : (uint64_t)k);
+        uint32_t rgb = decode_rgb(renderer->info,
+            renderer->pixels[start + index * step]);
+        ring[(uint32_t)(k + (int64_t)radius) % window] = rgb;
+        red += (rgb >> 16) & 255U;
+        green += (rgb >> 8) & 255U;
+        blue += rgb & 255U;
+    }
+    for (i = 0U; i < count; ++i) {
+        uint32_t slot = i % window;
+        uint32_t leaving, entering;
+        uint64_t next;
+        renderer->pixels[start + (uint64_t)i * step] = encode_rgb(
+            renderer->info,
+            ((red / window) << 16) | ((green / window) << 8) | (blue / window));
+        if (i + 1U == count) break;
+        next = (uint64_t)i + radius + 1U;
+        if (next >= count) next = count - 1U;
+        leaving = ring[slot];
+        entering = decode_rgb(renderer->info,
+            renderer->pixels[start + next * step]);
+        ring[slot] = entering;
+        red = red - ((leaving >> 16) & 255U) + ((entering >> 16) & 255U);
+        green = green - ((leaving >> 8) & 255U) + ((entering >> 8) & 255U);
+        blue = blue - (leaving & 255U) + (entering & 255U);
+    }
+}
+
+void starstruck_renderer2d_frost(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t radius)
+{
+    int32_t left, top, right, bottom, row, column;
+    uint64_t first, last;
+    if (renderer == NULL || renderer->pixels == NULL || radius == 0U ||
+        !clip_rectangle(renderer, x, y, width, height,
+            &left, &top, &right, &bottom))
+        return;
+    if (radius > STARSTRUCK_RENDERER2D_MAX_BLUR_RADIUS)
+        radius = STARSTRUCK_RENDERER2D_MAX_BLUR_RADIUS;
+    /* Both corners must be inside the mapping; every pixel between them is. */
+    if (!pixel_offset(renderer, left, top, &first) ||
+        !pixel_offset(renderer, right - 1, bottom - 1, &last))
+        return;
+    (void)last;
+    for (row = top; row < bottom; ++row) {
+        uint64_t start;
+        (void)pixel_offset(renderer, left, row, &start);
+        blur_line(renderer, start, 1U, (uint32_t)(right - left), radius);
+    }
+    for (column = left; column < right; ++column) {
+        uint64_t start;
+        (void)pixel_offset(renderer, column, top, &start);
+        blur_line(renderer, start, renderer->info->pixels_per_scanline,
+            (uint32_t)(bottom - top), radius);
+    }
+}
+
+void starstruck_renderer2d_reflect(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t source_bottom, uint32_t width,
+    int32_t dest_top, uint32_t rows, uint8_t start_alpha)
+{
+    uint32_t r;
+    if (renderer == NULL || renderer->pixels == NULL || renderer->info == NULL ||
+        width == 0U || rows == 0U || start_alpha == 0U ||
+        dest_top < source_bottom)
+        return;
+    for (r = 0U; r < rows; ++r) {
+        int64_t source_row = (int64_t)source_bottom - 1 - (int64_t)r;
+        int64_t dest_row = (int64_t)dest_top + (int64_t)r;
+        uint8_t alpha = (uint8_t)(((uint32_t)start_alpha * (rows - r)) / rows);
+        uint32_t c;
+        if (source_row < 0 || dest_row > INT32_MAX) break;
+        if (alpha == 0U) continue;
+        for (c = 0U; c < width; ++c) {
+            int64_t column = (int64_t)x + c;
+            uint64_t from, to;
+            uint32_t source, under;
+            if (column < 0 || column > INT32_MAX) continue;
+            if (!pixel_offset(renderer, (int32_t)column, (int32_t)source_row, &from) ||
+                !pixel_offset(renderer, (int32_t)column, (int32_t)dest_row, &to))
+                continue;
+            source = decode_rgb(renderer->info, renderer->pixels[from]);
+            under = decode_rgb(renderer->info, renderer->pixels[to]);
+            renderer->pixels[to] = encode_rgb(renderer->info,
+                ((uint32_t)blend_channel((uint8_t)(source >> 16), (uint8_t)(under >> 16), alpha) << 16) |
+                ((uint32_t)blend_channel((uint8_t)(source >> 8), (uint8_t)(under >> 8), alpha) << 8) |
+                blend_channel((uint8_t)source, (uint8_t)under, alpha));
+        }
+    }
+}
+
 void starstruck_renderer2d_gradient(
     struct starstruck_renderer2d *renderer, uint32_t top_rgb, uint32_t bottom_rgb)
 {
@@ -374,12 +500,23 @@ static void draw_aero_background(
     if (shelf_width > width - 24U) shelf_width = width - 24U;
     shelf_x = (width - shelf_width) / 2U;
     shelf_y = height > 112U ? height - 100U : height / 2U;
+    /*
+     * Glass taskbar (docs/architecture/desktop-glass.md): blur what is
+     * behind the shelf, tint it, then add the bright top edge and the
+     * reflective floor the icons stand on.
+     */
     starstruck_renderer2d_round_rect(renderer, (int32_t)shelf_x,
-        (int32_t)(shelf_y + 5U), shelf_width, 72U, 18U, 0xFFFFFFU, 42U);
+        (int32_t)(shelf_y + 5U), shelf_width, 72U, 18U, 0x0A2440U, 40U);
+    starstruck_renderer2d_frost(renderer, (int32_t)shelf_x,
+        (int32_t)shelf_y, shelf_width, 64U, 6U);
     starstruck_renderer2d_round_rect(renderer, (int32_t)shelf_x,
-        (int32_t)shelf_y, shelf_width, 64U, 18U, 0xD9F5FFU, 105U);
+        (int32_t)shelf_y, shelf_width, 64U, 18U, 0xD9F5FFU, 92U);
     starstruck_renderer2d_round_rect(renderer, (int32_t)shelf_x + 2,
         (int32_t)shelf_y + 2, shelf_width - 4U, 2U, 1U, 0xFFFFFFU, 190U);
+    starstruck_renderer2d_blend(renderer, (int32_t)shelf_x + 12,
+        (int32_t)shelf_y + 52, shelf_width - 24U, 10U, 0xFFFFFFU, 36U);
+    starstruck_renderer2d_blend(renderer, (int32_t)shelf_x + 12,
+        (int32_t)shelf_y + 52, shelf_width - 24U, 1U, 0xFFFFFFU, 150U);
     total = icon_size * 5U + gap * 4U;
     shelf_x = (width - total) / 2U;
     for (i = 0U; i < 5U; ++i) {
@@ -390,20 +527,14 @@ static void draw_aero_background(
         starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 4,
             (int32_t)iy + 4, icon_size - 8U, icon_size - 8U, 6U,
             colors[i], 255U);
-        /* Mirrored icon silhouette, fading as it falls below the glass shelf. */
-        {
-            uint32_t reflection_row;
-            for (reflection_row = 0U; reflection_row < 12U; ++reflection_row) {
-                uint32_t edge = reflection_row < 2U ? (2U - reflection_row) * 4U :
-                    (reflection_row >= 10U ? (reflection_row - 9U) * 4U : 0U);
-                uint32_t reflection_width = icon_size - 8U - edge * 2U;
-                uint8_t reflection_alpha = (uint8_t)(48U - reflection_row * 3U);
-                starstruck_renderer2d_blend(renderer,
-                    (int32_t)(ix + 4U + edge),
-                    (int32_t)(shelf_y + 66U + reflection_row),
-                    reflection_width, 1U, colors[i], reflection_alpha);
-            }
-        }
+        /* Gloss on the upper half, which the reflection then mirrors. */
+        starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 4,
+            (int32_t)iy + 4, icon_size - 8U, (icon_size - 8U) / 2U, 6U,
+            0xFFFFFFU, 70U);
+        /* A true mirror image of the icon, fading into the glass floor. */
+        starstruck_renderer2d_reflect(renderer, (int32_t)ix,
+            (int32_t)(iy + icon_size), icon_size,
+            (int32_t)(shelf_y + 53U), 11U, 120U);
     }
 
     if (preview_window != 0) {
