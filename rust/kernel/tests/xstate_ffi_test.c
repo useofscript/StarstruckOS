@@ -12,6 +12,11 @@
 #define XCR0_LEGACY 0x3ULL
 #define XCR0_AVX 0x4ULL
 
+/* Host-link fixtures for the Rust task-context module's C-owned xstate ABI. */
+uint32_t starstruck_x64_xstate_mode = 0U;
+uint32_t starstruck_x64_xstate_area_size = 512U;
+uint64_t starstruck_x64_xstate_mask = XCR0_LEGACY;
+
 struct xstate_hardware_facts {
     uint32_t flags;
     uint32_t maximum_basic_leaf;
