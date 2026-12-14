@@ -77,8 +77,7 @@ fn xstate_configuration_valid() -> bool {
     }
 
     (mask == XCR0_LEGACY || mask == (XCR0_LEGACY | XCR0_AVX))
-        && area_size >= XSAVE_MINIMUM_AREA_SIZE
-        && area_size <= XSTATE_MAX_AREA_SIZE
+        && (XSAVE_MINIMUM_AREA_SIZE..=XSTATE_MAX_AREA_SIZE).contains(&area_size)
 }
 
 fn stack_range_valid(base: u64, size: u64) -> bool {
