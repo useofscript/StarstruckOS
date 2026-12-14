@@ -3078,16 +3078,25 @@ static const struct virtio_blk_file_target virtio_blk_file_targets[] = {
     { STARSTRUCK_FS_KIND_EXT2, "ext2 read", "/starstruck/hello.txt", "STARSTRUCK EXT2 FILE MARKER" },
 };
 
-/* The file the kernel writes to the FAT16 volume of the writable scratch disk. */
+/*
+ * The file the kernel keeps on the FAT16 volume of the writable scratch disk:
+ * the marker line, then "boot count: N" and a newline. Each boot reads the
+ * count the previous boot wrote and writes it back one higher.
+ */
 static const struct virtio_blk_file_target virtio_blk_boot_file = {
     STARSTRUCK_FS_KIND_FAT, "FAT write", "/STARSTRUCK/BOOT.TXT",
-    "STARSTRUCK BOOT WRITE MARKER\nWritten by the Rust FAT writer at boot.\n"
+    "STARSTRUCK BOOT WRITE MARKER\nboot count: "
 };
+
+/* Highest boot count the kernel writes; a larger stored count is refused. */
+#define VIRTIO_BLK_BOOT_COUNT_MAX 9999U
 
 struct virtio_blk_file_job {
     const struct virtio_blk_file_target *target;
     struct starstruck_virtio_blk_file_read result;
     struct starstruck_virtio_blk_file_write written;
+    const uint8_t *data; /* file write only */
+    size_t data_length;
 };
 
 static size_t virtio_blk_string_length(const char *text)
@@ -3188,9 +3197,7 @@ static int run_virtio_blk_operation(
         *status = starstruck_rust_virtio_blk_file_write(&mmio, &queue_page, &request_page,
             (const uint8_t *)file_job->target->path,
             virtio_blk_string_length(file_job->target->path),
-            (const uint8_t *)file_job->target->marker,
-            virtio_blk_string_length(file_job->target->marker), &file_job->written, capacity,
-            detail);
+            file_job->data, file_job->data_length, &file_job->written, capacity, detail);
     else
         *status = starstruck_rust_virtio_blk_read_sector(
             &mmio, &queue_page, &request_page, 0U, sector, capacity, detail);
@@ -3345,20 +3352,124 @@ static void read_virtio_blk_file(
 }
 
 /*
- * Creates (or replaces) a known file on the FAT16 volume of the writable
- * scratch disk through the Rust block, partition and FAT layers, which read
- * it back through a fresh mount. Rust re-checks the writable signature.
+ * Parses the boot count from the start of the boot file: the marker prefix,
+ * one to four decimal digits, then a newline. Returns 1 and the count on
+ * success, 0 for anything else.
+ */
+static int parse_virtio_blk_boot_count(const uint8_t *data, uint32_t length, uint32_t *count)
+{
+    size_t prefix = virtio_blk_string_length(virtio_blk_boot_file.marker);
+    uint32_t value = 0U;
+    size_t i;
+
+    if (length <= prefix || !sector_starts_with(data, virtio_blk_boot_file.marker, prefix))
+        return 0;
+    for (i = prefix; i < length && i < prefix + 4U; ++i) {
+        if (data[i] < '0' || data[i] > '9')
+            break;
+        value = value * 10U + (uint32_t)(data[i] - '0');
+    }
+    if (i == prefix || i >= length || data[i] != '\n' || i + 1U != length)
+        return 0;
+    *count = value;
+    return 1;
+}
+
+/*
+ * Reads the boot count an earlier boot left in the boot file. Returns 1 with
+ * the count (0 when there is no file or no partition table yet), or 0 if the
+ * file could not be read or does not hold a valid count; then nothing should
+ * be written. Reads only.
+ */
+static int read_virtio_blk_boot_count(
+    const struct virtio_probe_function *function,
+    const struct starstruck_virtio_probe_result *layout,
+    uint32_t *count)
+{
+    struct virtio_blk_file_job job;
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+    size_t i;
+
+    job.target = &virtio_blk_boot_file;
+    job.result.partition_index = 0U;
+    job.result.format = 0U;
+    job.result.file_size = 0U;
+    job.result.bytes_read = 0U;
+    job.result.reserved = 0U;
+    for (i = 0U; i < STARSTRUCK_FILE_READ_PREFIX_LEN; ++i)
+        job.result.data[i] = 0U;
+    job.data = 0;
+    job.data_length = 0U;
+    *count = 0U;
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_FILE_READ, 0, 0, &job,
+            &capacity, &detail, &status))
+        return 0;
+    if (status == STARSTRUCK_VIRTIO_BLK_FS_NOT_FOUND ||
+        status == STARSTRUCK_VIRTIO_BLK_PARTITION_INVALID) {
+        debug_write("STARSTRUCKOS: virtio-blk no boot file from an earlier boot\r\n");
+        return 1;
+    }
+    if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure("boot file read", status, detail);
+        return 0;
+    }
+    if (job.result.file_size != job.result.bytes_read ||
+        !parse_virtio_blk_boot_count(job.result.data, job.result.bytes_read, count) ||
+        *count >= VIRTIO_BLK_BOOT_COUNT_MAX) {
+        debug_write("STARSTRUCKOS: virtio-blk boot file from an earlier boot is not valid; "
+                    "left unchanged\r\n");
+        return 0;
+    }
+    debug_write("STARSTRUCKOS: virtio-blk read ");
+    debug_write(virtio_blk_boot_file.path);
+    debug_write(" from an earlier boot; boot count ");
+    debug_write_u64(*count);
+    debug_write("; device reset\r\n");
+    return 1;
+}
+
+/*
+ * Reads the boot count an earlier boot left on the FAT16 volume of the
+ * writable scratch disk, then creates or replaces the boot file with the
+ * count one higher, through the Rust block, partition and FAT layers, which
+ * read it back through a fresh mount. Rust re-checks the writable signature.
  */
 static void write_virtio_blk_boot_file(
     const struct virtio_probe_function *function,
     const struct starstruck_virtio_probe_result *layout)
 {
     struct virtio_blk_file_job job;
+    uint8_t data[64];
+    uint8_t digits[4];
+    size_t length;
+    size_t digit_count = 0U;
     uint64_t capacity = 0U;
     uint32_t detail = 0U;
     uint32_t status = 0U;
+    uint32_t count;
+    uint32_t new_count;
+    size_t i;
+
+    if (!read_virtio_blk_boot_count(function, layout, &count))
+        return;
+    new_count = count + 1U;
+    count = new_count;
+    length = virtio_blk_string_length(virtio_blk_boot_file.marker);
+    for (i = 0U; i < length; ++i)
+        data[i] = (uint8_t)virtio_blk_boot_file.marker[i];
+    do {
+        digits[digit_count++] = (uint8_t)('0' + count % 10U);
+        count /= 10U;
+    } while (count != 0U && digit_count < sizeof(digits));
+    while (digit_count != 0U)
+        data[length++] = digits[--digit_count];
+    data[length++] = '\n';
 
     job.target = &virtio_blk_boot_file;
+    job.data = data;
+    job.data_length = length;
     job.written.partition_index = 0U;
     job.written.format = 0U;
     job.written.action = 0U;
@@ -3376,6 +3487,8 @@ static void write_virtio_blk_boot_file(
     debug_write_u64((uint64_t)job.written.partition_index + 1U);
     debug_write(job.written.action == STARSTRUCK_FILE_WRITE_CREATED ? "; created " : "; replaced ");
     debug_write(job.target->path);
+    debug_write(" with boot count ");
+    debug_write_u64(new_count);
     debug_write(": ");
     debug_write_u64(job.written.bytes_written);
     debug_write(" bytes written, flushed and read back; device reset\r\n");
