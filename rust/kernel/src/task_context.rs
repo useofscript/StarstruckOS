@@ -36,9 +36,9 @@ pub struct X64TaskContext {
     r13: u64,
     r14: u64,
     r15: u64,
-    stack_base: u64,
-    stack_size: u64,
-    flags: u64,
+    pub(crate) stack_base: u64,
+    pub(crate) stack_size: u64,
+    pub(crate) flags: u64,
     xstate_area: AlignedXstateArea,
 }
 
