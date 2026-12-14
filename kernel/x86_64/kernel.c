@@ -2933,15 +2933,17 @@ struct virtio_probe_function {
     uint8_t function;
 };
 
+#define VIRTIO_BLK_MAX_DEVICES 2U
+
 struct virtio_probe_summary {
     const struct starstruck_pci_io *io;
     uint32_t pci_functions;
     uint32_t virtio_functions;
     uint32_t virtio_block_devices;
     uint32_t rejected_layouts;
-    /* First virtio-blk function found, for the read smoke test. */
-    struct virtio_probe_function block_function;
-    struct starstruck_virtio_probe_result block_layout;
+    /* The first virtio-blk functions found, for the read/write smoke tests. */
+    struct virtio_probe_function block_functions[VIRTIO_BLK_MAX_DEVICES];
+    struct starstruck_virtio_probe_result block_layouts[VIRTIO_BLK_MAX_DEVICES];
 };
 
 static int virtio_probe_read_config(void *context, uint8_t offset, uint32_t *value)
@@ -2991,9 +2993,9 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
         return 1;
     }
     if (result.kind == STARSTRUCK_VIRTIO_KIND_BLOCK && result.has_device_config != 0U) {
-        if (summary->virtio_block_devices == 0U) {
-            summary->block_function = function;
-            summary->block_layout = result;
+        if (summary->virtio_block_devices < VIRTIO_BLK_MAX_DEVICES) {
+            summary->block_functions[summary->virtio_block_devices] = function;
+            summary->block_layouts[summary->virtio_block_devices] = result;
         }
         summary->virtio_block_devices += 1U;
         debug_write("STARSTRUCKOS: virtio-blk modern device discovered at ");
@@ -3094,51 +3096,56 @@ static int map_virtio_region(
 }
 
 static const char virtio_blk_scratch_signature[] = "STARSTRUCK VIRTIO-BLK SCRATCH DISK";
+static const char virtio_blk_writable_signature[] =
+    "STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK";
+
+/* The scratch write check writes here; sector 0 keeps the signature. */
+#define VIRTIO_BLK_SCRATCH_TEST_SECTOR 1U
+
+enum virtio_blk_operation {
+    VIRTIO_BLK_READ_SECTOR0,
+    VIRTIO_BLK_SCRATCH_WRITE_CHECK,
+};
 
 /*
- * Reads sector 0 of the first virtio-blk device once, then resets it.
- *
- * This is the kernel's first DMA-capable device use. It is read-only (only
- * VIRTIO_BLK_T_IN requests), touches one device, enables bus mastering only
- * for the duration of the request with legacy interrupts masked, and restores
- * the original PCI command register afterwards. Under QEMU the disk is a
- * disposable read-only scratch image created by `make test-uefi`.
+ * Runs one virtio-blk operation in a self-contained session: map the
+ * register windows, allocate two DMA pages, enable bus mastering (legacy
+ * interrupts masked), let Rust initialize the device, do the request(s) and
+ * reset it, then restore the PCI command register and release everything.
+ * Returns 0 without touching the device if a register window is unusable.
  */
-static void read_virtio_blk_first_sector(const struct virtio_probe_summary *summary)
+static int run_virtio_blk_operation(
+    const struct virtio_probe_function *function,
+    const struct starstruck_virtio_probe_result *layout,
+    enum virtio_blk_operation operation,
+    uint8_t *sector,
+    uint64_t *capacity,
+    uint32_t *detail,
+    uint32_t *status)
 {
-    const struct virtio_probe_function *function = &summary->block_function;
-    const struct starstruck_virtio_probe_result *layout = &summary->block_layout;
     struct virtio_mmio_mapping common_map;
     struct virtio_mmio_mapping notify_map;
     struct virtio_mmio_mapping device_map;
     struct starstruck_virtio_blk_mmio mmio;
     struct starstruck_virtio_dma_page queue_page;
     struct starstruck_virtio_dma_page request_page;
-    uint8_t sector[512];
-    uint64_t capacity = 0U;
-    uint32_t detail = 0U;
     uint32_t command_status;
     uint32_t original_command;
-    uint32_t status;
-    size_t i;
-    int signature_matches = 1;
 
-    if (summary->virtio_block_devices == 0U)
-        return;
     if (!map_virtio_region(function, &layout->common, 0U, &common_map, &mmio.common)) {
-        debug_write("STARSTRUCKOS: virtio-blk read skipped; common window unusable\r\n");
-        return;
+        debug_write("STARSTRUCKOS: virtio-blk skipped; common window unusable\r\n");
+        return 0;
     }
     if (!map_virtio_region(function, &layout->notify, 1U, &notify_map, &mmio.notify)) {
         unmap_virtio_region(&common_map);
-        debug_write("STARSTRUCKOS: virtio-blk read skipped; notify window unusable\r\n");
-        return;
+        debug_write("STARSTRUCKOS: virtio-blk skipped; notify window unusable\r\n");
+        return 0;
     }
     if (!map_virtio_region(function, &layout->device, 2U, &device_map, &mmio.device)) {
         unmap_virtio_region(&notify_map);
         unmap_virtio_region(&common_map);
-        debug_write("STARSTRUCKOS: virtio-blk read skipped; device window unusable\r\n");
-        return;
+        debug_write("STARSTRUCKOS: virtio-blk skipped; device window unusable\r\n");
+        return 0;
     }
     mmio.common_length = layout->common.length;
     mmio.notify_length = layout->notify.length;
@@ -3164,17 +3171,19 @@ static void read_virtio_blk_first_sector(const struct virtio_probe_summary *summ
                 PCI_COMMAND_INTX_DISABLE))
         kernel_panic("unable to enable virtio-blk bus mastering");
 
-    for (i = 0U; i < sizeof(sector); ++i)
-        sector[i] = 0U;
-    status = starstruck_rust_virtio_blk_read_sector(
-        &mmio, &queue_page, &request_page, 0U, sector, &capacity, &detail);
+    if (operation == VIRTIO_BLK_SCRATCH_WRITE_CHECK)
+        *status = starstruck_rust_virtio_blk_scratch_write_check(&mmio, &queue_page,
+            &request_page, VIRTIO_BLK_SCRATCH_TEST_SECTOR, capacity, detail);
+    else
+        *status = starstruck_rust_virtio_blk_read_sector(
+            &mmio, &queue_page, &request_page, 0U, sector, capacity, detail);
 
     /* Bus mastering off again, whatever happened: the device can no longer DMA. */
     if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
             PCI_COMMAND_OFFSET, original_command))
         kernel_panic("unable to restore virtio-blk PCI command register");
 
-    if (status == STARSTRUCK_VIRTIO_BLK_READ_RESET_FAILED) {
+    if (*status == STARSTRUCK_VIRTIO_BLK_READ_RESET_FAILED) {
         /* The device ignored reset; keep its DMA pages out of circulation. */
         debug_write("STARSTRUCKOS: virtio-blk reset failed; DMA pages withheld\r\n");
     } else if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory,
@@ -3186,30 +3195,96 @@ static void read_virtio_blk_first_sector(const struct virtio_probe_summary *summ
     unmap_virtio_region(&device_map);
     unmap_virtio_region(&notify_map);
     unmap_virtio_region(&common_map);
+    return 1;
+}
 
-    if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
-        debug_write("STARSTRUCKOS: virtio-blk read failed; status ");
-        debug_write_u64(status);
-        debug_write("; detail ");
-        debug_write_u64(detail);
-        debug_write("\r\n");
-        return;
+static int sector_starts_with(const uint8_t *sector, const char *signature, size_t length)
+{
+    size_t i;
+
+    for (i = 0U; i < length; ++i) {
+        if (sector[i] != (uint8_t)signature[i])
+            return 0;
     }
-    for (i = 0U; i + 1U < sizeof(virtio_blk_scratch_signature); ++i) {
-        if (sector[i] != (uint8_t)virtio_blk_scratch_signature[i])
-            signature_matches = 0;
+    return 1;
+}
+
+static void report_virtio_blk_failure(const char *what, uint32_t status, uint32_t detail)
+{
+    debug_write("STARSTRUCKOS: virtio-blk ");
+    debug_write(what);
+    debug_write(" failed; status ");
+    debug_write_u64(status);
+    debug_write("; detail ");
+    debug_write_u64(detail);
+    debug_write("\r\n");
+}
+
+/*
+ * Reads sector 0 of one virtio-blk device, then resets it. If, and only if,
+ * sector 0 carries the writable scratch signature, a second session writes a
+ * test pattern to sector 1 and reads it back (Rust re-checks the signature
+ * and refuses read-only devices). Any other disk is left untouched. Under
+ * QEMU both disks are disposable images created by `make test-uefi`.
+ */
+static void exercise_virtio_blk_device(
+    const struct virtio_probe_function *function,
+    const struct starstruck_virtio_probe_result *layout)
+{
+    uint8_t sector[512];
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+    size_t i;
+
+    for (i = 0U; i < sizeof(sector); ++i)
+        sector[i] = 0U;
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_READ_SECTOR0, sector, &capacity,
+            &detail, &status))
+        return;
+    if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure("read", status, detail);
+        return;
     }
     debug_write("STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: ");
     debug_write_u64(capacity);
-    debug_write(signature_matches ? "; scratch signature verified" : "; signature mismatch");
-    debug_write("; device reset\r\n");
+    if (sector_starts_with(
+            sector, virtio_blk_scratch_signature, sizeof(virtio_blk_scratch_signature) - 1U)) {
+        debug_write("; scratch signature verified; device reset\r\n");
+        return;
+    }
+    if (!sector_starts_with(
+            sector, virtio_blk_writable_signature, sizeof(virtio_blk_writable_signature) - 1U)) {
+        debug_write("; not a scratch disk; left untouched; device reset\r\n");
+        return;
+    }
+    debug_write("; writable scratch signature verified; device reset\r\n");
+
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_SCRATCH_WRITE_CHECK, 0, &capacity,
+            &detail, &status))
+        return;
+    if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure("scratch write", status, detail);
+        return;
+    }
+    debug_write("STARSTRUCKOS: virtio-blk scratch sector 1 written, read back and verified; "
+                "device reset\r\n");
+}
+
+static void exercise_virtio_blk_devices(const struct virtio_probe_summary *summary)
+{
+    uint32_t i;
+
+    for (i = 0U; i < summary->virtio_block_devices && i < VIRTIO_BLK_MAX_DEVICES; ++i)
+        exercise_virtio_blk_device(&summary->block_functions[i], &summary->block_layouts[i]);
 }
 
 /*
  * Read-only PCI scan. It reads vendor, class and capability registers only:
  * no command-register writes, no BAR sizing, no bus mastering and no device
- * initialization. The one device write is the virtio-blk read smoke test,
- * which runs after the scan on the first virtio-blk device only.
+ * initialization. After the scan, the virtio-blk smoke tests run on at most
+ * two virtio-blk devices; only a disk signed as a writable scratch disk is
+ * ever written.
  */
 static void probe_virtio_devices(void)
 {
@@ -3231,7 +3306,7 @@ static void probe_virtio_devices(void)
     debug_write("; rejected: ");
     debug_write_u64(summary.rejected_layouts);
     debug_write("\r\n");
-    read_virtio_blk_first_sector(&summary);
+    exercise_virtio_blk_devices(&summary);
 }
 
 __attribute__((noreturn))

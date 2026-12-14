@@ -43,9 +43,10 @@ uint32_t starstruck_rust_virtio_pci_probe(
     struct starstruck_virtio_probe_result *output);
 
 /*
- * First virtio-blk read. Implemented in rust/kernel/src/virtio/ffi.rs.
- * The caller maps the register windows (uncached) and two DMA pages; Rust
- * negotiates, programs one queue, reads one sector and resets the device.
+ * virtio-blk sector reads and scratch writes. Implemented in
+ * rust/kernel/src/virtio/ffi.rs. The caller maps the register windows
+ * (uncached) and two DMA pages; Rust negotiates, programs one queue, does
+ * the request(s) and resets the device.
  */
 
 #define STARSTRUCK_VIRTIO_BLK_READ_OK 0U
@@ -54,6 +55,10 @@ uint32_t starstruck_rust_virtio_pci_probe(
 #define STARSTRUCK_VIRTIO_BLK_READ_REQUEST_FAILED 3U
 /* Reset did not complete: DMA may be live, so never release the DMA pages. */
 #define STARSTRUCK_VIRTIO_BLK_READ_RESET_FAILED 4U
+/* Scratch write check: sector 0 lacks the writable signature; nothing written. */
+#define STARSTRUCK_VIRTIO_BLK_NOT_SCRATCH 5U
+/* Scratch write check: the sector read back differs from what was written. */
+#define STARSTRUCK_VIRTIO_BLK_VERIFY_MISMATCH 6U
 
 struct starstruck_virtio_blk_mmio {
     uint64_t common;
@@ -87,6 +92,19 @@ uint32_t starstruck_rust_virtio_blk_read_sector(
     const struct starstruck_virtio_dma_page *request_page,
     uint64_t sector,
     uint8_t *sector_out,
+    uint64_t *capacity_out,
+    uint32_t *detail_out);
+
+/*
+ * Writes a fixed test pattern to `sector` (never 0) and reads it back, but
+ * only if the device is writable and sector 0 starts with the writable
+ * scratch signature. Returns a STARSTRUCK_VIRTIO_BLK_* code.
+ */
+uint32_t starstruck_rust_virtio_blk_scratch_write_check(
+    const struct starstruck_virtio_blk_mmio *mmio,
+    const struct starstruck_virtio_dma_page *queue_page,
+    const struct starstruck_virtio_dma_page *request_page,
+    uint64_t sector,
     uint64_t *capacity_out,
     uint32_t *detail_out);
 

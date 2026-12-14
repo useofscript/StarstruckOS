@@ -1,10 +1,13 @@
-//! Minimal virtio-blk driver: bring-up and single-sector reads.
+//! Minimal virtio-blk driver: bring-up and single-sector reads and writes.
 //!
 //! This is the first code in the kernel that lets a device perform DMA. It is
 //! deliberately narrow:
 //!
 //! - one request queue of [`QUEUE_SIZE`] entries, polled (no interrupts);
-//! - reads only, one 512-byte sector per request;
+//! - one 512-byte sector per request, read or write;
+//! - writes are refused when the device offers VIRTIO_BLK_F_RO, and the
+//!   kernel only writes through [`VirtioBlk::scratch_write_check`], which
+//!   refuses any disk whose sector 0 lacks the writable scratch signature;
 //! - every wait is bounded, and every value the device returns is checked;
 //! - [`VirtioBlk::shutdown`] resets the device, which stops all DMA, and the
 //!   caller must call it before releasing the queue or request memory.
@@ -25,11 +28,31 @@ use super::transport::{
 pub const QUEUE_SIZE: usize = 8;
 pub const SECTOR_SIZE: usize = 512;
 
-/// The device is read-only. Accepted; this driver only reads.
+/// The device is read-only. Accepted, and then every write is refused.
 pub const VIRTIO_BLK_F_RO: u64 = 1 << 5;
 
 const VIRTIO_BLK_T_IN: u32 = 0;
+const VIRTIO_BLK_T_OUT: u32 = 1;
 const VIRTIO_BLK_S_OK: u8 = 0;
+
+/// Sector 0 of a disposable disk this kernel is allowed to write to must
+/// start with these bytes. `make test-uefi` creates such an image fresh on
+/// every run; no other disk carries it.
+pub const WRITABLE_SCRATCH_SIGNATURE: &[u8] = b"STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK";
+/// First bytes of the pattern [`write_test_pattern`] produces.
+pub const WRITE_TEST_MARKER: &[u8; 32] = b"STARSTRUCK VIRTIO-BLK WRITE TEST";
+
+/// The deterministic sector contents used by the scratch write check: the
+/// marker, the sector number (little endian), then a byte pattern.
+pub fn write_test_pattern(sector: u64) -> [u8; SECTOR_SIZE] {
+    let mut data = [0u8; SECTOR_SIZE];
+    for (i, byte) in data.iter_mut().enumerate() {
+        *byte = (i as u8) ^ 0xA5;
+    }
+    data[..32].copy_from_slice(WRITE_TEST_MARKER);
+    data[32..40].copy_from_slice(&sector.to_le_bytes());
+    data
+}
 
 /// Layout of the request page: header, data sector, status byte.
 const HEADER_OFFSET: usize = 0;
@@ -82,6 +105,27 @@ pub enum BlkError {
     ShortTransfer,
     /// The device returned a non-OK status byte.
     DeviceStatus(u8),
+    /// A write was asked of a device that negotiated VIRTIO_BLK_F_RO.
+    ReadOnly,
+}
+
+/// Why [`VirtioBlk::scratch_write_check`] did not complete.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScratchError {
+    Blk(BlkError),
+    /// Sector 0 does not carry [`WRITABLE_SCRATCH_SIGNATURE`]; nothing was
+    /// written.
+    NotScratch,
+    /// Sector 0 holds the signature and is never overwritten.
+    ProtectedSector,
+    /// The sector read back differs from what was written.
+    VerifyMismatch,
+}
+
+impl From<BlkError> for ScratchError {
+    fn from(error: BlkError) -> Self {
+        Self::Blk(error)
+    }
 }
 
 impl From<TransportError> for BlkError {
@@ -102,7 +146,14 @@ pub struct VirtioBlk<'t, T: BlkTransport> {
     queue: *mut SplitQueue<QUEUE_SIZE>,
     notify_off: u16,
     capacity_sectors: u64,
+    read_only: bool,
     max_polls: u32,
+}
+
+/// Direction of one sector transfer.
+enum Transfer<'a> {
+    Read(&'a mut [u8; SECTOR_SIZE]),
+    Write(&'a [u8; SECTOR_SIZE]),
 }
 
 fn write64(regs: &mut impl CommonConfig, at: u16, value: u64) {
@@ -134,13 +185,14 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         {
             return Err(BlkError::BadRegion);
         }
-        negotiate(transport, VIRTIO_BLK_F_RO, 0, max_polls)?;
+        let accepted = negotiate(transport, VIRTIO_BLK_F_RO, 0, max_polls)?;
         match Self::setup_queue(transport, queue_mem, max_polls) {
             Ok((notify_off, capacity_sectors)) => Ok(Self {
                 transport,
                 queue: queue_mem.virt as *mut SplitQueue<QUEUE_SIZE>,
                 notify_off,
                 capacity_sectors,
+                read_only: accepted & VIRTIO_BLK_F_RO != 0,
                 max_polls,
             }),
             Err(error) => {
@@ -209,11 +261,17 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         self.capacity_sectors
     }
 
+    /// True if the device negotiated VIRTIO_BLK_F_RO; writes are refused.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
     /// Read one sector into `out`, using `request_mem` for the DMA buffers.
     ///
     /// Waits for the completion with a bounded poll. On a timeout the request
     /// may still be in flight, so the caller must call [`Self::shutdown`]
-    /// before reusing or releasing `request_mem`.
+    /// before reusing or releasing `request_mem`. `out` is only written on
+    /// success.
     ///
     /// # Safety
     ///
@@ -225,6 +283,80 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         request_mem: DmaRegion,
         sector: u64,
         out: &mut [u8; SECTOR_SIZE],
+    ) -> Result<(), BlkError> {
+        // SAFETY: forwarded from the caller.
+        unsafe { self.transfer(request_mem, sector, Transfer::Read(out)) }
+    }
+
+    /// Write `data` to one sector, using `request_mem` for the DMA buffers.
+    ///
+    /// Refused with [`BlkError::ReadOnly`] if the device is read-only. The
+    /// same timeout rule as [`Self::read_sector`] applies.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::read_sector`].
+    pub unsafe fn write_sector(
+        &mut self,
+        request_mem: DmaRegion,
+        sector: u64,
+        data: &[u8; SECTOR_SIZE],
+    ) -> Result<(), BlkError> {
+        if self.read_only {
+            return Err(BlkError::ReadOnly);
+        }
+        // SAFETY: forwarded from the caller.
+        unsafe { self.transfer(request_mem, sector, Transfer::Write(data)) }
+    }
+
+    /// Write [`write_test_pattern`] to `sector` of a disposable scratch disk
+    /// and read it back.
+    ///
+    /// Nothing is written unless sector 0 starts with
+    /// [`WRITABLE_SCRATCH_SIGNATURE`], and sector 0 itself is never written.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::read_sector`].
+    pub unsafe fn scratch_write_check(
+        &mut self,
+        request_mem: DmaRegion,
+        sector: u64,
+    ) -> Result<(), ScratchError> {
+        if sector == 0 {
+            return Err(ScratchError::ProtectedSector);
+        }
+        if sector >= self.capacity_sectors {
+            return Err(BlkError::SectorOutOfRange.into());
+        }
+        let mut first = [0u8; SECTOR_SIZE];
+        // SAFETY: forwarded from the caller.
+        unsafe { self.read_sector(request_mem, 0, &mut first) }?;
+        if !first.starts_with(WRITABLE_SCRATCH_SIGNATURE) {
+            return Err(ScratchError::NotScratch);
+        }
+        let pattern = write_test_pattern(sector);
+        // SAFETY: forwarded from the caller.
+        unsafe { self.write_sector(request_mem, sector, &pattern) }?;
+        let mut back = [0u8; SECTOR_SIZE];
+        // SAFETY: forwarded from the caller.
+        unsafe { self.read_sector(request_mem, sector, &mut back) }?;
+        if back != pattern {
+            return Err(ScratchError::VerifyMismatch);
+        }
+        Ok(())
+    }
+
+    /// Submit one sector request and wait (bounded) for its completion.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::read_sector`].
+    unsafe fn transfer(
+        &mut self,
+        request_mem: DmaRegion,
+        sector: u64,
+        direction: Transfer<'_>,
     ) -> Result<(), BlkError> {
         if request_mem.virt.is_null()
             || request_mem.len < REQUEST_REGION_LEN
@@ -238,14 +370,22 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         if sector >= self.capacity_sectors {
             return Err(BlkError::SectorOutOfRange);
         }
+        let (kind, data_writable, expected_written) = match direction {
+            Transfer::Read(_) => (VIRTIO_BLK_T_IN, true, SECTOR_SIZE + 1),
+            // For a write the device only fills in the status byte.
+            Transfer::Write(_) => (VIRTIO_BLK_T_OUT, false, 1),
+        };
         let base = request_mem.virt;
         // SAFETY: the caller guarantees `base` covers REQUEST_REGION_LEN
         // writable bytes; all offsets below stay inside that range.
         unsafe {
             let header = base.add(HEADER_OFFSET);
-            ptr::write_volatile(header as *mut [u8; 4], VIRTIO_BLK_T_IN.to_le_bytes());
+            ptr::write_volatile(header as *mut [u8; 4], kind.to_le_bytes());
             ptr::write_volatile(header.add(4) as *mut [u8; 4], [0; 4]);
             ptr::write_volatile(header.add(8) as *mut [u8; 8], sector.to_le_bytes());
+            if let Transfer::Write(data) = &direction {
+                ptr::write_volatile(base.add(DATA_OFFSET) as *mut [u8; SECTOR_SIZE], **data);
+            }
             ptr::write_volatile(base.add(STATUS_OFFSET), 0xFF);
         }
         let phys = request_mem.phys;
@@ -258,7 +398,7 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
             Buffer {
                 addr: phys + DATA_OFFSET as u64,
                 len: SECTOR_SIZE as u32,
-                device_writable: true,
+                device_writable: data_writable,
             },
             Buffer {
                 addr: phys + STATUS_OFFSET as u64,
@@ -294,11 +434,13 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         if device_status != VIRTIO_BLK_S_OK {
             return Err(BlkError::DeviceStatus(device_status));
         }
-        if completion.written as usize != SECTOR_SIZE + 1 {
+        if completion.written as usize != expected_written {
             return Err(BlkError::ShortTransfer);
         }
-        // SAFETY: as above.
-        *out = unsafe { ptr::read_volatile(base.add(DATA_OFFSET) as *const [u8; SECTOR_SIZE]) };
+        if let Transfer::Read(out) = direction {
+            // SAFETY: as above.
+            *out = unsafe { ptr::read_volatile(base.add(DATA_OFFSET) as *const [u8; SECTOR_SIZE]) };
+        }
         Ok(())
     }
 
@@ -475,9 +617,22 @@ mod tests {
         /// Override for the used length.
         reply_len: Option<u32>,
         notify_window: u16,
+        /// Write requests seen.
+        writes: u32,
+        /// Acknowledge writes without storing them, to test verification.
+        drop_writes: bool,
     }
 
     impl FakeBlk {
+        /// A writable disk whose sector 0 carries the scratch signature.
+        fn writable_scratch(sectors: usize) -> Self {
+            let mut device = Self::new(sectors);
+            device.features = VIRTIO_F_VERSION_1;
+            device.disk[..WRITABLE_SCRATCH_SIGNATURE.len()]
+                .copy_from_slice(WRITABLE_SCRATCH_SIGNATURE);
+            device
+        }
+
         fn new(sectors: usize) -> Self {
             let mut disk = vec![0u8; sectors * SECTOR_SIZE];
             for (i, byte) in disk.iter_mut().enumerate() {
@@ -505,6 +660,8 @@ mod tests {
                 reply_status: 0,
                 reply_len: None,
                 notify_window: 4,
+                writes: 0,
+                drop_writes: false,
             }
         }
 
@@ -537,20 +694,46 @@ mod tests {
                         |i: u16| ptr::read((self.desc as *const Descriptor).add(usize::from(i)));
                     let h = d(head);
                     let header = core::slice::from_raw_parts(h.addr as *const u8, 16);
-                    assert_eq!(&header[..4], &VIRTIO_BLK_T_IN.to_le_bytes());
+                    let kind = u32::from_le_bytes(header[..4].try_into().unwrap());
                     let sector = u64::from_le_bytes(header[8..16].try_into().unwrap()) as usize;
                     let data = d(h.next);
                     let stat = d(data.next);
                     assert_eq!(data.len as usize, SECTOR_SIZE);
-                    let src = &self.disk[sector * SECTOR_SIZE..(sector + 1) * SECTOR_SIZE];
-                    ptr::copy_nonoverlapping(src.as_ptr(), data.addr as *mut u8, SECTOR_SIZE);
+                    assert_eq!(stat.len, 1);
+                    let range = sector * SECTOR_SIZE..(sector + 1) * SECTOR_SIZE;
+                    let default_len = match kind {
+                        VIRTIO_BLK_T_IN => {
+                            assert_eq!(data.flags & 2, 2, "read data must be device-writable");
+                            let src = &self.disk[range];
+                            ptr::copy_nonoverlapping(
+                                src.as_ptr(),
+                                data.addr as *mut u8,
+                                SECTOR_SIZE,
+                            );
+                            SECTOR_SIZE as u32 + 1
+                        }
+                        VIRTIO_BLK_T_OUT => {
+                            assert_eq!(data.flags & 2, 0, "write data must be device-readable");
+                            self.writes += 1;
+                            if self.reply_status == 0 && !self.drop_writes {
+                                let dst = &mut self.disk[range];
+                                ptr::copy_nonoverlapping(
+                                    data.addr as *const u8,
+                                    dst.as_mut_ptr(),
+                                    SECTOR_SIZE,
+                                );
+                            }
+                            1
+                        }
+                        other => panic!("unexpected request type {other}"),
+                    };
                     ptr::write_volatile(stat.addr as *mut u8, self.reply_status);
 
                     let used = self.device as *mut u16;
                     let used_idx = ptr::read_volatile(used.add(1));
                     let elem = (self.device as *mut u8).add(4 + 8 * (usize::from(used_idx) % size))
                         as *mut [u32; 2];
-                    let len = self.reply_len.unwrap_or(SECTOR_SIZE as u32 + 1);
+                    let len = self.reply_len.unwrap_or(default_len);
                     ptr::write_volatile(elem, [u32::from(head), len]);
                     ptr::write_volatile(used.add(1), used_idx.wrapping_add(1));
                 }
@@ -808,6 +991,154 @@ mod tests {
             Err(BlkError::NotifyOutOfRange)
         );
         blk.shutdown().unwrap();
+    }
+
+    #[test]
+    fn writes_and_reads_back_on_a_writable_disk() {
+        let mut device = FakeBlk::writable_scratch(4);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert!(!blk.is_read_only());
+        let data = write_test_pattern(2);
+        unsafe { blk.write_sector(region(&mut rpage), 2, &data) }.unwrap();
+        let mut out = [0u8; SECTOR_SIZE];
+        unsafe { blk.read_sector(region(&mut rpage), 2, &mut out) }.unwrap();
+        assert_eq!(out, data);
+        // Neighbouring sectors are untouched.
+        unsafe { blk.read_sector(region(&mut rpage), 3, &mut out) }.unwrap();
+        assert_eq!(out[20], 3 ^ 20);
+        blk.shutdown().unwrap();
+        assert_eq!(
+            &device.disk[2 * SECTOR_SIZE..2 * SECTOR_SIZE + 32],
+            WRITE_TEST_MARKER
+        );
+        assert_eq!(device.writes, 1);
+    }
+
+    #[test]
+    fn refuses_writes_to_read_only_devices() {
+        let mut device = FakeBlk::new(4);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert!(blk.is_read_only());
+        assert_eq!(
+            unsafe { blk.write_sector(region(&mut rpage), 1, &[0; SECTOR_SIZE]) },
+            Err(BlkError::ReadOnly)
+        );
+        blk.shutdown().unwrap();
+        assert_eq!(device.writes, 0, "no write request reached the device");
+    }
+
+    #[test]
+    fn rejects_writes_past_the_end_and_device_errors() {
+        let mut device = FakeBlk::writable_scratch(2);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert_eq!(
+            unsafe { blk.write_sector(region(&mut rpage), 2, &[0; SECTOR_SIZE]) },
+            Err(BlkError::SectorOutOfRange)
+        );
+        assert_eq!(
+            unsafe { blk.write_sector(region(&mut rpage), u64::MAX, &[0; SECTOR_SIZE]) },
+            Err(BlkError::SectorOutOfRange)
+        );
+        blk.shutdown().unwrap();
+        assert_eq!(device.writes, 0);
+
+        let mut device = FakeBlk::writable_scratch(2);
+        device.reply_status = 2; // VIRTIO_BLK_S_UNSUPP
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert_eq!(
+            unsafe { blk.write_sector(region(&mut rpage), 1, &[0; SECTOR_SIZE]) },
+            Err(BlkError::DeviceStatus(2))
+        );
+        blk.shutdown().unwrap();
+
+        // A write completion must report exactly the status byte.
+        let mut device = FakeBlk::writable_scratch(2);
+        device.reply_len = Some(0);
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert_eq!(
+            unsafe { blk.write_sector(region(&mut rpage), 1, &[0; SECTOR_SIZE]) },
+            Err(BlkError::ShortTransfer)
+        );
+        blk.shutdown().unwrap();
+
+        let mut device = FakeBlk::writable_scratch(2);
+        device.stalled = true;
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 20) }.unwrap();
+        assert_eq!(
+            unsafe { blk.write_sector(region(&mut rpage), 1, &[0; SECTOR_SIZE]) },
+            Err(BlkError::Timeout)
+        );
+        blk.shutdown().unwrap();
+    }
+
+    #[test]
+    fn scratch_check_writes_only_to_signed_scratch_disks() {
+        // A signed, writable scratch disk: pattern written and verified.
+        let mut device = FakeBlk::writable_scratch(4);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        unsafe { blk.scratch_write_check(region(&mut rpage), 1) }.unwrap();
+        assert_eq!(
+            unsafe { blk.scratch_write_check(region(&mut rpage), 0) },
+            Err(ScratchError::ProtectedSector)
+        );
+        assert_eq!(
+            unsafe { blk.scratch_write_check(region(&mut rpage), 4) },
+            Err(ScratchError::Blk(BlkError::SectorOutOfRange))
+        );
+        blk.shutdown().unwrap();
+        assert_eq!(
+            &device.disk[SECTOR_SIZE..SECTOR_SIZE + 32],
+            WRITE_TEST_MARKER
+        );
+        assert!(device.disk.starts_with(WRITABLE_SCRATCH_SIGNATURE));
+        assert_eq!(device.writes, 1);
+
+        // A writable disk without the signature is left alone.
+        let mut device = FakeBlk::new(4);
+        device.features = VIRTIO_F_VERSION_1;
+        let before = device.disk.clone();
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert_eq!(
+            unsafe { blk.scratch_write_check(region(&mut rpage), 1) },
+            Err(ScratchError::NotScratch)
+        );
+        blk.shutdown().unwrap();
+        assert_eq!(device.writes, 0);
+        assert_eq!(device.disk, before);
+
+        // A signed disk that is read-only is refused before any write.
+        let mut device = FakeBlk::writable_scratch(4);
+        device.features |= VIRTIO_BLK_F_RO;
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert_eq!(
+            unsafe { blk.scratch_write_check(region(&mut rpage), 1) },
+            Err(ScratchError::Blk(BlkError::ReadOnly))
+        );
+        blk.shutdown().unwrap();
+        assert_eq!(device.writes, 0);
+
+        // A device that acknowledges but drops writes fails verification.
+        let mut device = FakeBlk::writable_scratch(4);
+        device.drop_writes = true;
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        assert_eq!(
+            unsafe { blk.scratch_write_check(region(&mut rpage), 1) },
+            Err(ScratchError::VerifyMismatch)
+        );
+        blk.shutdown().unwrap();
+    }
+
+    #[test]
+    fn write_test_pattern_is_stable() {
+        let data = write_test_pattern(1);
+        assert_eq!(&data[..32], WRITE_TEST_MARKER);
+        assert_eq!(&data[32..40], &1u64.to_le_bytes());
+        assert_eq!(data[100], 100 ^ 0xA5);
+        assert_ne!(write_test_pattern(1), write_test_pattern(2));
     }
 
     #[test]
