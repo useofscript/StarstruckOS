@@ -1,12 +1,15 @@
 # Desktop visual design: glass shell
 
-Status: design accepted for the desktop shell; first rendering pieces implemented
-(`starstruck_renderer2d_frost`, `starstruck_renderer2d_reflect`, glass taskbar in
-`kernel/x86_64/renderer2d.c`). Everything else in this document is a plan, not a
+Status: design accepted for the desktop shell. Implemented so far, all in
+`kernel/x86_64/renderer2d.c`: the blur and reflection primitives
+(`starstruck_renderer2d_frost`, `starstruck_renderer2d_reflect`), the centered
+glass taskbar with mirrored icons, its liquid-glass sheen and rim light, and
+the drawn night wallpaper. Everything else in this document is a plan, not a
 shipped feature.
 
-Mockup: the "StarstruckOS glass desktop" design canvas (desktop, start menu,
-windows, and the three render tiers).
+Mockup: the "StarstruckOS glass desktop" design canvas (desktop with the
+aurora lake wallpaper, start menu, Explorer, Terminal, gadgets, and the three
+render tiers).
 
 ## 1. Goals
 
@@ -15,6 +18,11 @@ windows, and the three render tiers).
   soft shadows, a round start orb.
 - Taskbar apps float on a reflective pane: each icon stands on a glass floor
   and a mirrored, fading copy of the icon shows underneath it.
+- The start orb and the pinned apps sit together in the middle of the
+  taskbar. Weather sits on the left, the tray and clock on the right.
+- "Liquid" glass, not flat frosted plastic: a curved sheen on the upper half,
+  a bright rim along the edges, a faint diagonal light streak, and colours
+  behind the glass made a little richer, not just greyer.
 - The look must cost almost nothing on modest hardware and must degrade to a
   plain framebuffer with no GPU driver at all (the only display path today).
 - No effect may ever be required for the desktop to work. Every effect has a
@@ -24,8 +32,12 @@ windows, and the three render tiers).
 
 | Element | Recipe |
 | --- | --- |
-| Glass body | Blur of what is behind (box blur, radius 6 at full resolution), then a pale cyan tint (`#D9F5FF`, alpha about 36%) |
-| Top edge | 1-2 px white line at alpha about 75%, inset by the corner radius |
+| Glass body | Blur of what is behind (box blur, radius 6 at full resolution), then a sky-blue tint (`#9CD2F5`, alpha about 28%) |
+| Sheen | White over the upper half, alpha about 31% at the top edge fading to clear, inset to follow the rounded corners |
+| Top edge | 1-2 px white line at alpha about 86%, inset by the corner radius |
+| Rim light | 1 px pale cyan (`#A8E6FF`, alpha about 55%) along the lower edge, as if light passes through the glass |
+| Colour boost | Full glass tier only: what is behind the glass is shown about twice as saturated and slightly brighter, like light bent through thick glass |
+| Light streak | Full glass tier only: a faint diagonal white band across large panels |
 | Gloss | White, alpha about 27%, over the upper half of icons and caption buttons |
 | Reflective floor | Lower band of the taskbar, white at alpha about 14%, with a 1 px brighter line where icons "stand" |
 | Reflection | The icon's bottom rows mirrored downward, starting at about 47% alpha and fading linearly to clear over 11 rows |
@@ -33,9 +45,30 @@ windows, and the three render tiers).
 | Close button | Red gradient with a soft red glow on hover, as in the mockup |
 | Corners | 14-18 px on the taskbar and windows, 9 px on icons |
 
-Colours are tuned for both the bright default wallpaper and the dark night
-wallpaper in the mockup. Text on glass is dark navy with a white glow, so it
-stays readable over any wallpaper.
+Text on glass is dark navy with a white glow, or white with a dark shadow on
+the darker glass of the taskbar, so it stays readable over any wallpaper.
+
+### 2.1 Taskbar layout
+
+- One full-width bar on the bottom edge. The orb and pinned apps form one
+  group centred on the screen; the group stays centred as apps are added.
+- Each app slot is 64 px wide: the icon tile, a hover highlight (a lighter
+  glass square behind it), a glow on the floor for running apps, and the
+  reflection below the floor line.
+- The renderer today draws the five pinned tiles centred on a glass shelf.
+  `desktop_layout.c` uses the same geometry, so clicks land where icons are
+  drawn. The orb, running glow and hover highlight come later (build order
+  steps 5 and 6) and must update both files together.
+
+### 2.2 Wallpaper
+
+The default wallpaper is a night scene: deep blue sky, an aurora curtain,
+stars, a moon, two mountain ridges and a still lake that mirrors them. The
+renderer draws a simple version of it with integer maths
+(`draw_night_wallpaper`): the same picture on every redraw, no files, no
+image decoder. The mockup uses a more detailed painted version of the same
+scene. Showing real picture files as wallpaper needs an image decoder, which
+does not exist yet.
 
 ## 3. How the renderer draws it cheaply
 
@@ -106,7 +139,8 @@ by itself.
 
 Each item is one small pull request with host tests, in this order:
 
-1. Done: blur and reflection primitives, glass taskbar with mirrored icons.
+1. Done: blur and reflection primitives, glass taskbar with mirrored icons;
+   then the drawn night wallpaper and the taskbar's sheen and rim light.
 2. Back buffer for the desktop renderer, with row-level copies to the screen.
 3. Cached quarter-resolution wallpaper blur and sampling from it.
 4. Glass window frames: blurred caption bar and borders, caption buttons with
@@ -129,3 +163,8 @@ Each item is one small pull request with host tests, in this order:
   lands, this is slower on real hardware than in host tests.
 - Performance numbers above are pixel counts, not measured timings. Measure
   on real hardware before quoting frame times.
+- The drawn wallpaper blends very roughly half of the screen's pixels (the
+  aurora and the lake reflection) on every full redraw. The large blended
+  circles it replaced blended more than the whole screen, so it is cheaper,
+  but it is still work the back buffer and a cached wallpaper (steps 2 and 3)
+  should remove.

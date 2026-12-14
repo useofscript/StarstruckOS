@@ -467,6 +467,153 @@ void starstruck_renderer2d_aero_window(
         "FILE EXPLORER  BROWSER  TERMINAL  STORE", 0x376E8BU, 1U);
 }
 
+static uint32_t triangle_wave(uint32_t x, uint32_t period, uint32_t amplitude)
+{
+    uint32_t phase, half;
+    if (period < 2U) return 0U;
+    half = period / 2U;
+    phase = x % period;
+    return (phase < half ? phase : period - phase) * amplitude / half;
+}
+
+static uint32_t hash_byte(uint32_t value)
+{
+    value ^= value >> 15;
+    value *= 0x2C1B3C6DU;
+    value ^= value >> 12;
+    value *= 0x297A2D39U;
+    value ^= value >> 15;
+    return value & 255U;
+}
+
+static uint32_t lerp_rgb(uint32_t from, uint32_t to, uint32_t step, uint32_t steps)
+{
+    uint32_t red, green, blue;
+    if (steps == 0U) return from;
+    if (step > steps) step = steps;
+    red = (((from >> 16) & 255U) * (steps - step) + ((to >> 16) & 255U) * step) / steps;
+    green = (((from >> 8) & 255U) * (steps - step) + ((to >> 8) & 255U) * step) / steps;
+    blue = ((from & 255U) * (steps - step) + (to & 255U) * step) / steps;
+    return (red << 16) | (green << 8) | blue;
+}
+
+/* Height of a mountain ridge above the horizon at column x. */
+static uint32_t ridge_height(uint32_t x, uint32_t width, uint32_t height, uint32_t layer)
+{
+    uint32_t h;
+    if (layer == 0U) {
+        h = height / 14U + triangle_wave(x + width / 9U, width / 3U + 1U, height / 7U) +
+            triangle_wave(x + width / 5U, width / 7U + 1U, height / 16U) +
+            triangle_wave(x, width / 23U + 1U, height / 60U + 1U);
+    } else {
+        h = height / 40U + triangle_wave(x + width / 3U, width / 4U + 1U, height / 14U) +
+            triangle_wave(x, width / 11U + 1U, height / 34U + 1U);
+    }
+    return h;
+}
+
+/*
+ * Night wallpaper from the desktop mockup: a deep blue sky, an aurora
+ * curtain, stars, a moon, two mountain ridges and a still lake that mirrors
+ * them. Integer maths only, and the same picture on every call, so a redraw
+ * gives back exactly the same pixels.
+ */
+static void draw_night_wallpaper(
+    struct starstruck_renderer2d *renderer, uint32_t width, uint32_t height)
+{
+    uint32_t horizon = height * 2U / 3U;
+    uint32_t moon_x = width * 4U / 5U, moon_y = height / 6U;
+    uint32_t x, y, i, seed = 0x5EED2026U, stars;
+
+    for (y = 0U; y < horizon; ++y) {
+        uint32_t rgb = y < horizon / 2U
+            ? lerp_rgb(0x040920U, 0x0C1F4AU, y, horizon / 2U)
+            : lerp_rgb(0x0C1F4AU, 0x1F5A7EU, y - horizon / 2U, horizon - horizon / 2U);
+        starstruck_renderer2d_fill(renderer, 0, (int32_t)y, width, 1U, rgb);
+    }
+    for (y = horizon; y < height; ++y)
+        starstruck_renderer2d_fill(renderer, 0, (int32_t)y, width, 1U,
+            lerp_rgb(0x0C2643U, 0x02060EU, y - horizon, height - horizon));
+
+    /* Aurora: rays of light rising from a wavy base, green turning violet. */
+    for (x = 0U; x < width; ++x) {
+        uint32_t base = height * 2U / 5U + triangle_wave(x, width / 2U + 1U, height / 12U) +
+            triangle_wave(x * 3U, width + 1U, height / 30U + 1U);
+        uint32_t group = x / 14U, part = x % 14U;
+        uint32_t ray_noise = (hash_byte(group) * (14U - part) + hash_byte(group + 1U) * part) / 14U;
+        uint32_t ray = height / 10U + ray_noise * (height / 14U) / 255U +
+            triangle_wave(x, 9U, height / 80U + 1U);
+        uint32_t peak = 40U + triangle_wave(x, width / 3U + 1U, 70U) + (hash_byte(x / 3U) & 15U);
+        uint32_t r;
+        if (base >= horizon) base = horizon - 1U;
+        for (r = 0U; r < ray && r <= base; ++r) {
+            uint32_t alpha = peak * (ray - r) / ray;
+            uint32_t rgb = r * 3U < ray * 2U ? 0x46F0A8U : 0x8A5CE6U;
+            starstruck_renderer2d_blend(renderer, (int32_t)x, (int32_t)(base - r),
+                1U, 1U, rgb, (uint8_t)alpha);
+        }
+        for (r = 1U; r < 10U && base + r < horizon; ++r)
+            starstruck_renderer2d_blend(renderer, (int32_t)x, (int32_t)(base + r),
+                1U, 1U, 0x46F0A8U, (uint8_t)(peak * (10U - r) / 20U));
+    }
+
+    /* Stars, from a fixed seed so every redraw matches. */
+    stars = width * horizon / 1600U;
+    for (i = 0U; i < stars; ++i) {
+        uint32_t sx, sy, bright;
+        seed = seed * 1664525U + 1013904223U; sx = (seed >> 8) % width;
+        seed = seed * 1664525U + 1013904223U; sy = (seed >> 8) % (horizon - horizon / 8U);
+        seed = seed * 1664525U + 1013904223U; bright = 90U + ((seed >> 8) & 127U);
+        starstruck_renderer2d_blend(renderer, (int32_t)sx, (int32_t)sy, 1U, 1U,
+            0xEAF2FFU, (uint8_t)bright);
+        if ((seed >> 20) % 14U == 0U) {
+            starstruck_renderer2d_blend(renderer, (int32_t)sx - 1, (int32_t)sy, 3U, 1U, 0xEAF2FFU, 90U);
+            starstruck_renderer2d_blend(renderer, (int32_t)sx, (int32_t)sy - 1, 1U, 3U, 0xEAF2FFU, 90U);
+        }
+    }
+
+    /* Moon with a soft halo. */
+    for (i = 3U; i > 0U; --i)
+        circle(renderer, (int32_t)moon_x, (int32_t)moon_y,
+            height / 26U + 4U + i * (height / 40U + 2U), 0x8FB4DCU, 12U);
+    circle(renderer, (int32_t)moon_x, (int32_t)moon_y, height / 26U + 4U, 0xEEF2F8U, 255U);
+
+    /* Two mountain ridges, the far one with snow, each mirrored in the lake. */
+    for (i = 0U; i < 2U; ++i) {
+        uint32_t shade = i == 0U ? 0x223D63U : 0x0B162AU;
+        uint32_t lit = i == 0U ? 0x3E6592U : 0x1A2C48U;
+        for (x = 0U; x < width; ++x) {
+            uint32_t h = ridge_height(x, width, height, i), r;
+            uint32_t ahead = ridge_height(x + 12U, width, height, i);
+            uint32_t behind = ridge_height(x >= 12U ? x - 12U : 0U, width, height, i);
+            /* Slopes that face the moon (to the right) catch its light. */
+            uint32_t rock = ahead < behind ? lit : shade;
+            if (h > horizon - 10U) h = horizon - 10U;
+            starstruck_renderer2d_fill(renderer, (int32_t)x, (int32_t)(horizon - h),
+                1U, h, rock);
+            starstruck_renderer2d_blend(renderer, (int32_t)x, (int32_t)(horizon - h / 3U),
+                1U, h / 3U, 0x0A1830U, 70U);
+            if (i == 0U && h > height / 7U)
+                starstruck_renderer2d_blend(renderer, (int32_t)x, (int32_t)(horizon - h),
+                    1U, 4U, 0xC8DCF0U, 150U);
+            for (r = 0U; r < h * 3U / 4U && horizon + r < height; ++r)
+                starstruck_renderer2d_blend(renderer, (int32_t)x, (int32_t)(horizon + r),
+                    1U, 1U, rock, (uint8_t)(r % 4U == 3U ? 60U : 120U));
+        }
+    }
+
+    /* Mist on the shoreline and the moon's streak on the water. */
+    starstruck_renderer2d_blend(renderer, 0, (int32_t)horizon - 1, width, 3U, 0x5AA0C0U, 70U);
+    for (y = horizon + 4U; y + 1U < height; y += 3U) {
+        uint32_t noise = hash_byte(y);
+        uint32_t streak = 6U + (noise & 31U) + (y - horizon) / 12U;
+        uint32_t alpha = 20U + 70U * (height - y) / (height - horizon);
+        starstruck_renderer2d_blend(renderer,
+            (int32_t)(moon_x - streak / 2U) + (int32_t)(noise >> 5) - 4, (int32_t)y,
+            streak, 1U, 0xD8E4F0U, (uint8_t)alpha);
+    }
+}
+
 static void draw_aero_background(
     struct starstruck_renderer2d *renderer, int preview_window)
 {
@@ -476,19 +623,12 @@ static void draw_aero_background(
     uint32_t i;
     if (renderer == NULL || renderer->info == NULL) return;
     width = renderer->info->width; height = renderer->info->height;
-    starstruck_renderer2d_gradient(renderer, 0x63B8ECU, 0xD6F3F8U);
     if (width < 80U || height < 80U) {
+        starstruck_renderer2d_gradient(renderer, 0x0C1F4AU, 0x1F5A7EU);
         starstruck_renderer2d_text(renderer, 2, 2, "STARSTRUCKOS", 0xFFFFFFU, 1U);
         return;
     }
-    circle(renderer, (int32_t)(width * 3U / 4U), (int32_t)(height / 4U),
-        height / 12U + 8U, 0xFFF7D6U, 180U);
-    circle(renderer, (int32_t)(width / 5U), (int32_t)(height * 3U / 4U),
-        height / 3U, 0x73C78DU, 255U);
-    circle(renderer, (int32_t)(width * 4U / 5U), (int32_t)(height * 4U / 5U),
-        height / 2U, 0x4CA978U, 255U);
-    circle(renderer, (int32_t)(width / 2U), (int32_t)(height * 6U / 5U),
-        height / 2U, 0x2E936FU, 255U);
+    draw_night_wallpaper(renderer, width, height);
 
     if (width < 320U || height < 160U) {
         starstruck_renderer2d_text(renderer,
@@ -510,9 +650,19 @@ static void draw_aero_background(
     starstruck_renderer2d_frost(renderer, (int32_t)shelf_x,
         (int32_t)shelf_y, shelf_width, 64U, 6U);
     starstruck_renderer2d_round_rect(renderer, (int32_t)shelf_x,
-        (int32_t)shelf_y, shelf_width, 64U, 18U, 0xD9F5FFU, 92U);
+        (int32_t)shelf_y, shelf_width, 64U, 18U, 0x9CD2F5U, 72U);
+    /* Liquid-glass sheen: a curved highlight fading down the upper half. */
+    for (i = 0U; i < 30U; ++i) {
+        uint32_t inset = i < 12U ? 18U - i : 6U;
+        starstruck_renderer2d_blend(renderer, (int32_t)(shelf_x + inset),
+            (int32_t)(shelf_y + 3U + i), shelf_width - inset * 2U, 1U,
+            0xFFFFFFU, (uint8_t)(80U * (30U - i) / 30U));
+    }
     starstruck_renderer2d_round_rect(renderer, (int32_t)shelf_x + 2,
-        (int32_t)shelf_y + 2, shelf_width - 4U, 2U, 1U, 0xFFFFFFU, 190U);
+        (int32_t)shelf_y + 2, shelf_width - 4U, 2U, 1U, 0xFFFFFFU, 220U);
+    /* Rim light along the lower edge, as if light comes through the glass. */
+    starstruck_renderer2d_blend(renderer, (int32_t)shelf_x + 18,
+        (int32_t)shelf_y + 62, shelf_width - 36U, 1U, 0xA8E6FFU, 140U);
     starstruck_renderer2d_blend(renderer, (int32_t)shelf_x + 12,
         (int32_t)shelf_y + 52, shelf_width - 24U, 10U, 0xFFFFFFU, 36U);
     starstruck_renderer2d_blend(renderer, (int32_t)shelf_x + 12,
