@@ -1,3 +1,15 @@
 #![no_std]
 
+pub mod ffi;
 pub mod xstate;
+
+#[cfg(not(test))]
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+    loop {
+        // SAFETY: A panic is terminal for this freestanding kernel library.
+        unsafe {
+            core::arch::asm!("cli", "hlt", options(nomem, nostack));
+        }
+    }
+}

@@ -35,6 +35,14 @@ jobs:
       - name: Test pure Rust kernel capability logic
         run: cargo +1.100.1 test --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu
 
+      - name: Build Rust static library for C ABI tests
+        run: cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu --release
+
+      - name: Link and run Rust xstate C ABI tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror rust/kernel/tests/xstate_ffi_test.c rust/target/x86_64-unknown-linux-gnu/release/libstarstruck_kernel.a -o /tmp/starstruck-xstate-ffi-test
+          /tmp/starstruck-xstate-ffi-test
+
       - name: Run Clippy for freestanding x86-64
         run: cargo +1.100.1 clippy --manifest-path rust/Cargo.toml --locked --target x86_64-unknown-none --release -- -D warnings
 
