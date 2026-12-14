@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define STARSTRUCK_PCI_CONFIG_ADDRESS_PORT 0x0CF8U
-#define STARSTRUCK_PCI_CONFIG_DATA_PORT 0x0CF CU
+#define STARSTRUCK_PCI_CONFIG_DATA_PORT 0x0CFCU
 #define STARSTRUCK_PCI_MAX_DEVICE 31U
 #define STARSTRUCK_PCI_MAX_FUNCTION 7U
 #define STARSTRUCK_PCI_CONFIG_DWORD_MAX 0xFCU
@@ -36,7 +36,7 @@ int starstruck_pci_config_address(
     uint8_t bus,
     uint8_t device,
     uint8_t function,
-    uint8_t offset,
+    uint16_t offset,
     uint32_t *address);
 
 int starstruck_pci_read(
