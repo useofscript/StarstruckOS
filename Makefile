@@ -716,6 +716,9 @@ clean:
 
 test-pci: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
-		kernel/x86_64/pci.c kernel/x86_64/pci_native.c \
-		kernel/tests/pci_test.c kernel/tests/pci_native_test.c -o $(BUILD)/pci_test
+		kernel/x86_64/pci.c kernel/tests/pci_test.c -o $(BUILD)/pci_test
 	$(BUILD)/pci_test
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 \
+		kernel/x86_64/pci.c kernel/x86_64/pci_native.c \
+		kernel/tests/pci_native_test.c -o $(BUILD)/pci_native_test
+	$(BUILD)/pci_native_test
