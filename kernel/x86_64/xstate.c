@@ -15,6 +15,16 @@
 #define CR4_OSXMMEXCPT (1ULL << 10)
 #define CR4_OSXSAVE (1ULL << 18)
 
+_Static_assert(
+    offsetof(struct starstruck_rust_xstate_selection_input, supported_xcr0) == 24U,
+    "Rust xstate input ABI alignment changed");
+_Static_assert(
+    sizeof(struct starstruck_rust_xstate_selection_input) == 40U,
+    "Rust xstate input ABI size changed");
+_Static_assert(
+    sizeof(struct starstruck_rust_xstate_selection_output) == 16U,
+    "Rust xstate output ABI size changed");
+
 uint32_t starstruck_x64_xstate_mode = STARSTRUCK_X64_XSTATE_FXSAVE;
 uint32_t starstruck_x64_xstate_area_size = STARSTRUCK_X64_XSAVE_LEGACY_AREA_SIZE;
 uint64_t starstruck_x64_xstate_mask = STARSTRUCK_X64_XCR0_LEGACY;
@@ -112,6 +122,13 @@ static void write_xcr0(uint64_t value)
         : "c"(0U), "a"(low), "d"(high)
         : "memory");
 }
+
+static void restore_fxsave_mode(uint64_t cr4)
+{
+    write_xcr0(STARSTRUCK_X64_XCR0_LEGACY);
+    cr4 &= ~CR4_OSXSAVE;
+    write_cr4(cr4);
+}
 #endif
 
 int starstruck_x64_xstate_initialize(void)
@@ -119,8 +136,14 @@ int starstruck_x64_xstate_initialize(void)
 #if defined(__x86_64__) && defined(STARSTRUCK_XSTATE_FREESTANDING)
     uint32_t max_leaf, eax, ebx, ecx, edx;
     uint32_t leaf1_ecx;
+    uint32_t maximum_area_size;
+    uint32_t component_size = 0U;
+    uint32_t component_offset = 0U;
+    uint32_t legacy_area_size;
+    uint32_t avx_area_size = 0U;
     uint64_t supported, selected, cr0, cr4;
-    uint32_t area_size;
+    struct starstruck_rust_xstate_selection_input selection_input = {0};
+    struct starstruck_rust_xstate_selection_output selection_output = {0};
 
     starstruck_x64_xstate_mode = STARSTRUCK_X64_XSTATE_FXSAVE;
     starstruck_x64_xstate_area_size = STARSTRUCK_X64_XSAVE_LEGACY_AREA_SIZE;
@@ -147,46 +170,67 @@ int starstruck_x64_xstate_initialize(void)
 
     cpuid(0xDU, 0U, &eax, &ebx, &ecx, &edx);
     supported = (uint64_t)eax | ((uint64_t)edx << 32);
+    maximum_area_size = ecx;
     if ((supported & STARSTRUCK_X64_XCR0_LEGACY) !=
             STARSTRUCK_X64_XCR0_LEGACY ||
-        ecx < STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE)
+        maximum_area_size < STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE)
         return 1;
 
-    selected = STARSTRUCK_X64_XCR0_LEGACY;
     if ((leaf1_ecx & CPUID_LEAF1_AVX) != 0U &&
-        (supported & CPUID_LEAFD_AVX) != 0U) {
-        uint32_t component_size, component_offset;
+        (supported & CPUID_LEAFD_AVX) != 0U)
         cpuid(0xDU, 2U, &component_size, &component_offset, &ecx, &edx);
-        if (component_size >= 256U &&
-            component_offset >= STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE &&
-            component_offset <= STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE &&
-            component_size <= STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE - component_offset)
-            selected |= STARSTRUCK_X64_XCR0_AVX;
-    }
 
+    /*
+     * Read the actual legacy save-area size first. The Rust policy uses this
+     * value to decide whether XSAVE is safe before we attempt the AVX mask.
+     */
     cr4 |= CR4_OSXSAVE;
     write_cr4(cr4);
-    write_xcr0(selected);
-
+    write_xcr0(STARSTRUCK_X64_XCR0_LEGACY);
     cpuid(0xDU, 0U, &eax, &ebx, &ecx, &edx);
-    area_size = ebx;
-    if (area_size < STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE ||
-        area_size > STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE) {
-        if (selected == (STARSTRUCK_X64_XCR0_LEGACY |
-                         STARSTRUCK_X64_XCR0_AVX)) {
-            selected = STARSTRUCK_X64_XCR0_LEGACY;
-            write_xcr0(selected);
-            cpuid(0xDU, 0U, &eax, &ebx, &ecx, &edx);
-            area_size = ebx;
-        }
-        if (area_size < STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE ||
-            area_size > STARSTRUCK_X64_XSTATE_MAX_AREA_SIZE)
-            return 1;
+    legacy_area_size = ebx;
+
+    selection_input.flags =
+        STARSTRUCK_RUST_XSTATE_FLAG_FXSR_SUPPORTED |
+        STARSTRUCK_RUST_XSTATE_FLAG_SSE_SUPPORTED |
+        STARSTRUCK_RUST_XSTATE_FLAG_XSAVE_SUPPORTED;
+    if ((leaf1_ecx & CPUID_LEAF1_AVX) != 0U)
+        selection_input.flags |= STARSTRUCK_RUST_XSTATE_FLAG_AVX_CPU_SUPPORTED;
+    selection_input.maximum_basic_leaf = max_leaf;
+    selection_input.avx_component_size = component_size;
+    selection_input.avx_component_offset = component_offset;
+    selection_input.legacy_area_size = legacy_area_size;
+    /* Valid placeholder used only to ask Rust whether the AVX mask is eligible. */
+    selection_input.avx_area_size = STARSTRUCK_X64_XSAVE_MINIMUM_AREA_SIZE;
+    selection_input.supported_xcr0 = supported;
+    selection_input.maximum_area_size = maximum_area_size;
+
+    if (starstruck_rust_xstate_select(&selection_input, &selection_output) == 0U) {
+        restore_fxsave_mode(cr4);
+        return 1;
     }
 
+    selected = selection_output.xcr0_mask;
+    if (selection_output.mode == STARSTRUCK_RUST_XSTATE_MODE_XSAVE &&
+        (selected & STARSTRUCK_X64_XCR0_AVX) != 0U) {
+        write_xcr0(selected);
+        cpuid(0xDU, 0U, &eax, &ebx, &ecx, &edx);
+        avx_area_size = ebx;
+    }
+
+    selection_input.avx_area_size = avx_area_size;
+    if (starstruck_rust_xstate_select(&selection_input, &selection_output) == 0U ||
+        selection_output.mode != STARSTRUCK_RUST_XSTATE_MODE_XSAVE) {
+        restore_fxsave_mode(cr4);
+        return 1;
+    }
+
+    if (selection_output.xcr0_mask != selected)
+        write_xcr0(selection_output.xcr0_mask);
+
     starstruck_x64_xstate_mode = STARSTRUCK_X64_XSTATE_XSAVE;
-    starstruck_x64_xstate_area_size = area_size;
-    starstruck_x64_xstate_mask = selected;
+    starstruck_x64_xstate_area_size = selection_output.area_size;
+    starstruck_x64_xstate_mask = selection_output.xcr0_mask;
     return 1;
 #else
     return 0;
