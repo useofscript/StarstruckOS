@@ -855,7 +855,7 @@ fn le_u64(bytes: &[u8], offset: usize) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     extern crate std;
 
     use super::*;
@@ -952,7 +952,7 @@ mod tests {
     /// A small exFAT volume laid out the way `mkfs.exfat` does: boot region,
     /// one FAT, then the allocation bitmap, the up-case table and the root
     /// directory at the start of the cluster heap.
-    struct Image {
+    pub(crate) struct Image {
         bytes: Vec<u8>,
         sector_shift: u32,
         cluster_shift: u32,
@@ -964,10 +964,10 @@ mod tests {
         dirs: Vec<TestDir>,
     }
 
-    const ROOT: usize = 0;
+    pub(crate) const ROOT: usize = 0;
 
     impl Image {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self::with(9, 9, 1 << 20)
         }
 
@@ -1218,7 +1218,7 @@ mod tests {
             }
         }
 
-        fn add_file(&mut self, dir: usize, name: &str, data: &[u8]) -> usize {
+        pub(crate) fn add_file(&mut self, dir: usize, name: &str, data: &[u8]) -> usize {
             self.add_file_with(dir, name, data, false, false)
         }
 
@@ -1236,7 +1236,7 @@ mod tests {
         }
 
         /// Add a directory of `clusters` clusters and return its index.
-        fn add_dir(
+        pub(crate) fn add_dir(
             &mut self,
             parent: usize,
             name: &str,
@@ -1276,6 +1276,11 @@ mod tests {
                 }
             }
             put_u16(self.entry(dir, slot), 2, sum);
+        }
+
+        /// The finished volume, one 512-byte block after another.
+        pub(crate) fn into_bytes(self) -> Vec<u8> {
+            self.bytes
         }
 
         fn disk(self) -> Disk {

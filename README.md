@@ -38,7 +38,7 @@ Build and run with WSL2/Linux:
 
 The UEFI foundation builds a native x86-64 EFI application at build/BOOTX64.EFI. It locates its boot volume, reads a bounded configuration file, and emits diagnostics. The automated OVMF test creates a temporary FAT EFI System Partition and boots the removable-media fallback path.
 
-    sudo apt install -y gnu-efi gcc make qemu-system-x86 ovmf dosfstools mtools fdisk e2fsprogs
+    sudo apt install -y gnu-efi gcc make qemu-system-x86 ovmf dosfstools mtools fdisk e2fsprogs exfatprogs
     make uefi-app
     make test-uefi
 
