@@ -16,6 +16,17 @@ struct starstruck_renderer2d {
     volatile uint32_t *pixels;
     const struct starstruck_framebuffer_info *info;
     uint64_t mapped_bytes;
+    /*
+     * Optional clip rectangle (damage tracking). While clip_active is set,
+     * every drawing call writes only inside [clip_left, clip_right) x
+     * [clip_top, clip_bottom), and glass effects read only inside it too.
+     * Zero means no clip, so a zeroed renderer draws everywhere.
+     */
+    uint32_t clip_active;
+    int32_t clip_left;
+    int32_t clip_top;
+    int32_t clip_right;
+    int32_t clip_bottom;
 };
 
 int starstruck_renderer2d_init(
@@ -63,6 +74,17 @@ void starstruck_renderer2d_text(
  * scanline length and pixel format). Rows past the bottom are ignored.
  * Returns 0 when the two do not match.
  */
+/*
+ * Limit drawing to one rectangle (clipped to the screen), or remove the
+ * limit. Redrawing the whole scene with a clip set gives exactly the pixels
+ * a full redraw would give inside the rectangle, as long as every blurred or
+ * reflected area that touches the rectangle lies wholly inside it.
+ */
+void starstruck_renderer2d_set_clip(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height);
+void starstruck_renderer2d_clear_clip(struct starstruck_renderer2d *renderer);
+
 int starstruck_renderer2d_present_rows(
     struct starstruck_renderer2d *screen,
     const struct starstruck_renderer2d *back,

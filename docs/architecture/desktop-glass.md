@@ -177,6 +177,17 @@ order:
 3. **Damage tracking.** Only redraw rectangles that changed (cursor, a window
    that moved, the clock). The compositor (`compositor.c`) already keeps
    bounded surfaces; give each a dirty rectangle.
+   *First part done:* the renderer has a clip rectangle
+   (`starstruck_renderer2d_set_clip` / `clear_clip`). The desktop can redraw
+   its whole scene with the clip set to the area that changed, and only that
+   area is touched: every primitive writes only inside the clip, blur and
+   reflection read only inside it, and the wallpaper skips whole rows and
+   columns outside it. The result inside the clip is exactly what a full
+   redraw gives, provided every blurred or reflected surface that touches the
+   clip lies wholly inside it (the taskbar does; a host test checks this
+   pixel for pixel). Redrawing just the taskbar this way does about a sixth
+   of the work of a full redraw on a 1280 x 800 screen (host timing: 1.9 ms
+   against 11.4 ms). Dirty rectangles per surface come later.
 4. **Live blur only where needed.** Blur behind a window frame only when that
    frame sits over another window, and only inside the dirty area.
 
@@ -215,7 +226,8 @@ Each item is one small pull request with host tests, in this order:
    wait for the features behind them.
 6. Done (running part): taskbar marks for open and focused apps, driven by
    the desktop manager's state. The hover highlight follows the back buffer.
-7. Damage tracking in the compositor so only changed areas are redrawn.
+7. Damage tracking so only changed areas are redrawn. First part done: the
+   renderer's clip rectangle, used next for hover highlights.
 8. Tier selection and automatic step-down, plus a Settings switch.
 9. Real icon artwork (small, palette-friendly bitmaps) to replace the colour
    tiles; the reflection code needs no change.

@@ -71,7 +71,7 @@ int main(void)
 
     {
         struct starstruck_framebuffer_info huge_info = make_info();
-        struct starstruck_renderer2d huge_renderer;
+        struct starstruck_renderer2d huge_renderer = {0};
         struct starstruck_surface huge_surface = {
             blue_pixels, 16384ULL * 16384ULL,
             16384U, 16384U, 16384U, 0, 0, 255U
