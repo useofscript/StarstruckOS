@@ -38,7 +38,7 @@ STARSTRUCKOS: idle timing; tsc at kernel entry: …; tsc at idle: …
 From them the script computes:
 
 - **Kernel RAM**: kernel image (loaded segments including `.bss`) + kernel stack + PMM frame metadata + pages the kernel allocated from the PMM. This is the RAM the kernel itself is responsible for.
-- **RAM not free for programs**: installed RAM (2 GiB) minus free PMM pages. This adds everything firmware and the UEFI loader still hold, because the loader's memory map marks boot-services, loader and runtime memory as reserved and nothing reclaims it yet.
+- **RAM not free for programs**: installed RAM (2 GiB) minus free PMM pages. This adds everything firmware and the UEFI loader still hold. Boot-services memory is reclaimed after the handoff (see `uefi-memory-map.md`), so what remains is loader memory the kernel still uses, runtime firmware memory, low memory below 1 MiB and firmware tables.
 - **Kernel boot time**: TSC at idle minus TSC at kernel entry.
 - **Total boot time**: TSC at idle, counted from machine reset. Includes OVMF, the UEFI loader and its 1 s menu wait.
 
@@ -50,14 +50,14 @@ GitHub runners emulate the CPU in software (TCG), so wall-clock time there is sl
 
 They are **not** real Celeron timings. "1 instruction per nanosecond" is like a 1 GHz CPU that finishes one instruction per clock, with no caches, memory stalls or SIMD speed-ups modelled. A real Celeron may be faster or slower on any one step. What the numbers do show reliably is how much work boot takes and whether a change made it larger. Real hardware measurement is part of P6.
 
-## Baseline (Dec 14, 2026, main at f612a00 plus this change)
+## Baseline (Dec 14, 2026; memory rows updated after boot-services memory reclaim)
 
 Toolchain: GCC 13.3.0, GNU ld 2.42, Rust 1.100.1, QEMU 8.2.2, OVMF 2024.02 (Ubuntu 24.04).
 
 | Measure | Value | Budget | Headroom |
 |---|---|---|---|
-| Kernel RAM | 5,068 KiB (image 936, stack 64, frame metadata 4,004, allocated 64) | 5,632 KiB | about 560 KiB, room for normal kernel growth before someone must look |
-| RAM not free for programs | 52,764 KiB | 57,344 KiB (56 MiB) | about 4.5 MiB, for firmware or loader changes |
+| Kernel RAM | 5,164 KiB (image 948, stack 64, frame metadata 4,088, allocated 64) | 5,632 KiB | about 470 KiB, room for normal kernel growth before someone must look |
+| RAM not free for programs | 12,252 KiB (52,764 before boot-services memory was reclaimed) | 16,384 KiB (16 MiB) | about 4 MiB, for firmware or loader changes |
 | Kernel boot | 874 ms | 1,100 ms | about 25% |
 | Total boot | 3,042 ms (firmware and loader 2,168, of which 1,000 is the menu wait) | 3,500 ms | about 14% |
 
@@ -67,7 +67,7 @@ Memory budgets are tighter than time budgets because memory is counted exactly, 
 
 - **Kernel boot is almost all screen drawing.** Timestamps on the boot log show three full software redraws of roughly 280 ms each: the boot splash, the desktop drawn when the session starts, and the first redraw by the desktop task (timed on main at e1971de, where they made up about 855 of the 903 ms). Drawing once, drawing only what changed, and using SSE in the renderer are the obvious first wins (desktop/graphics work).
 - **Frame metadata is most of the kernel's RAM**: 8 bytes per physical page, about 4 MiB for 2 GiB. It scales with installed RAM (about 0.2%).
-- **About 47 MiB of the "not free" RAM is firmware and loader memory** that is never reclaimed. A validated reclaim pass for UEFI boot-services and loader memory (already noted in `kernel/x86_64/pmm_boot.c`) is the biggest RAM win available.
+- **UEFI boot-services memory is now reclaimed** after the handoff, which gave back about 40 MiB ("not free" went from 52,764 to 12,252 KiB) for about 96 KiB more frame metadata. Most of what is left is loader memory the kernel still runs on (page tables, stack, boot data) plus the loader's own dead buffers; reclaiming those needs the kernel to switch to its own page tables first.
 
 ## When the check fails
 
