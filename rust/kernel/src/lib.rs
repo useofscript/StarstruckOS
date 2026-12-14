@@ -7,6 +7,7 @@ pub mod storage;
 pub mod task_context;
 pub mod task_manager;
 pub mod task_runtime;
+pub mod virtio;
 pub mod virtual_range;
 pub mod xstate;
 
