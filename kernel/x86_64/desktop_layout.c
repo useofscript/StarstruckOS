@@ -252,3 +252,62 @@ void starstruck_desktop_layout_hide_window(
     if (layout != 0)
         layout->has_window = 0U;
 }
+
+uint32_t starstruck_desktop_hover_slot(
+    const struct starstruck_desktop_layout *layout,
+    int32_t x,
+    int32_t y)
+{
+    enum starstruck_desktop_hit hit = starstruck_desktop_hit_test(layout, x, y);
+    if (hit >= STARSTRUCK_DESKTOP_HIT_DOCK_0 &&
+        hit <= STARSTRUCK_DESKTOP_HIT_DOCK_4)
+        return (uint32_t)(hit - STARSTRUCK_DESKTOP_HIT_DOCK_0);
+    return STARSTRUCK_DESKTOP_DOCK_SLOTS;
+}
+
+int starstruck_desktop_taskbar_damage(
+    const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *damage)
+{
+    if (layout == 0 || damage == 0 || layout->has_shelf == 0U ||
+        layout->shelf.width == 0U || layout->shelf.height == 0U)
+        return 0;
+    *damage = layout->shelf;
+    damage->height += STARSTRUCK_DESKTOP_SHELF_MARGIN;
+    return 1;
+}
+
+/* Glass surfaces cast shadows a few pixels past their edges; keep clear. */
+#define STARSTRUCK_DESKTOP_SHADOW_REACH 16
+
+static int reaches(
+    const struct starstruck_desktop_rect *surface,
+    const struct starstruck_desktop_rect *area)
+{
+    int64_t left = (int64_t)surface->x - STARSTRUCK_DESKTOP_SHADOW_REACH;
+    int64_t top = (int64_t)surface->y - STARSTRUCK_DESKTOP_SHADOW_REACH;
+    int64_t right = (int64_t)surface->x + surface->width +
+        STARSTRUCK_DESKTOP_SHADOW_REACH;
+    int64_t bottom = (int64_t)surface->y + surface->height +
+        STARSTRUCK_DESKTOP_SHADOW_REACH;
+    if (surface->width == 0U || surface->height == 0U)
+        return 0;
+    return left < (int64_t)area->x + area->width &&
+        right > (int64_t)area->x &&
+        top < (int64_t)area->y + area->height &&
+        bottom > (int64_t)area->y;
+}
+
+int starstruck_desktop_taskbar_redraw_alone(
+    const struct starstruck_desktop_layout *layout)
+{
+    struct starstruck_desktop_rect damage;
+    if (!starstruck_desktop_taskbar_damage(layout, &damage))
+        return 0;
+    if (layout->has_window != 0U && reaches(&layout->window, &damage))
+        return 0;
+    if (layout->start_menu_open != 0U && layout->has_start_menu != 0U &&
+        reaches(&layout->start_menu, &damage))
+        return 0;
+    return 1;
+}

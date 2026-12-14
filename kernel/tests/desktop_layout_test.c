@@ -112,6 +112,52 @@ int main(void)
     assert(starstruck_desktop_hit_test(0, 0, 0) ==
            STARSTRUCK_DESKTOP_HIT_NONE);
 
+    /* Hover slot, taskbar damage area and when the taskbar redraws alone. */
+    {
+        struct starstruck_desktop_rect damage;
+        assert(starstruck_desktop_layout_init(&layout, 1280U, 800U));
+        assert(starstruck_desktop_hover_slot(&layout,
+                   layout.dock[3].x + 5, layout.dock[3].y + 5) == 3U);
+        assert(starstruck_desktop_hover_slot(&layout, 5, 5) ==
+               STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        assert(starstruck_desktop_hover_slot(&layout,
+                   layout.orb.x + 5, layout.orb.y + 5) ==
+               STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        assert(starstruck_desktop_hover_slot(0, 0, 0) ==
+               STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        assert(starstruck_desktop_taskbar_damage(&layout, &damage));
+        assert(damage.x == layout.shelf.x && damage.y == layout.shelf.y);
+        assert(damage.width == layout.shelf.width);
+        assert(damage.height == layout.shelf.height +
+               STARSTRUCK_DESKTOP_SHELF_MARGIN);
+        assert(damage.y + (int32_t)damage.height == 800);
+        assert(!starstruck_desktop_taskbar_damage(&layout, 0));
+        assert(!starstruck_desktop_taskbar_damage(0, &damage));
+        assert(starstruck_desktop_taskbar_redraw_alone(&layout));
+        /* A window well clear of the taskbar is fine... */
+        assert(starstruck_desktop_layout_set_window(&layout, 100, 100, 400U, 300U));
+        assert(starstruck_desktop_taskbar_redraw_alone(&layout));
+        /* ...but not one whose shadow could reach it, or one over it. */
+        assert(starstruck_desktop_layout_set_window(&layout, 100, 420, 400U,
+                   (uint32_t)(layout.shelf.y - 420 - 8)));
+        assert(!starstruck_desktop_taskbar_redraw_alone(&layout));
+        assert(starstruck_desktop_layout_set_window(&layout,
+                   layout.dock[2].x - 50, layout.dock[2].y - 100, 200U, 140U));
+        assert(!starstruck_desktop_taskbar_redraw_alone(&layout));
+        /* A window covering an icon hides its hover. */
+        assert(starstruck_desktop_hover_slot(&layout,
+                   layout.dock[2].x + 5, layout.dock[2].y + 5) ==
+               STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_desktop_layout_hide_window(&layout);
+        assert(starstruck_desktop_taskbar_redraw_alone(&layout));
+        /* The open start menu sits just above the shelf. */
+        assert(starstruck_desktop_layout_set_start_menu_open(&layout, 1U));
+        assert(!starstruck_desktop_taskbar_redraw_alone(&layout));
+        assert(starstruck_desktop_layout_set_start_menu_open(&layout, 0U));
+        assert(starstruck_desktop_taskbar_redraw_alone(&layout));
+        assert(!starstruck_desktop_taskbar_redraw_alone(0));
+    }
+
     puts("x86-64 desktop layout and hit-test tests passed");
     return 0;
 }

@@ -888,6 +888,36 @@ static void draw_running_plate(
     }
 }
 
+/*
+ * Hover: a soft glass highlight behind the icon under the pointer, like the
+ * Windows 7 taskbar. On an app that is not open it is a faint plate with a
+ * bright top edge and a pale glow rising from the floor; on an open app it
+ * brightens the plate that is already there.
+ */
+static void draw_hover_plate(
+    struct starstruck_renderer2d *renderer, uint32_t ix, uint32_t shelf_y,
+    uint32_t icon_size, int running)
+{
+    uint32_t plate_x = ix - 4U, plate_y = shelf_y + 2U;
+    uint32_t plate_w = icon_size + 8U;
+    uint32_t plate_h = STARSTRUCK_DESKTOP_SHELF_HEIGHT - 6U;
+    uint32_t r;
+
+    starstruck_renderer2d_round_rect(renderer, (int32_t)plate_x,
+        (int32_t)plate_y, plate_w, plate_h, 8U, 0xFFFFFFU,
+        running ? 36U : 46U);
+    if (running)
+        return;
+    starstruck_renderer2d_blend(renderer, (int32_t)plate_x + 5,
+        (int32_t)plate_y, plate_w - 10U, 1U, 0xFFFFFFU, 140U);
+    for (r = 0U; r < 12U; ++r) {
+        uint32_t inset = r < 3U ? 3U - r : 1U;
+        starstruck_renderer2d_blend(renderer, (int32_t)(plate_x + inset),
+            (int32_t)(plate_y + plate_h - 1U - r), plate_w - inset * 2U, 1U,
+            0xCFEFFFU, (uint8_t)(70U * (12U - r) / 12U));
+    }
+}
+
 /* The small bar under an open app, wider and brighter when it is focused. */
 static void draw_running_bar(
     struct starstruck_renderer2d *renderer, uint32_t ix, uint32_t shelf_y,
@@ -903,7 +933,7 @@ static void draw_running_bar(
 
 static void draw_aero_background(
     struct starstruck_renderer2d *renderer, int preview_window,
-    uint32_t running_mask, uint32_t focused_slot)
+    uint32_t running_mask, uint32_t focused_slot, uint32_t hover_slot)
 {
     uint32_t width, height, shelf_width, shelf_x, shelf_y;
     uint32_t icon_size = STARSTRUCK_DESKTOP_ICON_SIZE;
@@ -990,9 +1020,12 @@ static void draw_aero_background(
     for (i = 0U; i < 5U; ++i) {
         uint32_t ix = icons_x + i * (icon_size + gap);
         uint32_t iy = shelf_y + (uint32_t)STARSTRUCK_DESKTOP_ICON_TOP;
-        if ((running_mask & (1U << i)) != 0U || focused_slot == i)
+        int open = (running_mask & (1U << i)) != 0U || focused_slot == i;
+        if (open)
             draw_running_plate(renderer, ix, shelf_y, icon_size, colors[i],
                 focused_slot == i);
+        if (hover_slot == i)
+            draw_hover_plate(renderer, ix, shelf_y, icon_size, open);
         starstruck_renderer2d_round_rect(renderer, (int32_t)ix,
             (int32_t)iy, icon_size, icon_size, 8U, 0xFFFFFFU, 210U);
         starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 3,
@@ -1037,20 +1070,30 @@ static void draw_aero_background(
 
 void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
 {
-    draw_aero_background(renderer, 1, 0U, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    draw_aero_background(renderer, 1, 0U, STARSTRUCK_DESKTOP_DOCK_SLOTS,
+        STARSTRUCK_DESKTOP_DOCK_SLOTS);
 }
 
 void starstruck_renderer2d_desktop_background(
     struct starstruck_renderer2d *renderer)
 {
-    draw_aero_background(renderer, 0, 0U, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    draw_aero_background(renderer, 0, 0U, STARSTRUCK_DESKTOP_DOCK_SLOTS,
+        STARSTRUCK_DESKTOP_DOCK_SLOTS);
 }
 
 void starstruck_renderer2d_desktop_background_taskbar(
     struct starstruck_renderer2d *renderer,
     uint32_t running_mask, uint32_t focused_slot)
 {
-    draw_aero_background(renderer, 0, running_mask, focused_slot);
+    draw_aero_background(renderer, 0, running_mask, focused_slot,
+        STARSTRUCK_DESKTOP_DOCK_SLOTS);
+}
+
+void starstruck_renderer2d_desktop_taskbar_hover(
+    struct starstruck_renderer2d *renderer,
+    uint32_t running_mask, uint32_t focused_slot, uint32_t hover_slot)
+{
+    draw_aero_background(renderer, 0, running_mask, focused_slot, hover_slot);
 }
 
 void starstruck_renderer2d_start_menu(
