@@ -14,6 +14,43 @@ static int contains(
     return (int64_t)x < right && (int64_t)y < bottom;
 }
 
+/*
+ * Window, title bar and caption buttons. controls[] keeps its meaning
+ * (0 maximize, 1 minimize, 2 close) but the buttons are laid out the way
+ * Windows users expect: minimize, maximize, then a wider close at the
+ * right end of the title bar.
+ */
+static void place_window(struct starstruck_desktop_layout *layout,
+    int32_t x, int32_t y, uint32_t width, uint32_t height)
+{
+    int32_t right = x + (int32_t)width - (int32_t)STARSTRUCK_DESKTOP_WINDOW_FRAME;
+    int32_t close_x = right - (int32_t)STARSTRUCK_DESKTOP_CAPTION_CLOSE_WIDTH;
+    int32_t max_x = close_x - (int32_t)STARSTRUCK_DESKTOP_CAPTION_GAP -
+        (int32_t)STARSTRUCK_DESKTOP_CAPTION_WIDTH;
+    int32_t min_x = max_x - (int32_t)STARSTRUCK_DESKTOP_CAPTION_GAP -
+        (int32_t)STARSTRUCK_DESKTOP_CAPTION_WIDTH;
+    int32_t top = y + STARSTRUCK_DESKTOP_CAPTION_TOP;
+
+    layout->window.x = x;
+    layout->window.y = y;
+    layout->window.width = width;
+    layout->window.height = height;
+    layout->titlebar.x = x;
+    layout->titlebar.y = y;
+    layout->titlebar.width = width;
+    layout->titlebar.height = height < STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT ?
+        height : STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT;
+    layout->controls[0] = (struct starstruck_desktop_rect){
+        max_x, top, STARSTRUCK_DESKTOP_CAPTION_WIDTH,
+        STARSTRUCK_DESKTOP_CAPTION_HEIGHT};
+    layout->controls[1] = (struct starstruck_desktop_rect){
+        min_x, top, STARSTRUCK_DESKTOP_CAPTION_WIDTH,
+        STARSTRUCK_DESKTOP_CAPTION_HEIGHT};
+    layout->controls[2] = (struct starstruck_desktop_rect){
+        close_x, top, STARSTRUCK_DESKTOP_CAPTION_CLOSE_WIDTH,
+        STARSTRUCK_DESKTOP_CAPTION_HEIGHT};
+}
+
 int starstruck_desktop_layout_init(
     struct starstruck_desktop_layout *layout,
     uint32_t width,
@@ -92,27 +129,8 @@ int starstruck_desktop_layout_init(
     if (width >= 640U && height >= 400U) {
         int32_t window_x = (int32_t)(width / 2U) - 260;
         int32_t window_y = (int32_t)(height / 2U) - 145;
-        int32_t centers[3];
 
-        layout->window.x = window_x;
-        layout->window.y = window_y;
-        layout->window.width = 520U;
-        layout->window.height = 290U;
-        layout->titlebar.x = window_x;
-        layout->titlebar.y = window_y;
-        layout->titlebar.width = 520U;
-        layout->titlebar.height = 42U;
-
-        /* Drawn left-to-right as maximize, minimize, close. */
-        centers[0] = window_x + 520 - 66;
-        centers[1] = window_x + 520 - 44;
-        centers[2] = window_x + 520 - 22;
-        for (i = 0U; i < 3U; ++i) {
-            layout->controls[i].x = centers[i] - 8;
-            layout->controls[i].y = window_y + 12;
-            layout->controls[i].width = 16U;
-            layout->controls[i].height = 16U;
-        }
+        place_window(layout, window_x, window_y, 520U, 290U);
         layout->has_window = 1U;
     }
 
@@ -214,8 +232,6 @@ int starstruck_desktop_layout_set_window(
     uint32_t height)
 {
     int64_t right, bottom;
-    int32_t centers[3];
-    uint32_t i;
 
     if (layout == 0 || x < 0 || y < 0 ||
         width < 120U || height < 60U)
@@ -225,24 +241,7 @@ int starstruck_desktop_layout_set_window(
     if (right > layout->width || bottom > layout->height)
         return 0;
 
-    layout->window.x = x;
-    layout->window.y = y;
-    layout->window.width = width;
-    layout->window.height = height;
-    layout->titlebar.x = x;
-    layout->titlebar.y = y;
-    layout->titlebar.width = width;
-    layout->titlebar.height = height < 42U ? height : 42U;
-
-    centers[0] = x + (int32_t)width - 66;
-    centers[1] = x + (int32_t)width - 44;
-    centers[2] = x + (int32_t)width - 22;
-    for (i = 0U; i < 3U; ++i) {
-        layout->controls[i].x = centers[i] - 8;
-        layout->controls[i].y = y + 12;
-        layout->controls[i].width = 16U;
-        layout->controls[i].height = 16U;
-    }
+    place_window(layout, x, y, width, height);
     layout->has_window = 1U;
     return 1;
 }

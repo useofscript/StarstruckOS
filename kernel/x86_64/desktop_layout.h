@@ -24,6 +24,21 @@
 #define STARSTRUCK_DESKTOP_SHELF_PAD 24U
 #define STARSTRUCK_DESKTOP_ICON_TOP 4
 #define STARSTRUCK_DESKTOP_ORB_TOP 1
+/*
+ * Glass app windows. A slim title bar with Windows-style caption buttons on
+ * the right (minimize, maximize, then a wider red close), and a thin glass
+ * frame around the white body where the app draws. kernel.c maps clicks in
+ * the body relative to WINDOW_BODY_X/Y, so keep these in one place.
+ */
+#define STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT 28U
+#define STARSTRUCK_DESKTOP_WINDOW_FRAME 4U
+#define STARSTRUCK_DESKTOP_WINDOW_BODY_X 4
+#define STARSTRUCK_DESKTOP_WINDOW_BODY_Y 28
+#define STARSTRUCK_DESKTOP_CAPTION_WIDTH 26U
+#define STARSTRUCK_DESKTOP_CAPTION_CLOSE_WIDTH 40U
+#define STARSTRUCK_DESKTOP_CAPTION_HEIGHT 18U
+#define STARSTRUCK_DESKTOP_CAPTION_GAP 2U
+#define STARSTRUCK_DESKTOP_CAPTION_TOP 5
 #define STARSTRUCK_DESKTOP_START_ITEMS 4U
 #define STARSTRUCK_DESKTOP_START_MENU_WIDTH 360U
 #define STARSTRUCK_DESKTOP_START_MENU_HEIGHT 240U
