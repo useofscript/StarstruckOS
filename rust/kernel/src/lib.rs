@@ -2,6 +2,7 @@
 
 pub mod ffi;
 pub mod task_context;
+pub mod task_manager;
 pub mod xstate;
 
 #[cfg(not(test))]

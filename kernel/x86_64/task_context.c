@@ -2,6 +2,12 @@
 
 #include <stddef.h>
 
+/* The Rust kernel is built with panic=abort; no unwinder is provided. */
+void rust_eh_personality(void)
+{
+}
+
+
 _Static_assert(offsetof(struct starstruck_x64_task_context, rsp) == 0U, "context RSP offset changed");
 _Static_assert(offsetof(struct starstruck_x64_task_context, rip) == 8U, "context RIP offset changed");
 _Static_assert(offsetof(struct starstruck_x64_task_context, rbx) == 16U, "context RBX offset changed");
