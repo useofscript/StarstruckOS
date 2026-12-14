@@ -405,6 +405,9 @@ const fn fs_error_code(error: FsError) -> u32 {
         FsError::NotAFile => 7,
         FsError::InvalidPath => 8,
         FsError::PathTooDeep => 9,
+        FsError::ReadOnly => 10,
+        FsError::NeedsCheck => 11,
+        FsError::NoSpace => 12,
     }
 }
 

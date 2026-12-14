@@ -95,6 +95,13 @@ pub enum FsError {
     InvalidPath,
     /// The path has more than [`MAX_PATH_DEPTH`] components.
     PathTooDeep,
+    /// A change was attempted on a volume that is not open for writes.
+    ReadOnly,
+    /// The volume was not unmounted cleanly, reports an I/O error, or its
+    /// copies of a structure disagree; it stays read-only until checked.
+    NeedsCheck,
+    /// Not enough free space for the change.
+    NoSpace,
 }
 
 impl From<BlockError> for FsError {
