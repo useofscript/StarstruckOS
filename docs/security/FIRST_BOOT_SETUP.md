@@ -53,6 +53,8 @@ After Finish, setup exits, its memory is freed, and the normal login screen appe
 
 Back keeps what was entered. A password survives Back only within the account screen; leaving that screen clears it from memory and asks again.
 
+Implemented (pure logic, no drawing) in `rust/kernel/src/setup_flow.rs`. The details it settles: Next moves on only when the screen's own checks pass; Skip puts that screen back to its defaults; leaving the account screen forwards hashes the typed password and wipes the typed copy, and leaving it backwards wipes it without hashing, so only the hash ever exists outside that screen (going back to the account screen later keeps the hash and needs no new password unless the owner types one); a Change link from Review returns to Review on Next or Skip, while Back cancels that and walks normally; Finish needs Welcome and Account completed and the password hashed; the in-progress record is written once, on the first input; nothing is accepted after Finish. A test drives 20,000 random action sequences and checks these rules every step.
+
 ## 4. Choices and defaults
 
 "Stored in" refers to §5.2. "Change later" names the planned Settings page.
@@ -228,7 +230,7 @@ Each step is small and host-tested. Steps 2 to 5 need nothing from other areas.
 2. Done: **Setup-state record** format and parser (pure, bounded, dual-slot selection) in Rust (`rust/kernel/src/setup_state.rs`), host tests with malformed records, following the pattern of `boot/state/boot_state.h`.
 3. Done: **Settings schema and defaults file** as data (`etc/starstruckos/setup-defaults.conf`), plus a host check (`scripts/check-setup-defaults.py`, `make test-setup-defaults`) that every privacy, network, and Fyxa-acting default is off.
 4. Done. **Fyxa grant model**: the permission levels as a typed structure, the "tighten without password, loosen with password" rule, and the check the executor runs against a plan step, all as pure logic with host tests.
-5. **Setup flow state machine**: screen order, Back/Next/Skip, which screens are required, what Back keeps or clears, and the commit step, as pure logic with host tests (no drawing).
+5. Done. **Setup flow state machine**: screen order, Back/Next/Skip, which screens are required, what Back keeps or clears, and the commit step, as pure logic with host tests (no drawing).
 6. Broker operations for setup and the commit transaction, once the broker and protected store exist.
 7. Screens, with Desktop, once the desktop can run a separate user-space program.
 
