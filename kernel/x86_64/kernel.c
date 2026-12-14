@@ -3248,6 +3248,8 @@ static void scan_virtio_blk_partitions(
     scan.block_count = 0U;
     for (i = 0U; i < STARSTRUCK_PARTITION_PREFIX_LEN; ++i)
         scan.first_block_prefix[i] = 0U;
+    scan.gpt_backup = STARSTRUCK_GPT_BACKUP_NOT_CHECKED;
+    scan.gpt_backup_detail = 0U;
     if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_PARTITION_SCAN, 0, &scan,
             &capacity, &detail, &status))
         return;
@@ -3268,6 +3270,12 @@ static void scan_virtio_blk_partitions(
                         sizeof(virtio_blk_partition_marker) - 1U)
                 ? "; partition marker verified"
                 : "; partition marker missing");
+    }
+    if (scan.gpt_backup == STARSTRUCK_GPT_BACKUP_VERIFIED) {
+        debug_write("; backup GPT verified");
+    } else if (scan.gpt_backup == STARSTRUCK_GPT_BACKUP_PROBLEM) {
+        debug_write("; backup GPT problem ");
+        debug_write_u64(scan.gpt_backup_detail);
     }
     debug_write("; device reset\r\n");
 }

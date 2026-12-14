@@ -66,15 +66,22 @@ uint32_t starstruck_rust_virtio_pci_probe(
 #define STARSTRUCK_PARTITION_KIND_GPT 2U
 #define STARSTRUCK_PARTITION_PREFIX_LEN 32U
 
+/* Backup GPT state; an MBR disk has no backup and reports NOT_CHECKED. */
+#define STARSTRUCK_GPT_BACKUP_NOT_CHECKED 0U
+#define STARSTRUCK_GPT_BACKUP_VERIFIED 1U
+#define STARSTRUCK_GPT_BACKUP_PROBLEM 2U
+
 struct starstruck_virtio_blk_partition_scan {
     uint32_t kind;
     uint32_t count;
     uint64_t first_lba;
     uint64_t block_count;
     uint8_t first_block_prefix[STARSTRUCK_PARTITION_PREFIX_LEN];
+    uint32_t gpt_backup;
+    uint32_t gpt_backup_detail;
 };
 
-_Static_assert(sizeof(struct starstruck_virtio_blk_partition_scan) == 56,
+_Static_assert(sizeof(struct starstruck_virtio_blk_partition_scan) == 64,
     "virtio-blk partition scan ABI");
 
 struct starstruck_virtio_blk_mmio {
