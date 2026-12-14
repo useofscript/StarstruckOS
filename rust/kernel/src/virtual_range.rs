@@ -39,7 +39,9 @@ const _: () = assert!(offset_of!(VirtualRangeAllocator, allocated_pages) == 6184
 unsafe fn allocator_ref<'a>(
     allocator: *const VirtualRangeAllocator,
 ) -> Option<&'a VirtualRangeAllocator> {
-    if allocator.is_null() || !(allocator as usize).is_multiple_of(align_of::<VirtualRangeAllocator>()) {
+    if allocator.is_null()
+        || !(allocator as usize).is_multiple_of(align_of::<VirtualRangeAllocator>())
+    {
         return None;
     }
     // SAFETY: The caller guarantees a readable, aligned allocator object.
@@ -271,7 +273,8 @@ fn validate(allocator: &VirtualRangeAllocator) -> bool {
             return false;
         };
         for allocated in &allocator.allocated_ranges[..allocator.allocated_range_count] {
-            let Some(allocated_end) = range_end(allocated.virtual_base, allocated.page_count) else {
+            let Some(allocated_end) = range_end(allocated.virtual_base, allocated.page_count)
+            else {
                 return false;
             };
             if free.virtual_base < allocated_end && allocated.virtual_base < free_end {
@@ -442,7 +445,8 @@ mod tests {
     use super::*;
 
     fn allocator() -> VirtualRangeAllocator {
-        let mut allocator = unsafe { core::mem::MaybeUninit::<VirtualRangeAllocator>::zeroed().assume_init() };
+        let mut allocator =
+            unsafe { core::mem::MaybeUninit::<VirtualRangeAllocator>::zeroed().assume_init() };
         assert_eq!(
             unsafe { starstruck_rust_vrange_init(&mut allocator, 0x1003, 0x10000) },
             1
@@ -464,12 +468,24 @@ mod tests {
         let mut allocator = allocator();
         let mut first = 0;
         let mut second = 0;
-        assert_eq!(unsafe { starstruck_rust_vrange_alloc(&mut allocator, 2, &mut first) }, 1);
-        assert_eq!(unsafe { starstruck_rust_vrange_alloc(&mut allocator, 3, &mut second) }, 1);
+        assert_eq!(
+            unsafe { starstruck_rust_vrange_alloc(&mut allocator, 2, &mut first) },
+            1
+        );
+        assert_eq!(
+            unsafe { starstruck_rust_vrange_alloc(&mut allocator, 3, &mut second) },
+            1
+        );
         assert_eq!(first, allocator.managed_base);
         assert_eq!(second, first + 2 * PAGE_SIZE);
-        assert_eq!(unsafe { starstruck_rust_vrange_free(&mut allocator, first, 2) }, 1);
-        assert_eq!(unsafe { starstruck_rust_vrange_free(&mut allocator, second, 3) }, 1);
+        assert_eq!(
+            unsafe { starstruck_rust_vrange_free(&mut allocator, first, 2) },
+            1
+        );
+        assert_eq!(
+            unsafe { starstruck_rust_vrange_free(&mut allocator, second, 3) },
+            1
+        );
         assert!(validate(&allocator));
         assert_eq!(allocator.free_range_count, 1);
         assert_eq!(allocator.free_pages, allocator.managed_pages);
@@ -479,9 +495,18 @@ mod tests {
     fn rejects_double_free_and_corrupt_accounting() {
         let mut allocator = allocator();
         let mut base = 0;
-        assert_eq!(unsafe { starstruck_rust_vrange_alloc(&mut allocator, 1, &mut base) }, 1);
-        assert_eq!(unsafe { starstruck_rust_vrange_free(&mut allocator, base, 1) }, 1);
-        assert_eq!(unsafe { starstruck_rust_vrange_free(&mut allocator, base, 1) }, 0);
+        assert_eq!(
+            unsafe { starstruck_rust_vrange_alloc(&mut allocator, 1, &mut base) },
+            1
+        );
+        assert_eq!(
+            unsafe { starstruck_rust_vrange_free(&mut allocator, base, 1) },
+            1
+        );
+        assert_eq!(
+            unsafe { starstruck_rust_vrange_free(&mut allocator, base, 1) },
+            0
+        );
         allocator.free_pages += 1;
         assert!(!validate(&allocator));
     }
@@ -489,7 +514,15 @@ mod tests {
     #[test]
     fn rejects_overflowing_and_out_of_range_initialization() {
         let mut allocator = unsafe { core::mem::MaybeUninit::<VirtualRangeAllocator>::zeroed().assume_init() };
-        assert_eq!(unsafe { starstruck_rust_vrange_init(&mut allocator, u64::MAX - 4, 16) }, 0);
-        assert_eq!(unsafe { starstruck_rust_vrange_init(&mut allocator, LOWER_LIMIT - PAGE_SIZE, 2 * PAGE_SIZE) }, 0);
+        assert_eq!(
+            unsafe { starstruck_rust_vrange_init(&mut allocator, u64::MAX - 4, 16) },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                starstruck_rust_vrange_init(&mut allocator, LOWER_LIMIT - PAGE_SIZE, 2 * PAGE_SIZE)
+            },
+            0
+        );
     }
 }
