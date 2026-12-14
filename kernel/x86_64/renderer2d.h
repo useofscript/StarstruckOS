@@ -8,6 +8,9 @@
 #include "terminal_output.h"
 #include "boot_info.h"
 
+/* Largest box-blur radius; bounds the per-line ring buffer on the stack. */
+#define STARSTRUCK_RENDERER2D_MAX_BLUR_RADIUS 8U
+
 struct starstruck_renderer2d {
     volatile uint32_t *pixels;
     const struct starstruck_framebuffer_info *info;
@@ -33,6 +36,19 @@ void starstruck_renderer2d_round_rect(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height,
     uint32_t radius, uint32_t rgb, uint8_t alpha);
+/* Frosted glass: blurs what is already drawn inside the rectangle, in place. */
+void starstruck_renderer2d_frost(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t radius);
+/*
+ * Mirror the `rows` pixel rows that end just above `source_bottom` onto the
+ * rows starting at `dest_top`, fading from `start_alpha` to clear. The
+ * destination must not overlap the source (dest_top >= source_bottom).
+ */
+void starstruck_renderer2d_reflect(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t source_bottom, uint32_t width,
+    int32_t dest_top, uint32_t rows, uint8_t start_alpha);
 void starstruck_renderer2d_gradient(
     struct starstruck_renderer2d *renderer,
     uint32_t top_rgb, uint32_t bottom_rgb);
