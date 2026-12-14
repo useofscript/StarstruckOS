@@ -23,6 +23,7 @@ use super::transport::{
     CommonConfig, TransportError, mark_failed, negotiate, offset, read_consistent, reset_device,
     status,
 };
+use crate::storage::block::{BlockDevice, BlockError, BlockRange};
 
 /// Entries in the request queue. Small, fixed and a power of two.
 pub const QUEUE_SIZE: usize = 8;
@@ -448,6 +449,121 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
     /// and request memory may be released.
     pub fn shutdown(self) -> Result<(), BlkError> {
         reset_device(self.transport, self.max_polls)?;
+        Ok(())
+    }
+}
+
+/// A [`VirtioBlk`] seen through the kernel's generic [`BlockDevice`]
+/// contract: 512-byte logical blocks, transferred one sector at a time
+/// through the request page (which doubles as the bounce buffer, so callers
+/// may pass ordinary, unaligned slices).
+///
+/// If a request fails in a way that may leave it in flight (a timeout, an
+/// unexpected or malformed completion), the adapter stops issuing requests
+/// and every later call returns [`BlockError::DeviceIo`]; the owner must then
+/// shut the driver down before reusing the request page. A failed multi-block
+/// write may already have written its earlier blocks.
+pub struct VirtioBlockDevice<'d, 't, T: BlkTransport> {
+    driver: &'d mut VirtioBlk<'t, T>,
+    request_mem: DmaRegion,
+    last_error: Option<BlkError>,
+    halted: bool,
+}
+
+impl<'d, 't, T: BlkTransport> VirtioBlockDevice<'d, 't, T> {
+    /// # Safety
+    ///
+    /// `request_mem` must meet the requirements of
+    /// [`VirtioBlk::read_sector`] for the whole lifetime of the adapter.
+    pub unsafe fn new(
+        driver: &'d mut VirtioBlk<'t, T>,
+        request_mem: DmaRegion,
+    ) -> Result<Self, BlkError> {
+        if request_mem.virt.is_null()
+            || request_mem.len < REQUEST_REGION_LEN
+            || request_mem
+                .phys
+                .checked_add(REQUEST_REGION_LEN as u64)
+                .is_none()
+        {
+            return Err(BlkError::BadRegion);
+        }
+        Ok(Self {
+            driver,
+            request_mem,
+            last_error: None,
+            halted: false,
+        })
+    }
+
+    /// The driver error behind the most recent [`BlockError::DeviceIo`].
+    pub fn last_error(&self) -> Option<BlkError> {
+        self.last_error
+    }
+
+    /// True once a request may have been left in flight; all I/O is refused.
+    pub fn is_halted(&self) -> bool {
+        self.halted
+    }
+
+    fn fail(&mut self, error: BlkError) -> BlockError {
+        self.last_error = Some(error);
+        // Errors raised before anything was submitted leave the queue and
+        // request page idle; anything else may leave the device using them.
+        if !matches!(
+            error,
+            BlkError::ReadOnly | BlkError::SectorOutOfRange | BlkError::BadRegion
+        ) {
+            self.halted = true;
+        }
+        BlockError::DeviceIo
+    }
+
+    fn check_ready(&mut self) -> Result<(), BlockError> {
+        if self.halted {
+            return Err(BlockError::DeviceIo);
+        }
+        Ok(())
+    }
+}
+
+impl<T: BlkTransport> BlockDevice for VirtioBlockDevice<'_, '_, T> {
+    fn block_size_bytes(&self) -> u32 {
+        SECTOR_SIZE as u32
+    }
+
+    fn block_count(&self) -> u64 {
+        self.driver.capacity_sectors()
+    }
+
+    fn read_blocks_impl(&mut self, range: BlockRange, buffer: &mut [u8]) -> Result<(), BlockError> {
+        self.check_ready()?;
+        // `validate_transfer` guarantees a whole number of sectors.
+        let (sectors, _) = buffer.as_chunks_mut::<SECTOR_SIZE>();
+        for (i, sector) in sectors.iter_mut().enumerate() {
+            let lba = range
+                .lba()
+                .checked_add(i as u64)
+                .ok_or(BlockError::ArithmeticOverflow)?;
+            // SAFETY: `new`'s contract covers `request_mem` for our lifetime.
+            unsafe { self.driver.read_sector(self.request_mem, lba, sector) }
+                .map_err(|error| self.fail(error))?;
+        }
+        Ok(())
+    }
+
+    fn write_blocks_impl(&mut self, range: BlockRange, buffer: &[u8]) -> Result<(), BlockError> {
+        self.check_ready()?;
+        let (sectors, _) = buffer.as_chunks::<SECTOR_SIZE>();
+        for (i, sector) in sectors.iter().enumerate() {
+            let lba = range
+                .lba()
+                .checked_add(i as u64)
+                .ok_or(BlockError::ArithmeticOverflow)?;
+            // SAFETY: as above.
+            unsafe { self.driver.write_sector(self.request_mem, lba, sector) }
+                .map_err(|error| self.fail(error))?;
+        }
         Ok(())
     }
 }
@@ -1139,6 +1255,142 @@ mod tests {
         assert_eq!(&data[32..40], &1u64.to_le_bytes());
         assert_eq!(data[100], 100 ^ 0xA5);
         assert_ne!(write_test_pattern(1), write_test_pattern(2));
+    }
+
+    #[test]
+    fn block_device_round_trips_multi_block_unaligned_buffers() {
+        let mut device = FakeBlk::writable_scratch(8);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        {
+            let mut disk = unsafe { VirtioBlockDevice::new(&mut blk, region(&mut rpage)) }.unwrap();
+            assert_eq!(disk.block_size_bytes(), 512);
+            assert_eq!(disk.block_count(), 8);
+            let mut input = vec![0u8; 3 * SECTOR_SIZE + 1];
+            for (i, byte) in input.iter_mut().enumerate() {
+                *byte = (i % 251) as u8;
+            }
+            disk.write_blocks(2, 3, &input[1..]).unwrap();
+            let mut output = vec![0u8; 3 * SECTOR_SIZE + 1];
+            disk.read_blocks(2, 3, &mut output[1..]).unwrap();
+            assert_eq!(&output[1..], &input[1..]);
+            // The block before and after the range are untouched.
+            let mut one = [0u8; SECTOR_SIZE];
+            disk.read_blocks(5, 1, &mut one).unwrap();
+            assert_eq!(one[20], 5 ^ 20);
+            disk.read_blocks(1, 1, &mut one).unwrap();
+            assert_eq!(one[20], 1 ^ 20);
+            assert_eq!(disk.last_error(), None);
+        }
+        blk.shutdown().unwrap();
+        assert_eq!(device.writes, 3);
+    }
+
+    #[test]
+    fn block_device_validates_before_touching_the_device() {
+        let mut device = FakeBlk::writable_scratch(4);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        {
+            let mut disk = unsafe { VirtioBlockDevice::new(&mut blk, region(&mut rpage)) }.unwrap();
+            let buffer = [0u8; 2 * SECTOR_SIZE];
+            assert_eq!(
+                disk.write_blocks(3, 2, &buffer),
+                Err(BlockError::OutOfRange)
+            );
+            assert_eq!(
+                disk.write_blocks(0, 1, &buffer),
+                Err(BlockError::BufferLengthMismatch)
+            );
+            assert_eq!(
+                disk.write_blocks(0, 0, &[]),
+                Err(BlockError::ZeroBlockCount)
+            );
+            assert_eq!(
+                disk.write_blocks(u64::MAX, 1, &buffer[..SECTOR_SIZE]),
+                Err(BlockError::ArithmeticOverflow)
+            );
+            assert!(!disk.is_halted());
+        }
+        blk.shutdown().unwrap();
+        assert_eq!(device.writes, 0, "nothing reached the device");
+    }
+
+    #[test]
+    fn block_device_reports_read_only_without_halting() {
+        let mut device = FakeBlk::new(4);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        {
+            let mut disk = unsafe { VirtioBlockDevice::new(&mut blk, region(&mut rpage)) }.unwrap();
+            assert_eq!(
+                disk.write_blocks(1, 1, &[0u8; SECTOR_SIZE]),
+                Err(BlockError::DeviceIo)
+            );
+            assert_eq!(disk.last_error(), Some(BlkError::ReadOnly));
+            assert!(!disk.is_halted(), "nothing was submitted");
+            let mut out = [0u8; SECTOR_SIZE];
+            disk.read_blocks(0, 1, &mut out).unwrap();
+            assert_eq!(&out[..10], b"STARSTRUCK");
+        }
+        blk.shutdown().unwrap();
+        assert_eq!(device.writes, 0);
+    }
+
+    #[test]
+    fn block_device_halts_after_a_timeout() {
+        let mut device = FakeBlk::writable_scratch(4);
+        device.stalled = true;
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 20) }.unwrap();
+        {
+            let mut disk = unsafe { VirtioBlockDevice::new(&mut blk, region(&mut rpage)) }.unwrap();
+            let mut out = [0u8; SECTOR_SIZE];
+            assert_eq!(disk.read_blocks(1, 1, &mut out), Err(BlockError::DeviceIo));
+            assert_eq!(disk.last_error(), Some(BlkError::Timeout));
+            assert!(disk.is_halted());
+            // The request may still be in flight: no further request is issued.
+            disk.driver.transport.stalled = false;
+            assert_eq!(disk.read_blocks(1, 1, &mut out), Err(BlockError::DeviceIo));
+            assert_eq!(
+                disk.write_blocks(1, 1, &[0u8; SECTOR_SIZE]),
+                Err(BlockError::DeviceIo)
+            );
+        }
+        blk.shutdown().unwrap();
+        assert_eq!(device.writes, 0);
+    }
+
+    #[test]
+    fn block_device_stops_a_multi_block_write_at_the_first_error() {
+        let mut device = FakeBlk::writable_scratch(4);
+        device.reply_status = 1; // VIRTIO_BLK_S_IOERR
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        {
+            let mut disk = unsafe { VirtioBlockDevice::new(&mut blk, region(&mut rpage)) }.unwrap();
+            assert_eq!(
+                disk.write_blocks(1, 3, &[0u8; 3 * SECTOR_SIZE]),
+                Err(BlockError::DeviceIo)
+            );
+            assert_eq!(disk.last_error(), Some(BlkError::DeviceStatus(1)));
+        }
+        blk.shutdown().unwrap();
+        assert_eq!(device.writes, 1, "no request after the failed one");
+    }
+
+    #[test]
+    fn block_device_rejects_bad_request_regions() {
+        let mut device = FakeBlk::writable_scratch(4);
+        let (mut qpage, mut rpage) = (page(), page());
+        let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+        let mut small = region(&mut rpage);
+        small.len = REQUEST_REGION_LEN - 1;
+        assert!(matches!(
+            unsafe { VirtioBlockDevice::new(&mut blk, small) },
+            Err(BlkError::BadRegion)
+        ));
+        blk.shutdown().unwrap();
     }
 
     #[test]

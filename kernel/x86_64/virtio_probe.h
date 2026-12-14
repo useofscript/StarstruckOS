@@ -96,9 +96,10 @@ uint32_t starstruck_rust_virtio_blk_read_sector(
     uint32_t *detail_out);
 
 /*
- * Writes a fixed test pattern to `sector` (never 0) and reads it back, but
- * only if the device is writable and sector 0 starts with the writable
- * scratch signature. Returns a STARSTRUCK_VIRTIO_BLK_* code.
+ * Writes a fixed test pattern to `sector` (never 0) and reads it back, then
+ * does the same for the next two sectors through the Rust block-device
+ * layer, but only if the device is writable and sector 0 starts with the
+ * writable scratch signature. Returns a STARSTRUCK_VIRTIO_BLK_* code.
  */
 uint32_t starstruck_rust_virtio_blk_scratch_write_check(
     const struct starstruck_virtio_blk_mmio *mmio,
