@@ -6,7 +6,7 @@
 #include <stdio.h>
 
 /* Task-context tests do not exercise the resource-owning task runtime. */
-int starstruck_vrange_validate(const void *ranges)
+int starstruck_vrange_validate(const struct starstruck_vrange_allocator *ranges)
 {
     (void)ranges;
     return 1;
