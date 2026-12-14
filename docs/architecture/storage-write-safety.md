@@ -1,6 +1,6 @@
 # Storage write safety (design)
 
-Status: design. Steps 1 to 5 of the planned pull requests are implemented: flush with the crash-test device, FAT cluster allocation with the volume state (`begin_writes`, `allocate_chain`, `free_chain`, `end_writes` in `storage/fat.rs`), replacing an existing file's contents (`replace_file`), creating a file (`create_file`, with long names written as VFAT entries before the short entry), and deleting a file (`delete_file`). At boot in QEMU the kernel now creates `/STARSTRUCK/BOOT.TXT` on the FAT16 partition of the writable scratch image (`starstruck_rust_virtio_blk_file_write`), and `make test-uefi` checks it afterwards with `fsck.fat -n` and `mtype`. The file holds a boot count: `make test-uefi` boots a second time on the same image, the kernel reads count 1 from the first boot and replaces the file with count 2, and the host checks the volume and the file again. It sets the rules that the first filesystem write path must meet before it is merged. The read-only FAT and ext2 readers are described in `storage.md`.
+Status: design. Steps 1 to 5 of the planned pull requests are implemented: flush with the crash-test device, FAT cluster allocation with the volume state (`begin_writes`, `allocate_chain`, `free_chain`, `end_writes` in `storage/fat.rs`), replacing an existing file's contents (`replace_file`), creating a file (`create_file`, with long names written as VFAT entries before the short entry), deleting a file (`delete_file`), and deleting an empty directory (`delete_dir`, same ordering, refused with `NotEmpty` while it still shows entries). At boot in QEMU the kernel now creates `/STARSTRUCK/BOOT.TXT` on the FAT16 partition of the writable scratch image (`starstruck_rust_virtio_blk_file_write`), and `make test-uefi` checks it afterwards with `fsck.fat -n` and `mtype`. The file holds a boot count: `make test-uefi` boots a second time on the same image, the kernel reads count 1 from the first boot and replaces the file with count 2, and the host checks the volume and the file again. It sets the rules that the first filesystem write path must meet before it is merged. The read-only FAT and ext2 readers are described in `storage.md`.
 
 ## Goal
 
@@ -89,6 +89,6 @@ ext2 writes follow the same shape, in ext2 terms: write data blocks, then mark t
 
 1. `flush()` in the block contract, a recording crash-test device, and `VIRTIO_BLK_F_FLUSH` support in the virtio-blk driver.
 2. FAT allocation and chain writing with mirror updates, plus the dirty bit and FSInfo handling, with host tests.
-3. Replace, create and delete with the ordering above, with crash-injection and `fsck.fat` tests. Replace, create (8.3 and long names) and delete are done.
+3. Replace, create and delete with the ordering above, with crash-injection and `fsck.fat` tests. Replace, create (8.3 and long names), delete, and deleting empty directories are done.
 4. Write a file at boot in QEMU on the writable scratch image. Done (QEMU only).
 5. Reboot persistence test. Done (QEMU only).

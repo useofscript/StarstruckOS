@@ -104,6 +104,8 @@ pub enum FsError {
     NoSpace,
     /// Something with that name already exists.
     AlreadyExists,
+    /// A directory that still holds entries cannot be removed.
+    NotEmpty,
 }
 
 impl From<BlockError> for FsError {

@@ -434,6 +434,7 @@ const fn fs_error_code(error: FsError) -> u32 {
         FsError::NeedsCheck => 11,
         FsError::NoSpace => 12,
         FsError::AlreadyExists => 13,
+        FsError::NotEmpty => 14,
     }
 }
 
