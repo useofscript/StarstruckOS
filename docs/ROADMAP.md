@@ -114,6 +114,7 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 - Add known-good boot selection and transactional update/rollback.
 - Add typed, allowlisted repair plans with preview, explicit authorization, audit records and rollback.
 - Add CPU inference only as an optional user-space helper; GPU acceleration is optional, never a recovery dependency.
+- Add first-boot setup: the screens that run once after installation to create the owner's local, anonymous account and record their choices, with every privacy, network and Fyxa-acting setting off by default and Fyxa's permissions granted by the owner. Design only so far (Dec 14, 2026): `docs/security/FIRST_BOOT_SETUP.md`. The settings defaults, setup-state record, Fyxa grant model and flow logic can be built and host-tested now; the working setup needs persistent storage (P1), credentials and the privileged broker (P3), and the desktop's screens.
 
 **Exit criteria:** simulated failed boots enter recovery, diagnostics work without a model, and repairs cannot modify protected/user data outside the authorized transaction.
 

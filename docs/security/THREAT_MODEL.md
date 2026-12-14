@@ -76,6 +76,7 @@ The legacy BIOS boot path has no signature checks and is treated as an untrusted
 - **B6 AI → repair.** Model output is untrusted data. Only the deterministic executor acts, and only on allowlisted, typed operations.
 - **B7 Update source → installed system.** Planned. Trust comes from signatures, not from the transport or mirror.
 - **B8 Device DMA → RAM.** Bus mastering is turned on only for one owned device at a time today; there is no IOMMU enforcement.
+- **B9 First-boot setup → privileged broker.** Planned. The setup session may create the first account and write initial settings only while no human account exists; see [FIRST_BOOT_SETUP.md](FIRST_BOOT_SETUP.md) §7.
 
 ## 5. Threats and mitigations
 
@@ -163,6 +164,6 @@ These are facts about the current source, recorded so other areas can plan for t
 
 ## 8. How to use this document
 
-- Every PR that adds a parser of untrusted data, a syscall, an IPC endpoint, a privileged service, a DMA-capable driver, or a network path should say which boundary (B1–B8) it touches and which row in §5 it changes.
+- Every PR that adds a parser of untrusted data, a syscall, an IPC endpoint, a privileged service, a DMA-capable driver, or a network path should say which boundary (B1–B9) it touches and which row in §5 it changes.
 - Move a row from Planned to Present only when the code and its adversarial tests are merged.
 - Review the whole file at each roadmap milestone change.
