@@ -232,7 +232,6 @@ pub unsafe extern "C" fn starstruck_rust_task_context_initialize(
     u32::from(context_valid_ref(context_ref))
 }
 
-
 /// Validate and perform a cooperative task-context switch.
 ///
 /// # Safety
