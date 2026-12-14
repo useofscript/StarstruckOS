@@ -54,9 +54,7 @@ pub const fn parse_capabilities(
     }
 
     let supported = (leafd0_eax as u64) | ((leafd0_edx as u64) << 32);
-    if supported & XCR0_X87 == 0
-        || leafd0_ecx < XSAVE_MINIMUM_AREA_SIZE
-        || leafd0_ebx > leafd0_ecx
+    if supported & XCR0_X87 == 0 || leafd0_ecx < XSAVE_MINIMUM_AREA_SIZE || leafd0_ebx > leafd0_ecx
     {
         return None;
     }
@@ -147,8 +145,7 @@ pub const fn select_configuration(
         && input.avx_component_size >= AVX_STATE_SIZE
         && input.avx_component_offset >= XSAVE_MINIMUM_AREA_SIZE
         && input.avx_component_offset <= XSTATE_MAX_AREA_SIZE
-        && input.avx_component_size
-            <= XSTATE_MAX_AREA_SIZE - input.avx_component_offset;
+        && input.avx_component_size <= XSTATE_MAX_AREA_SIZE - input.avx_component_offset;
 
     if avx_component_valid && valid_area_size(input.avx_area_size) {
         return Some(XstateConfiguration {
