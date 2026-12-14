@@ -20,7 +20,7 @@ _Static_assert(offsetof(struct starstruck_x64_task_context, stack_base) == 64U, 
 _Static_assert(offsetof(struct starstruck_x64_task_context, stack_size) == 72U, "context stack size offset changed");
 _Static_assert(offsetof(struct starstruck_x64_task_context, flags) == 80U, "context flags offset changed");
 _Static_assert(offsetof(struct starstruck_x64_task_context, xstate_area) == 128U, "XSAVE area offset changed");
-_Static_assert(sizeof(struct starstruck_x64_task_context) == 4224U, "context size changed");
+_Static_assert(sizeof(struct starstruck_x64_task_context) == 1152U, "context size changed");
 _Static_assert(_Alignof(struct starstruck_x64_task_context) >= 64U, "context alignment is insufficient");
 
 extern uint32_t starstruck_rust_task_context_prepare_current(

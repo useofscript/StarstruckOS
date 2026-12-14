@@ -18,7 +18,7 @@ policy is deliberately limited to bits 0, 1, and optionally 2.
 
 ## Per-task state
 
-Each task context owns a 4096-byte, 64-byte-aligned state area. The context
+Each task context owns a 1024-byte, 64-byte-aligned state area. The context
 switch assembly saves the outgoing state with `XSAVE64` and restores the
 incoming state with `XRSTOR64` using the single validated XCR0 mask. On CPUs
 without XSAVE, it uses `FXSAVE64` and `FXRSTOR64`.
@@ -40,7 +40,13 @@ the runtime processor-state policy is initialized.
   exception handlers therefore remain GPR-only and cannot implicitly touch
   x87, MMX, or SIMD state. Context-switch assembly owns task extended-state
   save and restore.
-- The fixed area is bounded at 4096 bytes. The selected XCR0 mask and CPUID
+- The fixed area is bounded at 1024 bytes. The kernel only enables x87, SSE
+  and AVX, whose standard XSAVE layout needs 832 bytes. If a CPU reports a
+  larger area for those components, the policy falls back to legacy XSAVE or
+  FXSAVE instead of failing, so the bound never stops a boot. It was 4096
+  bytes until Dec 14, 2026; shrinking it saves 3 KiB per task (about 100 KiB
+  of kernel RAM for the 32-task runtime). Raise it only together with support
+  for more XCR0 components such as AVX-512. The selected XCR0 mask and CPUID
   enabled-area size are validated before task contexts can be created.
 - Only one bootstrap CPU initializes the policy. SMP requires per-CPU feature
   validation and compatible XCR0 configuration before it can be enabled.

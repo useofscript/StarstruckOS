@@ -9,11 +9,11 @@ _Static_assert(sizeof(struct starstruck_kernel_stack_backing) == 624U,
                "kernel stack backing ABI size changed");
 _Static_assert(offsetof(struct starstruck_task_runtime_slot, context) == 640U,
                "task runtime context offset changed");
-_Static_assert(offsetof(struct starstruck_task_runtime_slot, execution_active) == 4864U,
+_Static_assert(offsetof(struct starstruck_task_runtime_slot, execution_active) == 1792U,
                "task runtime execution flag offset changed");
 _Static_assert(offsetof(struct starstruck_task_runtime, slots) == 576U,
                "task runtime slots offset changed");
-_Static_assert(sizeof(struct starstruck_task_runtime) == 158336U,
+_Static_assert(sizeof(struct starstruck_task_runtime) == 60032U,
                "task runtime ABI size changed");
 
 #define TEST_PAGE_SIZE 4096U

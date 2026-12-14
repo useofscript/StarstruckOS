@@ -20,7 +20,7 @@ const TASK_CONTEXT_INITIAL: u64 = 2;
 const TASK_CONTEXT_SAVED: u64 = 4;
 const TASK_CONTEXT_PREPARED_INITIAL: u64 = TASK_CONTEXT_PREPARED | TASK_CONTEXT_INITIAL;
 const TASK_CONTEXT_PREPARED_SAVED: u64 = TASK_CONTEXT_PREPARED | TASK_CONTEXT_SAVED;
-const XSTATE_AREA_SIZE: usize = 4096;
+const XSTATE_AREA_SIZE: usize = XSTATE_MAX_AREA_SIZE as usize;
 
 #[repr(C, align(64))]
 struct AlignedXstateArea([u8; XSTATE_AREA_SIZE]);
@@ -54,7 +54,7 @@ const _: () = assert!(offset_of!(X64TaskContext, stack_base) == 64);
 const _: () = assert!(offset_of!(X64TaskContext, stack_size) == 72);
 const _: () = assert!(offset_of!(X64TaskContext, flags) == 80);
 const _: () = assert!(offset_of!(X64TaskContext, xstate_area) == 128);
-const _: () = assert!(size_of::<X64TaskContext>() == 4224);
+const _: () = assert!(size_of::<X64TaskContext>() == 1152);
 const _: () = assert!(align_of::<X64TaskContext>() >= 64);
 
 unsafe extern "C" {
