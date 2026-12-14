@@ -17,7 +17,7 @@ pub(crate) struct VirtualRange {
 }
 
 #[repr(C)]
-pub(crate) struct VirtualRangeAllocator {
+pub struct VirtualRangeAllocator {
     pub(crate) free_ranges: [VirtualRange; MAX_FREE_RANGES],
     pub(crate) allocated_ranges: [VirtualRange; MAX_ALLOCATIONS],
     pub(crate) free_range_count: usize,
