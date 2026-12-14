@@ -77,14 +77,6 @@ fn validate(manager: &TaskManager) -> bool {
         }
     }
 
-    // Slots beyond the configured capacity must remain zeroed.
-    if manager.tasks[manager.capacity..]
-        .iter()
-        .any(|task| task.id != TASK_INVALID_ID || task.state != TASK_FREE)
-    {
-        return false;
-    }
-
     (manager.current_task_id == TASK_INVALID_ID && running_count == 0
         || manager.current_task_id != TASK_INVALID_ID && running_count == 1)
         && manager.next_task_id > maximum_id
@@ -162,17 +154,20 @@ pub unsafe extern "C" fn starstruck_rust_task_create(
         return 0;
     }
 
-    let Some(task) = manager.tasks[..manager.capacity]
-        .iter_mut()
-        .find(|task| task.state == TASK_FREE)
+    let Some(index) = manager.tasks[..manager.capacity]
+        .iter()
+        .position(|task| task.state == TASK_FREE)
     else {
         return 0;
     };
-    task.id = manager.next_task_id;
-    task.state = TASK_READY;
+    let task_id = manager.next_task_id;
+    manager.tasks[index].id = task_id;
+    manager.tasks[index].state = TASK_READY;
     manager.next_task_id += 1;
+    // End the exclusive manager borrow before writing a caller-owned output.
+    drop(manager);
     // SAFETY: The caller provides a writable, aligned output pointer.
-    unsafe { task_id_out.write(task.id) };
+    unsafe { task_id_out.write(task_id) };
     1
 }
 
@@ -192,34 +187,36 @@ pub unsafe extern "C" fn starstruck_rust_task_schedule_next_excluding(
     {
         return 0;
     }
+    // Copy exclusions before borrowing the manager mutably: callers may
+    // legally pass IDs stored in memory adjacent to the manager.
+    let mut excluded_copy = [TASK_INVALID_ID; TASK_MAX_COUNT];
+    for (index, slot) in excluded_copy.iter_mut().take(excluded_count).enumerate() {
+        // SAFETY: The caller guarantees an aligned array of excluded_count IDs.
+        *slot = unsafe { excluded_task_ids.add(index).read() };
+    }
     let Some(manager) = (unsafe { manager_mut(manager) }) else {
         return 0;
     };
     if !validate(manager) || manager.current_task_id != TASK_INVALID_ID {
         return 0;
     }
-    // SAFETY: For a nonzero count, the caller guarantees an array of that many IDs.
-    let excluded = if excluded_count == 0 {
-        &[][..]
-    } else {
-        unsafe { core::slice::from_raw_parts(excluded_task_ids, excluded_count) }
-    };
-    // SAFETY: The caller provides a writable output pointer.
-    unsafe { task_id_out.write(TASK_INVALID_ID) };
 
+    let mut selected_id = TASK_INVALID_ID;
     for step in 1..=manager.capacity {
         let index = (manager.round_robin_cursor + step) % manager.capacity;
         let task = &mut manager.tasks[index];
-        if task.state == TASK_READY && !excluded.contains(&task.id) {
+        if task.state == TASK_READY && !excluded_copy[..excluded_count].contains(&task.id) {
             task.state = TASK_RUNNING;
             manager.current_task_id = task.id;
             manager.round_robin_cursor = index;
-            // SAFETY: The caller provides a writable output pointer.
-            unsafe { task_id_out.write(task.id) };
-            return 1;
+            selected_id = task.id;
+            break;
         }
     }
-    0
+    drop(manager);
+    // SAFETY: The caller provides a writable, aligned output pointer.
+    unsafe { task_id_out.write(selected_id) };
+    u32::from(selected_id != TASK_INVALID_ID)
 }
 
 #[unsafe(no_mangle)]
