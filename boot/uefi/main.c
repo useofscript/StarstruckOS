@@ -13,8 +13,11 @@
 #include "framebuffer.h"
 #include "gop.h"
 #include "frame_metadata.h"
+#include "boot_signature.h"
+#include "trusted_keys.h"
 
 #define STARSTRUCK_CONFIG_PATH L"\\EFI\\STARSTRUCK\\starstruck.conf"
+#define STARSTRUCK_MANIFEST_PATH L"\\EFI\\STARSTRUCK\\boot.manifest"
 
 static VOID debug_write_u32(UINT32 value)
 {
@@ -294,6 +297,19 @@ static EFI_STATUS prepare_persistent_boot_info(
             status = EFI_COMPROMISED_DATA;
             goto fail;
         }
+        /*
+         * One spare page (512 frames, 2 MiB of RAM) absorbs firmware frees
+         * between this map and the final one before ExitBootServices, which
+         * must fit in the same metadata. Capacity fills every allocated page.
+         */
+        if (metadata_pages >= (uint64_t)(~(UINTN)0) ||
+            metadata_pages + 1U > UINT64_MAX / STARSTRUCK_UEFI_PAGE_SIZE) {
+            status = EFI_COMPROMISED_DATA;
+            goto fail;
+        }
+        metadata_pages += 1U;
+        metadata_capacity = (metadata_pages * STARSTRUCK_UEFI_PAGE_SIZE) /
+            STARSTRUCK_FRAME_METADATA_RECORD_SIZE;
         a->frame_metadata_pages = (UINTN)metadata_pages;
         status = allocate_loader_pages(bs, a->frame_metadata_pages,
             &a->frame_metadata_address);
@@ -529,6 +545,146 @@ static EFI_STATUS exit_boot_services_with_retry(
     halt_after_exit_boot_services_failure();
 }
 
+/* Writes ASCII text to the console (reason strings from boot_signature.c). */
+static VOID console_write_ascii(EFI_SYSTEM_TABLE *system_table, const char *text)
+{
+    CHAR16 buffer[96];
+    UINTN length = 0U;
+
+    while (*text != '\0') {
+        buffer[length++] = (CHAR16)(UINT8)*text++;
+        if (length == (sizeof(buffer) / sizeof(buffer[0])) - 1U) {
+            buffer[length] = L'\0';
+            console_write(system_table, buffer);
+            length = 0U;
+        }
+    }
+    buffer[length] = L'\0';
+    console_write(system_table, buffer);
+}
+
+/* TRUE only when the firmware reports UEFI Secure Boot as enabled. */
+static BOOLEAN secure_boot_enabled(EFI_SYSTEM_TABLE *system_table)
+{
+    UINT8 value = 0U;
+    UINTN size = sizeof(value);
+    UINT32 attributes = 0U;
+    EFI_GUID global = EFI_GLOBAL_VARIABLE;
+    EFI_STATUS status;
+
+    if (system_table->RuntimeServices == NULL)
+        return FALSE;
+    status = uefi_call_wrapper(
+        system_table->RuntimeServices->GetVariable, 5,
+        L"SecureBoot", &global, &attributes, &size, &value);
+    return (!EFI_ERROR(status) && size == sizeof(value) && value == 1U) ? TRUE : FALSE;
+}
+
+/*
+ * Reads the boot manifest into buffer (capacity MAX_SIZE + 1, so an oversized
+ * file is seen as too large). Returns FALSE when there is no manifest file.
+ * A read error yields size 0, which the checker reports as damaged.
+ */
+static BOOLEAN read_boot_manifest(
+    EFI_FILE_HANDLE root,
+    UINT8 buffer[STARSTRUCK_BOOT_MANIFEST_MAX_SIZE + 1U],
+    UINTN *size)
+{
+    EFI_FILE_HANDLE file = NULL;
+    EFI_STATUS status;
+    UINTN total = 0U;
+
+    *size = 0U;
+    status = uefi_call_wrapper(
+        root->Open, 5, root, &file, STARSTRUCK_MANIFEST_PATH, EFI_FILE_MODE_READ, 0);
+    if (EFI_ERROR(status) || file == NULL)
+        return FALSE;
+    while (total < STARSTRUCK_BOOT_MANIFEST_MAX_SIZE + 1U) {
+        UINTN chunk = STARSTRUCK_BOOT_MANIFEST_MAX_SIZE + 1U - total;
+        status = uefi_call_wrapper(file->Read, 3, file, &chunk, buffer + total);
+        if (EFI_ERROR(status)) {
+            total = 0U;
+            break;
+        }
+        if (chunk == 0U)
+            break;
+        total += chunk;
+    }
+    (void)uefi_call_wrapper(file->Close, 1, file);
+    *size = total;
+    return TRUE;
+}
+
+/*
+ * Applies the boot signature policy (docs/security/SECURITY_DESIGN.md 4.5)
+ * to the kernel bytes already in memory. These are the same bytes that are
+ * then validated and loaded, so the file cannot change after the check.
+ * Returns TRUE when the kernel may start.
+ */
+static BOOLEAN check_kernel_signature(
+    EFI_FILE_HANDLE root,
+    EFI_SYSTEM_TABLE *system_table,
+    const char *kernel_path,
+    const UINT8 *image,
+    UINTN image_size)
+{
+    UINT8 manifest[STARSTRUCK_BOOT_MANIFEST_MAX_SIZE + 1U];
+    UINTN manifest_size = 0U;
+    BOOLEAN has_manifest;
+    BOOLEAN secure_boot;
+    struct starstruck_boot_signature_policy policy;
+    struct starstruck_boot_signature_result result;
+    const char *reason;
+
+    secure_boot = secure_boot_enabled(system_table);
+    debug_write(secure_boot ? "STARSTRUCK UEFI: Secure Boot is on\r\n"
+                            : "STARSTRUCK UEFI: Secure Boot is off\r\n");
+    has_manifest = read_boot_manifest(root, manifest, &manifest_size);
+
+    policy.keys = starstruck_trusted_boot_keys;
+    policy.key_count = starstruck_trusted_boot_key_count;
+    policy.minimum_svn = starstruck_boot_minimum_svn;
+    policy.enforce = (secure_boot || starstruck_boot_require_signed != 0) ? 1 : 0;
+    if (starstruck_boot_require_signed != 0)
+        debug_write("STARSTRUCK UEFI: this loader requires signed kernels\r\n");
+
+    starstruck_boot_signature_check(
+        &policy, has_manifest ? manifest : NULL, (size_t)manifest_size,
+        kernel_path, image, (size_t)image_size, &result);
+    reason = starstruck_boot_signature_reason_text(result.reason);
+    if (result.reason == STARSTRUCK_BOOT_SIGNATURE_REASON_FORMAT) {
+        debug_write("STARSTRUCK UEFI: boot manifest structure error code: ");
+        debug_write_u32((UINT32)result.format_error);
+        debug_write("\r\n");
+    }
+
+    switch (result.decision) {
+    case STARSTRUCK_BOOT_SIGNATURE_BOOT_VERIFIED:
+        debug_write("STARSTRUCK UEFI: boot signature verified; security version: ");
+        debug_write_u32(result.security_version);
+        debug_write("\r\n");
+        console_write(system_table, L"Kernel signature verified.\r\n");
+        return TRUE;
+    case STARSTRUCK_BOOT_SIGNATURE_BOOT_UNVERIFIED:
+        debug_write("STARSTRUCK UEFI: boot signature UNVERIFIED: ");
+        debug_write(reason);
+        debug_write("; starting anyway because enforcement is off\r\n");
+        console_write(system_table, L"WARNING: UNVERIFIED kernel (");
+        console_write_ascii(system_table, reason);
+        console_write(system_table, L"). Secure Boot is off, so it starts anyway.\r\n");
+        return TRUE;
+    case STARSTRUCK_BOOT_SIGNATURE_REFUSE:
+    default:
+        debug_write("STARSTRUCK UEFI: boot signature check failed: ");
+        debug_write(reason);
+        debug_write("; kernel refused\r\n");
+        console_write(system_table, L"This kernel was not started: ");
+        console_write_ascii(system_table, reason);
+        console_write(system_table, L".\r\n");
+        return FALSE;
+    }
+}
+
 static EFI_STATUS stage_default_kernel(
     EFI_HANDLE image_handle,
     EFI_FILE_HANDLE *root_handle,
@@ -629,6 +785,12 @@ static EFI_STATUS stage_default_kernel(
         (void)uefi_call_wrapper(
             system_table->BootServices->FreePool, 1, image);
         return EFI_LOAD_ERROR;
+    }
+
+    if (!check_kernel_signature(root, system_table, entry->kernel_path, image, total_size)) {
+        (void)uefi_call_wrapper(
+            system_table->BootServices->FreePool, 1, image);
+        return EFI_SECURITY_VIOLATION;
     }
 
     load_result = starstruck_elf64_validate(image, (size_t)total_size, &plan);

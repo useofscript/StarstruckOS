@@ -284,8 +284,95 @@ static void test_reject_invalid_inputs(void)
     assert(!starstruck_pmm_free_page(&pmm, 0x00701000U));
 }
 
+static void test_allocatable_range(void)
+{
+    struct starstruck_memory_map_entry entry = {
+        0x00200000U, 4U, STARSTRUCK_MEMORY_USABLE, 0U
+    };
+    uint64_t start = 0U, end = 0U;
+
+    assert(starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+    assert(start == 0x00200000U && end == 0x00204000U);
+
+    entry.type = STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE;
+    assert(starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+    assert(start == 0x00200000U && end == 0x00204000U);
+
+    /* Reclaimable memory is clamped to the 1 MiB floor... */
+    entry.physical_base = 0x000FE000U;
+    assert(starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+    assert(start == STARSTRUCK_PMM_RECLAIM_FLOOR && end == 0x00102000U);
+
+    /* ...and adds nothing when it lies wholly below it. */
+    entry.physical_base = 0x00001000U;
+    assert(!starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+    entry.physical_base = 0x000FC000U;
+    assert(!starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+
+    /* USABLE memory is not clamped; other types add nothing. */
+    entry.physical_base = 0x00001000U;
+    entry.type = STARSTRUCK_MEMORY_USABLE;
+    assert(starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+    assert(start == 0x00001000U);
+    entry.type = STARSTRUCK_MEMORY_RESERVED;
+    assert(!starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+    entry.type = STARSTRUCK_MEMORY_ACPI_NVS;
+    assert(!starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+    entry.type = STARSTRUCK_MEMORY_ACPI_RECLAIMABLE;
+    assert(!starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+
+    entry.type = STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE;
+    entry.page_count = 0U;
+    assert(!starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+    entry.physical_base = UINT64_MAX - 0xFFFU;
+    entry.page_count = 2U;
+    assert(!starstruck_pmm_entry_allocatable_range(&entry, &start, &end));
+    assert(!starstruck_pmm_entry_allocatable_range(NULL, &start, &end));
+    assert(!starstruck_pmm_entry_allocatable_range(&entry, NULL, &end));
+}
+
+static void test_reclaimable_memory_is_managed(void)
+{
+    struct starstruck_memory_map_entry map[] = {
+        {0x00001000U, 15U, STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE, 0U},
+        {0x000FF000U, 3U, STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE, 0U},
+        {0x00102000U, 2U, STARSTRUCK_MEMORY_USABLE, 0U},
+        {0x00104000U, 1U, STARSTRUCK_MEMORY_RESERVED, 0U},
+        {0x00105000U, 3U, STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE, 0U},
+        {0x00108000U, 1U, STARSTRUCK_MEMORY_ACPI_NVS, 0U}
+    };
+    struct starstruck_pmm_reservation reservations[] = {
+        {0x00106000U, 0x24U}
+    };
+    struct starstruck_pmm pmm;
+    uint64_t page;
+
+    memset(&pmm, 0xA5, sizeof(pmm));
+    assert(starstruck_pmm_init(&pmm, map, 6U, reservations, 1U));
+    assert(starstruck_pmm_validate(&pmm));
+    /*
+     * Managed: 0x100000-0x101fff (clamped reclaimable), 0x102000-0x103fff
+     * (usable, merged with it), 0x105000 and 0x107000 (reclaimable minus the
+     * reserved firmware-table page). Low memory and NVS stay out.
+     */
+    assert(pmm.managed_pages == 6U);
+    assert(pmm.free_pages == 6U);
+    assert(pmm.managed_range_count == 3U);
+    assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00100000U);
+    assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00101000U);
+    assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00102000U);
+    assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00103000U);
+    assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00105000U);
+    assert(starstruck_pmm_alloc_page(&pmm, &page) && page == 0x00107000U);
+    assert(!starstruck_pmm_alloc_page(&pmm, &page));
+    assert(starstruck_pmm_free_page(&pmm, 0x00105000U));
+    assert(starstruck_pmm_validate(&pmm));
+}
+
 int main(void)
 {
+    test_allocatable_range();
+    test_reclaimable_memory_is_managed();
     test_frame_metadata_lifetime();
     test_reservations_and_allocation();
     test_free_and_coalesce();

@@ -73,6 +73,49 @@ int main(void)
         map, DESC_SIZE, DESC_SIZE, 1U, entries, 4U, &count) ==
         STARSTRUCK_MEMORY_MAP_ERROR_RANGE);
 
+    {
+        uint8_t reclaim_map[DESC_SIZE * 7U];
+        struct starstruck_memory_map_entry out[7];
+
+        /* Low boot-services memory stays reserved (real-mode users). */
+        descriptor(reclaim_map, 0U, 4U, 0x1000ULL, 15U, 8U);
+        /* Boot-services code and data above 1 MiB merge into one range. */
+        descriptor(reclaim_map, 1U, 3U, 0x100000ULL, 2U, 8U);
+        descriptor(reclaim_map, 2U, 4U, 0x102000ULL, 3U, 8U);
+        /* Loader data stays reserved: the kernel still uses it. */
+        descriptor(reclaim_map, 3U, 2U, 0x105000ULL, 1U, 8U);
+        /* Runtime services data stays reserved. */
+        descriptor(reclaim_map, 4U, 6U, 0x107000ULL, 1U, 8U);
+        /* Boot-services data flagged EFI_MEMORY_RUNTIME stays reserved. */
+        descriptor(reclaim_map, 5U, 4U, 0x109000ULL, 1U, 8U | (1ULL << 63));
+        /* Higher boot-services data is reclaimable too. */
+        descriptor(reclaim_map, 6U, 4U, 0x200000ULL, 1U, 8U);
+
+        assert(starstruck_memory_map_normalize(
+            reclaim_map, sizeof(reclaim_map), DESC_SIZE, 1U, out, 7U, &count) ==
+            STARSTRUCK_MEMORY_MAP_OK);
+        assert(count == 6U);
+        assert(out[0].physical_base == 0x1000ULL);
+        assert(out[0].type == STARSTRUCK_MEMORY_RESERVED);
+        assert(out[1].physical_base == 0x100000ULL);
+        assert(out[1].page_count == 5U);
+        assert(out[1].type == STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE);
+        assert(out[2].type == STARSTRUCK_MEMORY_RESERVED);
+        assert(out[3].type == STARSTRUCK_MEMORY_RESERVED);
+        assert(out[4].physical_base == 0x109000ULL);
+        assert(out[4].type == STARSTRUCK_MEMORY_RESERVED);
+        assert(out[5].physical_base == 0x200000ULL);
+        assert(out[5].type == STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE);
+
+        /* Boot-services data straddling 1 MiB is left reserved whole. */
+        descriptor(reclaim_map, 0U, 4U, 0xF0000ULL, 32U, 8U);
+        assert(starstruck_memory_map_normalize(
+            reclaim_map, DESC_SIZE, DESC_SIZE, 1U, out, 7U, &count) ==
+            STARSTRUCK_MEMORY_MAP_OK);
+        assert(count == 1U);
+        assert(out[0].type == STARSTRUCK_MEMORY_RESERVED);
+    }
+
     puts("UEFI memory-map normalization tests passed.");
     return 0;
 }

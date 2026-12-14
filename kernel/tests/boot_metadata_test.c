@@ -80,6 +80,23 @@ static void test_boot_metadata_range(void)
     setup_info(&info, map);
     map[4].type = STARSTRUCK_MEMORY_USABLE;
     assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
+
+    /* Reclaimable boot memory is handed to the allocator, so the frame
+     * metadata and kernel stack must never sit inside it. */
+    setup_info(&info, map);
+    map[2].type = STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE;
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
+    setup_info(&info, map);
+    map[5].type = STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE;
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
+
+    /* Reclaimable frames need metadata records just like usable ones. */
+    setup_info(&info, map);
+    map[0].type = STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE;
+    info.frame_metadata_capacity = 4U;
+    assert(!starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
+    info.frame_metadata_capacity = 5U;
+    assert(starstruck_boot_metadata_validate(&info, map, 7U, 0x00400000ULL));
 }
 
 static void set_table_entry(uint64_t *table, uint64_t index, uint64_t value)

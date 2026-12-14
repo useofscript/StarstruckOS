@@ -1,6 +1,6 @@
 # Boot manifest format (version 1)
 
-**Status:** structure checker in `boot/state/boot_manifest.{h,c}` (`make test-boot-manifest`) and signature and hash checks in `boot/state/boot_verify.{h,c}` (`make test-boot-verify`), both with host tests. Cryptography: Monocypher, see [CRYPTO_DECISION.md](CRYPTO_DECISION.md). The UEFI loader does not read a manifest yet.
+**Status:** structure checker in `boot/state/boot_manifest.{h,c}` (`make test-boot-manifest`) and signature and hash checks in `boot/state/boot_verify.{h,c}` (`make test-boot-verify`), both with host tests. Cryptography: Monocypher, see [CRYPTO_DECISION.md](CRYPTO_DECISION.md). The UEFI loader checks the manifest before it starts the kernel (`boot/uefi/boot_signature.{h,c}`, `make test-boot-signature`, `make test-uefi-signed-boot`).
 
 No manifest has been produced yet, so the format is still version 1. On Dec 14, 2026 the image hash changed from SHA-256 to SHA-512 (entries grew from 128 to 160 bytes) to match the chosen library.
 
@@ -66,10 +66,39 @@ Helpers:
 - `starstruck_boot_verify_image` hashes an image in memory with SHA-512 and compares size and hash with its entry.
 - Host tests cover RFC 8032 and FIPS 180 known answers, a changed byte at every position of a signed manifest, a signature by another key, unknown and mislabelled keys, rollback, and changed or wrong-sized images.
 
-## Order the loader must follow (next step)
+## What the loader does
 
-1. Read the manifest into a fixed buffer of at most `STARSTRUCK_BOOT_MANIFEST_MAX_SIZE` bytes.
-2. `starstruck_boot_verify_manifest` with the built-in keys and the minimum SVN from the protected boot-state area. Stop on any error.
-3. For each image: read it, `starstruck_boot_verify_image`, and only then stage it.
+`\EFI\STARSTRUCK\boot.manifest` is read into a fixed buffer, then `starstruck_boot_signature_check` (`boot/uefi/boot_signature.h`) runs after the kernel file is read and **before** any ELF parsing or staging:
 
-Failures follow the table in [SECURITY_DESIGN.md §4.5](SECURITY_DESIGN.md): with Secure Boot on, do not boot that entry and offer known-good or recovery; with it off, warn "UNVERIFIED".
+1. `starstruck_boot_verify_manifest` with the keys built into the loader and the minimum SVN.
+2. Find the entry whose path matches the kernel path from `starstruck.conf` (case-insensitive, as FAT is), then `starstruck_boot_verify_image` on the file in memory.
+
+| Result | Enforcement on | Enforcement off |
+|---|---|---|
+| Verified | Boot. Log `boot signature verified; security version: N` | Same |
+| Any failure (no manifest, no keys, damaged, unknown key, bad signature, too old, kernel not listed, kernel changed) | Refuse the kernel. Log `boot signature check failed: <reason>; kernel refused` | Boot after the console and log show `boot signature UNVERIFIED: <reason>; starting anyway because enforcement is off` |
+
+Enforcement is on when firmware Secure Boot is on (`SecureBoot` variable is 1) or when the loader was built with `BOOT_REQUIRE_SIGNED=1`.
+
+Not done yet, and left for later steps: falling back to a known-good slot or Sentinel recovery after a refusal (needs A/B slots, §5.3), and reading the minimum SVN from the protected boot-state area (today it is fixed at build time with `BOOT_MINIMUM_SVN`).
+
+## Signing tool and keys
+
+`make boot-sign-tool` builds `build/starstruck-boot-sign`, a host tool:
+
+```sh
+build/starstruck-boot-sign keygen release.key release.pub
+build/starstruck-boot-sign sign release.key boot.manifest --svn 1 --release 42 \
+    --image kernel '\EFI\STARSTRUCK\kernel.elf' build/kernel.elf
+build/starstruck-boot-sign verify release.pub boot.manifest
+```
+
+`keygen` writes the secret key with owner-only permissions and never overwrites a file. `sign` checks its own output before writing it. Private keys are never committed; keep them offline.
+
+The loader's trusted keys come from `BOOT_PUBKEYS` at build time:
+
+```sh
+make uefi-app BOOT_PUBKEYS="release.pub" BOOT_REQUIRE_SIGNED=1 BOOT_MINIMUM_SVN=1
+```
+
+A plain `make uefi-app` has no keys and no enforcement, so development boots show the UNVERIFIED warning unless Secure Boot is on. `make test-uefi-signed-boot` makes throwaway keys on every run and boots a require-signed loader under OVMF with: a valid manifest, a newer one, a changed kernel byte, another key, an edited manifest, an older SVN, a kernel that is not listed, and no manifest.

@@ -12,7 +12,7 @@
   "runs": 3,
   "budgets": {
     "kernel_ram_kib": 5632,
-    "unavailable_ram_kib": 57344,
+    "unavailable_ram_kib": 16384,
     "kernel_boot_ms": 1100,
     "total_boot_ms": 3500
   }

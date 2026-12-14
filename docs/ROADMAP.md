@@ -24,8 +24,8 @@ To keep "light on memory" and "fast" honest, every change is measured on a low-e
 
 | Measure (at first idle) | Baseline, Dec 14, 2026 | Budget |
 |---|---|---|
-| RAM held by the kernel (image, stack, frame metadata, allocated pages) | 5,068 KiB | 5,632 KiB |
-| Installed RAM not free for programs (kernel plus firmware and loader memory not yet reclaimed) | 52,764 KiB | 57,344 KiB |
+| RAM held by the kernel (image, stack, frame metadata, allocated pages) | 5,164 KiB | 5,632 KiB |
+| Installed RAM not free for programs (kernel plus firmware and loader memory still in use; boot-services memory is reclaimed) | 12,252 KiB | 16,384 KiB |
 | Kernel boot, kernel entry to idle | 874 ms | 1,100 ms |
 | Total boot, machine reset to idle (includes a 1 s boot menu) | 3,042 ms | 3,500 ms |
 
@@ -127,7 +127,7 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 - Add known-good boot selection and transactional update/rollback.
 - Add typed, allowlisted repair plans with preview, explicit authorization, audit records and rollback.
 - Add CPU inference only as an optional user-space helper; GPU acceleration is optional, never a recovery dependency.
-- Add first-boot setup: the screens that run once after installation to create the owner's local, anonymous account and record their choices, with every privacy, network and Fyxa-acting setting off by default and Fyxa's permissions granted by the owner. Design (Dec 14, 2026): `docs/security/FIRST_BOOT_SETUP.md`. Done: the defaults file `etc/starstruckos/setup-defaults.conf`, checked in `make test` so that no privacy, network or Fyxa-acting setting can default to on; and the setup-state record with its dual-slot selection and boot decision (`rust/kernel/src/setup_state.rs`, host-tested, not yet wired to storage); and Fyxa's permission rules with the executor's per-step check (`rust/kernel/src/fyxa_grants.rs`, host-tested). The setup flow logic can be built and host-tested now; the working setup needs persistent storage (P1), credentials and the privileged broker (P3), and the desktop's screens.
+- Add first-boot setup: the screens that run once after installation to create the owner's local, anonymous account and record their choices, with every privacy, network and Fyxa-acting setting off by default and Fyxa's permissions granted by the owner. Design (Dec 14, 2026): `docs/security/FIRST_BOOT_SETUP.md`. Done: the defaults file `etc/starstruckos/setup-defaults.conf`, checked in `make test` so that no privacy, network or Fyxa-acting setting can default to on; and the setup-state record with its dual-slot selection and boot decision (`rust/kernel/src/setup_state.rs`, host-tested, not yet wired to storage); and Fyxa's permission rules with the executor's per-step check (`rust/kernel/src/fyxa_grants.rs`, host-tested); and the setup flow's screen order and Back/Next/Skip/Change/Finish rules (`rust/kernel/src/setup_flow.rs`, host-tested). The pure-logic pieces are done; the working setup needs persistent storage (P1), credentials and the privileged broker (P3), and the desktop's screens.
 
 **Exit criteria:** simulated failed boots enter recovery, diagnostics work without a model, and repairs cannot modify protected/user data outside the authorized transaction.
 

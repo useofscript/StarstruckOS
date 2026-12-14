@@ -4,7 +4,7 @@
 
 #include "pmm_boot.h"
 
-static struct starstruck_memory_map_entry test_map[1]
+static struct starstruck_memory_map_entry test_map[3]
     __attribute__((aligned(4096)));
 static struct starstruck_pmm_frame_metadata test_metadata[512]
     __attribute__((aligned(4096)));
@@ -62,5 +62,40 @@ int main(void)
     info.flags = STARSTRUCK_BOOT_FLAG_RECOVERY;
     /* Recovery memory is rejected until its full mapping contract exists. */
     assert(!starstruck_pmm_bootstrap_with_metadata(&pmm, &info, test_map, test_metadata));
+    info.recovery_info_physical_address = 0U;
+    info.recovery_info_size = 0U;
+    info.flags = 0U;
+
+    /* Reclaimed boot-services memory joins the pool after handoff. */
+    test_map[1].physical_base = 0x00200000U;
+    test_map[1].page_count = 16U;
+    test_map[1].type = STARSTRUCK_MEMORY_RESERVED;
+    test_map[2].physical_base = 0x00300000U;
+    test_map[2].page_count = 8U;
+    test_map[2].type = STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE;
+    info.memory_map_entry_count = 3U;
+    info.frame_metadata_capacity = 40U;
+    assert(starstruck_pmm_bootstrap_with_metadata(&pmm, &info, test_map, test_metadata));
+    assert(pmm.managed_pages == 28U + 8U);
+    assert(starstruck_pmm_validate(&pmm));
+
+    /* Metadata sized for USABLE frames only is no longer enough. */
+    info.frame_metadata_capacity = 32U;
+    assert(!starstruck_pmm_bootstrap_with_metadata(&pmm, &info, test_map, test_metadata));
+    info.frame_metadata_capacity = 40U;
+
+    /* Firmware table pointers keep their page out of the pool. */
+    info.acpi_rsdp_physical_address = 0x00302014U;
+    info.smbios_entry_physical_address = 0x00305000U;
+    assert(starstruck_pmm_bootstrap_with_metadata(&pmm, &info, test_map, test_metadata));
+    assert(pmm.managed_pages == 28U + 6U);
+    {
+        size_t i;
+        for (i = 0U; i < 34U; ++i) {
+            assert(starstruck_pmm_alloc_page(&pmm, &page));
+            assert(page != 0x00302000U && page != 0x00305000U);
+        }
+        assert(!starstruck_pmm_alloc_page(&pmm, &page));
+    }
     return 0;
 }

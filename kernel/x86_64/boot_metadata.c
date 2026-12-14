@@ -209,7 +209,8 @@ int starstruck_boot_metadata_validate(
         if (end > BOOT_METADATA_CANONICAL_LIMIT)
             return 0;
 
-        if (entry->type == STARSTRUCK_MEMORY_USABLE) {
+        if (entry->type == STARSTRUCK_MEMORY_USABLE ||
+            entry->type == STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE) {
             if (entry->page_count > UINT64_MAX - usable_frames)
                 return 0;
             usable_frames += entry->page_count;
@@ -218,7 +219,8 @@ int starstruck_boot_metadata_validate(
         if (end <= cursor || entry->physical_base >= metadata_end)
             continue;
         if (entry->physical_base > cursor ||
-            entry->type == STARSTRUCK_MEMORY_USABLE)
+            entry->type == STARSTRUCK_MEMORY_USABLE ||
+            entry->type == STARSTRUCK_MEMORY_BOOTLOADER_RECLAIMABLE)
             return 0;
         cursor = end < metadata_end ? end : metadata_end;
     }

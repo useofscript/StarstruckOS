@@ -693,9 +693,14 @@ static int validate_boot_information(
         if (entry->type < (uint32_t)STARSTRUCK_MEMORY_USABLE ||
             entry->type > (uint32_t)STARSTRUCK_MEMORY_FRAMEBUFFER)
             return 0;
-        if (entry->type == (uint32_t)STARSTRUCK_MEMORY_USABLE) {
-            if (entry->page_count > UINT64_MAX - usable_pages) return 0;
-            usable_pages += entry->page_count;
+        {
+            uint64_t start, allocatable_end, pages;
+            if (starstruck_pmm_entry_allocatable_range(
+                    entry, &start, &allocatable_end)) {
+                pages = (allocatable_end - start) / STARSTRUCK_KERNEL_PAGE_SIZE;
+                if (pages > UINT64_MAX - usable_pages) return 0;
+                usable_pages += pages;
+            }
         }
         previous_end = end;
     }

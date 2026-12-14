@@ -10,6 +10,8 @@
 #define STARSTRUCK_PMM_MAX_RANGES 512U
 #define STARSTRUCK_PMM_MAX_MAP_ENTRIES 512U
 #define STARSTRUCK_PMM_MAX_RESERVATIONS 16U
+/* Reclaimed boot-services memory below this address is never managed. */
+#define STARSTRUCK_PMM_RECLAIM_FLOOR 0x100000ULL
 
 struct starstruck_pmm_range {
     uint64_t physical_base;
@@ -43,6 +45,16 @@ struct starstruck_pmm {
     struct starstruck_pmm_frame_metadata *frame_metadata;
     uint64_t frame_metadata_capacity;
 };
+
+/*
+ * The part of a memory-map entry the allocator manages: all of a USABLE
+ * entry, or the part of a BOOTLOADER_RECLAIMABLE entry at or above
+ * STARSTRUCK_PMM_RECLAIM_FLOOR. Returns 0 when the entry adds no pages.
+ */
+int starstruck_pmm_entry_allocatable_range(
+    const struct starstruck_memory_map_entry *entry,
+    uint64_t *start_out,
+    uint64_t *end_out);
 
 int starstruck_pmm_init(
     struct starstruck_pmm *pmm,
