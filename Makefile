@@ -156,6 +156,34 @@ test-boot-verify: | $(BUILD)
 		nm -u $(BUILD)/boot_verify_combined.o; \
 		echo "boot verification must not depend on outside symbols"; exit 1; fi
 
+# Signed update manifest (docs/security/UPDATE_MANIFEST.md).
+.PHONY: test-update-manifest
+test: test-update-manifest
+test-update-manifest: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -Iboot/state -Iboot/tools -Ithird_party/monocypher \
+		boot/state/boot_manifest.c boot/state/boot_verify.c boot/state/update_manifest.c \
+		boot/tools/boot_manifest_writer.c boot/tools/update_manifest_writer.c \
+		$(MONOCYPHER_SRCS) boot/tests/update_manifest_test.c -o $(BUILD)/update_manifest_test
+	$(BUILD)/update_manifest_test
+	$(CC) $(UEFI_CFLAGS) -Iboot/state -Ithird_party/monocypher -c boot/state/update_manifest.c \
+		-o $(BUILD)/update_manifest_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -Ithird_party/monocypher -c boot/state/boot_verify.c \
+		-o $(BUILD)/update_boot_verify_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -c third_party/monocypher/monocypher.c \
+		-o $(BUILD)/update_monocypher_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -c third_party/monocypher/monocypher-ed25519.c \
+		-o $(BUILD)/update_monocypher_ed25519_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -c boot/state/boot_manifest.c \
+		-o $(BUILD)/update_boot_manifest_freestanding.o
+	$(LD) -r -o $(BUILD)/update_manifest_combined.o $(BUILD)/update_manifest_freestanding.o \
+		$(BUILD)/update_boot_verify_freestanding.o $(BUILD)/update_monocypher_freestanding.o \
+		$(BUILD)/update_monocypher_ed25519_freestanding.o \
+		$(BUILD)/update_boot_manifest_freestanding.o
+	@if nm -u $(BUILD)/update_manifest_combined.o | grep -q .; then \
+		nm -u $(BUILD)/update_manifest_combined.o; \
+		echo "update manifest checks must not depend on outside symbols"; exit 1; fi
+
 $(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/frame_metadata.h boot/uefi/boot_signature.h boot/uefi/trusted_keys.h boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -Iboot/state -c $< -o $@
 
