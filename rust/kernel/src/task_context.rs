@@ -4,6 +4,7 @@
 //! this module owns the C-compatible context layout, stack checks, and state-area
 //! initialization.
 
+use core::ffi::c_void;
 use core::mem::{align_of, offset_of, size_of};
 use core::ptr;
 
@@ -55,6 +56,7 @@ const _: () = assert!(size_of::<X64TaskContext>() == 4224);
 const _: () = assert!(align_of::<X64TaskContext>() >= 64);
 
 unsafe extern "C" {
+    fn starstruck_x64_task_start() -> !;
     static mut starstruck_x64_xstate_mode: u32;
     static mut starstruck_x64_xstate_area_size: u32;
     static mut starstruck_x64_xstate_mask: u64;
@@ -125,6 +127,33 @@ pub unsafe extern "C" fn starstruck_rust_task_context_prepare_current(
     1
 }
 
+fn context_valid_ref(context: &X64TaskContext) -> bool {
+    if (context.xstate_area.0.as_ptr() as usize & 0x3F) != 0
+        || !stack_range_valid(context.stack_base, context.stack_size)
+        || context.stack_size > u64::MAX - context.stack_base
+        || context.rip < 0x1000
+        || context.rip >= TASK_CONTEXT_ADDRESS_LIMIT
+        || context.rsp < context.stack_base
+    {
+        return false;
+    }
+
+    let stack_end = context.stack_base + context.stack_size;
+    if context.rsp >= stack_end {
+        return false;
+    }
+
+    match context.flags {
+        flags if flags == (TASK_CONTEXT_PREPARED | TASK_CONTEXT_INITIAL) => {
+            context.rsp & 0xF == 8
+        }
+        flags if flags == (TASK_CONTEXT_PREPARED | TASK_CONTEXT_SAVED) => {
+            context.rsp & 0xF == 0
+        }
+        _ => false,
+    }
+}
+
 /// Validate a prepared or saved cooperative task context.
 ///
 /// # Safety
@@ -137,28 +166,70 @@ pub unsafe extern "C" fn starstruck_rust_task_context_valid(context: *const X64T
 
     // SAFETY: The caller guarantees a readable, initialized context object.
     let context = unsafe { &*context };
-    if (context.xstate_area.0.as_ptr() as usize & 0x3F) != 0
-        || !stack_range_valid(context.stack_base, context.stack_size)
-        || context.stack_size > u64::MAX - context.stack_base
-        || context.rip < 0x1000
-        || context.rip >= TASK_CONTEXT_ADDRESS_LIMIT
-        || context.rsp < context.stack_base
+    u32::from(context_valid_ref(context))
+}
+
+/// Construct an initial task context and its SysV AMD64 entry stack.
+///
+/// # Safety
+/// The context must be writable and 64-byte aligned. The supplied stack must
+/// be mapped, writable, and exclusively owned by the not-yet-scheduled task.
+/// Entry and exit callbacks must be valid kernel function pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_task_context_initialize(
+    context: *mut X64TaskContext,
+    stack_base: u64,
+    stack_size: u64,
+    entry: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
+    argument: *mut c_void,
+    on_exit: Option<unsafe extern "C" fn(u64)>,
+) -> u32 {
+    let Some(entry) = entry else {
+        return 0;
+    };
+    let Some(on_exit) = on_exit else {
+        return 0;
+    };
+
+    let entry_address = entry as usize as u64;
+    let exit_address = on_exit as usize as u64;
+    if entry_address < 0x1000
+        || entry_address >= TASK_CONTEXT_ADDRESS_LIMIT
+        || exit_address < 0x1000
+        || exit_address >= TASK_CONTEXT_ADDRESS_LIMIT
+        || !stack_range_valid(stack_base, stack_size)
     {
         return 0;
     }
 
-    let stack_end = context.stack_base + context.stack_size;
-    if context.rsp >= stack_end {
+    let Some(stack_end) = stack_base.checked_add(stack_size) else {
+        return 0;
+    };
+    if stack_end & 0xF != 0 || stack_end < stack_base + 8 {
+        return 0;
+    }
+    let initial_rsp = stack_end - 8;
+
+    // SAFETY: The caller guarantees a writable, aligned context object.
+    if unsafe {
+        starstruck_rust_task_context_prepare_current(context, stack_base, stack_size)
+    } == 0
+    {
         return 0;
     }
 
-    match context.flags {
-        flags if flags == (TASK_CONTEXT_PREPARED | TASK_CONTEXT_INITIAL) => {
-            u32::from(context.rsp & 0xF == 8)
-        }
-        flags if flags == (TASK_CONTEXT_PREPARED | TASK_CONTEXT_SAVED) => {
-            u32::from(context.rsp & 0xF == 0)
-        }
-        _ => 0,
-    }
+    // SAFETY: Preparation validated the context pointer and initialized it.
+    let context_ref = unsafe { &mut *context };
+    context_ref.rsp = initial_rsp;
+    context_ref.rip = starstruck_x64_task_start as usize as u64;
+    context_ref.r12 = entry_address;
+    context_ref.r13 = argument as usize as u64;
+    context_ref.r14 = exit_address;
+    context_ref.flags = TASK_CONTEXT_PREPARED | TASK_CONTEXT_INITIAL;
+
+    // SAFETY: The caller guarantees the supplied stack is mapped and writable;
+    // initial_rsp is within its validated range.
+    unsafe { ptr::write_unaligned(initial_rsp as *mut u64, 0) };
+
+    u32::from(context_valid_ref(context_ref))
 }
