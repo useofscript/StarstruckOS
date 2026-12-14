@@ -12,7 +12,7 @@
 use core::ffi::c_void;
 use core::ptr;
 
-use super::blk::{BlkError, DmaRegion, MmioBlkTransport, SECTOR_SIZE, VirtioBlk};
+use super::blk::{BlkError, DmaRegion, MmioBlkTransport, SECTOR_SIZE, ScratchError, VirtioBlk};
 use super::pci::{
     BarKind, PciConfigSpace, VirtioCapabilityError, VirtioDeviceKind, VirtioRegion,
     classify_device, decode_bar, parse_virtio_capabilities,
@@ -233,6 +233,11 @@ pub const BLK_READ_REQUEST_FAILED: u32 = 3;
 /// The device could not be reset: DMA may still be active, so the caller
 /// must not reuse or release the DMA pages.
 pub const BLK_READ_RESET_FAILED: u32 = 4;
+/// Scratch write check only: sector 0 lacks the writable scratch signature,
+/// so nothing was written.
+pub const BLK_NOT_SCRATCH: u32 = 5;
+/// Scratch write check only: the sector read back differs from the write.
+pub const BLK_VERIFY_MISMATCH: u32 = 6;
 
 const DMA_PAGE_SIZE: usize = 4096;
 const POLL_LIMIT: u32 = 10_000_000;
@@ -252,8 +257,12 @@ const fn blk_error_code(error: BlkError) -> u32 {
         BlkError::UnexpectedCompletion => 11,
         BlkError::ShortTransfer => 12,
         BlkError::DeviceStatus(_) => 13,
+        BlkError::ReadOnly => 14,
     }
 }
+
+/// Detail code for a scratch check refused because it named sector 0.
+const DETAIL_PROTECTED_SECTOR: u32 = 15;
 
 fn dma_region(page: &VirtioDmaPageFfi) -> Option<DmaRegion> {
     if page.virt == 0
@@ -270,30 +279,23 @@ fn dma_region(page: &VirtioDmaPageFfi) -> Option<DmaRegion> {
     })
 }
 
-/// Initialize a virtio-blk device, read one sector, and reset the device.
+/// Bring up a virtio-blk device, run `work` against it, then reset it.
 ///
-/// Returns one of the `BLK_READ_*` codes. On failure, `detail_out` (if not
-/// null) receives a non-zero code naming the driver error. The device is
-/// reset before returning whenever initialization got far enough to touch
-/// it; only [`BLK_READ_RESET_FAILED`] means that reset did not complete.
+/// Returns one of the `BLK_*` codes; `work` returns `Err((code, detail))`.
+/// `detail_out` receives 0 first and a driver error code on failure. The
+/// device is reset before returning whenever initialization got far enough to
+/// touch it; only [`BLK_READ_RESET_FAILED`] means that reset did not complete.
 ///
 /// # Safety
 ///
-/// `mmio` must describe uncached mappings of the device's common, notify and
-/// device-config windows. `queue_page` and `request_page` must each be a
-/// distinct, zeroed, page-aligned 4 KiB page that the device can reach at
-/// `phys` and the CPU at `virt`, used by nothing else during the call.
-/// `sector_out` must be valid for 512 bytes of writes, and `capacity_out` and
-/// `detail_out` must be null or valid for writes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn starstruck_rust_virtio_blk_read_sector(
+/// As for [`starstruck_rust_virtio_blk_read_sector`].
+unsafe fn blk_session(
     mmio: *const VirtioBlkMmioFfi,
     queue_page: *const VirtioDmaPageFfi,
     request_page: *const VirtioDmaPageFfi,
-    sector: u64,
-    sector_out: *mut u8,
     capacity_out: *mut u64,
     detail_out: *mut u32,
+    work: impl FnOnce(&mut VirtioBlk<'_, MmioBlkTransport>, DmaRegion) -> Result<(), (u32, u32)>,
 ) -> u32 {
     let report = |detail: u32| {
         if !detail_out.is_null() {
@@ -302,7 +304,7 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_read_sector(
         }
     };
     report(0);
-    if mmio.is_null() || queue_page.is_null() || request_page.is_null() || sector_out.is_null() {
+    if mmio.is_null() || queue_page.is_null() || request_page.is_null() {
         return BLK_READ_BAD_ARGUMENT;
     }
     // SAFETY: checked non-null; caller guarantees they point to valid values.
@@ -311,7 +313,7 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_read_sector(
     else {
         return BLK_READ_BAD_ARGUMENT;
     };
-    if queue_page.phys == request_page.phys {
+    if queue_page.phys == request_page.phys || queue_page.virt == request_page.virt {
         return BLK_READ_BAD_ARGUMENT;
     }
     // SAFETY: the caller guarantees the windows are mapped with these lengths.
@@ -343,9 +345,7 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_read_sector(
         // SAFETY: caller guarantees a non-null `capacity_out` is writable.
         unsafe { capacity_out.write(device.capacity_sectors()) };
     }
-    let mut data = [0u8; SECTOR_SIZE];
-    // SAFETY: the request page meets `read_sector`'s requirements.
-    let result = unsafe { device.read_sector(request_mem, sector, &mut data) };
+    let result = work(&mut device, request_mem);
     if device.shutdown().is_err() {
         report(blk_error_code(BlkError::Transport(
             super::transport::TransportError::ResetTimeout,
@@ -353,15 +353,106 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_read_sector(
         return BLK_READ_RESET_FAILED;
     }
     match result {
-        Ok(()) => {
-            // SAFETY: caller guarantees 512 writable bytes at `sector_out`.
-            unsafe { ptr::copy_nonoverlapping(data.as_ptr(), sector_out, SECTOR_SIZE) };
-            BLK_READ_OK
+        Ok(()) => BLK_READ_OK,
+        Err((code, detail)) => {
+            report(detail);
+            code
         }
-        Err(error) => {
-            report(blk_error_code(error));
-            BLK_READ_REQUEST_FAILED
+    }
+}
+
+/// Initialize a virtio-blk device, read one sector, and reset the device.
+///
+/// Returns one of the `BLK_READ_*` codes. On failure, `detail_out` (if not
+/// null) receives a non-zero code naming the driver error. The device is
+/// reset before returning whenever initialization got far enough to touch
+/// it; only [`BLK_READ_RESET_FAILED`] means that reset did not complete.
+///
+/// # Safety
+///
+/// `mmio` must describe uncached mappings of the device's common, notify and
+/// device-config windows. `queue_page` and `request_page` must each be a
+/// distinct, zeroed, page-aligned 4 KiB page that the device can reach at
+/// `phys` and the CPU at `virt`, used by nothing else during the call.
+/// `sector_out` must be valid for 512 bytes of writes, and `capacity_out` and
+/// `detail_out` must be null or valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_virtio_blk_read_sector(
+    mmio: *const VirtioBlkMmioFfi,
+    queue_page: *const VirtioDmaPageFfi,
+    request_page: *const VirtioDmaPageFfi,
+    sector: u64,
+    sector_out: *mut u8,
+    capacity_out: *mut u64,
+    detail_out: *mut u32,
+) -> u32 {
+    if sector_out.is_null() {
+        if !detail_out.is_null() {
+            // SAFETY: caller guarantees a non-null `detail_out` is writable.
+            unsafe { detail_out.write(0) };
         }
+        return BLK_READ_BAD_ARGUMENT;
+    }
+    let work = |device: &mut VirtioBlk<'_, MmioBlkTransport>, request_mem: DmaRegion| {
+        let mut data = [0u8; SECTOR_SIZE];
+        // SAFETY: the request page meets `read_sector`'s requirements.
+        unsafe { device.read_sector(request_mem, sector, &mut data) }
+            .map_err(|error| (BLK_READ_REQUEST_FAILED, blk_error_code(error)))?;
+        // SAFETY: caller guarantees 512 writable bytes at `sector_out`.
+        unsafe { ptr::copy_nonoverlapping(data.as_ptr(), sector_out, SECTOR_SIZE) };
+        Ok(())
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        blk_session(
+            mmio,
+            queue_page,
+            request_page,
+            capacity_out,
+            detail_out,
+            work,
+        )
+    }
+}
+
+/// Write the test pattern to `sector` of a disposable scratch disk, read it
+/// back, compare, and reset the device.
+///
+/// Nothing is written unless the device is writable and its sector 0 starts
+/// with the writable scratch signature ([`BLK_NOT_SCRATCH`] otherwise);
+/// sector 0 is never written. Returns one of the `BLK_*` codes.
+///
+/// # Safety
+///
+/// As for [`starstruck_rust_virtio_blk_read_sector`], without `sector_out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_virtio_blk_scratch_write_check(
+    mmio: *const VirtioBlkMmioFfi,
+    queue_page: *const VirtioDmaPageFfi,
+    request_page: *const VirtioDmaPageFfi,
+    sector: u64,
+    capacity_out: *mut u64,
+    detail_out: *mut u32,
+) -> u32 {
+    let work = |device: &mut VirtioBlk<'_, MmioBlkTransport>, request_mem: DmaRegion| {
+        // SAFETY: the request page meets the driver's requirements.
+        unsafe { device.scratch_write_check(request_mem, sector) }.map_err(|error| match error {
+            ScratchError::Blk(error) => (BLK_READ_REQUEST_FAILED, blk_error_code(error)),
+            ScratchError::NotScratch => (BLK_NOT_SCRATCH, 0),
+            ScratchError::ProtectedSector => (BLK_READ_BAD_ARGUMENT, DETAIL_PROTECTED_SECTOR),
+            ScratchError::VerifyMismatch => (BLK_VERIFY_MISMATCH, 0),
+        })
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        blk_session(
+            mmio,
+            queue_page,
+            request_page,
+            capacity_out,
+            detail_out,
+            work,
+        )
     }
 }
 
@@ -533,6 +624,40 @@ mod tests {
             starstruck_rust_virtio_region_physical(0xFFFF_F00C, 0x000F_FFFF, 0, 0x2000, &mut out)
         };
         assert_eq!(ok, 0);
+    }
+
+    #[test]
+    fn scratch_write_rejects_bad_arguments() {
+        let mmio = VirtioBlkMmioFfi::default();
+        let page = VirtioDmaPageFfi {
+            virt: 0x1000,
+            phys: 0x1000,
+        };
+        let other = VirtioDmaPageFfi {
+            virt: 0x2000,
+            phys: 0x2000,
+        };
+        let mut detail = 99u32;
+        let call = |q: &VirtioDmaPageFfi, r: &VirtioDmaPageFfi, d: *mut u32| unsafe {
+            starstruck_rust_virtio_blk_scratch_write_check(&mmio, q, r, 1, ptr::null_mut(), d)
+        };
+        assert_eq!(call(&page, &page, &mut detail), BLK_READ_BAD_ARGUMENT);
+        assert_eq!(detail, 0);
+        // Unmapped (null) register windows are refused before any access.
+        assert_eq!(call(&page, &other, &mut detail), BLK_READ_BAD_ARGUMENT);
+        assert_eq!(
+            unsafe {
+                starstruck_rust_virtio_blk_scratch_write_check(
+                    ptr::null(),
+                    &page,
+                    &other,
+                    1,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            },
+            BLK_READ_BAD_ARGUMENT
+        );
     }
 
     #[test]

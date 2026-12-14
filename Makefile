@@ -654,12 +654,17 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	rm -f $(BUILD)/virtio-blk-scratch.img; \
 	truncate -s 1M $(BUILD)/virtio-blk-scratch.img; \
 	printf 'STARSTRUCK VIRTIO-BLK SCRATCH DISK' | dd of=$(BUILD)/virtio-blk-scratch.img conv=notrunc status=none; \
+	rm -f $(BUILD)/virtio-blk-writable.img; \
+	truncate -s 1M $(BUILD)/virtio-blk-writable.img; \
+	printf 'STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK' | dd of=$(BUILD)/virtio-blk-writable.img conv=notrunc status=none; \
 	set +e; timeout 15s qemu-system-x86_64 -cpu max -machine q35 -m 256 \
 		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd \
 		-drive format=raw,file=$(BUILD)/uefi-esp.img \
 		-drive if=none,id=vblk0,format=raw,readonly=on,file=$(BUILD)/virtio-blk-scratch.img \
 		-device virtio-blk-pci,drive=vblk0,disable-legacy=on \
+		-drive if=none,id=vblk1,format=raw,file=$(BUILD)/virtio-blk-writable.img \
+		-device virtio-blk-pci,drive=vblk1,disable-legacy=on \
 		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-debug.log \
 		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-debug.log; echo "QEMU UEFI run exited unexpectedly: $$result"; exit 1; fi
@@ -677,8 +682,13 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: boot menu timeout; default entry selected"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: x86_64 entry reached" $(BUILD)/uefi-debug.log || { echo "Kernel entry marker missing"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk modern device discovered at" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk modern device discovered"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: read-only PCI scan complete; functions: [0-9]*; virtio: 1; virtio-blk: 1; rejected: 0" $(BUILD)/uefi-debug.log || { echo "Unexpected read-only PCI scan summary"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: read-only PCI scan complete; functions: [0-9]*; virtio: 2; virtio-blk: 2; rejected: 0" $(BUILD)/uefi-debug.log || { echo "Unexpected read-only PCI scan summary"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 2048; scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 2048; writable scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk writable scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk scratch sector 1 written, read back and verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch write"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@test "$$(dd if=$(BUILD)/virtio-blk-writable.img bs=512 skip=1 count=1 status=none | head -c 32)" = "STARSTRUCK VIRTIO-BLK WRITE TEST" || { echo "virtio-blk write did not reach the writable scratch image"; exit 1; }
+	@test "$$(head -c 34 $(BUILD)/virtio-blk-scratch.img)" = "STARSTRUCK VIRTIO-BLK SCRATCH DISK" || { echo "read-only scratch image changed"; exit 1; }
+	@test "$$(dd if=$(BUILD)/virtio-blk-scratch.img bs=512 skip=1 count=1 status=none | tr -d '\000' | wc -c)" -eq 0 || { echo "read-only scratch image sector 1 changed"; exit 1; }
 	@grep -q "STARSTRUCKOS: extended processor state initialized" $(BUILD)/uefi-debug.log || { echo "Missing extended processor state initialization marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: bootstrap stack validated; context prepared" $(BUILD)/uefi-debug.log || { echo "Missing bootstrap stack context marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: boot-info v4, frame metadata, and bootstrap stack validated" $(BUILD)/uefi-debug.log || { echo "Missing kernel boot-info v4 and bootstrap stack validation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
