@@ -676,7 +676,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	printf 'STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK' | dd of=$(BUILD)/virtio-blk-writable.img conv=notrunc status=none; \
 	mkfs.vfat -F 16 -s 1 -i 53545232 -n STARWRITE --offset 2048 $(BUILD)/virtio-blk-writable.img 3000 >/dev/null; \
 	mmd -i $(BUILD)/virtio-blk-writable.img@@$$((2048 * 512)) ::/STARSTRUCK; \
-	printf 'STARSTRUCK BOOT WRITE MARKER\nWritten by the Rust FAT writer at boot.\n' > $(BUILD)/virtio-blk-boot-expected.txt; \
+	printf 'STARSTRUCK BOOT WRITE MARKER\nboot count: 1\n' > $(BUILD)/virtio-blk-boot-expected.txt; \
+	printf 'STARSTRUCK BOOT WRITE MARKER\nboot count: 2\n' > $(BUILD)/virtio-blk-reboot-expected.txt; \
 	set +e; timeout 15s qemu-system-x86_64 -cpu max -machine q35 -m 256 \
 		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd \
@@ -712,11 +713,34 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@for sector in 40 41 42; do test "$$(dd if=$(BUILD)/virtio-blk-writable.img bs=512 skip=$$sector count=1 status=none | head -c 32)" = "STARSTRUCK VIRTIO-BLK WRITE TEST" || { echo "virtio-blk write did not reach sector $$sector"; exit 1; }; done
 	@test "$$(dd if=$(BUILD)/virtio-blk-writable.img bs=512 skip=43 count=1 status=none | tr -d '\000' | wc -c)" -eq 0 || { echo "write spilled past sector 42"; exit 1; }
 	@sfdisk -q -V $(BUILD)/virtio-blk-writable.img >/dev/null || { echo "writable scratch partition table damaged"; exit 1; }
-	@grep -q "STARSTRUCKOS: virtio-blk FAT16 volume on partition 1; created /STARSTRUCK/BOOT.TXT: 69 bytes written, flushed and read back; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk FAT write"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk no boot file from an earlier boot" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: no boot file on the fresh writable disk"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk FAT16 volume on partition 1; created /STARSTRUCK/BOOT.TXT with boot count 1: 43 bytes written, flushed and read back; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk FAT write"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@dd if=$(BUILD)/virtio-blk-writable.img of=$(BUILD)/virtio-blk-writable-fat16.img bs=512 skip=2048 count=6000 status=none
 	@fsck.fat -n $(BUILD)/virtio-blk-writable-fat16.img >$(BUILD)/virtio-blk-fsck.log 2>&1 || { echo "fsck.fat found problems on the volume the kernel wrote"; cat $(BUILD)/virtio-blk-fsck.log; exit 1; }
 	@LC_ALL=C.UTF-8 mtype -i $(BUILD)/virtio-blk-writable-fat16.img ::/STARSTRUCK/BOOT.TXT > $(BUILD)/virtio-blk-boot-actual.txt || { echo "mtools could not read the file the kernel wrote"; exit 1; }
 	@cmp -s $(BUILD)/virtio-blk-boot-expected.txt $(BUILD)/virtio-blk-boot-actual.txt || { echo "file written at boot has the wrong contents"; cat $(BUILD)/virtio-blk-boot-actual.txt; exit 1; }
+	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
+	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
+	cp $(BUILD)/OVMF_VARS.fd $(BUILD)/OVMF_VARS_REBOOT.fd; \
+	set +e; timeout 15s qemu-system-x86_64 -cpu max -machine q35 -m 256 \
+		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
+		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS_REBOOT.fd \
+		-drive format=raw,file=$(BUILD)/uefi-esp.img \
+		-drive if=none,id=vblk0,format=raw,readonly=on,file=$(BUILD)/virtio-blk-scratch.img \
+		-device virtio-blk-pci,drive=vblk0,disable-legacy=on \
+		-drive if=none,id=vblk1,format=raw,file=$(BUILD)/virtio-blk-writable.img \
+		-device virtio-blk-pci,drive=vblk1,disable-legacy=on \
+		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-reboot-debug.log \
+		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
+	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-reboot-debug.log; echo "QEMU reboot run exited unexpectedly: $$result"; exit 1; fi
+	@grep -q "STARSTRUCKOS: virtio-blk read /STARSTRUCK/BOOT.TXT from an earlier boot; boot count 1; device reset" $(BUILD)/uefi-reboot-debug.log || { echo "Second boot did not read the file the first boot wrote"; cat $(BUILD)/uefi-reboot-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk FAT16 volume on partition 1; replaced /STARSTRUCK/BOOT.TXT with boot count 2: 43 bytes written, flushed and read back; device reset" $(BUILD)/uefi-reboot-debug.log || { echo "Second boot did not replace the boot file"; cat $(BUILD)/uefi-reboot-debug.log; exit 1; }
+	@dd if=$(BUILD)/virtio-blk-writable.img of=$(BUILD)/virtio-blk-writable-fat16.img bs=512 skip=2048 count=6000 status=none
+	@fsck.fat -n $(BUILD)/virtio-blk-writable-fat16.img >$(BUILD)/virtio-blk-fsck.log 2>&1 || { echo "fsck.fat found problems after the second boot"; cat $(BUILD)/virtio-blk-fsck.log; exit 1; }
+	@LC_ALL=C.UTF-8 mtype -i $(BUILD)/virtio-blk-writable-fat16.img ::/STARSTRUCK/BOOT.TXT > $(BUILD)/virtio-blk-boot-actual.txt || { echo "mtools could not read the file after the second boot"; exit 1; }
+	@cmp -s $(BUILD)/virtio-blk-reboot-expected.txt $(BUILD)/virtio-blk-boot-actual.txt || { echo "file after the second boot has the wrong contents"; cat $(BUILD)/virtio-blk-boot-actual.txt; exit 1; }
+	@sha256sum --quiet -c $(BUILD)/virtio-blk-scratch.img.sha256 || { echo "read-only scratch image changed during the second boot"; exit 1; }
+	@echo "QEMU reboot persistence test passed."
 	@test "$$(head -c 34 $(BUILD)/virtio-blk-scratch.img)" = "STARSTRUCK VIRTIO-BLK SCRATCH DISK" || { echo "read-only scratch image changed"; exit 1; }
 	@sha256sum --quiet -c $(BUILD)/virtio-blk-scratch.img.sha256 || { echo "read-only scratch image changed"; exit 1; }
 	@grep -q "STARSTRUCKOS: extended processor state initialized" $(BUILD)/uefi-debug.log || { echo "Missing extended processor state initialization marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
