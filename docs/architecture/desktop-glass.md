@@ -65,8 +65,19 @@ the darker glass of the taskbar, so it stays readable over any wallpaper.
   five pinned tiles as one centred group on a glass shelf. The sizes live in
   `desktop_layout.h` and both `desktop_layout.c` and the renderer use them, so
   clicks land where things are drawn. Screens narrower than 420 px keep the
-  five tiles with no orb. The running glow and hover highlight come later
-  (build order step 6) and must update both files together.
+  five tiles with no orb.
+- Open apps are marked the way Windows users expect. An open app gets a
+  faint glass plate behind its tile (40 px wide, inside the shelf) and a
+  small 8 px bar under it; the app whose window is on screen gets a
+  brighter plate, a 16 px white bar and a glow rising from the bottom in a
+  lighter shade of its own tile colour. A minimized app keeps the dim plate
+  and bar. The desktop manager reports this as a running mask and a focused
+  slot (`starstruck_desktop_manager_running_mask` / `_focused_slot`), and
+  `starstruck_renderer2d_desktop_background_taskbar` draws it. Nothing is
+  drawn under apps that are not open, so the plain desktop is unchanged.
+- The hover highlight waits for the back buffer (step 2): hover changes on
+  every pointer move across the taskbar, and without a back buffer each
+  change would redraw the whole screen and flicker.
 
 ### 2.1.1 Start menu
 
@@ -192,8 +203,8 @@ Each item is one small pull request with host tests, in this order:
 5. Done (first pass): start orb and start menu (apps on white, the user on
    glass), using the desktop manager's app IDs. Search, places and Shut down
    wait for the features behind them.
-6. Taskbar running-app glow and hover highlight, driven by the desktop
-   manager's state.
+6. Done (running part): taskbar marks for open and focused apps, driven by
+   the desktop manager's state. The hover highlight follows the back buffer.
 7. Damage tracking in the compositor so only changed areas are redrawn.
 8. Tier selection and automatic step-down, plus a Settings switch.
 9. Real icon artwork (small, palette-friendly bitmaps) to replace the colour

@@ -202,3 +202,24 @@ int starstruck_desktop_manager_handle_pointer(
         return 0;
     }
 }
+
+uint32_t starstruck_desktop_manager_running_mask(
+    const struct starstruck_desktop_manager *manager)
+{
+    if (manager == 0 ||
+        manager->active_app < STARSTRUCK_DESKTOP_APP_FILE_EXPLORER ||
+        manager->active_app > STARSTRUCK_DESKTOP_APP_STORE)
+        return 0U;
+    if (manager->window_visible == 0U && manager->minimized == 0U)
+        return 0U;
+    return 1U << ((uint32_t)manager->active_app - 1U);
+}
+
+uint32_t starstruck_desktop_manager_focused_slot(
+    const struct starstruck_desktop_manager *manager)
+{
+    if (starstruck_desktop_manager_running_mask(manager) == 0U ||
+        manager->window_visible == 0U)
+        return STARSTRUCK_DESKTOP_DOCK_SLOTS;
+    return (uint32_t)manager->active_app - 1U;
+}

@@ -760,8 +760,54 @@ static void draw_start_orb(
     circle(renderer, cx, cy + 2, 2U, 0xFFFFFFU, 255U);
 }
 
+/*
+ * Taskbar marks for an open app (docs/architecture/desktop-glass.md 2.1):
+ * a faint glass plate behind the icon, brighter with a glow from below in
+ * the icon's colour when its window is the one on screen. Drawn before the
+ * icon and its reflection, so both sit on top of it.
+ */
+static void draw_running_plate(
+    struct starstruck_renderer2d *renderer, uint32_t ix, uint32_t shelf_y,
+    uint32_t icon_size, uint32_t color, int focused)
+{
+    uint32_t plate_x = ix - 4U, plate_y = shelf_y + 2U;
+    uint32_t plate_w = icon_size + 8U;
+    uint32_t plate_h = STARSTRUCK_DESKTOP_SHELF_HEIGHT - 6U;
+    uint32_t glow = lerp_rgb(color, 0xFFFFFFU, 1U, 3U);
+    uint32_t r;
+
+    starstruck_renderer2d_round_rect(renderer, (int32_t)plate_x,
+        (int32_t)plate_y, plate_w, plate_h, 8U, 0xFFFFFFU,
+        focused ? 70U : 40U);
+    starstruck_renderer2d_blend(renderer, (int32_t)plate_x + 5,
+        (int32_t)plate_y, plate_w - 10U, 1U, 0xFFFFFFU,
+        focused ? 170U : 100U);
+    if (!focused)
+        return;
+    for (r = 0U; r < 20U; ++r) {
+        uint32_t inset = r < 3U ? 3U - r : 1U;
+        starstruck_renderer2d_blend(renderer, (int32_t)(plate_x + inset),
+            (int32_t)(plate_y + plate_h - 1U - r), plate_w - inset * 2U, 1U,
+            glow, (uint8_t)(150U * (20U - r) / 20U));
+    }
+}
+
+/* The small bar under an open app, wider and brighter when it is focused. */
+static void draw_running_bar(
+    struct starstruck_renderer2d *renderer, uint32_t ix, uint32_t shelf_y,
+    uint32_t icon_size, int focused)
+{
+    uint32_t bar_w = focused ? 16U : 8U;
+    starstruck_renderer2d_round_rect(renderer,
+        (int32_t)(ix + (icon_size - bar_w) / 2U),
+        (int32_t)(shelf_y + STARSTRUCK_DESKTOP_SHELF_HEIGHT - 5U),
+        bar_w, 2U, 1U, focused ? 0xFFFFFFU : 0xCFEFFFU,
+        focused ? 240U : 180U);
+}
+
 static void draw_aero_background(
-    struct starstruck_renderer2d *renderer, int preview_window)
+    struct starstruck_renderer2d *renderer, int preview_window,
+    uint32_t running_mask, uint32_t focused_slot)
 {
     uint32_t width, height, shelf_width, shelf_x, shelf_y;
     uint32_t icon_size = STARSTRUCK_DESKTOP_ICON_SIZE;
@@ -848,6 +894,9 @@ static void draw_aero_background(
     for (i = 0U; i < 5U; ++i) {
         uint32_t ix = icons_x + i * (icon_size + gap);
         uint32_t iy = shelf_y + (uint32_t)STARSTRUCK_DESKTOP_ICON_TOP;
+        if ((running_mask & (1U << i)) != 0U || focused_slot == i)
+            draw_running_plate(renderer, ix, shelf_y, icon_size, colors[i],
+                focused_slot == i);
         starstruck_renderer2d_round_rect(renderer, (int32_t)ix,
             (int32_t)iy, icon_size, icon_size, 8U, 0xFFFFFFU, 210U);
         starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 3,
@@ -869,6 +918,12 @@ static void draw_aero_background(
     /* Soften the reflections a little, as glass would; radius 1 is cheap. */
     starstruck_renderer2d_frost(renderer, (int32_t)group_x,
         (int32_t)(floor_y + 2U), group_total, reflect_rows, 1U);
+    /* Bars go last so the softened reflections do not blur them. */
+    for (i = 0U; i < 5U; ++i) {
+        if ((running_mask & (1U << i)) != 0U || focused_slot == i)
+            draw_running_bar(renderer, icons_x + i * (icon_size + gap),
+                shelf_y, icon_size, focused_slot == i);
+    }
 
     if (preview_window != 0) {
         if (width >= 640U && height >= 400U) {
@@ -886,13 +941,20 @@ static void draw_aero_background(
 
 void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer)
 {
-    draw_aero_background(renderer, 1);
+    draw_aero_background(renderer, 1, 0U, STARSTRUCK_DESKTOP_DOCK_SLOTS);
 }
 
 void starstruck_renderer2d_desktop_background(
     struct starstruck_renderer2d *renderer)
 {
-    draw_aero_background(renderer, 0);
+    draw_aero_background(renderer, 0, 0U, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+}
+
+void starstruck_renderer2d_desktop_background_taskbar(
+    struct starstruck_renderer2d *renderer,
+    uint32_t running_mask, uint32_t focused_slot)
+{
+    draw_aero_background(renderer, 0, running_mask, focused_slot);
 }
 
 void starstruck_renderer2d_start_menu(

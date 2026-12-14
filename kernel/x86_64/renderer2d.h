@@ -59,6 +59,16 @@ void starstruck_renderer2d_text(
 void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer);
 void starstruck_renderer2d_desktop_background(
     struct starstruck_renderer2d *renderer);
+/*
+ * The desktop with open apps marked on the taskbar. Bit N of running_mask
+ * means the app in dock slot N is open (shown or minimized); focused_slot is
+ * the slot whose window is on screen, or any value >= the slot count for
+ * none. Open apps get a glass plate and a small bar under the icon; the
+ * focused one is brighter and glows from below in its own colour.
+ */
+void starstruck_renderer2d_desktop_background_taskbar(
+    struct starstruck_renderer2d *renderer,
+    uint32_t running_mask, uint32_t focused_slot);
 void starstruck_renderer2d_app_window(
     struct starstruck_renderer2d *renderer,
     int32_t x,

@@ -1591,7 +1591,12 @@ static void desktop_redraw(void)
                  STARSTRUCK_EXPLORER_PAGE_SIZE)
             starstruck_explorer_selected_row = STARSTRUCK_EXPLORER_PAGE_SIZE - 1U;
     }
-    starstruck_renderer2d_desktop_background(&starstruck_desktop_renderer);
+    starstruck_renderer2d_desktop_background_taskbar(
+        &starstruck_desktop_renderer,
+        starstruck_desktop_manager_running_mask(
+            &starstruck_desktop_manager_state),
+        starstruck_desktop_manager_focused_slot(
+            &starstruck_desktop_manager_state));
     if (starstruck_desktop_manager_state.window_visible != 0U) {
         starstruck_renderer2d_app_window(
             &starstruck_desktop_renderer,

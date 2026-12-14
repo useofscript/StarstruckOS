@@ -329,6 +329,57 @@ int main(void)
         starstruck_renderer2d_reflect(0, 0, 4, 4U, 8, 2U, 255U);
     }
 
+    {
+        /*
+         * Open apps are marked on the taskbar: a bright bar under the
+         * focused app, a dimmer bar under a minimized one, and nothing
+         * under apps that are not open.
+         */
+        static uint32_t plain[640U * 400U], marked[640U * 400U];
+        struct starstruck_framebuffer_info bar_fb =
+            info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_desktop_layout layout;
+        uint32_t bar_y, plate_y, focused_bar, open_bar, i;
+        bar_fb.width = 640U;
+        bar_fb.height = 400U;
+        bar_fb.pixels_per_scanline = 640U;
+        bar_fb.byte_size = sizeof(plain);
+        assert(starstruck_desktop_layout_init(&layout, 640U, 400U));
+        assert(starstruck_renderer2d_init(
+            &renderer, plain, sizeof(plain), &bar_fb));
+        starstruck_renderer2d_desktop_background(&renderer);
+        assert(starstruck_renderer2d_init(
+            &renderer, marked, sizeof(marked), &bar_fb));
+        starstruck_renderer2d_desktop_background_taskbar(
+            &renderer, (1U << 0) | (1U << 2), 0U);
+        bar_y = (uint32_t)layout.shelf.y + STARSTRUCK_DESKTOP_SHELF_HEIGHT - 5U;
+        plate_y = (uint32_t)layout.shelf.y + 20U;
+        focused_bar = marked[bar_y * 640U + (uint32_t)layout.dock[0].x + 16U];
+        open_bar = marked[bar_y * 640U + (uint32_t)layout.dock[2].x + 16U];
+        /* The focused bar is near white; the open one is pale but dimmer. */
+        assert((focused_bar & 0xFFU) > 0xE8U &&
+               ((focused_bar >> 8) & 0xFFU) > 0xE8U &&
+               ((focused_bar >> 16) & 0xFFU) > 0xE8U);
+        assert((open_bar & 0xFFU) > 0xC0U);
+        assert(((open_bar >> 16) & 0xFFU) < ((focused_bar >> 16) & 0xFFU));
+        /* The glass plate shows just left of each open icon. */
+        assert(marked[plate_y * 640U + (uint32_t)layout.dock[0].x - 2U] !=
+               plain[plate_y * 640U + (uint32_t)layout.dock[0].x - 2U]);
+        assert(marked[plate_y * 640U + (uint32_t)layout.dock[2].x - 2U] !=
+               plain[plate_y * 640U + (uint32_t)layout.dock[2].x - 2U]);
+        /* Apps that are not open look exactly as before. */
+        for (i = 0U; i < 40U; ++i) {
+            uint32_t at = ((uint32_t)layout.shelf.y + 2U + i) * 640U +
+                (uint32_t)layout.dock[1].x + 16U;
+            assert(marked[at] == plain[at]);
+        }
+        /* No open apps draws the same pixels as the plain desktop. */
+        starstruck_renderer2d_desktop_background_taskbar(
+            &renderer, 0U, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        for (i = 0U; i < 640U * 400U; ++i)
+            assert(marked[i] == plain[i]);
+    }
+
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
     assert(!starstruck_renderer2d_init(&renderer, buffer, 16U, &fb));
     assert(!starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), 0));
