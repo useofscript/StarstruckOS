@@ -412,11 +412,11 @@ test-x64-heap: | $(BUILD)
 		kernel/x86_64/heap.c kernel/tests/heap_test.c -o $(BUILD)/x64_heap_test
 	$(BUILD)/x64_heap_test
 
-test-x64-heap-memory: | $(BUILD)
+test-x64-heap-memory: $(BUILD)/rust-kernel-host.a | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
 		kernel/x86_64/heap.c kernel/x86_64/heap_memory.c kernel/x86_64/virtual_range.c \
 		kernel/x86_64/pmm.c kernel/x86_64/vmm.c kernel/tests/heap_memory_test.c \
-		-o $(BUILD)/x64_heap_memory_test
+		$(BUILD)/rust-kernel-host.a -o $(BUILD)/x64_heap_memory_test
 	$(BUILD)/x64_heap_memory_test
 
 test-x64-boot-metadata: | $(BUILD)
