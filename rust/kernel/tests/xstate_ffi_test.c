@@ -12,6 +12,15 @@
 #define XCR0_LEGACY 0x3ULL
 #define XCR0_AVX 0x4ULL
 
+struct xstate_hardware_facts {
+    uint32_t flags;
+    uint32_t maximum_basic_leaf;
+    uint64_t supported_xcr0;
+    uint32_t maximum_area_size;
+    uint32_t avx_component_size;
+    uint32_t avx_component_offset;
+};
+
 struct xstate_selection_ffi_input {
     uint32_t flags;
     uint32_t maximum_basic_leaf;
@@ -29,9 +38,35 @@ struct xstate_selection_ffi_output {
     uint64_t xcr0_mask;
 };
 
+extern uint32_t starstruck_rust_xstate_discover(
+    struct xstate_hardware_facts *facts);
+extern uint32_t starstruck_rust_xstate_read_enabled_area_size(void);
 extern uint32_t starstruck_rust_xstate_select(
     const struct xstate_selection_ffi_input *input,
     struct xstate_selection_ffi_output *output);
+
+_Static_assert(offsetof(struct xstate_hardware_facts, supported_xcr0) == 8U,
+               "Rust CPUID facts ABI alignment changed");
+_Static_assert(sizeof(struct xstate_hardware_facts) == 32U,
+               "Rust CPUID facts ABI size changed");
+
+static void test_live_cpuid_discovery(void)
+{
+    struct xstate_hardware_facts facts = {0};
+
+    assert(starstruck_rust_xstate_discover(NULL) == 0U);
+    assert(starstruck_rust_xstate_discover(&facts) == 1U);
+    assert(facts.maximum_basic_leaf >= 1U);
+
+    if ((facts.flags & FLAG_XSAVE_SUPPORTED) != 0U &&
+        facts.maximum_basic_leaf >= 0xDU) {
+        assert(facts.maximum_area_size >= 576U);
+        (void)starstruck_rust_xstate_read_enabled_area_size();
+    } else {
+        assert(facts.supported_xcr0 == 0U);
+        assert(facts.maximum_area_size == 0U);
+    }
+}
 
 static struct xstate_selection_ffi_input base_input(void)
 {
@@ -132,6 +167,7 @@ static void test_invalid_legacy_area_falls_back_to_fxsave(void)
 
 int main(void)
 {
+    test_live_cpuid_discovery();
     test_null_arguments();
     test_missing_baseline_is_rejected();
     test_no_xsave_uses_fxsave();
