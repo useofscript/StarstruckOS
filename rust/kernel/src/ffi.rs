@@ -1,7 +1,7 @@
 //! C ABI for xstate policy and bootstrap CPUID discovery.
 //!
-//! This module reads CPUID and applies pure policy, but does not modify CR0,
-//! CR4, XCR0, or any other privileged processor state.
+//! This module reads CPUID, applies pure policy, and exposes narrow privileged
+//! register operations with explicit capability and sequencing checks.
 
 use crate::xstate::{
     XCR0_LEGACY, XstateCapabilities, XstateMode, XstateSelectionInput,
@@ -280,7 +280,7 @@ pub unsafe extern "C" fn starstruck_rust_xstate_enable_osxsave() -> u32 {
         unsafe {
             core::arch::asm!(
                 "mov cr4, {}",
-                in(reg) cr4 | CR4_OSXSAVE,
+                in(reg) (cr4 | CR4_OSXSAVE),
                 options(nostack)
             )
         };
@@ -308,7 +308,7 @@ pub unsafe extern "C" fn starstruck_rust_xstate_disable_osxsave() -> u32 {
         unsafe {
             core::arch::asm!(
                 "mov cr4, {}",
-                in(reg) cr4 & !CR4_OSXSAVE,
+                in(reg) (cr4 & !CR4_OSXSAVE),
                 options(nostack)
             )
         };
