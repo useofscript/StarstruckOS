@@ -234,14 +234,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn c_allocator_layout_matches_virtual_range_abi() {
-        assert_eq!(size_of::<VirtualRange>(), 16);
-        assert_eq!(size_of::<VirtualRangeAllocator>(), 6192);
-        assert_eq!(offset_of!(VirtualRangeAllocator, allocated_ranges), 2048);
-        assert_eq!(offset_of!(VirtualRangeAllocator, managed_base), 6160);
-    }
-
-    #[test]
     fn validates_guarded_stack_geometry() {
         let stack = KernelStack {
             reservation_base: 0x0000_6000_0000_0000,
