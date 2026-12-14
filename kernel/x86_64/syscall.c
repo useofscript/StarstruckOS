@@ -1,6 +1,7 @@
 #include "syscall.h"
 
 #include "address_space.h"
+#include "syscall_args.h"
 #include "user_fault.h"
 #include "user_process.h"
 
@@ -65,19 +66,17 @@ static int64_t syscall_write(
     uint64_t length)
 {
     uint8_t buffer[STARSTRUCK_X64_SYSCALL_MAX_WRITE];
+    int64_t checked;
 
-    if (descriptor != 1U && descriptor != 2U)
-        return -STARSTRUCK_SYSCALL_EBADF;
-    if (length > STARSTRUCK_X64_SYSCALL_MAX_WRITE)
+    /* Descriptor, length, sink and user-window checks live in Rust. */
+    checked = starstruck_rust_syscall_write_check(
+        descriptor, user_buffer, length, context->write != NULL ? 1U : 0U);
+    if (checked <= 0)
+        return checked;
+    /* Never trust the boundary with the size of the bounce buffer. */
+    if ((uint64_t)checked != length ||
+        length > STARSTRUCK_X64_SYSCALL_MAX_WRITE)
         return -STARSTRUCK_SYSCALL_EINVAL;
-    if (length == 0U)
-        return 0;
-    if (context->write == NULL)
-        return -STARSTRUCK_SYSCALL_EIO;
-    if (user_buffer < STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
-        user_buffer >= STARSTRUCK_ADDRESS_SPACE_USER_LIMIT ||
-        length > STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - user_buffer)
-        return -STARSTRUCK_SYSCALL_EFAULT;
 
     if (!starstruck_address_space_copy_from_user(
             starstruck_x64_user_process_address_space(process),
@@ -104,14 +103,14 @@ int starstruck_x64_syscall_dispatch(
     scheduler = context->scheduler;
     process = scheduler->current->user_process;
 
-    switch (frame->rax) {
-    case STARSTRUCK_X64_SYSCALL_EXIT:
+    switch (starstruck_rust_syscall_decode(frame->rax)) {
+    case STARSTRUCK_X64_SYSCALL_KIND_EXIT:
         starstruck_x64_scheduler_exit_user_process(scheduler, frame->rdi);
-    case STARSTRUCK_X64_SYSCALL_WRITE:
+    case STARSTRUCK_X64_SYSCALL_KIND_WRITE:
         result = syscall_write(context, process,
             frame->rdi, frame->rsi, frame->rdx);
         break;
-    case STARSTRUCK_X64_SYSCALL_YIELD:
+    case STARSTRUCK_X64_SYSCALL_KIND_YIELD:
         result = starstruck_x64_scheduler_yield_current(scheduler)
             ? 0 : -STARSTRUCK_SYSCALL_EINVAL;
         break;

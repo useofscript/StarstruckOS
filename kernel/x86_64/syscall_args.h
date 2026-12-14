@@ -1,0 +1,35 @@
+#ifndef STARSTRUCK_X64_SYSCALL_ARGS_H
+#define STARSTRUCK_X64_SYSCALL_ARGS_H
+
+#include <stdint.h>
+
+/*
+ * Pure syscall-number decoding and argument validation, implemented in
+ * no_std Rust (rust/kernel/src/syscall_args.rs).
+ *
+ * These calls never read user memory or kernel state. A write range accepted
+ * here is only numerically inside the user window; the dispatcher must still
+ * copy through the bounded address-space helper.
+ */
+
+#define STARSTRUCK_X64_SYSCALL_KIND_EXIT 0U
+#define STARSTRUCK_X64_SYSCALL_KIND_WRITE 1U
+#define STARSTRUCK_X64_SYSCALL_KIND_YIELD 2U
+#define STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN 0xFFFFFFFFU
+
+/* Map a raw RAX value to one of the STARSTRUCK_X64_SYSCALL_KIND_* values. */
+uint32_t starstruck_rust_syscall_decode(uint64_t number);
+
+/*
+ * Check write(descriptor, user_buffer, length) before any user memory is
+ * read. Returns a negative errno to reject the call, 0 when there is nothing
+ * to copy, or the number of bytes the caller may copy (1..4096).
+ * sink_present is non-zero when an output sink exists.
+ */
+int64_t starstruck_rust_syscall_write_check(
+    uint64_t descriptor,
+    uint64_t user_buffer,
+    uint64_t length,
+    uint32_t sink_present);
+
+#endif

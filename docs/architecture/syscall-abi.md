@@ -33,6 +33,27 @@ It never dereferences a user virtual address directly.
 
 ## Dispatch validation
 
+Validation is split by what each check needs:
+
+- **Rust (`rust/kernel/src/syscall_args.rs`, `no_std`):** the syscall table
+  (`starstruck_rust_syscall_decode`) and the numeric checks on `write`
+  arguments (`starstruck_rust_syscall_write_check`). These are pure functions:
+  they never read user memory, page tables or scheduler state. The write check
+  runs in a fixed order so error results stay stable: bad descriptor
+  (`-EBADF`), then oversized length (`-EINVAL`), then a zero length (returns 0
+  without reading the buffer), then a missing output sink (`-EIO`), then a
+  buffer outside `[USER_BASE, USER_LIMIT)` (`-EFAULT`, end checked by
+  subtraction). A range it accepts is only numerically valid.
+- **C (`kernel/x86_64/syscall.c`):** everything that needs live kernel state,
+  listed below, plus the bounded copy from user memory and the output call.
+  The C side re-checks that an accepted length still fits its 4096-byte
+  bounce buffer before copying, so a fault on the Rust side cannot overflow it.
+
+`kernel/x86_64/syscall_args.h` declares the Rust functions. The C test
+`kernel/tests/syscall_args_test.c` (`make test-x64-syscall-args`) checks the
+Rust constants against the C headers at every boundary, and the existing
+dispatcher test now runs against the Rust checks.
+
 The dispatcher accepts only a normalized vector-`0x80` frame with no error
 code and a valid CPL3 return frame. It verifies the current scheduler task,
 bound process descriptor snapshot, private CR3, executable user RIP, and

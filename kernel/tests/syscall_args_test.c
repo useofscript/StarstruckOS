@@ -1,0 +1,76 @@
+/*
+ * Parity checks for the Rust syscall argument policy against the C headers
+ * the dispatcher and address-space code use. If a constant drifts on either
+ * side, one of these boundary checks fails.
+ */
+#include <assert.h>
+#include <stdint.h>
+
+#include "address_space.h"
+#include "syscall.h"
+#include "syscall_args.h"
+
+#define BASE STARSTRUCK_ADDRESS_SPACE_USER_BASE
+#define LIMIT STARSTRUCK_ADDRESS_SPACE_USER_LIMIT
+#define MAX_WRITE STARSTRUCK_X64_SYSCALL_MAX_WRITE
+
+static void test_decode_matches_syscall_numbers(void)
+{
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_EXIT) ==
+        STARSTRUCK_X64_SYSCALL_KIND_EXIT);
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_WRITE) ==
+        STARSTRUCK_X64_SYSCALL_KIND_WRITE);
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_YIELD) ==
+        STARSTRUCK_X64_SYSCALL_KIND_YIELD);
+    assert(starstruck_rust_syscall_decode(3U) ==
+        STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_VECTOR) ==
+        STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
+    /* Upper bits are not ignored. */
+    assert(starstruck_rust_syscall_decode((1ULL << 32) | 1U) ==
+        STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
+    assert(starstruck_rust_syscall_decode(UINT64_MAX) ==
+        STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
+}
+
+static void test_write_length_matches_header_limit(void)
+{
+    assert(starstruck_rust_syscall_write_check(1U, BASE, MAX_WRITE, 1U) ==
+        (int64_t)MAX_WRITE);
+    assert(starstruck_rust_syscall_write_check(1U, BASE, MAX_WRITE + 1U, 1U) ==
+        -22);
+    assert(starstruck_rust_syscall_write_check(2U, BASE, 0U, 0U) == 0);
+}
+
+static void test_write_window_matches_address_space(void)
+{
+    assert(starstruck_rust_syscall_write_check(1U, BASE, 1U, 1U) == 1);
+    assert(starstruck_rust_syscall_write_check(1U, BASE - 1U, 1U, 1U) == -14);
+    assert(starstruck_rust_syscall_write_check(1U, LIMIT - 1U, 1U, 1U) == 1);
+    assert(starstruck_rust_syscall_write_check(1U, LIMIT, 1U, 1U) == -14);
+    assert(starstruck_rust_syscall_write_check(1U, LIMIT - MAX_WRITE,
+        MAX_WRITE, 1U) == (int64_t)MAX_WRITE);
+    assert(starstruck_rust_syscall_write_check(1U, LIMIT - MAX_WRITE + 1U,
+        MAX_WRITE, 1U) == -14);
+    assert(starstruck_rust_syscall_write_check(1U, UINT64_MAX, MAX_WRITE, 1U) ==
+        -14);
+}
+
+static void test_write_error_order(void)
+{
+    assert(starstruck_rust_syscall_write_check(0U, BASE, 1U, 1U) == -9);
+    assert(starstruck_rust_syscall_write_check(3U, 0U, UINT64_MAX, 0U) == -9);
+    assert(starstruck_rust_syscall_write_check(1U, 0U, MAX_WRITE + 1U, 0U) ==
+        -22);
+    assert(starstruck_rust_syscall_write_check(1U, 0U, 1U, 0U) == -5);
+    assert(starstruck_rust_syscall_write_check(1U, 0U, 1U, 1U) == -14);
+}
+
+int main(void)
+{
+    test_decode_matches_syscall_numbers();
+    test_write_length_matches_header_limit();
+    test_write_window_matches_address_space();
+    test_write_error_order();
+    return 0;
+}
