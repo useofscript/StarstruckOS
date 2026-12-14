@@ -57,6 +57,7 @@ Status: `storage/ext2.rs` reads ext2, and ext3 volumes whose journal is clean, t
 ### Phase D: controlled persistence
 
 - Add write support with flush semantics, metadata ordering, and crash-consistency tests.
+  - Design: `docs/architecture/storage-write-safety.md` sets the write ordering, crash invariants and tests for FAT writes. Not implemented yet.
 - Add an explicit user-data volume and mount policy.
 - Keep system files and recovery metadata separate from user-writable data.
 - Add atomic replacement or journaling before allowing ordinary application writes.
