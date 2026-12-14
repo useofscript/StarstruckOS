@@ -1,6 +1,6 @@
 # Storage write safety (design)
 
-Status: design. Step 1 of the planned pull requests (flush and the crash-test device) is implemented; the filesystem write path is not. It sets the rules that the first filesystem write path must meet before it is merged. The read-only FAT and ext2 readers are described in `storage.md`.
+Status: design. Steps 1 and 2 of the planned pull requests are implemented: flush with the crash-test device, and FAT cluster allocation with the volume state (`begin_writes`, `allocate_chain`, `free_chain`, `end_writes` in `storage/fat.rs`). Files cannot be created, replaced or deleted yet. It sets the rules that the first filesystem write path must meet before it is merged. The read-only FAT and ext2 readers are described in `storage.md`.
 
 ## Goal
 

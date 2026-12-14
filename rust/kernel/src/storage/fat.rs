@@ -10,7 +10,16 @@
 //! and every chain walk is bounded by the number of clusters, so a looping
 //! chain is reported as corruption instead of hanging. Long (VFAT) names are
 //! used only when their checksum matches the short entry they belong to.
-//! The reader allocates nothing and never writes to the device.
+//! The reader allocates nothing.
+//!
+//! Mounting never writes. Changes are possible only between
+//! [`FatFileSystem::begin_writes`] and [`FatFileSystem::end_writes`], which
+//! follow `docs/architecture/storage-write-safety.md`: the volume is marked
+//! dirty (and flushed) before the first change and clean only after every
+//! change is flushed, every FAT copy gets the same update, and FAT32 FSInfo
+//! hints are set to "unknown" because nothing here keeps them current.
+
+use core::num::NonZeroU32;
 
 use super::block::BlockDevice;
 use super::fs::{DirCursor, DirEntry, FileSystem, FsError, MAX_NAME_LEN, Node, NodeKind};
@@ -43,6 +52,21 @@ const LFN_LAST: u8 = 0x40;
 /// Largest FAT32 cluster count; higher values collide with reserved markers.
 const FAT32_MAX_CLUSTERS: u64 = 0x0FFF_FFF5 - 2;
 
+/// Volume-state bits in FAT entry 1: set when the volume was unmounted
+/// cleanly, and set when no disk I/O error was seen.
+const FAT16_CLEAN: u32 = 0x8000;
+const FAT16_NO_IO_ERROR: u32 = 0x4000;
+const FAT32_CLEAN: u32 = 0x0800_0000;
+const FAT32_NO_IO_ERROR: u32 = 0x0400_0000;
+
+/// FAT32 FSInfo signatures and hint offsets.
+const FSINFO_LEAD: u32 = 0x4161_5252;
+const FSINFO_STRUCT: u32 = 0x6141_7272;
+const FSINFO_TRAIL: u32 = 0xAA55_0000;
+const FSINFO_FREE_COUNT: usize = 488;
+const FSINFO_NEXT_FREE: usize = 492;
+const FSINFO_UNKNOWN: u32 = u32::MAX;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FatType {
     Fat12,
@@ -57,6 +81,16 @@ pub struct FatFileSystem<D: BlockDevice> {
     sectors_per_cluster: u32,
     /// First sector of the FAT copy in use.
     fat_start: u64,
+    /// First sector of the first FAT copy, the size of one copy in sectors,
+    /// and the number of copies.
+    fats_start: u64,
+    fat_size: u64,
+    fat_count: u64,
+    /// False when FAT32 mirroring is off; writes are refused then.
+    mirrored: bool,
+    /// FAT32 FSInfo sector, when the boot sector names one inside the
+    /// reserved region.
+    fsinfo: Option<u64>,
     /// Fixed root directory region (FAT12 and FAT16 only).
     root_dir_start: u64,
     root_entries: u32,
@@ -67,6 +101,11 @@ pub struct FatFileSystem<D: BlockDevice> {
     /// The last FAT sector read, so chain walks do not re-read it.
     fat_cache: [u8; SECTOR_SIZE],
     fat_cache_lba: Option<u64>,
+    /// The cached FAT sector has changes that are not yet on the device.
+    fat_cache_dirty: bool,
+    /// Set by `begin_writes`; cleared by `end_writes` and by any failure
+    /// after a change was issued.
+    writable: bool,
 }
 
 /// Where a directory's entries live.
@@ -223,6 +262,8 @@ impl<D: BlockDevice> FatFileSystem<D> {
 
         let mut fat_index = 0;
         let mut root_cluster = 0;
+        let mut mirrored = true;
+        let mut fsinfo = None;
         if fat_type == FatType::Fat32 {
             if root_entries != 0 || fat16_size != 0 {
                 return Err(FsError::Corrupt);
@@ -233,6 +274,7 @@ impl<D: BlockDevice> FatFileSystem<D> {
             // With mirroring off, only the active FAT is current.
             let flags = le_u16(&boot, 40);
             if flags & 0x80 != 0 {
+                mirrored = false;
                 fat_index = u64::from(flags & 0x0F);
                 if fat_index >= fat_count {
                     return Err(FsError::Corrupt);
@@ -241,6 +283,13 @@ impl<D: BlockDevice> FatFileSystem<D> {
             root_cluster = le_u32(&boot, 44);
             if !valid_cluster(root_cluster, cluster_count) {
                 return Err(FsError::Corrupt);
+            }
+            // 0 and 0xFFFF mean "no FSInfo". Anything outside the reserved
+            // region is ignored so a bad value can never aim a write at the
+            // FAT or the data.
+            let sector = u64::from(le_u16(&boot, 48));
+            if sector != 0 && sector < reserved {
+                fsinfo = Some(sector);
             }
         } else if root_entries == 0 {
             return Err(FsError::Corrupt);
@@ -251,6 +300,11 @@ impl<D: BlockDevice> FatFileSystem<D> {
             fat_type,
             sectors_per_cluster,
             fat_start: reserved + fat_index * fat_size,
+            fats_start: reserved,
+            fat_size,
+            fat_count,
+            mirrored,
+            fsinfo,
             root_dir_start,
             root_entries,
             data_start,
@@ -258,6 +312,8 @@ impl<D: BlockDevice> FatFileSystem<D> {
             root_cluster,
             fat_cache: [0; SECTOR_SIZE],
             fat_cache_lba: None,
+            fat_cache_dirty: false,
+            writable: false,
         })
     }
 
@@ -283,35 +339,42 @@ impl<D: BlockDevice> FatFileSystem<D> {
         self.data_start + u64::from(cluster - 2) * u64::from(self.sectors_per_cluster)
     }
 
-    fn fat_byte(&mut self, offset: u64) -> Result<u8, FsError> {
-        let lba = self.fat_start + offset / SECTOR_SIZE as u64;
+    /// Make `lba` (a sector of the FAT in use) the cached FAT sector,
+    /// writing back any change to the sector cached before it.
+    fn load_fat_sector(&mut self, lba: u64) -> Result<(), FsError> {
         if self.fat_cache_lba != Some(lba) {
+            self.write_back_fat()?;
             self.fat_cache_lba = None;
             self.device.read_blocks(lba, 1, &mut self.fat_cache)?;
             self.fat_cache_lba = Some(lba);
         }
+        Ok(())
+    }
+
+    fn fat_byte(&mut self, offset: u64) -> Result<u8, FsError> {
+        self.load_fat_sector(self.fat_start + offset / SECTOR_SIZE as u64)?;
         Ok(self.fat_cache[(offset % SECTOR_SIZE as u64) as usize])
     }
 
-    /// The cluster after `cluster` in its chain, or `None` at the end.
-    fn next_cluster(&mut self, cluster: u32) -> Result<Option<u32>, FsError> {
+    /// The FAT entry of `cluster`, without the four reserved FAT32 bits.
+    fn fat_entry(&mut self, cluster: u32) -> Result<u32, FsError> {
         let cluster64 = u64::from(cluster);
-        let (value, end_marker) = match self.fat_type {
+        Ok(match self.fat_type {
             FatType::Fat12 => {
                 let offset = cluster64 + cluster64 / 2;
                 let pair = u16::from_le_bytes([self.fat_byte(offset)?, self.fat_byte(offset + 1)?]);
-                let value = if cluster & 1 == 1 {
+                u32::from(if cluster & 1 == 1 {
                     pair >> 4
                 } else {
                     pair & 0x0FFF
-                };
-                (u32::from(value), 0x0FF8)
+                })
             }
             FatType::Fat16 => {
                 let offset = cluster64 * 2;
-                let value =
-                    u16::from_le_bytes([self.fat_byte(offset)?, self.fat_byte(offset + 1)?]);
-                (u32::from(value), 0xFFF8)
+                u32::from(u16::from_le_bytes([
+                    self.fat_byte(offset)?,
+                    self.fat_byte(offset + 1)?,
+                ]))
             }
             FatType::Fat32 => {
                 let offset = cluster64 * 4;
@@ -319,9 +382,19 @@ impl<D: BlockDevice> FatFileSystem<D> {
                 for (index, byte) in bytes.iter_mut().enumerate() {
                     *byte = self.fat_byte(offset + index as u64)?;
                 }
-                (u32::from_le_bytes(bytes) & 0x0FFF_FFFF, 0x0FFF_FFF8)
+                u32::from_le_bytes(bytes) & 0x0FFF_FFFF
             }
+        })
+    }
+
+    /// The cluster after `cluster` in its chain, or `None` at the end.
+    fn next_cluster(&mut self, cluster: u32) -> Result<Option<u32>, FsError> {
+        let end_marker = match self.fat_type {
+            FatType::Fat12 => 0x0FF8,
+            FatType::Fat16 => 0xFFF8,
+            FatType::Fat32 => 0x0FFF_FFF8,
         };
+        let value = self.fat_entry(cluster)?;
         if value >= end_marker {
             return Ok(None);
         }
@@ -342,6 +415,313 @@ impl<D: BlockDevice> FatFileSystem<D> {
             cluster = self.next_cluster(cluster)?.ok_or(FsError::Corrupt)?;
         }
         Ok(cluster)
+    }
+
+    /// Whether changes are allowed (between `begin_writes` and
+    /// `end_writes`).
+    pub const fn is_writable(&self) -> bool {
+        self.writable
+    }
+
+    /// Prepare the volume for changes.
+    ///
+    /// Refuses, without writing anything, a FAT12 volume (it has no
+    /// clean-shutdown bit), a FAT32 volume with mirroring off, a device that
+    /// cannot flush, a volume not marked clean or marked with an I/O error,
+    /// and a volume whose FAT copies differ. Otherwise sets the FAT32 FSInfo
+    /// hints to "unknown", marks the volume dirty in every FAT copy and
+    /// flushes, so a crash from here on leaves a volume that is mounted
+    /// read-only until it is checked.
+    ///
+    /// Comparing the FAT copies reads each copy once, which is bounded by the
+    /// FAT size the boot sector gives (already checked against the device).
+    pub fn begin_writes(&mut self) -> Result<(), FsError> {
+        if self.writable {
+            return Ok(());
+        }
+        let Some((clean, no_io_error)) = self.state_bits() else {
+            return Err(FsError::Unsupported);
+        };
+        if !self.mirrored {
+            return Err(FsError::Unsupported);
+        }
+        // A flush with nothing pending changes nothing; it proves the device
+        // can order writes before any is issued.
+        self.device.flush()?;
+        let state = self.fat_entry(1)?;
+        if state & clean == 0 || state & no_io_error == 0 {
+            return Err(FsError::NeedsCheck);
+        }
+        self.check_fat_copies_agree()?;
+
+        self.writable = true;
+        let result = self.mark_dirty(clean);
+        if result.is_err() {
+            self.poison();
+        }
+        result
+    }
+
+    /// Write back every change, flush, mark the volume clean in every FAT
+    /// copy and flush again. Further changes need another `begin_writes`.
+    pub fn end_writes(&mut self) -> Result<(), FsError> {
+        if !self.writable {
+            return Ok(());
+        }
+        let result = self.mark_clean();
+        if result.is_err() {
+            self.poison();
+        }
+        self.writable = false;
+        result
+    }
+
+    /// Allocate `count` free clusters, link them into one chain in every FAT
+    /// copy and flush. Returns the first cluster.
+    ///
+    /// Nothing reaches the new chain until the caller commits it with a
+    /// directory-entry write, so a crash in here only leaks clusters. The
+    /// search is bounded by the cluster count and takes the lowest free
+    /// clusters. When fewer than `count` are free, nothing is written.
+    pub fn allocate_chain(&mut self, count: NonZeroU32) -> Result<u32, FsError> {
+        self.require_writable()?;
+        let count = count.get();
+        let end = self.cluster_count + 2;
+        let mut first = 0;
+        let mut found = 0;
+        for cluster in 2..end {
+            if self.fat_entry(cluster)? == 0 {
+                if found == 0 {
+                    first = cluster;
+                }
+                found += 1;
+                if found == count {
+                    break;
+                }
+            }
+        }
+        if found < count {
+            return Err(FsError::NoSpace);
+        }
+
+        let result = self.link_free_clusters(first, count);
+        if result.is_err() {
+            self.poison();
+        }
+        result.map(|()| first)
+    }
+
+    /// Free every cluster of the chain starting at `first` in every FAT copy
+    /// and flush.
+    ///
+    /// The caller must already have made the chain unreachable (and flushed
+    /// that), as the write-ordering rules require. The whole chain is walked
+    /// first, bounded by the cluster count, so a broken or looping chain is
+    /// refused before anything changes.
+    pub fn free_chain(&mut self, first: u32) -> Result<(), FsError> {
+        self.require_writable()?;
+        if !valid_cluster(first, self.cluster_count) {
+            return Err(FsError::Corrupt);
+        }
+        let mut cluster = first;
+        let mut length = 1u32;
+        while let Some(next) = self.next_cluster(cluster)? {
+            length += 1;
+            if length > self.cluster_count {
+                return Err(FsError::Corrupt);
+            }
+            cluster = next;
+        }
+
+        let result = self.unlink_chain(first);
+        if result.is_err() {
+            self.poison();
+        }
+        result
+    }
+
+    /// The clean and no-I/O-error bits of FAT entry 1, for the FAT types
+    /// that have them.
+    const fn state_bits(&self) -> Option<(u32, u32)> {
+        match self.fat_type {
+            FatType::Fat12 => None,
+            FatType::Fat16 => Some((FAT16_CLEAN, FAT16_NO_IO_ERROR)),
+            FatType::Fat32 => Some((FAT32_CLEAN, FAT32_NO_IO_ERROR)),
+        }
+    }
+
+    const fn end_of_chain(&self) -> u32 {
+        match self.fat_type {
+            FatType::Fat12 => 0x0FFF,
+            FatType::Fat16 => 0xFFFF,
+            FatType::Fat32 => 0x0FFF_FFFF,
+        }
+    }
+
+    fn require_writable(&self) -> Result<(), FsError> {
+        if self.writable {
+            Ok(())
+        } else {
+            Err(FsError::ReadOnly)
+        }
+    }
+
+    /// Stop all further changes after a failed write and drop the cached FAT
+    /// sector, which may hold changes that never reached the device.
+    fn poison(&mut self) {
+        self.writable = false;
+        self.fat_cache_dirty = false;
+        self.fat_cache_lba = None;
+    }
+
+    fn check_fat_copies_agree(&mut self) -> Result<(), FsError> {
+        let mut other = [0u8; SECTOR_SIZE];
+        for sector in 0..self.fat_size {
+            let lba = self.fats_start + sector;
+            self.load_fat_sector(lba)?;
+            for copy in 1..self.fat_count {
+                self.device
+                    .read_blocks(lba + copy * self.fat_size, 1, &mut other)?;
+                if other != self.fat_cache {
+                    return Err(FsError::NeedsCheck);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_dirty(&mut self, clean: u32) -> Result<(), FsError> {
+        self.invalidate_fsinfo()?;
+        let state = self.fat_entry(1)?;
+        self.set_fat_entry(1, state & !clean)?;
+        self.write_back_fat()?;
+        self.device.flush()?;
+        Ok(())
+    }
+
+    fn mark_clean(&mut self) -> Result<(), FsError> {
+        let Some((clean, _)) = self.state_bits() else {
+            return Err(FsError::Unsupported);
+        };
+        self.write_back_fat()?;
+        self.device.flush()?;
+        let state = self.fat_entry(1)?;
+        self.set_fat_entry(1, state | clean)?;
+        self.write_back_fat()?;
+        self.device.flush()?;
+        Ok(())
+    }
+
+    /// Set the FSInfo free count and next-free hint to "unknown". A sector
+    /// without all three FSInfo signatures is not FSInfo and is left alone.
+    fn invalidate_fsinfo(&mut self) -> Result<(), FsError> {
+        let Some(lba) = self.fsinfo else {
+            return Ok(());
+        };
+        let mut sector = [0u8; SECTOR_SIZE];
+        self.device.read_blocks(lba, 1, &mut sector)?;
+        if le_u32(&sector, 0) != FSINFO_LEAD
+            || le_u32(&sector, 484) != FSINFO_STRUCT
+            || le_u32(&sector, 508) != FSINFO_TRAIL
+        {
+            return Ok(());
+        }
+        if le_u32(&sector, FSINFO_FREE_COUNT) == FSINFO_UNKNOWN
+            && le_u32(&sector, FSINFO_NEXT_FREE) == FSINFO_UNKNOWN
+        {
+            return Ok(());
+        }
+        sector[FSINFO_FREE_COUNT..FSINFO_NEXT_FREE + 4].fill(0xFF);
+        self.device.write_blocks(lba, 1, &sector)?;
+        Ok(())
+    }
+
+    /// Link the `count` lowest free clusters from `first` on into a chain.
+    /// `allocate_chain` has already checked that enough are free.
+    fn link_free_clusters(&mut self, first: u32, count: u32) -> Result<(), FsError> {
+        let mut previous = first;
+        let mut linked = 1;
+        let mut cluster = first;
+        while linked < count {
+            cluster += 1;
+            if self.fat_entry(cluster)? == 0 {
+                self.set_fat_entry(previous, cluster)?;
+                previous = cluster;
+                linked += 1;
+            }
+        }
+        self.set_fat_entry(previous, self.end_of_chain())?;
+        self.write_back_fat()?;
+        self.device.flush()?;
+        Ok(())
+    }
+
+    /// Free a chain `free_chain` has already walked to its end.
+    fn unlink_chain(&mut self, first: u32) -> Result<(), FsError> {
+        let mut cluster = first;
+        loop {
+            let next = self.next_cluster(cluster)?;
+            self.set_fat_entry(cluster, 0)?;
+            match next {
+                Some(next) => cluster = next,
+                None => break,
+            }
+        }
+        self.write_back_fat()?;
+        self.device.flush()?;
+        Ok(())
+    }
+
+    /// Change the FAT entry of `cluster` in the cached sector. FAT16 and
+    /// FAT32 entries never straddle a sector; FAT12 is never written.
+    fn set_fat_entry(&mut self, cluster: u32, value: u32) -> Result<(), FsError> {
+        self.require_writable()?;
+        let width = match self.fat_type {
+            FatType::Fat12 => return Err(FsError::Unsupported),
+            FatType::Fat16 => 2,
+            FatType::Fat32 => 4,
+        };
+        // Entry 1 holds the volume state; every other entry must be a
+        // cluster of this volume.
+        if cluster != 1 && !valid_cluster(cluster, self.cluster_count) {
+            return Err(FsError::Corrupt);
+        }
+        let offset = u64::from(cluster) * width;
+        self.load_fat_sector(self.fat_start + offset / SECTOR_SIZE as u64)?;
+        let at = (offset % SECTOR_SIZE as u64) as usize;
+        if self.fat_type == FatType::Fat16 {
+            self.fat_cache[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes());
+        } else {
+            // The top four bits are reserved and keep their value.
+            let kept = le_u32(&self.fat_cache, at) & 0xF000_0000;
+            let entry = kept | (value & 0x0FFF_FFFF);
+            self.fat_cache[at..at + 4].copy_from_slice(&entry.to_le_bytes());
+        }
+        self.fat_cache_dirty = true;
+        Ok(())
+    }
+
+    /// Write the cached FAT sector, if it changed, to the same place in
+    /// every FAT copy: the copy in use first, then the mirrors. Writes need
+    /// mirroring on, so the copy in use is the first one and all copies hold
+    /// the same bytes (checked by `begin_writes`).
+    fn write_back_fat(&mut self) -> Result<(), FsError> {
+        let Some(lba) = self.fat_cache_lba else {
+            return Ok(());
+        };
+        if !self.fat_cache_dirty {
+            return Ok(());
+        }
+        let sector = lba - self.fats_start;
+        for copy in 0..self.fat_count {
+            self.device.write_blocks(
+                self.fats_start + copy * self.fat_size + sector,
+                1,
+                &self.fat_cache,
+            )?;
+        }
+        self.fat_cache_dirty = false;
+        Ok(())
     }
 
     fn dir_location(&self, dir: &Node) -> Result<DirLocation, FsError> {
@@ -861,6 +1241,25 @@ pub(crate) mod tests {
             self.disk.bytes
         }
 
+        fn layout(&self) -> Layout {
+            Layout {
+                kind: self.kind,
+                reserved: self.reserved,
+                fat_size: self.fat_size,
+            }
+        }
+
+        /// Put a valid FSInfo sector at sector 1 with real-looking hints.
+        fn add_fsinfo(&mut self) {
+            put_u16(self.boot(), 48, 1);
+            let sector = &mut self.disk.bytes[SECTOR_SIZE..2 * SECTOR_SIZE];
+            put_u32(sector, 0, FSINFO_LEAD);
+            put_u32(sector, 484, FSINFO_STRUCT);
+            put_u32(sector, FSINFO_FREE_COUNT, 1234);
+            put_u32(sector, FSINFO_NEXT_FREE, 5);
+            put_u32(sector, 508, FSINFO_TRAIL);
+        }
+
         fn mount(self) -> FatFileSystem<Disk> {
             FatFileSystem::mount(self.disk).unwrap()
         }
@@ -1220,5 +1619,375 @@ pub(crate) mod tests {
             fs.read_dir(&forged, &mut DirCursor::default()),
             Err(FsError::Corrupt)
         );
+    }
+
+    // ---- Writes ----
+
+    use crate::storage::crash::{Op, RecordingDevice, for_each_crash_state};
+
+    const WRITABLE: [FatType; 2] = [FatType::Fat16, FatType::Fat32];
+
+    /// Where an image's FAT copies are, kept after `into_bytes`.
+    #[derive(Clone, Copy)]
+    struct Layout {
+        kind: FatType,
+        reserved: u64,
+        fat_size: u64,
+    }
+
+    impl Layout {
+        fn copy<'a>(&self, bytes: &'a [u8], copy: u64) -> &'a [u8] {
+            let start = ((self.reserved + copy * self.fat_size) as usize) * SECTOR_SIZE;
+            &bytes[start..start + self.fat_size as usize * SECTOR_SIZE]
+        }
+
+        fn width(&self) -> usize {
+            if self.kind == FatType::Fat16 { 2 } else { 4 }
+        }
+
+        /// Raw FAT entry, reserved FAT32 bits included.
+        fn raw(&self, bytes: &[u8], copy: u64, cluster: u32) -> u32 {
+            let fat = self.copy(bytes, copy);
+            let at = cluster as usize * self.width();
+            match self.kind {
+                FatType::Fat16 => u32::from(le_u16(fat, at)),
+                _ => le_u32(fat, at),
+            }
+        }
+
+        fn entry(&self, bytes: &[u8], copy: u64, cluster: u32) -> u32 {
+            self.raw(bytes, copy, cluster) & 0x0FFF_FFFF
+        }
+
+        fn clean_bit(&self) -> u32 {
+            if self.kind == FatType::Fat16 {
+                FAT16_CLEAN
+            } else {
+                FAT32_CLEAN
+            }
+        }
+
+        fn end_of_chain(&self) -> u32 {
+            if self.kind == FatType::Fat16 {
+                0xFFFF
+            } else {
+                0x0FFF_FFFF
+            }
+        }
+
+        /// Whether the copies agree everywhere but entry 1 (volume state).
+        fn copies_agree_apart_from_state(&self, bytes: &[u8]) -> bool {
+            let state = self.width()..2 * self.width();
+            let mut first = self.copy(bytes, 0).to_vec();
+            let mut second = self.copy(bytes, 1).to_vec();
+            first[state.clone()].fill(0);
+            second[state].fill(0);
+            first == second
+        }
+    }
+
+    fn nz(count: u32) -> NonZeroU32 {
+        NonZeroU32::new(count).unwrap()
+    }
+
+    fn writes(ops: &[Op]) -> usize {
+        ops.iter()
+            .filter(|op| matches!(op, Op::Write { .. }))
+            .count()
+    }
+
+    fn recording(bytes: Vec<u8>) -> FatFileSystem<RecordingDevice> {
+        FatFileSystem::mount(RecordingDevice::new(bytes)).unwrap()
+    }
+
+    fn writable(bytes: Vec<u8>) -> FatFileSystem<RecordingDevice> {
+        let mut fs = recording(bytes);
+        fs.begin_writes().unwrap();
+        fs
+    }
+
+    fn reader(bytes: &[u8]) -> FatFileSystem<Disk> {
+        FatFileSystem::mount(Disk {
+            bytes: bytes.to_vec(),
+            block_size: SECTOR_SIZE as u32,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn begin_and_end_writes_flip_the_clean_bit_in_every_copy() {
+        for kind in WRITABLE {
+            let image = Image::new(kind);
+            let layout = image.layout();
+            let original = image.into_bytes();
+            let mut fs = recording(original.clone());
+            assert!(!fs.is_writable());
+            fs.begin_writes().unwrap();
+            assert!(fs.is_writable());
+            {
+                let device = &fs.device;
+                for copy in 0..2 {
+                    assert_eq!(
+                        layout.entry(device.image(), copy, 1) & layout.clean_bit(),
+                        0
+                    );
+                }
+                // A probing flush first, one write per FAT copy, then a flush.
+                assert_eq!(device.ops().first(), Some(&Op::Flush));
+                assert_eq!(device.ops().last(), Some(&Op::Flush));
+                assert_eq!(writes(device.ops()), 2);
+            }
+            fs.begin_writes().unwrap();
+            assert_eq!(writes(fs.device.ops()), 2);
+
+            fs.end_writes().unwrap();
+            assert!(!fs.is_writable());
+            assert_eq!(fs.allocate_chain(nz(1)), Err(FsError::ReadOnly));
+            let device = fs.into_device();
+            assert_eq!(device.ops().last(), Some(&Op::Flush));
+            assert_eq!(device.image(), &original[..]);
+        }
+    }
+
+    #[test]
+    fn changes_need_begin_writes() {
+        for kind in WRITABLE {
+            let mut fs = recording(Image::new(kind).into_bytes());
+            assert_eq!(fs.allocate_chain(nz(1)), Err(FsError::ReadOnly));
+            assert_eq!(fs.free_chain(3), Err(FsError::ReadOnly));
+            assert_eq!(fs.end_writes(), Ok(()));
+            assert!(fs.device.ops().is_empty());
+        }
+    }
+
+    #[test]
+    fn refuses_volumes_it_cannot_write_safely() {
+        // FAT12 has no clean-shutdown bit.
+        let mut fs = recording(Image::new(FatType::Fat12).into_bytes());
+        assert_eq!(fs.begin_writes(), Err(FsError::Unsupported));
+        assert!(fs.device.ops().is_empty());
+
+        // FAT32 with mirroring off: only one copy is current.
+        let mut image = Image::new(FatType::Fat32);
+        put_u16(image.boot(), 40, 0x80);
+        let mut fs = recording(image.into_bytes());
+        assert_eq!(fs.begin_writes(), Err(FsError::Unsupported));
+        assert!(fs.device.ops().is_empty());
+
+        // A device that cannot flush could reorder anything.
+        let mut fs = FatFileSystem::mount(Image::new(FatType::Fat16).disk).unwrap();
+        assert_eq!(
+            fs.begin_writes(),
+            Err(FsError::Io(BlockError::FlushUnsupported))
+        );
+        assert!(!fs.is_writable());
+    }
+
+    #[test]
+    fn refuses_volumes_that_need_a_check() {
+        for kind in WRITABLE {
+            let (clean, no_io_error) = if kind == FatType::Fat16 {
+                (FAT16_CLEAN, FAT16_NO_IO_ERROR)
+            } else {
+                (FAT32_CLEAN, FAT32_NO_IO_ERROR)
+            };
+            for case in 0..3 {
+                let mut image = Image::new(kind);
+                let layout = image.layout();
+                match case {
+                    0 => image.set_fat(1, image.end_marker() & !clean),
+                    1 => image.set_fat(1, image.end_marker() & !no_io_error),
+                    _ => {
+                        // The second FAT copy says cluster 100 is in use.
+                        let at = ((layout.reserved + layout.fat_size) as usize) * SECTOR_SIZE
+                            + 100 * layout.width();
+                        image.disk.bytes[at] = 0x07;
+                    }
+                }
+                let mut fs = recording(image.into_bytes());
+                assert_eq!(fs.begin_writes(), Err(FsError::NeedsCheck), "case {case}");
+                assert!(!fs.is_writable());
+                assert_eq!(writes(fs.device.ops()), 0);
+                // It still reads.
+                let root = fs.root();
+                assert!(list(&mut fs, &root).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn allocates_the_lowest_free_clusters_in_every_copy() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            let free = if kind == FatType::Fat16 { 2 } else { 3 };
+            // A file on `free` and `free + 2` leaves a hole at `free + 1`.
+            image.add_file(root, b"DATA    BIN", None, &[free, free + 2], &pattern(700));
+            // The reserved top bits of a FAT32 entry are kept.
+            let reserved_bits = if kind == FatType::Fat32 {
+                0xF000_0000
+            } else {
+                0
+            };
+            image.set_fat(free + 1, reserved_bits);
+            let layout = image.layout();
+            let mut fs = writable(image.into_bytes());
+            assert_eq!(fs.allocate_chain(nz(3)), Ok(free + 1));
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+            let bytes = device.image();
+            for copy in 0..2 {
+                assert_eq!(
+                    layout.raw(bytes, copy, free + 1),
+                    reserved_bits | (free + 3)
+                );
+                assert_eq!(layout.entry(bytes, copy, free + 3), free + 4);
+                assert_eq!(layout.entry(bytes, copy, free + 4), layout.end_of_chain());
+            }
+            assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
+            let mut fs = reader(bytes);
+            assert_eq!(read_all(&mut fs, "/data.bin"), pattern(700));
+            assert_eq!(fs.next_cluster(free + 1), Ok(Some(free + 3)));
+        }
+    }
+
+    #[test]
+    fn a_full_volume_changes_nothing() {
+        for kind in WRITABLE {
+            let mut fs = writable(Image::new(kind).into_bytes());
+            // The FAT32 root directory uses one cluster.
+            let free = fs.cluster_count() - u32::from(kind == FatType::Fat32);
+            let before = fs.device.ops().len();
+            assert_eq!(fs.allocate_chain(nz(free + 1)), Err(FsError::NoSpace));
+            assert_eq!(fs.device.ops().len(), before);
+            assert!(fs.is_writable());
+
+            let first = fs.allocate_chain(nz(free)).unwrap();
+            assert_eq!(fs.allocate_chain(nz(1)), Err(FsError::NoSpace));
+            fs.free_chain(first).unwrap();
+            assert_eq!(fs.allocate_chain(nz(1)), Ok(first));
+        }
+    }
+
+    #[test]
+    fn frees_chains_and_refuses_broken_ones() {
+        for kind in WRITABLE {
+            let original = Image::new(kind).into_bytes();
+            let mut fs = writable(original.clone());
+            let first = fs.allocate_chain(nz(5)).unwrap();
+            fs.free_chain(first).unwrap();
+            fs.end_writes().unwrap();
+            assert_eq!(fs.into_device().image(), &original[..]);
+
+            let mut image = Image::new(kind);
+            image.set_fat(10, 11);
+            image.set_fat(11, 10);
+            image.set_fat(20, 21);
+            image.set_fat(30, 0xFFF7 & image.end_marker());
+            let mut fs = writable(image.into_bytes());
+            let before = writes(fs.device.ops());
+            let past_end = fs.cluster_count() + 2;
+            // A loop, a link to a free cluster, a bad-cluster mark, and
+            // clusters that are not on the volume.
+            for first in [10, 20, 30, 0, 1, past_end] {
+                assert_eq!(fs.free_chain(first), Err(FsError::Corrupt), "{first}");
+            }
+            assert_eq!(writes(fs.device.ops()), before);
+            assert!(fs.is_writable());
+        }
+    }
+
+    #[test]
+    fn sets_fsinfo_hints_to_unknown_only_in_real_fsinfo_sectors() {
+        let fsinfo = SECTOR_SIZE..2 * SECTOR_SIZE;
+        let mut image = Image::new(FatType::Fat32);
+        image.add_fsinfo();
+        let fs = writable(image.into_bytes());
+        let sector = &fs.device.image()[fsinfo.clone()];
+        assert_eq!(le_u32(sector, FSINFO_FREE_COUNT), FSINFO_UNKNOWN);
+        assert_eq!(le_u32(sector, FSINFO_NEXT_FREE), FSINFO_UNKNOWN);
+        assert_eq!(writes(fs.device.ops()), 3);
+
+        // Hints already unknown are not rewritten.
+        let mut fs = fs;
+        fs.end_writes().unwrap();
+        let mut fs = writable(fs.into_device().image().to_vec());
+        fs.end_writes().unwrap();
+        assert_eq!(writes(fs.device.ops()), 4);
+
+        // A sector without the signatures, or one outside the reserved
+        // region, is never written.
+        for broken in 0..2 {
+            let mut image = Image::new(FatType::Fat32);
+            image.add_fsinfo();
+            if broken == 0 {
+                image.disk.bytes[SECTOR_SIZE] = 0;
+            } else {
+                let reserved = image.reserved as u16;
+                put_u16(image.boot(), 48, reserved);
+            }
+            let original = image.into_bytes();
+            let fs = writable(original.clone());
+            assert_eq!(writes(fs.device.ops()), 2);
+            assert_eq!(fs.device.image()[fsinfo.clone()], original[fsinfo.clone()]);
+        }
+    }
+
+    /// Crash at every point of a begin, an allocation that crosses a FAT
+    /// sector, a free and an end, with every reordering between flushes.
+    #[test]
+    fn a_crash_while_allocating_or_freeing_only_leaks_clusters() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            let layout = image.layout();
+            let per_sector = (SECTOR_SIZE / layout.width()) as u32;
+            let free = if kind == FatType::Fat16 { 2 } else { 3 };
+            // A visible file fills the FAT nearly to the end of its first
+            // sector, so the new chain crosses into the second.
+            let used: Vec<u32> = (free..per_sector - 2).collect();
+            let data = pattern(used.len() * SECTOR_SIZE - 100);
+            image.add_file(root, b"DATA    BIN", None, &used, &data);
+            if kind == FatType::Fat32 {
+                image.add_fsinfo();
+            }
+            let base = image.into_bytes();
+
+            let mut fs = writable(base.clone());
+            let first = fs.allocate_chain(nz(6)).unwrap();
+            assert_eq!(first, per_sector - 2);
+            fs.free_chain(first).unwrap();
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+
+            let states = for_each_crash_state(&base, device.ops(), 256, |point, bytes| {
+                // The volume mounts and the visible file is intact.
+                let mut fs = reader(bytes);
+                assert_eq!(read_all(&mut fs, "/data.bin"), data, "crash point {point}");
+                // Its chain is unchanged in every copy.
+                for copy in 0..2 {
+                    for &cluster in &used {
+                        assert_eq!(
+                            layout.raw(bytes, copy, cluster),
+                            layout.raw(&base, 0, cluster),
+                            "crash point {point}"
+                        );
+                    }
+                }
+                // A volume that reads as clean has matching FAT copies, so
+                // the next writer cannot start from a half-written FAT.
+                if layout.entry(bytes, 0, 1) & layout.clean_bit() != 0 {
+                    assert!(
+                        layout.copies_agree_apart_from_state(bytes),
+                        "crash point {point}"
+                    );
+                }
+            });
+            assert!(states > device.ops().len());
+
+            // With no crash, the volume is clean and can be written again.
+            let mut fs = writable(device.image().to_vec());
+            assert_eq!(fs.allocate_chain(nz(1)), Ok(first));
+        }
     }
 }
