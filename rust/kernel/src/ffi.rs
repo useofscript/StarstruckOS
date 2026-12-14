@@ -374,7 +374,9 @@ pub unsafe extern "C" fn starstruck_rust_xstate_write_xcr0(mask: u64, supported_
 }
 
 
-const fn selection_output(configuration: crate::xstate::XstateConfiguration) -> XstateSelectionFfiOutput {
+const fn selection_output(
+    configuration: crate::xstate::XstateConfiguration,
+) -> XstateSelectionFfiOutput {
     XstateSelectionFfiOutput {
         mode: match configuration.mode {
             XstateMode::Fxsave => MODE_FXSAVE,
@@ -456,10 +458,7 @@ pub unsafe extern "C" fn starstruck_rust_xstate_initialize(
         }
 
         // SAFETY: The hardware and supported mask were both validated above.
-        if unsafe {
-            starstruck_rust_xstate_write_xcr0(XCR0_LEGACY, hardware.supported_xcr0)
-        } == 0
-        {
+        if unsafe { starstruck_rust_xstate_write_xcr0(XCR0_LEGACY, hardware.supported_xcr0) } == 0 {
             // SAFETY: CPL0 is guaranteed; no task has been initialized yet.
             let _ = unsafe { starstruck_rust_xstate_disable_osxsave() };
             unsafe { output.write(selection_output(fallback)) };
@@ -504,10 +503,7 @@ pub unsafe extern "C" fn starstruck_rust_xstate_initialize(
             // SAFETY: Candidate mask is restricted by the pure policy and
             // revalidated against live hardware by the XCR0 writer.
             if unsafe {
-                starstruck_rust_xstate_write_xcr0(
-                    candidate.xcr0_mask,
-                    hardware.supported_xcr0,
-                )
+                starstruck_rust_xstate_write_xcr0(candidate.xcr0_mask, hardware.supported_xcr0)
             } != 0
             {
                 avx_area_size = starstruck_rust_xstate_read_enabled_area_size();
