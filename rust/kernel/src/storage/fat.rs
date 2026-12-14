@@ -18,6 +18,9 @@
 //! dirty (and flushed) before the first change and clean only after every
 //! change is flushed, every FAT copy gets the same update, and FAT32 FSInfo
 //! hints are set to "unknown" because nothing here keeps them current.
+//! [`FatFileSystem::replace_file`] writes new contents to a new chain and
+//! makes them visible by rewriting one directory-entry sector, so a crash
+//! leaves either the old or the new file, never a mix.
 
 use core::num::NonZeroU32;
 
@@ -33,6 +36,7 @@ const ATTR_HIDDEN: u8 = 0x02;
 const ATTR_SYSTEM: u8 = 0x04;
 const ATTR_VOLUME_ID: u8 = 0x08;
 const ATTR_DIRECTORY: u8 = 0x10;
+const ATTR_ARCHIVE: u8 = 0x20;
 const ATTR_LONG_NAME: u8 = ATTR_READ_ONLY | ATTR_HIDDEN | ATTR_SYSTEM | ATTR_VOLUME_ID;
 
 const ENTRY_END: u8 = 0x00;
@@ -114,6 +118,13 @@ enum DirLocation {
     /// The fixed FAT12/FAT16 root region.
     FixedRoot,
     Chain(u32),
+}
+
+/// Where a short directory entry is stored: its sector and byte offset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct EntryPlace {
+    lba: u64,
+    offset: usize,
 }
 
 /// A long name being collected, entry by entry, before its short entry.
@@ -520,6 +531,75 @@ impl<D: BlockDevice> FatFileSystem<D> {
     /// refused before anything changes.
     pub fn free_chain(&mut self, first: u32) -> Result<(), FsError> {
         self.require_writable()?;
+        self.chain_length(first)?;
+        let result = self.unlink_chain(first);
+        if result.is_err() {
+            self.poison();
+        }
+        result
+    }
+
+    /// Replace the contents of the existing file at `path` with `data`.
+    ///
+    /// Follows the replace ordering in the write-safety design: the new
+    /// contents go into newly allocated clusters (linked, written and
+    /// flushed), the file's 32-byte directory entry is rewritten in a single
+    /// sector write as the commit point (flushed), and only then is the old
+    /// chain freed. A crash at any point leaves the file with its complete
+    /// old or complete new contents; the only other damage is leaked
+    /// clusters. The old chain is walked before anything is written, so a
+    /// damaged file is refused unchanged. The modification time is left as
+    /// it was, because the kernel has no wall clock yet.
+    pub fn replace_file(&mut self, path: &[u8], data: &[u8]) -> Result<(), FsError> {
+        self.require_writable()?;
+        // FAT stores sizes in 32 bits.
+        let size = u32::try_from(data.len()).map_err(|_| FsError::Unsupported)?;
+        let (node, place) = self.find_entry_place(path)?;
+        if node.kind != NodeKind::File {
+            return Err(FsError::NotAFile);
+        }
+        // `entry_node` checked that a non-zero first cluster is in range.
+        let old = node.id as u32;
+        if old != 0 {
+            self.chain_length(old)?;
+        }
+
+        let clusters = u64::from(size).div_ceil(self.cluster_bytes()) as u32;
+        let new = match NonZeroU32::new(clusters) {
+            Some(count) => self.allocate_chain(count)?,
+            None => 0,
+        };
+        let result = self.commit_replacement(place, old, new, size, data);
+        if result.is_err() {
+            self.poison();
+        }
+        result
+    }
+
+    fn commit_replacement(
+        &mut self,
+        place: EntryPlace,
+        old: u32,
+        new: u32,
+        size: u32,
+        data: &[u8],
+    ) -> Result<(), FsError> {
+        if new != 0 {
+            self.write_chain_data(new, data)?;
+            self.device.flush()?;
+        }
+        self.rewrite_entry(place, old, new, size)?;
+        self.device.flush()?;
+        if old != 0 {
+            self.unlink_chain(old)?;
+        }
+        Ok(())
+    }
+
+    /// Number of clusters in the chain starting at `first`, walking it to
+    /// its end. A loop, a free or reserved link, or a cluster outside the
+    /// volume is `Corrupt`.
+    fn chain_length(&mut self, first: u32) -> Result<u32, FsError> {
         if !valid_cluster(first, self.cluster_count) {
             return Err(FsError::Corrupt);
         }
@@ -532,12 +612,68 @@ impl<D: BlockDevice> FatFileSystem<D> {
             }
             cluster = next;
         }
+        Ok(length)
+    }
 
-        let result = self.unlink_chain(first);
-        if result.is_err() {
-            self.poison();
+    /// Write `data` into the chain starting at `first`, which is long
+    /// enough for it. The last sector is padded with zeros.
+    fn write_chain_data(&mut self, first: u32, data: &[u8]) -> Result<(), FsError> {
+        let per_cluster = self.sectors_per_cluster as usize;
+        let mut cluster = first;
+        let mut sector = [0u8; SECTOR_SIZE];
+        for (index, chunk) in data.chunks(SECTOR_SIZE).enumerate() {
+            if index > 0 && index.is_multiple_of(per_cluster) {
+                cluster = self.next_cluster(cluster)?.ok_or(FsError::Corrupt)?;
+            }
+            sector.fill(0);
+            sector[..chunk.len()].copy_from_slice(chunk);
+            let lba = self.cluster_lba(cluster) + (index % per_cluster) as u64;
+            self.device.write_blocks(lba, 1, &sector)?;
         }
-        result
+        Ok(())
+    }
+
+    /// Point the short entry at `place` to a new chain and size, in one
+    /// sector write. The entry must still name `expected` as its first
+    /// cluster, so a directory that changed since the lookup is never
+    /// overwritten.
+    fn rewrite_entry(
+        &mut self,
+        place: EntryPlace,
+        expected: u32,
+        first: u32,
+        size: u32,
+    ) -> Result<(), FsError> {
+        let mut sector = [0u8; SECTOR_SIZE];
+        self.device.read_blocks(place.lba, 1, &mut sector)?;
+        let raw = &mut sector[place.offset..place.offset + DIR_ENTRY_SIZE];
+        if self.entry_cluster(raw) != expected {
+            return Err(FsError::Corrupt);
+        }
+        if self.fat_type == FatType::Fat32 {
+            raw[20..22].copy_from_slice(&((first >> 16) as u16).to_le_bytes());
+        }
+        raw[26..28].copy_from_slice(&(first as u16).to_le_bytes());
+        raw[28..32].copy_from_slice(&size.to_le_bytes());
+        raw[11] |= ATTR_ARCHIVE;
+        self.device.write_blocks(place.lba, 1, &sector)?;
+        Ok(())
+    }
+
+    /// The node at `path` and where its short entry is stored.
+    fn find_entry_place(&mut self, path: &[u8]) -> Result<(Node, EntryPlace), FsError> {
+        let (parent, name) = split_path(path)?;
+        let dir = self.lookup(parent)?;
+        if dir.kind != NodeKind::Directory {
+            return Err(FsError::NotADirectory);
+        }
+        let mut cursor = DirCursor::default();
+        while let Some((entry, place)) = self.next_entry(&dir, &mut cursor)? {
+            if self.name_matches(entry.name(), name) {
+                return Ok((entry.node(), place));
+            }
+        }
+        Err(FsError::NotFound)
     }
 
     /// The clean and no-I/O-error bits of FAT entry 1, for the FAT types
@@ -737,19 +873,20 @@ impl<D: BlockDevice> FatFileSystem<D> {
         }
     }
 
-    /// Read the sector holding directory slot `slot`, or `None` past the end
-    /// of the directory. `cursor.hint` caches the cluster of the slot.
+    /// Read the sector holding directory slot `cursor.position` and return
+    /// its address, or `None` past the end of the directory. `cursor.hint`
+    /// caches the cluster of the slot.
     fn dir_sector(
         &mut self,
         location: DirLocation,
         cursor: &mut DirCursor,
         sector: &mut [u8; SECTOR_SIZE],
-    ) -> Result<bool, FsError> {
+    ) -> Result<Option<u64>, FsError> {
         let slot = cursor.position;
         let lba = match location {
             DirLocation::FixedRoot => {
                 if slot >= u64::from(self.root_entries) {
-                    return Ok(false);
+                    return Ok(None);
                 }
                 self.root_dir_start + slot / ENTRIES_PER_SECTOR
             }
@@ -765,14 +902,14 @@ impl<D: BlockDevice> FatFileSystem<D> {
                 } else if slot.is_multiple_of(per_cluster) && cursor.hint != 0 {
                     match self.next_cluster(cursor.hint as u32)? {
                         Some(next) => next,
-                        None => return Ok(false),
+                        None => return Ok(None),
                     }
                 } else if cursor.hint != 0 {
                     cursor.hint as u32
                 } else {
                     match self.skip_to(first, index)? {
                         Some(cluster) => cluster,
-                        None => return Ok(false),
+                        None => return Ok(None),
                     }
                 };
                 cursor.hint = u64::from(cluster);
@@ -781,7 +918,7 @@ impl<D: BlockDevice> FatFileSystem<D> {
             }
         };
         self.device.read_blocks(lba, 1, sector)?;
-        Ok(true)
+        Ok(Some(lba))
     }
 
     /// Like `skip_clusters`, but a chain that ends early is `None`.
@@ -795,11 +932,16 @@ impl<D: BlockDevice> FatFileSystem<D> {
         Ok(Some(cluster))
     }
 
-    fn entry_node(&self, raw: &[u8]) -> Result<Node, FsError> {
+    fn entry_cluster(&self, raw: &[u8]) -> u32 {
         let mut cluster = u32::from(le_u16(raw, 26));
         if self.fat_type == FatType::Fat32 {
             cluster |= u32::from(le_u16(raw, 20)) << 16;
         }
+        cluster
+    }
+
+    fn entry_node(&self, raw: &[u8]) -> Result<Node, FsError> {
+        let cluster = self.entry_cluster(raw);
         let size = le_u32(raw, 28);
         if raw[11] & ATTR_DIRECTORY != 0 {
             if !valid_cluster(cluster, self.cluster_count) {
@@ -837,13 +979,33 @@ impl<D: BlockDevice> FileSystem for FatFileSystem<D> {
         dir: &Node,
         cursor: &mut DirCursor,
     ) -> Result<Option<DirEntry>, FsError> {
+        Ok(self.next_entry(dir, cursor)?.map(|(entry, _)| entry))
+    }
+
+    fn read(&mut self, file: &Node, offset: u64, buffer: &mut [u8]) -> Result<usize, FsError> {
+        self.read_file(file, offset, buffer)
+    }
+
+    /// FAT names are case-insensitive (ASCII letters only, as here).
+    fn name_matches(&self, stored: &[u8], wanted: &[u8]) -> bool {
+        stored.eq_ignore_ascii_case(wanted)
+    }
+}
+
+impl<D: BlockDevice> FatFileSystem<D> {
+    /// The next visible entry of `dir` and where its short entry is stored.
+    fn next_entry(
+        &mut self,
+        dir: &Node,
+        cursor: &mut DirCursor,
+    ) -> Result<Option<(DirEntry, EntryPlace)>, FsError> {
         let location = self.dir_location(dir)?;
         let mut sector = [0u8; SECTOR_SIZE];
         let mut long_name = LongName::new();
         loop {
-            if !self.dir_sector(location, cursor, &mut sector)? {
+            let Some(lba) = self.dir_sector(location, cursor, &mut sector)? else {
                 return Ok(None);
-            }
+            };
             let start = (cursor.position % ENTRIES_PER_SECTOR) as usize * DIR_ENTRY_SIZE;
             let raw = &sector[start..start + DIR_ENTRY_SIZE];
             if raw[0] == ENTRY_END {
@@ -877,13 +1039,12 @@ impl<D: BlockDevice> FileSystem for FatFileSystem<D> {
                 None => short_name(&short, raw[12], &mut name),
             };
             // An all-blank short name has no name at all.
-            return DirEntry::new(node, &name[..len])
-                .map(Some)
-                .ok_or(FsError::Corrupt);
+            let entry = DirEntry::new(node, &name[..len]).ok_or(FsError::Corrupt)?;
+            return Ok(Some((entry, EntryPlace { lba, offset: start })));
         }
     }
 
-    fn read(&mut self, file: &Node, offset: u64, buffer: &mut [u8]) -> Result<usize, FsError> {
+    fn read_file(&mut self, file: &Node, offset: u64, buffer: &mut [u8]) -> Result<usize, FsError> {
         if file.kind != NodeKind::File {
             return Err(FsError::NotAFile);
         }
@@ -918,11 +1079,23 @@ impl<D: BlockDevice> FileSystem for FatFileSystem<D> {
         }
         Ok(copied)
     }
+}
 
-    /// FAT names are case-insensitive (ASCII letters only, as here).
-    fn name_matches(&self, stored: &[u8], wanted: &[u8]) -> bool {
-        stored.eq_ignore_ascii_case(wanted)
+/// Split a path into its parent directory and last component.
+fn split_path(path: &[u8]) -> Result<(&[u8], &[u8]), FsError> {
+    let end = path
+        .iter()
+        .rposition(|&byte| byte != b'/')
+        .map_or(0, |i| i + 1);
+    let trimmed = &path[..end];
+    let (parent, name) = match trimmed.iter().rposition(|&byte| byte == b'/') {
+        Some(slash) => (&trimmed[..slash], &trimmed[slash + 1..]),
+        None => (&trimmed[..0], trimmed),
+    };
+    if name.is_empty() || name == b"." || name == b".." || name.len() > MAX_NAME_LEN {
+        return Err(FsError::InvalidPath);
     }
+    Ok((parent, name))
 }
 
 const fn valid_cluster(cluster: u32, cluster_count: u32) -> bool {
@@ -1988,6 +2161,146 @@ pub(crate) mod tests {
             // With no crash, the volume is clean and can be written again.
             let mut fs = writable(device.image().to_vec());
             assert_eq!(fs.allocate_chain(nz(1)), Ok(first));
+        }
+    }
+
+    fn used_clusters(bytes: &[u8], layout: Layout, cluster_count: u32) -> usize {
+        (2..cluster_count + 2)
+            .filter(|&cluster| layout.entry(bytes, 0, cluster) != 0)
+            .count()
+    }
+
+    #[test]
+    fn replaces_file_contents_and_frees_the_old_clusters() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_file(
+                root,
+                b"OLDNOT~1TXT",
+                Some("old notes.txt"),
+                &[10, 11, 12],
+                &pattern(1200),
+            );
+            image.add_dir(root, b"DOCS       ", None, &[20]);
+            image.add_file(20, b"INNER   BIN", None, &[21], b"inner");
+            image.add_file(root, b"EMPTY      ", None, &[], b"");
+            image.add_file(root, b"GONE    TXT", None, &[30, 31], &pattern(600));
+            let layout = image.layout();
+            let mut fs = writable(image.into_bytes());
+            let cluster_count = fs.cluster_count();
+            let notes = b"brand new contents ".repeat(40);
+            fs.replace_file(b"/Old Notes.TXT", &notes).unwrap();
+            fs.replace_file(b"docs/inner.bin/", &pattern(3000)).unwrap();
+            fs.replace_file(b"/empty", b"now has data").unwrap();
+            fs.replace_file(b"/gone.txt", b"").unwrap();
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+            let bytes = device.image();
+
+            let mut fs = reader(bytes);
+            assert_eq!(read_all(&mut fs, "/old notes.txt"), notes);
+            assert_eq!(read_all(&mut fs, "/docs/inner.bin"), pattern(3000));
+            assert_eq!(read_all(&mut fs, "/empty"), b"now has data");
+            let gone = fs.lookup(b"/gone.txt").unwrap();
+            assert_eq!((gone.size, gone.id), (0, 0));
+            let root = fs.root();
+            assert_eq!(list(&mut fs, &root).len(), 4);
+
+            // Only the new chains, the DOCS directory and (on FAT32) the
+            // root directory are in use: every old chain was freed.
+            let root_dir = usize::from(kind == FatType::Fat32);
+            assert_eq!(
+                used_clusters(bytes, layout, cluster_count),
+                root_dir + 1 + 2 + 6 + 1
+            );
+            assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
+        }
+    }
+
+    #[test]
+    fn refuses_bad_replacements_without_writing() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_file(root, b"OK      TXT", None, &[10], b"ok");
+            image.add_dir(root, b"DOCS       ", None, &[20]);
+            image.add_file(root, b"BROKEN  BIN", None, &[30, 31], &pattern(1000));
+            image.set_fat(31, 0);
+            let mut fs = recording(image.into_bytes());
+            assert_eq!(fs.replace_file(b"/ok.txt", b"x"), Err(FsError::ReadOnly));
+            fs.begin_writes().unwrap();
+            let before = writes(fs.device.ops());
+            let refused: [(&[u8], FsError); 7] = [
+                (b"/docs", FsError::NotAFile),
+                (b"/missing", FsError::NotFound),
+                (b"/ok.txt/x", FsError::NotADirectory),
+                (b"/", FsError::InvalidPath),
+                (b"", FsError::InvalidPath),
+                (b"/docs/..", FsError::InvalidPath),
+                (b"/broken.bin", FsError::Corrupt),
+            ];
+            for (path, error) in refused {
+                assert_eq!(fs.replace_file(path, b"x"), Err(error), "{path:?}");
+            }
+            let too_big = vec![1u8; fs.cluster_count() as usize * SECTOR_SIZE];
+            assert_eq!(fs.replace_file(b"/ok.txt", &too_big), Err(FsError::NoSpace));
+            assert_eq!(writes(fs.device.ops()), before);
+            assert!(fs.is_writable());
+            assert_eq!(read_all(&mut fs, "/ok.txt"), b"ok");
+        }
+    }
+
+    /// Crash at every point of a replacement, with every reordering between
+    /// flushes: the file always reads as its old or its new contents.
+    #[test]
+    fn a_crash_while_replacing_leaves_the_old_or_the_new_file() {
+        for kind in WRITABLE {
+            for (old_len, new_len) in [(1200, 2500), (2500, 300), (0, 700), (900, 0)] {
+                let mut image = Image::new(kind);
+                let root = image.root();
+                let layout = image.layout();
+                let old = pattern(old_len);
+                let clusters: Vec<u32> = (10..10 + old_len.div_ceil(SECTOR_SIZE) as u32).collect();
+                image.add_file(root, b"DATA    BIN", None, &clusters, &old);
+                image.add_file(root, b"OTHER   TXT", None, &[40], b"other file");
+                if kind == FatType::Fat32 {
+                    image.add_fsinfo();
+                }
+                let base = image.into_bytes();
+                let new: Vec<u8> = (0..new_len).map(|i| (i * 13 + 5) as u8).collect();
+
+                let mut fs = writable(base.clone());
+                fs.replace_file(b"/data.bin", &new).unwrap();
+                fs.end_writes().unwrap();
+                let device = fs.into_device();
+
+                let (mut saw_old, mut saw_new) = (false, false);
+                for_each_crash_state(&base, device.ops(), 256, |point, bytes| {
+                    let mut fs = reader(bytes);
+                    let now = read_all(&mut fs, "/data.bin");
+                    if now == old {
+                        saw_old = true;
+                    } else if now == new {
+                        saw_new = true;
+                    } else {
+                        panic!("crash point {point}: the file is neither old nor new");
+                    }
+                    assert_eq!(read_all(&mut fs, "/other.txt"), b"other file");
+                    if layout.entry(bytes, 0, 1) & layout.clean_bit() != 0 {
+                        assert!(
+                            layout.copies_agree_apart_from_state(bytes),
+                            "crash point {point}"
+                        );
+                    }
+                });
+                assert!(saw_old && saw_new);
+
+                let bytes = device.image();
+                assert_eq!(read_all(&mut reader(bytes), "/data.bin"), new);
+                assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
+                writable(bytes.to_vec());
+            }
         }
     }
 }
