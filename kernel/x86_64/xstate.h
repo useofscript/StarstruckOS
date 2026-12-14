@@ -25,6 +25,35 @@ struct starstruck_x64_xstate_capabilities {
     uint8_t osxsave_enabled;
 };
 
+#define STARSTRUCK_RUST_XSTATE_FLAG_FXSR_SUPPORTED (1U << 0)
+#define STARSTRUCK_RUST_XSTATE_FLAG_SSE_SUPPORTED (1U << 1)
+#define STARSTRUCK_RUST_XSTATE_FLAG_AVX_CPU_SUPPORTED (1U << 2)
+#define STARSTRUCK_RUST_XSTATE_FLAG_XSAVE_SUPPORTED (1U << 3)
+#define STARSTRUCK_RUST_XSTATE_MODE_FXSAVE 0U
+#define STARSTRUCK_RUST_XSTATE_MODE_XSAVE 1U
+
+/* Layout must match rust/kernel/src/ffi.rs exactly. */
+struct starstruck_rust_xstate_selection_input {
+    uint32_t flags;
+    uint32_t maximum_basic_leaf;
+    uint32_t avx_component_size;
+    uint32_t avx_component_offset;
+    uint32_t legacy_area_size;
+    uint32_t avx_area_size;
+    uint64_t supported_xcr0;
+    uint32_t maximum_area_size;
+};
+
+struct starstruck_rust_xstate_selection_output {
+    uint32_t mode;
+    uint32_t area_size;
+    uint64_t xcr0_mask;
+};
+
+uint32_t starstruck_rust_xstate_select(
+    const struct starstruck_rust_xstate_selection_input *input,
+    struct starstruck_rust_xstate_selection_output *output);
+
 extern uint32_t starstruck_x64_xstate_mode;
 extern uint32_t starstruck_x64_xstate_area_size;
 extern uint64_t starstruck_x64_xstate_mask;
