@@ -1,6 +1,6 @@
 # Storage write safety (design)
 
-Status: design. Steps 1 and 2 of the planned pull requests are implemented, and step 3 in part: flush with the crash-test device, FAT cluster allocation with the volume state (`begin_writes`, `allocate_chain`, `free_chain`, `end_writes` in `storage/fat.rs`), replacing an existing file's contents (`replace_file`), and creating a file with an 8.3 name (`create_file`). Files cannot be deleted yet, and new files cannot have long names yet. It sets the rules that the first filesystem write path must meet before it is merged. The read-only FAT and ext2 readers are described in `storage.md`.
+Status: design. Steps 1 to 3 of the planned pull requests are implemented, except long names for new files: flush with the crash-test device, FAT cluster allocation with the volume state (`begin_writes`, `allocate_chain`, `free_chain`, `end_writes` in `storage/fat.rs`), replacing an existing file's contents (`replace_file`), creating a file with an 8.3 name (`create_file`), and deleting a file (`delete_file`). New files cannot have long names yet. It sets the rules that the first filesystem write path must meet before it is merged. The read-only FAT and ext2 readers are described in `storage.md`.
 
 ## Goal
 
@@ -89,6 +89,6 @@ ext2 writes follow the same shape, in ext2 terms: write data blocks, then mark t
 
 1. `flush()` in the block contract, a recording crash-test device, and `VIRTIO_BLK_F_FLUSH` support in the virtio-blk driver.
 2. FAT allocation and chain writing with mirror updates, plus the dirty bit and FSInfo handling, with host tests.
-3. Replace, create and delete with the ordering above, with crash-injection and `fsck.fat` tests. Replace and create (8.3 names) are done; delete and long names for new files are next.
+3. Replace, create and delete with the ordering above, with crash-injection and `fsck.fat` tests. Replace, create (8.3 names) and delete are done; long names for new files are still to do.
 4. Write a file at boot in QEMU on the writable scratch image.
 5. Reboot persistence test.

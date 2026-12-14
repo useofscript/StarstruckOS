@@ -23,6 +23,8 @@
 //! leaves either the old or the new file, never a mix.
 //! [`FatFileSystem::create_file`] commits a new file with the one sector
 //! that holds its short entry, so a crash leaves it absent or complete.
+//! [`FatFileSystem::delete_file`] commits by marking that entry deleted
+//! before it frees anything, so a crash leaves the file intact or gone.
 
 use core::num::NonZeroU32;
 
@@ -127,6 +129,29 @@ enum DirLocation {
 }
 
 /// Where a short directory entry is stored: its sector and byte offset.
+/// Where the long-name entries before a short entry are stored, oldest
+/// first. Only the last [`LFN_MAX_ENTRIES`] of a longer run are kept.
+#[derive(Default)]
+struct LongRun {
+    places: [EntryPlace; LFN_MAX_ENTRIES],
+    len: usize,
+}
+
+impl LongRun {
+    fn push(&mut self, place: EntryPlace) {
+        if self.len == LFN_MAX_ENTRIES {
+            self.places.rotate_left(1);
+            self.len -= 1;
+        }
+        self.places[self.len] = place;
+        self.len += 1;
+    }
+
+    fn places(&self) -> &[EntryPlace] {
+        &self.places[..self.len]
+    }
+}
+
 struct SlotScan {
     /// Where a new short entry can go, if the directory has room.
     free: Option<EntryPlace>,
@@ -136,7 +161,7 @@ struct SlotScan {
     slots: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct EntryPlace {
     lba: u64,
     offset: usize,
@@ -789,6 +814,119 @@ impl<D: BlockDevice> FatFileSystem<D> {
         self.device.write_blocks(place.lba, 1, &sector)?;
         self.device.flush()?;
         Ok(())
+    }
+
+    /// Delete the file at `path`.
+    ///
+    /// Follows the delete ordering in the write-safety design: the short
+    /// entry is marked deleted first (the commit point, together with any
+    /// of its long-name entries in the same sector), then its other
+    /// long-name entries, with a flush; only then is the chain freed. A
+    /// crash leaves the file intact or gone; the only other damage is
+    /// leaked clusters or leftover long-name entries, which are invisible
+    /// before a deleted entry. The chain is walked before anything is
+    /// written, so a damaged file is refused unchanged. Directories are
+    /// refused with `NotAFile`.
+    pub fn delete_file(&mut self, path: &[u8]) -> Result<(), FsError> {
+        self.require_writable()?;
+        let (node, place) = self.find_entry_place(path)?;
+        if node.kind != NodeKind::File {
+            return Err(FsError::NotAFile);
+        }
+        // `entry_node` checked that a non-zero first cluster is in range.
+        let first = node.id as u32;
+        if first != 0 {
+            self.chain_length(first)?;
+        }
+        let (parent, _) = split_path(path)?;
+        let dir = self.lookup(parent)?;
+        let location = self.dir_location(&dir)?;
+        let long_run = self.long_name_run(location, place)?;
+
+        let result = self.commit_deletion(place, &long_run, first);
+        if result.is_err() {
+            self.poison();
+        }
+        result
+    }
+
+    fn commit_deletion(
+        &mut self,
+        place: EntryPlace,
+        long_run: &LongRun,
+        first: u32,
+    ) -> Result<(), FsError> {
+        let mut sector = [0u8; SECTOR_SIZE];
+        self.device.read_blocks(place.lba, 1, &mut sector)?;
+        let raw = &sector[place.offset..place.offset + DIR_ENTRY_SIZE];
+        if raw[0] == ENTRY_DELETED || raw[0] == ENTRY_END || self.entry_cluster(raw) != first {
+            return Err(FsError::Corrupt);
+        }
+        sector[place.offset] = ENTRY_DELETED;
+        for entry in long_run.places() {
+            if entry.lba == place.lba {
+                sector[entry.offset] = ENTRY_DELETED;
+            }
+        }
+        self.device.write_blocks(place.lba, 1, &sector)?;
+        self.device.flush()?;
+
+        // Long-name entries in earlier sectors: a run is at most 20 slots,
+        // so it touches at most two other sectors.
+        let mut done = place.lba;
+        for entry in long_run.places() {
+            if entry.lba == done || entry.lba == place.lba {
+                continue;
+            }
+            self.device.read_blocks(entry.lba, 1, &mut sector)?;
+            for other in long_run.places() {
+                if other.lba == entry.lba {
+                    sector[other.offset] = ENTRY_DELETED;
+                }
+            }
+            self.device.write_blocks(entry.lba, 1, &sector)?;
+            done = entry.lba;
+        }
+        if done != place.lba {
+            self.device.flush()?;
+        }
+        if first != 0 {
+            self.unlink_chain(first)?;
+        }
+        Ok(())
+    }
+
+    /// The live long-name entries directly before the short entry at
+    /// `target`, at most [`LFN_MAX_ENTRIES`] of them.
+    fn long_name_run(
+        &mut self,
+        location: DirLocation,
+        target: EntryPlace,
+    ) -> Result<LongRun, FsError> {
+        let mut cursor = DirCursor::default();
+        let mut sector = [0u8; SECTOR_SIZE];
+        let mut run = LongRun::default();
+        while cursor.position < MAX_DIR_SLOTS {
+            let Some(lba) = self.dir_sector(location, &mut cursor, &mut sector)? else {
+                break;
+            };
+            let offset = (cursor.position % ENTRIES_PER_SECTOR) as usize * DIR_ENTRY_SIZE;
+            let raw = &sector[offset..offset + DIR_ENTRY_SIZE];
+            let place = EntryPlace { lba, offset };
+            if place == target {
+                return Ok(run);
+            }
+            if raw[0] == ENTRY_END {
+                break;
+            }
+            cursor.position += 1;
+            if raw[0] != ENTRY_DELETED && raw[11] & 0x3F == ATTR_LONG_NAME {
+                run.push(place);
+            } else {
+                run.len = 0;
+            }
+        }
+        Err(FsError::Corrupt)
     }
 
     /// Add one zeroed cluster to the end of the directory chain whose last
@@ -2780,6 +2918,164 @@ pub(crate) mod tests {
                 assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
                 writable(bytes.to_vec());
             }
+        }
+    }
+
+    #[test]
+    fn deletes_files_and_their_long_names() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_file(root, b"KEEP    TXT", None, &[10], b"keep");
+            image.add_file(
+                root,
+                b"MYHOLI~1JPG",
+                Some("My Holiday Photo.jpg"),
+                &[11, 12, 13],
+                &pattern(1400),
+            );
+            image.add_file(root, b"EMPTY      ", None, &[], b"");
+            image.add_dir(root, b"DOCS       ", None, &[20]);
+            image.add_file(20, b"INNER   BIN", None, &[21, 22], &pattern(700));
+            let layout = image.layout();
+            let mut fs = writable(image.into_bytes());
+            let cluster_count = fs.cluster_count();
+            fs.delete_file(b"/my holiday photo.JPG").unwrap();
+            fs.delete_file(b"/empty").unwrap();
+            fs.delete_file(b"/docs/inner.bin").unwrap();
+            // The freed slot and name can be used again.
+            fs.create_file(b"/new.txt", b"new").unwrap();
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+            let bytes = device.image();
+
+            let mut fs = reader(bytes);
+            let root_node = fs.root();
+            assert_eq!(list(&mut fs, &root_node), ["KEEP.TXT", "new.txt", "DOCS"]);
+            let docs = fs.lookup(b"/docs").unwrap();
+            assert!(list(&mut fs, &docs).is_empty());
+            assert_eq!(read_all(&mut fs, "/keep.txt"), b"keep");
+            assert_eq!(read_all(&mut fs, "/new.txt"), b"new");
+            for cluster in [11, 12, 13, 21, 22] {
+                assert_eq!(layout.entry(bytes, 0, cluster), 0, "cluster {cluster}");
+            }
+            // KEEP, DOCS, new.txt and (on FAT32) the root itself.
+            let root_dir = usize::from(kind == FatType::Fat32);
+            assert_eq!(used_clusters(bytes, layout, cluster_count), root_dir + 3);
+            assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
+        }
+    }
+
+    #[test]
+    fn refuses_bad_deletions_without_writing() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            image.add_file(root, b"OK      TXT", None, &[10], b"ok");
+            image.add_dir(root, b"DOCS       ", None, &[20]);
+            image.add_file(root, b"BROKEN  BIN", None, &[30, 31], &pattern(1000));
+            image.set_fat(31, 0);
+            let mut fs = recording(image.into_bytes());
+            assert_eq!(fs.delete_file(b"/ok.txt"), Err(FsError::ReadOnly));
+            fs.begin_writes().unwrap();
+            let before = writes(fs.device.ops());
+            let refused: [(&[u8], FsError); 6] = [
+                (b"/docs", FsError::NotAFile),
+                (b"/missing", FsError::NotFound),
+                (b"/ok.txt/x", FsError::NotADirectory),
+                (b"/", FsError::InvalidPath),
+                (b"/docs/..", FsError::InvalidPath),
+                (b"/broken.bin", FsError::Corrupt),
+            ];
+            for (path, error) in refused {
+                assert_eq!(fs.delete_file(path), Err(error), "{path:?}");
+            }
+            assert_eq!(writes(fs.device.ops()), before);
+            assert!(fs.is_writable());
+            assert_eq!(read_all(&mut fs, "/ok.txt"), b"ok");
+        }
+    }
+
+    /// Crash at every point of a deletion, with every reordering between
+    /// flushes: the file is intact or gone, and nothing else changes. The
+    /// long name of the deleted file spans two directory sectors.
+    #[test]
+    fn a_crash_while_deleting_leaves_the_file_intact_or_gone() {
+        for kind in WRITABLE {
+            let mut image = Image::new(kind);
+            let root = image.root();
+            let layout = image.layout();
+            if kind == FatType::Fat32 {
+                // The FAT32 root needs a second cluster for 17 entries.
+                image.chain(&[2, 3]);
+            }
+            let mut expected = Vec::new();
+            // 14 files fill slots 0..14; the long name takes slots 14 and 15
+            // and its short entry is the first slot of the next sector.
+            for index in 0..14u32 {
+                let short = std::format!("E{index:<7}TXT");
+                let short: [u8; 11] = short.as_bytes().try_into().unwrap();
+                image.add_file(root, &short, None, &[60 + index], b"e");
+                expected.push(std::format!("E{index}.TXT"));
+            }
+            let long = "A long file name.txt";
+            image.add_file(
+                root,
+                b"ALONGF~1TXT",
+                Some(long),
+                &[10, 11, 12],
+                &pattern(1300),
+            );
+            image.add_file(root, b"AFTER   TXT", None, &[40], b"after");
+            expected.push(String::from("AFTER.TXT"));
+            if kind == FatType::Fat32 {
+                image.add_fsinfo();
+            }
+            let base = image.into_bytes();
+            let mut with = expected.clone();
+            with.insert(14, String::from(long));
+
+            let mut fs = writable(base.clone());
+            fs.delete_file(long.as_bytes()).unwrap();
+            fs.end_writes().unwrap();
+            let device = fs.into_device();
+
+            let (mut saw_present, mut saw_gone) = (false, false);
+            for_each_crash_state(&base, device.ops(), 256, |point, bytes| {
+                let mut fs = reader(bytes);
+                let root_node = fs.root();
+                let names = list(&mut fs, &root_node);
+                if names == with {
+                    let path = std::format!("/{long}");
+                    assert_eq!(
+                        read_all(&mut fs, &path),
+                        pattern(1300),
+                        "crash point {point}"
+                    );
+                    saw_present = true;
+                } else {
+                    assert_eq!(names, expected, "crash point {point}");
+                    saw_gone = true;
+                }
+                assert_eq!(read_all(&mut fs, "/after.txt"), b"after");
+                if layout.entry(bytes, 0, 1) & layout.clean_bit() != 0 {
+                    assert!(
+                        layout.copies_agree_apart_from_state(bytes),
+                        "crash point {point}"
+                    );
+                }
+            });
+            assert!(saw_present && saw_gone);
+
+            let bytes = device.image();
+            let mut fs = reader(bytes);
+            let root_node = fs.root();
+            assert_eq!(list(&mut fs, &root_node), expected);
+            for cluster in [10, 11, 12] {
+                assert_eq!(layout.entry(bytes, 0, cluster), 0);
+            }
+            assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
+            writable(bytes.to_vec());
         }
     }
 }
