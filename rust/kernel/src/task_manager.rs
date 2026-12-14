@@ -361,7 +361,7 @@ mod tests {
             capacity: 3,
             round_robin_cursor: 2,
             current_task_id: TASK_INVALID_ID,
-            next_task_id: 1,
+            next_task_id: 4,
         };
         manager.tasks[0] = Task {
             id: 1,
