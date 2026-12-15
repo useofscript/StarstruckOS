@@ -136,6 +136,7 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 ### P6 — Desktop completion and performance validation
 
 - Complete the native application/service model and persistent user settings.
+- Build the built-in apps people expect from Windows and Linux: Settings (the control panel), Task Manager, File Explorer improvements, Updates and Security pages, then Notepad and Calculator. Each app is small (under 4 KiB of state, no heap), private (nothing leaves the machine; privacy settings start off) and a thin screen over the kernel's and the security work's own interfaces. Plan, app list and the kernel and security interfaces still missing: `docs/architecture/builtin-apps.md`.
 - Add a production compositor/display path, robust text editing, and a network-capable browser only after the network stack is ready.
 - Integrate the existing sound theme through a user-space audio service; missing audio hardware must not block boot.
 - Publish reproducible benchmarks for boot-to-interactive time, idle/loaded RAM, input latency, frame pacing, scheduler latency, syscalls, storage and power.
