@@ -3,9 +3,9 @@
 
 Usage: fyxa_sprite.py OUT.c NAME=PNG:HEIGHT [NAME=PNG:HEIGHT ...]
 
-Each PNG is scaled to HEIGHT pixels, its colours are reduced to a small
-palette (with a few alpha levels for soft edges), and each row is stored as
-runs of (length, palette index). Index 0 means "clear" and draws nothing.
+Each PNG is scaled to HEIGHT pixels (before trimming its clear border), its
+colours and see-through edge steps are reduced to one palette of up to 255
+entries, and each row is stored as runs of (length, palette index). Index 0 means "clear" and draws nothing.
 The output is a C file of const tables, so the art costs read-only kernel
 image bytes only and nothing is decoded into RAM: the desktop draws the runs
 straight into the frame (kernel/x86_64/mascot.c).
@@ -16,27 +16,32 @@ committed, so building StarstruckOS does not need Python or Pillow.
 import sys
 from PIL import Image
 
-ALPHA_LEVELS = 6        # 0 and 255 plus four soft-edge steps
-COLOURS = 64            # palette colours before alpha is applied
-
-
-def quantise_alpha(a):
-    if a < 16:
-        return 0
-    step = 255 / (ALPHA_LEVELS - 1)
-    return int(round(round(a / step) * step))
+COLOURS = 255           # palette entries besides entry 0 ("clear")
+CLEAR_BELOW = 8         # alpha under this is treated as fully clear
 
 
 def encode(path, height):
     src = Image.open(path).convert("RGBA")
     width = max(1, round(src.width * height / src.height))
     img = src.resize((width, height), Image.LANCZOS)
-    # Pick the palette from the visible pixels only.
-    rgb = Image.new("RGB", img.size, (255, 255, 255))
-    rgb.paste(img, mask=img.split()[3])
-    pal_img = rgb.quantize(COLOURS, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-    flat_pal = pal_img.getpalette()[: COLOURS * 3]
+    # Trim the clear border so her lowest pixel is the sprite's last row:
+    # the desktop starts her reflection right under that row, so any clear
+    # rows left here would show up as a gap between her feet and the floor.
+    box = img.split()[3].point(lambda a: 255 if a >= CLEAR_BELOW else 0).getbbox()
+    if box is None:
+        raise SystemExit(f"{path}: nothing visible")
+    img = img.crop(box)
+    width, height = img.size
     px = img.load()
+    for y in range(height):
+        for x in range(width):
+            if px[x, y][3] < CLEAR_BELOW:
+                px[x, y] = (0, 0, 0, 0)
+    # One shared palette of colour + alpha, so soft edges keep their own
+    # colour and many see-through steps instead of being snapped (that
+    # snapping is what made the old edges look jagged).
+    pal_img = img.quantize(COLOURS, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+    flat = pal_img.getpalette(rawmode="RGBA")
     q = pal_img.load()
     palette = [0]          # entry 0: clear
     index_of = {}
@@ -44,24 +49,11 @@ def encode(path, height):
     for y in range(height):
         row = []
         for x in range(width):
-            a = quantise_alpha(px[x, y][3])
-            if a == 0:
+            c = q[x, y]
+            r, g, b, a = flat[c * 4: c * 4 + 4]
+            if a < CLEAR_BELOW or px[x, y][3] == 0:
                 row.append(0)
                 continue
-            # Edge pixels were pasted onto white; take their own colour back.
-            r, g, b = px[x, y][:3]
-            if a == 255:
-                c = q[x, y]
-                r, g, b = flat_pal[c * 3: c * 3 + 3]
-            else:
-                # snap soft edges to the nearest palette colour too
-                best, bd = 0, 1 << 30
-                for c in range(COLOURS):
-                    pr, pg, pb = flat_pal[c * 3: c * 3 + 3]
-                    d = (pr - r) ** 2 + (pg - g) ** 2 + (pb - b) ** 2
-                    if d < bd:
-                        best, bd = c, d
-                r, g, b = flat_pal[best * 3: best * 3 + 3]
             argb = (a << 24) | (r << 16) | (g << 8) | b
             if argb not in index_of:
                 index_of[argb] = len(palette)

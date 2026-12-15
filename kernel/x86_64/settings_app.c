@@ -245,7 +245,7 @@ static void draw_about(struct starstruck_renderer2d *renderer,
                        int32_t x, int32_t y, uint32_t width, uint32_t height)
 {
     const struct starstruck_sprite *fyxa = &starstruck_mascot_about;
-    const uint32_t gap = 4U, reflect_rows = 28U;
+    const uint32_t gap = 0U, reflect_rows = 28U;
     int32_t row = y + STARSTRUCK_SETTINGS_ROW_Y;
 
     draw_heading(renderer, x, y, "About", "Made to be fast, light and private.");
@@ -262,8 +262,8 @@ static void draw_about(struct starstruck_renderer2d *renderer,
         "No telemetry. No ads.", SETTINGS_MUTED, 1U);
     starstruck_renderer2d_text(renderer, x, row + 124,
         "No account needed.", SETTINGS_MUTED, 1U);
-    /* Fyxa hovers at the bottom right with her reflection under her, if
-     * there is room beside the text. */
+    /* Fyxa rests at the bottom right with her reflection starting right
+     * under her (no gap), if there is room beside the text. */
     if (width >= 200U + fyxa->width &&
         height >= 20U + fyxa->height + gap + reflect_rows) {
         int32_t fx = x + (int32_t)width - (int32_t)fyxa->width - 6;
@@ -333,15 +333,16 @@ void starstruck_settings_draw(
             starstruck_renderer2d_text(renderer, content_x, y + STARSTRUCK_SETTINGS_ROW_Y + 20,
                 page_plans[state->page], SETTINGS_MUTED, 1U);
             /* Fyxa keeps her own page company until it is built: standing
-             * with open hands (Script's pick), hovering over her reflection. */
+             * with open hands (Script's pick), feet on the glass: her
+             * reflection starts right under her feet, with no gap. */
             if (state->page == STARSTRUCK_SETTINGS_PAGE_FYXA &&
-                content_width >= 260U + starstruck_mascot_standing.width &&
-                height >= 70U + starstruck_mascot_standing.height) {
+                content_width >= 236U + starstruck_mascot_standing.width &&
+                height >= 50U + starstruck_mascot_standing.height) {
                 const struct starstruck_sprite *fyxa = &starstruck_mascot_standing;
                 int32_t fx = content_x + (int32_t)content_width - (int32_t)fyxa->width - 24;
-                int32_t fy = y + (int32_t)height - (int32_t)fyxa->height - 44;
+                int32_t fy = y + (int32_t)height - (int32_t)fyxa->height - 40;
                 (void)starstruck_sprite_draw_hovering(renderer, fyxa, fx, fy,
-                    4U, 30U, 130U);
+                    0U, 30U, 130U);
             }
         }
         break;

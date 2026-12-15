@@ -839,8 +839,9 @@ static void welcome_fyxa(
 {
     const struct starstruck_sprite *fyxa = &starstruck_mascot_welcome;
     /* She waves from the right side, cropped at the waist and fading out
-     * there (Script's pick), over a small gap and her fading reflection. */
-    const uint32_t gap = 4U, reflect_rows = 26U;
+     * there (Script's pick), with her fading reflection starting right
+     * under her lowest row so she sits on the glass (no gap). */
+    const uint32_t gap = 0U, reflect_rows = 26U;
     int32_t fx = x + (int32_t)width - (int32_t)fyxa->width - 26;
     int32_t fy = y + (int32_t)height - (int32_t)fyxa->height -
         (int32_t)(gap + reflect_rows) - 6;

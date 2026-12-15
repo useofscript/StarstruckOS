@@ -33,15 +33,46 @@ static void test_art_is_well_formed(void)
     /* The sizes the layouts were built around (mascot.h). */
     assert(starstruck_mascot_welcome.width == 135U && starstruck_mascot_welcome.height == 150U);
     assert(starstruck_mascot_about.width == 137U && starstruck_mascot_about.height == 76U);
-    assert(starstruck_mascot_standing.width == 91U && starstruck_mascot_standing.height == 180U);
-    assert(starstruck_mascot_wrench.width == 52U && starstruck_mascot_wrench.height == 56U);
+    assert(starstruck_mascot_standing.width == 101U && starstruck_mascot_standing.height == 200U);
+    assert(starstruck_mascot_wrench.width == 46U && starstruck_mascot_wrench.height == 56U);
     assert(starstruck_mascot_badge.width == 20U && starstruck_mascot_badge.height == 24U);
     /* Keep all of Fyxa's in-OS art small: under 48 KiB of read-only data,
      * read straight from the kernel image and never copied into RAM. (Was
-     * 40 KiB; raised for the standing and wrench poses Script asked for.) */
+     * 40 KiB; raised for the standing and wrench poses Script asked for.
+     * The sharper encoder brought the total down to about 36 KB.) */
     assert(art_bytes(&starstruck_mascot_welcome) + art_bytes(&starstruck_mascot_about) +
         art_bytes(&starstruck_mascot_standing) + art_bytes(&starstruck_mascot_wrench) +
         art_bytes(&starstruck_mascot_badge) < 48U * 1024U);
+}
+
+/* Does this row of the sprite draw anything? */
+static int row_has_ink(const struct starstruck_sprite *sprite, uint32_t want)
+{
+    uint32_t offset = 0U, row, column;
+    for (row = 0U; row < sprite->height; ++row)
+        for (column = 0U; column < sprite->width; offset += 2U) {
+            if (row == want && sprite->runs[offset + 1U] != 0U)
+                return 1;
+            column += sprite->runs[offset];
+        }
+    return 0;
+}
+
+static void test_art_has_no_clear_border(void)
+{
+    /* Each picture is trimmed to what she covers, so her lowest row is the
+     * sprite's last row: the reflection then starts right at her feet, with
+     * no see-through gap that would make her look like she floats. */
+    const struct starstruck_sprite *all[5] = {
+        &starstruck_mascot_welcome, &starstruck_mascot_about,
+        &starstruck_mascot_standing, &starstruck_mascot_wrench,
+        &starstruck_mascot_badge
+    };
+    uint32_t i;
+    for (i = 0U; i < 5U; ++i) {
+        assert(row_has_ink(all[i], 0U));
+        assert(row_has_ink(all[i], all[i]->height - 1U));
+    }
 }
 
 static void test_bad_runs_are_refused(void)
@@ -129,13 +160,32 @@ static void test_draw_stays_in_its_box_and_clip(void)
     free(pixels);
 }
 
+static void test_reflection_can_start_right_at_her_feet(void)
+{
+    /* With no gap, the row under her lowest row is already reflection. */
+    const struct starstruck_sprite *fyxa = &starstruck_mascot_standing;
+    struct starstruck_framebuffer_info info = screen_info();
+    struct starstruck_renderer2d renderer;
+    uint32_t *pixels = calloc(SCREEN_W * SCREEN_H, sizeof(uint32_t));
+    const int32_t left = 20, top = 10;
+    uint32_t x, under = 0U;
+
+    assert(pixels != 0);
+    assert(starstruck_renderer2d_init(&renderer, pixels, info.byte_size, &info));
+    assert(starstruck_sprite_draw_hovering(&renderer, fyxa, left, top, 0U, 30U, 130U) == 1);
+    for (x = 0U; x < fyxa->width; ++x)
+        under |= pixels[(uint32_t)(top + (int32_t)fyxa->height) * SCREEN_W + (uint32_t)left + x];
+    assert(under != 0U);
+    free(pixels);
+}
+
 static void test_hovering_leaves_a_gap_then_a_fading_reflection(void)
 {
     const struct starstruck_sprite *fyxa = &starstruck_mascot_standing;
     struct starstruck_framebuffer_info info = screen_info();
     struct starstruck_renderer2d renderer;
     uint32_t *pixels = calloc(SCREEN_W * SCREEN_H, sizeof(uint32_t));
-    const int32_t left = 20, top = 10;
+    const int32_t left = 20, top = 4;
     const uint32_t gap = 6U, rows = 30U;
     uint32_t x, y, first = 0U, last = 0U;
     int32_t bottom = top + (int32_t)fyxa->height;
@@ -182,8 +232,10 @@ static void test_hovering_leaves_a_gap_then_a_fading_reflection(void)
 int main(void)
 {
     test_art_is_well_formed();
+    test_art_has_no_clear_border();
     test_bad_runs_are_refused();
     test_draw_stays_in_its_box_and_clip();
+    test_reflection_can_start_right_at_her_feet();
     test_hovering_leaves_a_gap_then_a_fading_reflection();
     puts("x86-64 mascot (Fyxa) tests passed");
     return 0;

@@ -28,10 +28,10 @@ struct starstruck_sprite {
 extern const struct starstruck_sprite starstruck_mascot_welcome;
 /* Lying on her side, from Script's picture: Settings > About (137 x 76). */
 extern const struct starstruck_sprite starstruck_mascot_about;
-/* Standing with open hands (Script's pick): the Fyxa page in Settings (91 x 180). */
+/* Standing with open hands (Script's pick): the Fyxa page in Settings (101 x 200). */
 extern const struct starstruck_sprite starstruck_mascot_standing;
 /* Holding a wrench (Script's pick), cropped below her hand on her hip:
- * Settings > Updates, peeking up from the bottom corner (52 x 56). */
+ * Settings > Updates, peeking up from the bottom corner (46 x 56). */
 extern const struct starstruck_sprite starstruck_mascot_wrench;
 /* The same head icon for small icon spots (20 x 24). */
 extern const struct starstruck_sprite starstruck_mascot_badge;
