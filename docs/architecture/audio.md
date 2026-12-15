@@ -1,0 +1,240 @@
+# Audio: drivers, mixer, virtual surround and driver management
+
+Status: design (Dec 15, 2026). Owned by the device-drivers work. The screens
+(the volume flyout, the audio menu, Settings > Sound and the device list) are
+built by the Desktop work; this page defines what sits under them and the calls
+those screens make. Section 5 is written for that work.
+
+## 1. What we are building
+
+Clicking the volume icon should open an audio menu where a person can:
+
+- move the volume slider and mute;
+- pick which output (speakers, headphones) and which input (microphone) to use;
+- turn on StarstruckOS virtual surround for headphones;
+- open advanced settings, like Windows' Sound control panel and Device
+  Manager, to see each device, its format, which driver runs it, and turn a
+  device off or on where that is safe.
+
+Everything runs on the computer. No driver, mixer or settings page sends any
+data anywhere, asks a server for device names, or records what is played.
+
+## 2. Rules every audio part follows
+
+1. **Missing audio never blocks boot.** No sound card, a broken codec or a
+   driver error leaves the system running with an empty device list. Every
+   driver step has a time limit and gives up quietly, with one line in the
+   debug log.
+2. **Small and fixed.** No heap. Every table has a fixed size (4 audio
+   devices each way, as the menu's interface allows). The audio engine is
+   1216 bytes; the surround engine under 4 KiB.
+3. **Cheap at run time.** Mixing and surround use whole-number (fixed-point)
+   math, which is fast in the kernel and gives the same result on every
+   machine. Surround costs about 16 small filters per sample at 48 kHz.
+4. **Private.** Nothing leaves the machine. Device names come from a table
+   built into the OS, not from the internet.
+5. **One way in.** The screens only use the calls in section 5. They never
+   touch hardware registers or driver tables.
+6. **QEMU first.** Drivers are tested in QEMU with OVMF. Real hardware comes
+   later, with a published list of what has been tested.
+
+## 3. The layers
+
+```
+Desktop: volume flyout, audio menu, Settings > Sound, Devices page
+                |  calls in section 5 (C ABI, fixed-size structs)
+Audio core (Rust, no heap): mixer, device list, virtual surround
+                |
+Audio drivers (Rust): Intel HD Audio first, virtio-sound later
+                |
+PCI (existing code: kernel/x86_64/pci.c, rust/kernel/src/virtio/pci.rs)
+```
+
+- **Drivers** find the hardware, start it, and turn a stream of samples into
+  sound. They report each output and input they find to the audio core.
+- **Audio core** keeps the device list, the default output and input, each
+  device's volume and mute, and the surround setting. It applies volume and
+  surround to the samples before the driver plays them.
+- Today the audio core is a library inside the kernel, because processes and
+  messages between them (roadmap P3) do not exist yet. When they do, it moves
+  into the user-space audio service (roadmap P6). The calls in section 5 keep
+  the same shape then, so the screens do not need to change much.
+
+Code:
+
+| Part | File |
+| --- | --- |
+| The menu's interface (Desktop work) | `kernel/x86_64/audio_source.h`, plan in `builtin-apps.md` 3.3 |
+| Audio engine: the real backend behind that interface | `rust/kernel/src/audio/engine.rs`, C header `kernel/x86_64/audio_engine.h` |
+| Virtual surround | `rust/kernel/src/audio/surround.rs` (planned) |
+| Intel HD Audio driver | `rust/kernel/src/drivers/hda.rs` (planned) |
+| Whole-system device list | `rust/kernel/src/drivers/device_list.rs` (planned) |
+
+## 4. Drivers
+
+### 4.1 Intel High Definition Audio (first)
+
+HD Audio is what almost every PC since 2004 uses for its built-in sound, and
+QEMU emulates it (`-device ich9-intel-hda -device hda-output`). It is a PCI
+device with class 0x04, subclass 0x03.
+
+Steps, each its own small change:
+
+1. **Find it.** During the PCI scan, note class 0x0403 functions. Read only.
+2. **Start it.** Map its registers, reset the controller, and read which
+   codecs answered. Give up after a time limit; never stop boot.
+3. **Learn the codec.** Send codec commands through the command ring
+   (CORB/RIRB) to find the output converters (DACs), input converters (ADCs)
+   and the pins they connect to (speaker, headphone jack, line out,
+   microphone). Each usable pin becomes one device in the audio core.
+4. **Play.** Set up one output stream at 48 kHz, 16-bit stereo, with a small
+   ring of buffers (two 4 KiB halves, about 21 ms each). In QEMU the test
+   records what was played to a WAV file and checks it is not silent.
+5. **Record** (later): the same for one input stream.
+
+Interrupts are not needed at first: the driver checks the stream position
+when the mixer asks for more samples.
+
+### 4.2 virtio-sound (later)
+
+QEMU also offers virtio-sound. It reuses the virtio queue code the storage
+work already has. HD Audio comes first because real PCs have it; virtio-sound
+is a cheap second driver for virtual machines.
+
+### 4.3 Other hardware
+
+USB audio (headsets, USB DACs) needs the USB stack first. HDMI and
+DisplayPort audio come through the GPU's own HD Audio function and will show
+up through the same driver once the GPU work exists.
+
+## 5. For the Desktop and Settings work
+
+The Desktop work already defined what the screens need
+(`builtin-apps.md` section 3.3) and the interface they call:
+`struct starstruck_audio_backend` in `kernel/x86_64/audio_source.h`, a table
+of function pointers with a placeholder that shows sample devices. The
+drivers work does not add a second interface. It provides the real backend
+for that same table.
+
+### 5.1 Switching from the placeholder to real sound
+
+```c
+#include "audio_engine.h"
+
+static struct starstruck_audio_engine audio_engine;
+
+starstruck_audio_engine_init(&audio_engine);
+starstruck_audio_engine_attach(&audio_engine, &audio_backend);
+```
+
+`audio_backend` is the `struct starstruck_audio_backend` the menu already
+uses. After the attach call every menu call goes to the engine. Until a
+driver finds hardware the device lists are empty and `sample_data` is 0, so
+the menu shows "no sound devices" rather than sample ones.
+
+### 5.2 How the engine answers each call
+
+All calls return 1 for done and 0 for refused, as `audio_source.h` says.
+
+| Call | What the engine does | Refused when |
+| --- | --- | --- |
+| `snapshot` | Copies its state. `generation` goes up on every change, including a device being plugged in or removed by a driver. | Null pointer. |
+| `set_volume` | Stores 0 to 100 for output or input. Playback turns it into loudness on a curve (percent cubed), so 50% sounds about half as loud. | Above 100, bad direction. |
+| `set_mute` | Stores mute for output or input. | Bad direction. |
+| `set_default` | Makes that device the one used. Exactly one default per direction while any device is turned on. | Unknown id, id of the other direction, device turned off. |
+| `set_surround` | Turns virtual surround on or off. `surround_supported` is 1 only while the default output is headphones; choosing speakers turns surround off. | Turning on while not supported. |
+| `driver_info` | Fills driver name, version, bus, vendor and device ids, sample rate, bits, status, and the failure reason. | Unknown id. |
+| `set_enabled` | Turns a device off or on. If the default is turned off, the next device that is on becomes the default. | Unknown id; turning on a device whose driver failed. |
+| `restart_driver` | Refused until the HD Audio driver can restart itself (step 5 below). | Always, for now. |
+
+Device names are uppercase plain ASCII, as the menu's font needs; the
+engine converts what drivers report.
+
+### 5.3 Memory
+
+The engine is 1216 bytes of kernel memory, reserved by the kernel. The menu's
+own copy of a snapshot is 336 bytes.
+
+## 6. StarstruckOS virtual surround
+
+Razer's 7.1 surround is closed, so StarstruckOS has its own. It makes sound
+in ordinary stereo headphones seem to come from speakers placed around you.
+
+**How it works.** Each of the eight 7.1 channels is treated as a speaker at a
+fixed angle (front left 30 degrees, centre 0, front right 30, side 90 each
+way, rear 135 each way, and the bass channel mixed into the front). For each
+ear, each speaker's sound gets:
+
+- a small delay, because sound reaches the far ear later (up to about 0.7 ms);
+- a head-shadow filter, because the head blocks high sounds from the far
+  side more than low ones;
+- a gain, so the near ear hears it louder.
+
+This is the "spherical head" model (Brown and Duda, *A Structural Model for
+Binaural Sound Synthesis*, IEEE 1998). It is described in published papers,
+needs no measured data, and so has no licence question. It costs a few small
+filters per sample.
+
+Stereo music and games that only send two channels are placed on the two
+front speakers, with a little of each fed to the rear pair for space.
+
+**Later option.** Measured head responses can make placement sharper. If we
+add them, we use a set with a clear open licence and cite it here (for
+example the SADIE II database from the University of York, Apache 2.0). Not
+needed for the first version.
+
+**Limits we are honest about.** Virtual surround is a trick on the ear; it
+works best with headphones and varies by person. It is off by default.
+
+## 7. Driver management (like Device Manager)
+
+For sound devices, the menu's interface already covers this: `driver_info`,
+`set_enabled` and `restart_driver` (section 5). A later page can list all
+hardware, not only sound, the way Windows' Device Manager does. It would be
+one read-only snapshot plus one action, offered to the Desktop work first:
+
+- each entry: category (audio, display, input, storage, USB, network,
+  bridge, other), where it sits (PCI bus, device and function, or built in),
+  vendor and device numbers, a short name from a table built into the OS,
+  the driver bound to it (or none), its state (running, turned off, no
+  driver, error), and whether it may be turned off;
+- one action: turn a device off or on.
+
+**Safety rules for turning a device off** (sound devices follow them too):
+
+- Never the disk the system started from, the display in use, the interrupt
+  and timer controllers, or the last working keyboard or pointer. These show
+  the reason instead of the button.
+- Sound, USB and network devices may be turned off and back on.
+- Turning a device off stops its driver and turns off its access to memory
+  (bus mastering) before the change is reported as done.
+- Once the privileged broker exists (roadmap P3), the change goes through it
+  and checks that the owner asked.
+- The choice lasts for this session; keeping it across restarts waits for
+  persistent settings (roadmap P6).
+
+Installing or replacing drivers is not offered: drivers are part of the OS
+and come with signed updates.
+
+## 8. Order of work
+
+| Step | What | Status |
+| --- | --- | --- |
+| 1 | This page, the audio engine behind the menu's interface, roadmap items | This change |
+| 2 | Find HD Audio controllers in the PCI scan; QEMU test adds one | Planned |
+| 3 | Reset the controller, read the codecs, list outputs and inputs | Planned |
+| 4 | Play a test tone in QEMU, checked from a recorded WAV file | Planned |
+| 5 | Apply volume and mute to playback | Planned |
+| 6 | Virtual surround engine with host tests | Planned |
+| 7 | Whole-system device list, if the Desktop work wants that page | Planned |
+| 8 | Microphone input, virtio-sound | Later |
+
+## 9. Tests
+
+- Rust unit tests for every rule in the engine and surround code
+  (`cargo test -p starstruck-kernel`), including the backend table itself.
+- Once the menu's interface is on `main`, a C test that attaches the engine
+  to a `struct starstruck_audio_backend` and drives it through the
+  `audio_source.h` wrappers.
+- QEMU boot test (`make test-uefi`): with an HD Audio device, the log shows
+  it found and started; without one, boot finishes the same as before.
