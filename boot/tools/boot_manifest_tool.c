@@ -17,6 +17,23 @@
  *   verify PUBLIC MANIFEST [--minimum-svn N]
  *       Checks a manifest's structure, signature and version.
  *
+ *   pack-update SECRET OUT_DIR --svn N --release N --from N
+ *               --boot-manifest FILE --kernel FILE [--initrd FILE]
+ *               [--system NAME FILE ...] [--days D] [--issued T] [--layout N]
+ *       Builds an update bundle (docs/security/UPDATE_MANIFEST.md): creates
+ *       OUT_DIR (it must not exist yet), copies each file in under its bundle
+ *       name, and writes a signed update.manifest listing them. --from is the
+ *       oldest installed release that may upgrade; --days (default 30) sets
+ *       the expiry after --issued (default now, seconds since 1970). The
+ *       boot manifest must already be signed with the same key and carry the
+ *       same SVN and release. The bundle is checked with the updater's own
+ *       code before the tool reports success.
+ *
+ *   verify-update PUBLIC DIR [--installed N] [--minimum-svn N] [--layout N]
+ *                 [--now T | --allow-stale]
+ *       Checks a bundle the way the updater will: the manifest, then every
+ *       listed file and the boot manifest.
+ *
  * Builds on Linux; uses only the C library and the vendored Monocypher.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -27,6 +44,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "boot_manifest.h"
@@ -34,6 +52,8 @@
 #include "boot_verify.h"
 #include "monocypher-ed25519.h"
 #include "monocypher.h"
+#include "update_manifest.h"
+#include "update_manifest_writer.h"
 
 static int fail(const char *message, const char *detail)
 {
@@ -329,10 +349,391 @@ static int cmd_verify(int argc, char **argv)
     return 0;
 }
 
+/* ---- Update bundles ---- */
+
+#define UPDATE_MANIFEST_FILE "update.manifest"
+#define COPY_CHUNK 65536u
+
+/*
+ * Streams `from` into a new file `to` (if to != NULL), hashing what is
+ * written. Fails if the file is larger than the update limit.
+ */
+static int copy_and_hash(const char *from, const char *to, uint64_t *size,
+                         uint8_t hash[STARSTRUCK_BOOT_MANIFEST_SHA512_SIZE])
+{
+    static uint8_t buffer[COPY_CHUNK];
+    crypto_sha512_ctx ctx;
+    FILE *in = fopen(from, "rb");
+    int out = -1;
+    uint64_t total = 0;
+    size_t n;
+    int rc = 0;
+
+    if (in == NULL)
+        return -1;
+    if (to != NULL) {
+        out = open(to, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (out < 0) {
+            (void)fclose(in);
+            return -1;
+        }
+    }
+    crypto_sha512_init(&ctx);
+    while ((n = fread(buffer, 1, sizeof(buffer), in)) > 0) {
+        size_t done = 0;
+
+        total += n;
+        if (total > STARSTRUCK_UPDATE_MANIFEST_MAX_FILE_SIZE) {
+            rc = -1;
+            break;
+        }
+        crypto_sha512_update(&ctx, buffer, n);
+        while (out >= 0 && done < n) {
+            ssize_t w = write(out, buffer + done, n - done);
+            if (w <= 0) {
+                rc = -1;
+                break;
+            }
+            done += (size_t)w;
+        }
+        if (rc != 0)
+            break;
+    }
+    if (ferror(in))
+        rc = -1;
+    (void)fclose(in);
+    if (out >= 0 && close(out) != 0)
+        rc = -1;
+    crypto_sha512_final(&ctx, hash);
+    *size = total;
+    return rc;
+}
+
+/* Same rule as the checker: [a-z0-9._-], 1..79 chars, no leading '.'. */
+static int bundle_name_ok(const char *name)
+{
+    size_t len = strlen(name);
+    size_t i;
+
+    if (len == 0u || len >= STARSTRUCK_UPDATE_MANIFEST_NAME_SIZE || name[0] == '.')
+        return 0;
+    for (i = 0; i < len; ++i) {
+        char c = name[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' ||
+              c == '_' || c == '-'))
+            return 0;
+    }
+    return strcmp(name, UPDATE_MANIFEST_FILE) != 0;
+}
+
+static int join_path(char *out, size_t capacity, const char *dir, const char *name)
+{
+    int n = snprintf(out, capacity, "%s/%s", dir, name);
+    return (n < 0 || (size_t)n >= capacity) ? -1 : 0;
+}
+
+static const char *update_result_name(enum starstruck_update_manifest_result r)
+{
+    switch (r) {
+    case STARSTRUCK_UPDATE_MANIFEST_OK: return "ok";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_UNKNOWN_KEY: return "signed by a key that is not trusted";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_SIGNATURE: return "signature does not match";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_CLOCK_UNKNOWN: return "clock unknown (use --now or --allow-stale)";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_EXPIRED: return "expired";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_NOT_YET_VALID: return "issued in the future";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_ROLLBACK: return "security version below the minimum";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_NOT_NEWER: return "not newer than the installed release";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_UPGRADE_PATH: return "installed release too old to upgrade from";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_SLOT_LAYOUT: return "needs a newer slot layout";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_FILE_MISMATCH: return "a file differs from the manifest";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_BOOT_MANIFEST: return "boot manifest does not match the update";
+    case STARSTRUCK_UPDATE_MANIFEST_ERR_MISSING_FILE: return "a required file is missing";
+    default: return "malformed manifest";
+    }
+}
+
+/* Checks every listed file in dir, then the boot manifest. */
+static enum starstruck_update_manifest_result check_bundle_files(
+    const char *dir, const struct starstruck_update_manifest *m,
+    const struct starstruck_update_context *context, const char **bad_name)
+{
+    char path[4096];
+    uint8_t hash[STARSTRUCK_BOOT_MANIFEST_SHA512_SIZE];
+    const struct starstruck_update_manifest_entry *bm_entry;
+    uint8_t *data = NULL;
+    size_t data_size = 0;
+    enum starstruck_update_manifest_result r;
+    uint32_t i;
+
+    for (i = 0; i < m->entry_count; ++i) {
+        uint64_t size = 0;
+
+        *bad_name = m->entries[i].name;
+        if (join_path(path, sizeof(path), dir, m->entries[i].name) != 0 ||
+            copy_and_hash(path, NULL, &size, hash) != 0)
+            return STARSTRUCK_UPDATE_MANIFEST_ERR_FILE_MISMATCH;
+        r = starstruck_update_manifest_check_file(&m->entries[i], size, hash);
+        if (r != STARSTRUCK_UPDATE_MANIFEST_OK)
+            return r;
+    }
+    bm_entry = starstruck_update_manifest_find(m, STARSTRUCK_UPDATE_FILE_BOOT_MANIFEST);
+    *bad_name = bm_entry->name;
+    if (join_path(path, sizeof(path), dir, bm_entry->name) != 0 ||
+        read_file(path, &data, &data_size, STARSTRUCK_BOOT_MANIFEST_MAX_SIZE) != 0)
+        return STARSTRUCK_UPDATE_MANIFEST_ERR_BOOT_MANIFEST;
+    r = starstruck_update_manifest_check_boot_manifest(m, data, data_size, context);
+    free(data);
+    *bad_name = NULL;
+    return r;
+}
+
+static int add_bundle_file(struct starstruck_update_manifest *m, const char *dir,
+                           uint32_t role, const char *name, const char *source)
+{
+    struct starstruck_update_manifest_entry *e;
+    char path[4096];
+    uint32_t i;
+
+    if (m->entry_count >= STARSTRUCK_UPDATE_MANIFEST_MAX_ENTRIES)
+        return fail("too many files (at most 8)", NULL);
+    if (!bundle_name_ok(name))
+        return fail("bad bundle name (use a-z 0-9 . _ -, not starting with '.')", name);
+    for (i = 0; i < m->entry_count; ++i)
+        if (strcmp(m->entries[i].name, name) == 0)
+            return fail("name used twice", name);
+    e = &m->entries[m->entry_count];
+    memset(e, 0, sizeof(*e));
+    e->role = role;
+    memcpy(e->name, name, strlen(name));
+    if (join_path(path, sizeof(path), dir, name) != 0 ||
+        copy_and_hash(source, path, &e->file_size, e->sha512) != 0)
+        return fail("cannot copy file (missing, unreadable or over 1 GiB)", source);
+    if (e->file_size == 0u)
+        return fail("empty file", source);
+    ++m->entry_count;
+    return 0;
+}
+
+static int cmd_pack_update(int argc, char **argv)
+{
+    struct starstruck_update_manifest m;
+    struct starstruck_update_manifest check;
+    struct starstruck_update_context context;
+    struct starstruck_boot_key key;
+    enum starstruck_update_manifest_result r;
+    const char *boot_manifest = NULL;
+    const char *kernel = NULL;
+    const char *initrd = NULL;
+    const char *system_names[STARSTRUCK_UPDATE_MANIFEST_MAX_ENTRIES];
+    const char *system_files[STARSTRUCK_UPDATE_MANIFEST_MAX_ENTRIES];
+    const char *bad_name = NULL;
+    size_t system_count = 0;
+    uint8_t secret_key[64];
+    uint8_t out[STARSTRUCK_UPDATE_MANIFEST_MAX_SIZE];
+    char path[4096];
+    uint64_t value;
+    uint64_t days = 30;
+    size_t size;
+    size_t k;
+    int have_svn = 0, have_release = 0, have_from = 0, have_issued = 0;
+    int i;
+
+    if (argc < 2)
+        return fail("usage: pack-update SECRET OUT_DIR --svn N --release N --from N "
+                    "--boot-manifest FILE --kernel FILE [--initrd FILE] "
+                    "[--system NAME FILE ...] [--days D] [--issued T] [--layout N]", NULL);
+    memset(&m, 0, sizeof(m));
+    m.slot_layout_version = 1;
+    for (i = 2; i < argc; ++i) {
+        const char *opt = argv[i];
+
+        if (strcmp(opt, "--system") == 0 && i + 2 < argc) {
+            if (system_count >= STARSTRUCK_UPDATE_MANIFEST_MAX_ENTRIES)
+                return fail("too many files (at most 8)", NULL);
+            system_names[system_count] = argv[i + 1];
+            system_files[system_count] = argv[i + 2];
+            ++system_count;
+            i += 2;
+            continue;
+        }
+        if (i + 1 >= argc)
+            return fail("unknown or incomplete option", opt);
+        ++i;
+        if (strcmp(opt, "--boot-manifest") == 0) {
+            boot_manifest = argv[i];
+        } else if (strcmp(opt, "--kernel") == 0) {
+            kernel = argv[i];
+        } else if (strcmp(opt, "--initrd") == 0) {
+            initrd = argv[i];
+        } else if (parse_u64(argv[i], UINT64_MAX, &value) != 0) {
+            return fail("bad number", argv[i]);
+        } else if (strcmp(opt, "--svn") == 0 && value <= UINT32_MAX) {
+            m.security_version = (uint32_t)value;
+            have_svn = 1;
+        } else if (strcmp(opt, "--release") == 0) {
+            m.release_id = value;
+            have_release = 1;
+        } else if (strcmp(opt, "--from") == 0) {
+            m.minimum_from_release = value;
+            have_from = 1;
+        } else if (strcmp(opt, "--days") == 0 && value >= 1u && value <= 366u) {
+            days = value;
+        } else if (strcmp(opt, "--issued") == 0 && value != 0u) {
+            m.issued_at = value;
+            have_issued = 1;
+        } else if (strcmp(opt, "--layout") == 0 && value <= UINT16_MAX) {
+            m.slot_layout_version = (uint16_t)value;
+        } else {
+            return fail("unknown option or value out of range", opt);
+        }
+    }
+    if (!have_svn || !have_release || !have_from)
+        return fail("--svn, --release and --from are required", NULL);
+    if (m.minimum_from_release >= m.release_id)
+        return fail("--from must be lower than --release", NULL);
+    if (boot_manifest == NULL || kernel == NULL)
+        return fail("--boot-manifest and --kernel are required", NULL);
+    if (!have_issued)
+        m.issued_at = (uint64_t)time(NULL);
+    m.expires_at = m.issued_at + days * UINT64_C(86400);
+
+    if (read_exact(argv[0], secret_key, sizeof(secret_key)) != 0)
+        return fail("secret key must be a 64-byte file", argv[0]);
+    memcpy(key.public_key, secret_key + 32, sizeof(key.public_key));
+    starstruck_boot_key_id(key.public_key, key.key_id);
+    memcpy(m.key_id, key.key_id, sizeof(m.key_id));
+
+    if (mkdir(argv[1], 0755) != 0) {
+        crypto_wipe(secret_key, sizeof(secret_key));
+        return fail("cannot create output folder (it must not exist yet)", argv[1]);
+    }
+    if (add_bundle_file(&m, argv[1], STARSTRUCK_UPDATE_FILE_BOOT_MANIFEST,
+                        "boot.manifest", boot_manifest) != 0 ||
+        add_bundle_file(&m, argv[1], STARSTRUCK_UPDATE_FILE_KERNEL,
+                        "kernel.elf", kernel) != 0 ||
+        (initrd != NULL &&
+         add_bundle_file(&m, argv[1], STARSTRUCK_UPDATE_FILE_INITRD,
+                         "initrd.img", initrd) != 0)) {
+        crypto_wipe(secret_key, sizeof(secret_key));
+        return 1;
+    }
+    for (k = 0; k < system_count; ++k) {
+        if (add_bundle_file(&m, argv[1], STARSTRUCK_UPDATE_FILE_SYSTEM,
+                            system_names[k], system_files[k]) != 0) {
+            crypto_wipe(secret_key, sizeof(secret_key));
+            return 1;
+        }
+    }
+
+    size = starstruck_update_manifest_write(&m, out, sizeof(out));
+    if (size == 0u) {
+        crypto_wipe(secret_key, sizeof(secret_key));
+        return fail("cannot build manifest", NULL);
+    }
+    crypto_ed25519_sign(out + size - STARSTRUCK_UPDATE_MANIFEST_SIGNATURE_SIZE, secret_key,
+                        out, size - STARSTRUCK_UPDATE_MANIFEST_SIGNATURE_SIZE);
+    crypto_wipe(secret_key, sizeof(secret_key));
+
+    /* Check the result exactly as an eligible machine would see it. */
+    memset(&context, 0, sizeof(context));
+    context.keys = &key;
+    context.key_count = 1;
+    context.minimum_svn = 0;
+    context.installed_release_id = m.minimum_from_release;
+    context.slot_layout_version = m.slot_layout_version;
+    context.allow_stale = 1;
+    r = starstruck_update_manifest_verify(out, size, &context, &check);
+    if (r == STARSTRUCK_UPDATE_MANIFEST_OK)
+        r = check_bundle_files(argv[1], &check, &context, &bad_name);
+    if (r != STARSTRUCK_UPDATE_MANIFEST_OK) {
+        (void)fprintf(stderr, "starstruck-boot-sign: %s%s%s\n", update_result_name(r),
+                      bad_name != NULL ? ": " : "", bad_name != NULL ? bad_name : "");
+        return fail("the bundle did not pass the updater's own check; nothing signed was written",
+                    argv[1]);
+    }
+    if (join_path(path, sizeof(path), argv[1], UPDATE_MANIFEST_FILE) != 0 ||
+        write_new_file(path, out, size, 0644, 1) != 0)
+        return fail("cannot write update.manifest", argv[1]);
+    (void)printf("packed: release %llu, svn %u, %u file(s), expires %llu\n",
+                 (unsigned long long)m.release_id, (unsigned)m.security_version,
+                 (unsigned)m.entry_count, (unsigned long long)m.expires_at);
+    return 0;
+}
+
+static int cmd_verify_update(int argc, char **argv)
+{
+    struct starstruck_boot_key key;
+    struct starstruck_update_context context;
+    struct starstruck_update_manifest m;
+    enum starstruck_update_manifest_result r;
+    const char *bad_name = NULL;
+    uint8_t *data = NULL;
+    size_t size = 0;
+    char path[4096];
+    uint64_t value;
+    int have_now = 0;
+    int i;
+
+    if (argc < 2)
+        return fail("usage: verify-update PUBLIC DIR [--installed N] [--minimum-svn N] "
+                    "[--layout N] [--now T | --allow-stale]", NULL);
+    memset(&context, 0, sizeof(context));
+    context.slot_layout_version = 1;
+    for (i = 2; i < argc; ++i) {
+        const char *opt = argv[i];
+
+        if (strcmp(opt, "--allow-stale") == 0) {
+            context.allow_stale = 1;
+            continue;
+        }
+        if (i + 1 >= argc || parse_u64(argv[i + 1], UINT64_MAX, &value) != 0)
+            return fail("unknown option or bad number", opt);
+        ++i;
+        if (strcmp(opt, "--installed") == 0) {
+            context.installed_release_id = value;
+        } else if (strcmp(opt, "--minimum-svn") == 0 && value <= UINT32_MAX) {
+            context.minimum_svn = (uint32_t)value;
+        } else if (strcmp(opt, "--layout") == 0 && value <= UINT16_MAX) {
+            context.slot_layout_version = (uint16_t)value;
+        } else if (strcmp(opt, "--now") == 0) {
+            context.now = value;
+            have_now = 1;
+        } else {
+            return fail("unknown option or value out of range", opt);
+        }
+    }
+    if (!have_now && !context.allow_stale)
+        context.now = (uint64_t)time(NULL);
+    if (read_exact(argv[0], key.public_key, sizeof(key.public_key)) != 0)
+        return fail("public key must be a 32-byte file", argv[0]);
+    starstruck_boot_key_id(key.public_key, key.key_id);
+    context.keys = &key;
+    context.key_count = 1;
+
+    if (join_path(path, sizeof(path), argv[1], UPDATE_MANIFEST_FILE) != 0 ||
+        read_file(path, &data, &size, STARSTRUCK_UPDATE_MANIFEST_MAX_SIZE) != 0)
+        return fail("cannot read update.manifest (or too large)", argv[1]);
+    r = starstruck_update_manifest_verify(data, size, &context, &m);
+    free(data);
+    if (r == STARSTRUCK_UPDATE_MANIFEST_OK)
+        r = check_bundle_files(argv[1], &m, &context, &bad_name);
+    if (r != STARSTRUCK_UPDATE_MANIFEST_OK) {
+        (void)fprintf(stderr, "starstruck-boot-sign: update refused: %s%s%s (result %d)\n",
+                      update_result_name(r), bad_name != NULL ? ": " : "",
+                      bad_name != NULL ? bad_name : "", (int)r);
+        return 1;
+    }
+    (void)printf("verified update: release %llu, svn %u, %u file(s)\n",
+                 (unsigned long long)m.release_id, (unsigned)m.security_version,
+                 (unsigned)m.entry_count);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
-        return fail("usage: keygen | keys-c | sign | verify (see source header)", NULL);
+        return fail("usage: keygen | keys-c | sign | verify | pack-update | verify-update "
+                    "(see source header)", NULL);
     if (strcmp(argv[1], "keygen") == 0)
         return cmd_keygen(argc - 2, argv + 2);
     if (strcmp(argv[1], "keys-c") == 0)
@@ -341,5 +742,9 @@ int main(int argc, char **argv)
         return cmd_sign(argc - 2, argv + 2);
     if (strcmp(argv[1], "verify") == 0)
         return cmd_verify(argc - 2, argv + 2);
+    if (strcmp(argv[1], "pack-update") == 0)
+        return cmd_pack_update(argc - 2, argv + 2);
+    if (strcmp(argv[1], "verify-update") == 0)
+        return cmd_verify_update(argc - 2, argv + 2);
     return fail("unknown command", argv[1]);
 }

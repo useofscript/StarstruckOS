@@ -184,6 +184,13 @@ test-update-manifest: | $(BUILD)
 		nm -u $(BUILD)/update_manifest_combined.o; \
 		echo "update manifest checks must not depend on outside symbols"; exit 1; fi
 
+# Builds and checks real update bundles with the signing tool
+# (docs/security/UPDATE_MANIFEST.md#making-a-bundle).
+.PHONY: test-update-pack
+test: test-update-pack
+test-update-pack: $(BOOT_SIGN_TOOL)
+	scripts/test-update-pack.sh $(BOOT_SIGN_TOOL) $(BUILD)/update-pack-test
+
 $(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/frame_metadata.h boot/uefi/boot_signature.h boot/uefi/trusted_keys.h boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -Iboot/state -c $< -o $@
 
@@ -209,9 +216,10 @@ test: test-boot-signature
 # Host signing tool: keygen, keys-c, sign, verify.
 BOOT_SIGN_TOOL := $(BUILD)/starstruck-boot-sign
 
-$(BOOT_SIGN_TOOL): boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c boot/tools/boot_manifest_writer.h boot/state/boot_manifest.c boot/state/boot_manifest.h boot/state/boot_verify.c boot/state/boot_verify.h $(MONOCYPHER_SRCS) | $(BUILD)
+$(BOOT_SIGN_TOOL): boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c boot/tools/boot_manifest_writer.h boot/tools/update_manifest_writer.c boot/tools/update_manifest_writer.h boot/state/boot_manifest.c boot/state/boot_manifest.h boot/state/boot_verify.c boot/state/boot_verify.h boot/state/update_manifest.c boot/state/update_manifest.h $(MONOCYPHER_SRCS) | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iboot/state -Iboot/tools -Ithird_party/monocypher \
 		boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c \
+		boot/tools/update_manifest_writer.c boot/state/update_manifest.c \
 		boot/state/boot_manifest.c boot/state/boot_verify.c $(MONOCYPHER_SRCS) -o $@
 
 boot-sign-tool: $(BOOT_SIGN_TOOL)

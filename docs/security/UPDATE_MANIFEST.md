@@ -97,9 +97,39 @@ boot manifest the loader would refuse.
   cannot.
 - **One-day clock allowance** for `issued_at`, because PC clocks drift.
 
+## Making a bundle
+
+The signing tool (`make boot-sign-tool`, then `build/starstruck-boot-sign`) builds and checks
+bundles. Keys are made with `keygen` and never go in the repository.
+
+```sh
+# 1. Sign the new release's boot manifest (same key, SVN and release as the update).
+starstruck-boot-sign sign release.key boot.manifest --svn 5 --release 100 \
+    --image kernel '\EFI\STARSTRUCK\kernel.elf' kernel.elf
+
+# 2. Pack the update. OUT_DIR must not exist yet.
+starstruck-boot-sign pack-update release.key update-100 --svn 5 --release 100 --from 90 \
+    --boot-manifest boot.manifest --kernel kernel.elf \
+    [--initrd initrd.img] [--system apps.img apps.img ...] [--days 30]
+
+# 3. Check it the way a machine on release 95 would.
+starstruck-boot-sign verify-update release.pub update-100 --installed 95 --minimum-svn 4
+```
+
+`pack-update` copies each file into the folder under its bundle name (`boot.manifest`,
+`kernel.elf`, `initrd.img`, or the name given with `--system`), hashing exactly the bytes it
+writes, then writes `update.manifest`. Before it writes the signed manifest it runs the
+updater's own checks over the whole folder; if anything fails, no signed manifest is left behind.
+Expiry defaults to 30 days after `--issued` (default: now).
+
+`verify-update` uses the real clock unless given `--now`; `--allow-stale` is for checking an
+old bundle offline. `make test-update-pack` (part of `make test`) builds bundles with throwaway
+keys and checks 24 good and bad cases: wrong key, expired, no clock, same release, too old to
+upgrade, rollback, a changed or missing file, an edited manifest, a swapped boot manifest,
+unsafe names and more.
+
 ## Still to do
 
-- A release signing command (`starstruck-boot-sign` style) that builds bundles.
 - Root and online keys with expiry and revocation (SECURITY_DESIGN.md §5.2).
 - The updater itself: read a bundle, check it, write the spare slot, then stage a trial boot.
   Waits on Storage providing the slots ([UPDATE_SLOTS.md](UPDATE_SLOTS.md#what-this-needs-from-storage)).
