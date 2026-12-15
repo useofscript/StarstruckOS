@@ -128,13 +128,23 @@ it yet, so it would wrongly say "off" on every machine.
 | App | Why | Waits for |
 | --- | --- | --- |
 | Notepad (Text Editor) | Everyone expects one; Explorer already has an editor inside it, so this frees it into its own window | Nothing |
-| Calculator | Small, expected, zero RAM to speak of | Nothing |
+| Calculator | Small, expected, zero RAM to speak of (built: 48 bytes of state) | Nothing |
 | About this PC | One page: version, memory, CPU, screen; the same data as Settings > System | Nothing |
 | Storage (disk usage) | Shows what fills the disk | P1 persistent storage |
 | Recovery | Friendly front end for Sentinel: make or restore a recovery point | Security and recovery's interface |
 | Screenshot tool | Expected by switchers; saves locally only | Persistent storage |
 | Sound | Now its own section: 2.6 | Drivers' audio interface (3.3) |
 | Network | Wi-Fi and wired, off until turned on | P4 networking |
+
+**Calculator (built).** `kernel/x86_64/calculator_app.c`, opened from the
+third link in the start menu's right column. It works like the Windows
+standard calculator: each sign works out what came before it (2 + 3 x 4 =
+gives 20), pressing = again repeats the last step, and CE clears only the
+number being typed. The kernel has no floating point, so numbers are whole
+numbers counted in millionths: up to 12 digits before the point and 6 after.
+Anything bigger shows "Too big" rather than a wrong answer, and dividing by
+zero says so. The keyboard works too: digits, + - * / = Enter, Backspace,
+Esc to start over and Delete to clear the number being typed.
 
 ### 2.6 Sound: the audio menu and Settings > Sound
 
@@ -289,7 +299,7 @@ the real thing in one line of `kernel.c`.
    from Kernel core (3.1). A start menu link follows separately.
 4. Done: Updates and Security pages, on clearly marked placeholder data.
 5. Accounts, Fyxa, Time and language pages.
-6. Notepad and Calculator as their own windows.
+6. Calculator: done. Notepad as its own window next.
 7. File Explorer improvements, one at a time.
 8. Sound (2.6): the audio interface with the placeholder and the audio
    menu's own code; then the taskbar speaker button and the pop-up wired

@@ -14,11 +14,12 @@ enum starstruck_desktop_app {
     /* Settings, the control panel; it lives in the fifth taskbar slot. */
     STARSTRUCK_DESKTOP_APP_SETTINGS,
     /* No taskbar slot: opened with Ctrl+Shift+Esc. */
-    STARSTRUCK_DESKTOP_APP_TASK_MANAGER
+    STARSTRUCK_DESKTOP_APP_TASK_MANAGER,
+    STARSTRUCK_DESKTOP_APP_CALCULATOR
 };
 
 /* The last app id. Slot N on the taskbar holds app N + 1 (apps 1 to 5). */
-#define STARSTRUCK_DESKTOP_APP_LAST STARSTRUCK_DESKTOP_APP_TASK_MANAGER
+#define STARSTRUCK_DESKTOP_APP_LAST STARSTRUCK_DESKTOP_APP_CALCULATOR
 
 struct starstruck_desktop_manager {
     enum starstruck_desktop_app active_app;

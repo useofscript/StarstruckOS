@@ -59,6 +59,8 @@ static void test_init_and_names(void)
                   "Task Manager") == 0);
     assert(strcmp(starstruck_taskmgr_app_name(STARSTRUCK_DESKTOP_APP_SETTINGS),
                   "Settings") == 0);
+    assert(strcmp(starstruck_taskmgr_app_name(STARSTRUCK_DESKTOP_APP_CALCULATOR),
+                  "Calculator") == 0);
     assert(strcmp(starstruck_taskmgr_app_name(99U), "") == 0);
 }
 

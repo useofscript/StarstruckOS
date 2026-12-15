@@ -211,6 +211,16 @@ int main(void)
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
     assert(manager.window_visible == 1U);
+    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.start_links[2].x + 4,
+             layout.start_links[2].y + 4);
+    assert(layout.start_menu_open == 0U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_CALCULATOR);
+    assert(manager.window_visible == 1U);
+    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.start_links[1].x + 4,
+             layout.start_links[1].y + 4);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
 
     /* The speaker button opens the sound menu; it closes like the start menu. */
     {
