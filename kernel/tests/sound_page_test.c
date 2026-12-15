@@ -59,7 +59,7 @@ int main(void)
     assert(page.have_snapshot == 1U && page.have_driver == 1U);
     device = starstruck_sound_page_selected(&page, &direction);
     assert(device != 0 && device->id == 1U && direction == STARSTRUCK_AUDIO_OUTPUT);
-    assert(strcmp(page.driver.driver, "SAMPLE DRIVER") == 0);
+    assert(strcmp(page.driver.driver, "Sample driver") == 0);
     assert(strcmp(page.driver.bus, "PCI") == 0);
 
     /* Rows sit one under the other, inputs below outputs. */

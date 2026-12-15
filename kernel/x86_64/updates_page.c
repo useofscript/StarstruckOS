@@ -12,28 +12,28 @@
 #define UPDATES_SWITCH_OFF 0xA9BBCAU
 
 static const char *const switch_labels[STARSTRUCK_UPDATES_PAGE_SWITCHES] = {
-    "CHECK FOR UPDATES AUTOMATICALLY",
-    "INSTALL UPDATES WITHOUT ASKING",
-    "MAKE A RECOVERY POINT FIRST"
+    "Check for updates automatically",
+    "Install updates without asking",
+    "Make a recovery point first"
 };
 
 static const char *const rollback_reasons[STARSTRUCK_UPDATE_ROLLBACK_COUNT] = {
     "",
-    "ONLY ONE VERSION IS INSTALLED.",
-    "THE PREVIOUS VERSION IS DAMAGED.",
-    "THE PREVIOUS VERSION HAS SECURITY HOLES.",
-    "FINISH THE CURRENT UPDATE FIRST."
+    "Only one version is installed.",
+    "The previous version is damaged.",
+    "The previous version has security holes.",
+    "Finish the current update first."
 };
 
 static const char *const error_texts[STARSTRUCK_UPDATE_ERROR_COUNT] = {
     "",
-    "AN UPDATE IS ALREADY RUNNING.",
-    "NO NETWORK CONNECTION.",
-    "SET THE CLOCK FIRST.",
-    "NOTHING IS READY TO INSTALL.",
-    "RESTART FIRST TO FINISH THE LAST UPDATE.",
-    "ROLL BACK IS NOT POSSIBLE RIGHT NOW.",
-    "THE UPDATE SERVICE IS NOT CONNECTED YET."
+    "An update is already running.",
+    "No network connection.",
+    "Set the clock first.",
+    "Nothing is ready to install.",
+    "Restart first to finish the last update.",
+    "Roll back is not possible right now.",
+    "The update service is not connected yet."
 };
 
 static void clear_bytes(void *block, uint32_t size)
@@ -42,14 +42,6 @@ static void clear_bytes(void *block, uint32_t size)
     uint32_t i;
     for (i = 0U; i < size; ++i)
         bytes[i] = 0U;
-}
-
-static uint32_t text_length(const char *text)
-{
-    uint32_t length = 0U;
-    while (text[length] != '\0')
-        ++length;
-    return length;
 }
 
 static uint32_t append(char *out, uint32_t capacity, uint32_t length,
@@ -81,12 +73,7 @@ static uint32_t append_number(char *out, uint32_t capacity, uint32_t length,
 static void draw_fit(struct starstruck_renderer2d *renderer, int32_t x, int32_t y,
                      const char *text, uint32_t room, uint32_t color)
 {
-    char line[72];
-    uint32_t i, limit = room / 6U;
-    for (i = 0U; text[i] != '\0' && i < limit && i + 1U < sizeof(line); ++i)
-        line[i] = text[i];
-    line[i] = '\0';
-    starstruck_renderer2d_text(renderer, x, y, line, color, 1U);
+    starstruck_renderer2d_text_fit(renderer, x, y, text, color, 1U, room);
 }
 
 uint32_t starstruck_updates_page_format_time(uint64_t seconds, char *out,
@@ -161,10 +148,10 @@ uint32_t starstruck_updates_page_action(const struct starstruck_updates_page *pa
 static const char *action_label(uint32_t command)
 {
     switch (command) {
-    case STARSTRUCK_UPDATE_RESTART_NOW: return "RESTART NOW";
-    case STARSTRUCK_UPDATE_INSTALL_NOW: return "INSTALL NOW";
-    case STARSTRUCK_UPDATE_RESUME: return "RESUME";
-    default: return "CHECK NOW";
+    case STARSTRUCK_UPDATE_RESTART_NOW: return "Restart now";
+    case STARSTRUCK_UPDATE_INSTALL_NOW: return "Install now";
+    case STARSTRUCK_UPDATE_RESUME: return "Resume";
+    default: return "Check now";
     }
 }
 
@@ -182,7 +169,7 @@ int starstruck_updates_page_action_rect(const struct starstruck_updates_page *pa
     uint32_t w;
     if (command >= STARSTRUCK_UPDATE_COMMAND_COUNT || !area_ok(width, height))
         return 0;
-    w = text_length(action_label(command)) * 6U + 20U;
+    w = starstruck_renderer2d_text_width(action_label(command), 1U) + 20U;
     if (x != 0)
         *x = (int32_t)(width - w) - 8;
     if (y != 0)
@@ -216,8 +203,11 @@ int starstruck_updates_page_rollback_rect(const struct starstruck_updates_page *
     uint32_t w;
     if (page == 0 || page->have_view == 0U || !area_ok(width, height))
         return 0;
-    /* "ROLL BACK" and "CONFIRM" share one width so the button stays put. */
-    w = 9U * 6U + 20U;
+    /* "Roll back" and "Confirm" share one width so the button stays put. */
+    w = starstruck_renderer2d_text_width("Roll back", 1U);
+    if (starstruck_renderer2d_text_width("Confirm", 1U) > w)
+        w = starstruck_renderer2d_text_width("Confirm", 1U);
+    w += 20U;
     if (x != 0)
         *x = (int32_t)(width - w) - 8;
     if (y != 0)
@@ -246,7 +236,7 @@ static void draw_button(struct starstruck_renderer2d *renderer, int32_t x, int32
         STARSTRUCK_UPDATES_PAGE_BUTTON_HEIGHT / 2U, 5U, 0xFFFFFFU,
         usable ? 50U : 90U);
     starstruck_renderer2d_text(renderer,
-        x + (int32_t)(width - text_length(label) * 6U) / 2, y + 7, label,
+        x + (int32_t)(width - starstruck_renderer2d_text_width(label, 1U)) / 2, y + 7, label,
         usable ? 0xFFFFFFU : UPDATES_MUTED, 1U);
 }
 
@@ -267,11 +257,11 @@ static void draw_switch(struct starstruck_renderer2d *renderer,
             x + 2, y + 2, knob, knob, knob / 2U, 0xFFFFFFU, 255U);
 }
 
-/* "RELEASE 42" */
+/* "Release 42" */
 static uint32_t release_text(char *out, uint32_t capacity, uint32_t length,
                              uint64_t release)
 {
-    length = append(out, capacity, length, "RELEASE ");
+    length = append(out, capacity, length, "Release ");
     return append_number(out, capacity, length, release, 1U);
 }
 
@@ -283,39 +273,39 @@ static void status_lines(const struct starstruck_update_view *view,
     second[0] = '\0';
     switch (view->status) {
     case STARSTRUCK_UPDATE_STATUS_WORKING:
-        (void)append(first, capacity, 0U, "WORKING ON AN UPDATE...");
-        (void)append(second, capacity, 0U, "THIS CAN TAKE A FEW MINUTES.");
+        (void)append(first, capacity, 0U, "Working on an update...");
+        (void)append(second, capacity, 0U, "This can take a few minutes.");
         break;
     case STARSTRUCK_UPDATE_STATUS_RESTART_NEEDED:
         n = release_text(first, capacity, 0U, view->status_release);
-        (void)append(first, capacity, n, " IS INSTALLED");
-        (void)append(second, capacity, 0U, "RESTART TO START USING IT.");
+        (void)append(first, capacity, n, " is installed");
+        (void)append(second, capacity, 0U, "Restart to start using it.");
         break;
     case STARSTRUCK_UPDATE_STATUS_UPDATE_READY:
         n = release_text(first, capacity, 0U, view->status_release);
-        (void)append(first, capacity, n, " IS READY");
-        (void)append(second, capacity, 0U, "IT STARTS AT YOUR NEXT RESTART.");
+        (void)append(first, capacity, n, " is ready");
+        (void)append(second, capacity, 0U, "It starts at your next restart.");
         break;
     case STARSTRUCK_UPDATE_STATUS_CLOCK_UNKNOWN:
-        (void)append(first, capacity, 0U, "THE CLOCK IS NOT SET");
-        (void)append(second, capacity, 0U, "SO UPDATE TIMES CANNOT BE SHOWN.");
+        (void)append(first, capacity, 0U, "The clock is not set");
+        (void)append(second, capacity, 0U, "so update times cannot be shown.");
         break;
     case STARSTRUCK_UPDATE_STATUS_PAUSED:
-        (void)append(first, capacity, 0U, "UPDATES ARE PAUSED");
-        n = append(second, capacity, 0U, "UNTIL ");
+        (void)append(first, capacity, 0U, "Updates are paused");
+        n = append(second, capacity, 0U, "Until ");
         (void)starstruck_updates_page_format_time(view->status_time,
             second + n, capacity - n);
         break;
     default:
         (void)append(first, capacity, 0U,
             view->status == STARSTRUCK_UPDATE_STATUS_UP_TO_DATE ?
-                "YOU ARE UP TO DATE" : "AUTOMATIC CHECKS ARE OFF");
+                "You are up to date" : "Automatic checks are off");
         if (view->status_time == 0U) {
             (void)append(second, capacity, 0U,
                 view->status == STARSTRUCK_UPDATE_STATUS_UP_TO_DATE ?
-                    "LAST CHECKED: NOT YET" : "LAST CHECKED: NEVER");
+                    "Last checked: not yet" : "Last checked: never");
         } else {
-            n = append(second, capacity, 0U, "LAST CHECKED ");
+            n = append(second, capacity, 0U, "Last checked ");
             (void)starstruck_updates_page_format_time(view->status_time,
                 second + n, capacity - n);
         }
@@ -338,10 +328,10 @@ void starstruck_updates_page_draw(struct starstruck_renderer2d *renderer,
     if (renderer == 0 || page == 0 || !area_ok(width, height))
         return;
     view = &page->view;
-    starstruck_renderer2d_text(renderer, x, y + 8, "UPDATES", UPDATES_INK, 2U);
+    starstruck_renderer2d_text(renderer, x, y + 8, "Updates", UPDATES_INK, 2U);
 
     if (page->rollback_armed != 0U) {
-        note = "PRESS CONFIRM TO GO BACK AT THE NEXT RESTART.";
+        note = "Press Confirm to go back at the next restart.";
         note_color = UPDATES_ACCENT;
     } else if (page->result == STARSTRUCK_UPDATES_PAGE_RESULT_ERROR &&
                page->error < STARSTRUCK_UPDATE_ERROR_COUNT &&
@@ -349,13 +339,13 @@ void starstruck_updates_page_draw(struct starstruck_renderer2d *renderer,
         note = error_texts[page->error];
         note_color = UPDATES_RED;
     } else if (page->have_view == 0U) {
-        note = "THE UPDATE SERVICE IS NOT CONNECTED YET.";
+        note = "The update service is not connected yet.";
         note_color = UPDATES_MUTED;
     } else if (view->sample_data != 0U) {
-        note = "SAMPLE DATA - UPDATE SERVICE NOT CONNECTED YET";
+        note = "Sample data - update service not connected yet";
         note_color = UPDATES_AMBER;
     } else if (page->result == STARSTRUCK_UPDATES_PAGE_RESULT_DONE) {
-        note = "DONE.";
+        note = "Done.";
         note_color = UPDATES_GREEN;
     } else {
         note = "";
@@ -380,9 +370,9 @@ void starstruck_updates_page_draw(struct starstruck_renderer2d *renderer,
     draw_fit(renderer, x + 10, y + STARSTRUCK_UPDATES_PAGE_CARD_Y + 23, second,
         text_room, UPDATES_MUTED);
 
-    n = append(first, sizeof(first), 0U, "VERSION: ");
+    n = append(first, sizeof(first), 0U, "Version: ");
     if (view->current_release == 0U)
-        (void)append(first, sizeof(first), n, "DEVELOPMENT BUILD");
+        (void)append(first, sizeof(first), n, "Development build");
     else
         (void)release_text(first, sizeof(first), n, view->current_release);
     draw_fit(renderer, x, y + STARSTRUCK_UPDATES_PAGE_VERSION_Y, first, width,
@@ -405,25 +395,25 @@ void starstruck_updates_page_draw(struct starstruck_renderer2d *renderer,
         int usable = view->rollback == STARSTRUCK_UPDATE_ROLLBACK_AVAILABLE;
         text_room = (uint32_t)bx - 8U;
         draw_fit(renderer, x, y + STARSTRUCK_UPDATES_PAGE_ROLLBACK_Y + 2,
-            "ROLL BACK TO THE PREVIOUS VERSION", text_room, UPDATES_INK);
+            "Roll back to the previous version", text_room, UPDATES_INK);
         if (usable) {
-            n = append(first, sizeof(first), 0U, "GOES BACK TO ");
+            n = append(first, sizeof(first), 0U, "Goes back to ");
             n = release_text(first, sizeof(first), n, view->rollback_release);
-            (void)append(first, sizeof(first), n, " AT RESTART.");
+            (void)append(first, sizeof(first), n, " at restart.");
         } else {
             (void)append(first, sizeof(first), 0U, rollback_reasons[view->rollback]);
         }
         draw_fit(renderer, x, y + STARSTRUCK_UPDATES_PAGE_ROLLBACK_Y + 16, first,
             text_room, UPDATES_MUTED);
         draw_button(renderer, x + bx, y + by, bw,
-            page->rollback_armed != 0U ? "CONFIRM" : "ROLL BACK", usable);
+            page->rollback_armed != 0U ? "Confirm" : "Roll back", usable);
     }
 
     /* Promise 1 of UPDATE_SETTINGS.md, said where the owner decides. */
     if ((uint32_t)STARSTRUCK_UPDATES_PAGE_FOOTER_Y + 10U <= height)
         draw_fit(renderer, x, y + STARSTRUCK_UPDATES_PAGE_FOOTER_Y,
-            view->auto_check != 0U ? "CHECKS RUN ABOUT ONCE A DAY." :
-                "CHECKS ARE OFF: NOTHING IS SENT UNTIL YOU CHECK.",
+            view->auto_check != 0U ? "Checks run about once a day." :
+                "Checks are off: nothing is sent until you check.",
             width, UPDATES_MUTED);
 }
 

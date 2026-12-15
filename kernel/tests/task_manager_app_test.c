@@ -56,9 +56,9 @@ static void test_init_and_names(void)
     assert(sizeof(state) < 100U);
     starstruck_taskmgr_init(0);
     assert(strcmp(starstruck_taskmgr_app_name(STARSTRUCK_DESKTOP_APP_TASK_MANAGER),
-                  "TASK MANAGER") == 0);
+                  "Task Manager") == 0);
     assert(strcmp(starstruck_taskmgr_app_name(STARSTRUCK_DESKTOP_APP_SETTINGS),
-                  "SETTINGS") == 0);
+                  "Settings") == 0);
     assert(strcmp(starstruck_taskmgr_app_name(99U), "") == 0);
 }
 

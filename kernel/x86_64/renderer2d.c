@@ -2,6 +2,7 @@
 #include "renderer2d.h"
 #include "explorer_paging.h"
 #include "framebuffer.h"
+#include "font_atlas.h"
 
 static uint32_t channel_to_mask(uint8_t value, uint32_t mask)
 {
@@ -496,63 +497,217 @@ void starstruck_renderer2d_gradient(
     }
 }
 
-static void glyph_columns(char character, uint8_t columns[5])
+/*
+ * Text (docs/architecture/desktop-fonts.md): Arimo, a free font with the
+ * same letter widths as Arial, pre-drawn at build time into 4-bit coverage
+ * tables, blended into the frame one pixel at a time. Scale 1 is the normal
+ * 12 px UI size, scale 2 the 20 px heading size. `y` is the top of the
+ * capital letters, as it was for the old 5x7 block font, so layouts keep
+ * their vertical rhythm; descenders (g, p, y) hang a few pixels below.
+ */
+struct text_style {
+    const struct starstruck_font_face *face;
+    int32_t baseline; /* from y to the baseline */
+    int32_t line_height;
+    uint32_t zoom; /* whole-pixel enlargement for scale 3 and up */
+    uint32_t mono_advance; /* nonzero: every character takes this width */
+};
+
+static struct text_style text_style(uint32_t scale, int mono)
 {
-    static const uint8_t blank[5] = {0,0,0,0,0};
-    const uint8_t *glyph = blank;
-    static const uint8_t letters[26][5] = {
-        {0x7E,0x11,0x11,0x11,0x7E},{0x7F,0x49,0x49,0x49,0x36},
-        {0x3E,0x41,0x41,0x41,0x22},{0x7F,0x41,0x41,0x22,0x1C},
-        {0x7F,0x49,0x49,0x49,0x41},{0x7F,0x09,0x09,0x09,0x01},
-        {0x3E,0x41,0x49,0x49,0x7A},{0x7F,0x08,0x08,0x08,0x7F},
-        {0x00,0x41,0x7F,0x41,0x00},{0x20,0x40,0x41,0x3F,0x01},
-        {0x7F,0x08,0x14,0x22,0x41},{0x7F,0x40,0x40,0x40,0x40},
-        {0x7F,0x02,0x0C,0x02,0x7F},{0x7F,0x04,0x08,0x10,0x7F},
-        {0x3E,0x41,0x41,0x41,0x3E},{0x7F,0x09,0x09,0x09,0x06},
-        {0x3E,0x41,0x51,0x21,0x5E},{0x7F,0x09,0x19,0x29,0x46},
-        {0x46,0x49,0x49,0x49,0x31},{0x01,0x01,0x7F,0x01,0x01},
-        {0x3F,0x40,0x40,0x40,0x3F},{0x1F,0x20,0x40,0x20,0x1F},
-        {0x3F,0x40,0x38,0x40,0x3F},{0x63,0x14,0x08,0x14,0x63},
-        {0x07,0x08,0x70,0x08,0x07},{0x61,0x51,0x49,0x45,0x43}
-    };
-    static const uint8_t digits[10][5] = {
-        {0x3E,0x51,0x49,0x45,0x3E},{0x00,0x42,0x7F,0x40,0x00},
-        {0x42,0x61,0x51,0x49,0x46},{0x21,0x41,0x45,0x4B,0x31},
-        {0x18,0x14,0x12,0x7F,0x10},{0x27,0x45,0x45,0x45,0x39},
-        {0x3C,0x4A,0x49,0x49,0x30},{0x01,0x71,0x09,0x05,0x03},
-        {0x36,0x49,0x49,0x49,0x36},{0x06,0x49,0x49,0x29,0x1E}
-    };
-    if (character >= 'a' && character <= 'z') character = (char)(character - 'a' + 'A');
-    if (character >= 'A' && character <= 'Z') glyph = letters[(unsigned)(character - 'A')];
-    else if (character >= '0' && character <= '9') glyph = digits[(unsigned)(character - '0')];
-    else if (character == '-') { static const uint8_t g[5]={0x08,0x08,0x08,0x08,0x08}; glyph=g; }
-    else if (character == '.') { static const uint8_t g[5]={0x00,0x60,0x60,0x00,0x00}; glyph=g; }
-    else if (character == ':') { static const uint8_t g[5]={0x00,0x36,0x36,0x00,0x00}; glyph=g; }
-    else if (character == '/') { static const uint8_t g[5]={0x20,0x10,0x08,0x04,0x02}; glyph=g; }
-    else if (character == ' ') glyph=blank;
-    columns[0]=glyph[0];columns[1]=glyph[1];columns[2]=glyph[2];
-    columns[3]=glyph[3];columns[4]=glyph[4];
+    struct text_style style;
+    style.zoom = 1U;
+    style.mono_advance = 0U;
+    if (mono) {
+        style.face = &starstruck_font_mono;
+        style.baseline = 8;
+        style.line_height = 15;
+        style.mono_advance = STARSTRUCK_RENDERER2D_MONO_ADVANCE;
+    } else if (scale <= 1U) {
+        style.face = &starstruck_font_ui;
+        style.baseline = 8;
+        style.line_height = 15;
+    } else {
+        style.face = &starstruck_font_heading;
+        style.zoom = scale / 2U;
+        style.baseline = 14 * (int32_t)style.zoom;
+        style.line_height = 24 * (int32_t)style.zoom;
+    }
+    return style;
+}
+
+/*
+ * Reads the next character: plain ASCII, or a UTF-8 sequence for U+0080 to
+ * U+07FF. A byte that is not valid UTF-8 counts as one unknown character,
+ * so broken text still moves forward one byte at a time.
+ */
+static uint32_t next_codepoint(const char **text)
+{
+    const unsigned char *at = (const unsigned char *)*text;
+    uint32_t value = at[0];
+    if (value < 0x80U) {
+        *text += 1;
+        return value;
+    }
+    if (value >= 0xC2U && value <= 0xDFU && (at[1] & 0xC0U) == 0x80U) {
+        *text += 2;
+        return ((value & 0x1FU) << 6) | (at[1] & 0x3FU);
+    }
+    *text += 1;
+    return 0xFFFDU;
+}
+
+static const struct starstruck_font_glyph *glyph_for(
+    const struct starstruck_font_face *face, uint32_t codepoint)
+{
+    return &face->glyphs[starstruck_font_index(codepoint)];
+}
+
+static uint32_t glyph_advance(const struct text_style *style,
+    const struct starstruck_font_glyph *glyph)
+{
+    return (style->mono_advance != 0U ? style->mono_advance : glyph->advance) *
+        style->zoom;
+}
+
+static void draw_glyph(struct starstruck_renderer2d *renderer,
+    const struct text_style *style, const struct starstruck_font_glyph *glyph,
+    int32_t pen_x, int32_t baseline, uint32_t rgb)
+{
+    const uint8_t *bits = style->face->bits + glyph->offset;
+    uint32_t stride = ((uint32_t)glyph->width + 1U) / 2U;
+    uint32_t row, column, zoom = style->zoom;
+    int32_t left = pen_x + (int32_t)glyph->left * (int32_t)zoom;
+    int32_t top = baseline - (int32_t)glyph->top * (int32_t)zoom;
+    /* Cousine is drawn slightly narrower than its cell: centre it. */
+    if (style->mono_advance != 0U && glyph->advance < style->mono_advance)
+        left += (int32_t)(style->mono_advance - glyph->advance) / 2;
+    for (row = 0U; row < glyph->height; ++row) {
+        const uint8_t *line = bits + row * stride;
+        for (column = 0U; column < glyph->width; ++column) {
+            uint32_t coverage = (column & 1U) == 0U ?
+                (uint32_t)(line[column / 2U] >> 4) :
+                (uint32_t)(line[column / 2U] & 15U);
+            int32_t px, py;
+            uint32_t dx, dy;
+            if (coverage == 0U) continue;
+            px = left + (int32_t)(column * zoom);
+            py = top + (int32_t)(row * zoom);
+            for (dy = 0U; dy < zoom; ++dy)
+                for (dx = 0U; dx < zoom; ++dx)
+                    blend_at(renderer, px + (int32_t)dx, py + (int32_t)dy,
+                        rgb, (uint8_t)(coverage * 17U));
+        }
+    }
+}
+
+/* Width in pixels of the widest line of `text` in `style`. */
+static uint32_t measure(const struct text_style *style, const char *text)
+{
+    uint32_t width = 0U, widest = 0U;
+    while (*text != '\0') {
+        uint32_t codepoint;
+        if (*text == '\n') {
+            if (width > widest) widest = width;
+            width = 0U;
+            ++text;
+            continue;
+        }
+        codepoint = next_codepoint(&text);
+        width += glyph_advance(style, glyph_for(style->face, codepoint));
+    }
+    return width > widest ? width : widest;
+}
+
+/* Width of the line starting at `text` (up to a newline or the end). */
+static uint32_t line_width(const struct text_style *style, const char *text)
+{
+    uint32_t width = 0U;
+    while (*text != '\0' && *text != '\n')
+        width += glyph_advance(style,
+            glyph_for(style->face, next_codepoint(&text)));
+    return width;
+}
+
+/*
+ * Draws `text`; with max_width nonzero, a line wider than max_width is cut
+ * short and ends in "..." so it never runs past its box.
+ */
+static void draw_text(struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, const char *text, uint32_t rgb,
+    const struct text_style *style, uint32_t max_width)
+{
+    const struct starstruck_font_glyph *dot = glyph_for(style->face, '.');
+    uint32_t dots_width = glyph_advance(style, dot) * 3U;
+    if (renderer == NULL || renderer->info == NULL || text == NULL) return;
+    while (*text != '\0') {
+        uint32_t used = 0U;
+        int cut = max_width != 0U && line_width(style, text) > max_width;
+        uint32_t room = !cut ? UINT32_MAX :
+            (dots_width < max_width ? max_width - dots_width : 0U);
+        while (*text != '\0' && *text != '\n') {
+            const char *after = text;
+            const struct starstruck_font_glyph *glyph =
+                glyph_for(style->face, next_codepoint(&after));
+            uint32_t advance = glyph_advance(style, glyph);
+            if (used + advance > room) break;
+            draw_glyph(renderer, style, glyph, x + (int32_t)used,
+                y + style->baseline, rgb);
+            used += advance;
+            text = after;
+        }
+        if (cut) {
+            int i;
+            if (dots_width <= max_width)
+                for (i = 0; i < 3; ++i) {
+                    draw_glyph(renderer, style, dot, x + (int32_t)used,
+                        y + style->baseline, rgb);
+                    used += glyph_advance(style, dot);
+                }
+            while (*text != '\0' && *text != '\n') ++text;
+        }
+        if (*text == '\n') {
+            y += style->line_height;
+            ++text;
+        }
+    }
 }
 
 void starstruck_renderer2d_text(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, const char *text, uint32_t rgb, uint32_t scale)
 {
-    int32_t origin = x;
-    if (renderer == NULL || text == NULL || scale == 0U || scale > 8U) return;
-    while (*text != '\0') {
-        uint8_t columns[5];
-        uint32_t column, row;
-        if (*text == '\n') { x = origin; y += (int32_t)(9U * scale); ++text; continue; }
-        glyph_columns(*text++, columns);
-        for (column = 0U; column < 5U; ++column)
-            for (row = 0U; row < 7U; ++row)
-                if ((columns[column] & (1U << row)) != 0U)
-                    starstruck_renderer2d_fill(renderer,
-                        x + (int32_t)(column * scale), y + (int32_t)(row * scale),
-                        scale, scale, rgb);
-        x += (int32_t)(6U * scale);
-    }
+    struct text_style style;
+    if (scale == 0U || scale > 8U) return;
+    style = text_style(scale, 0);
+    draw_text(renderer, x, y, text, rgb, &style, 0U);
+}
+
+void starstruck_renderer2d_text_fit(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, const char *text, uint32_t rgb, uint32_t scale,
+    uint32_t max_width)
+{
+    struct text_style style;
+    if (scale == 0U || scale > 8U || max_width == 0U) return;
+    style = text_style(scale, 0);
+    draw_text(renderer, x, y, text, rgb, &style, max_width);
+}
+
+void starstruck_renderer2d_text_mono(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, const char *text, uint32_t rgb)
+{
+    struct text_style style = text_style(1U, 1);
+    draw_text(renderer, x, y, text, rgb, &style, 0U);
+}
+
+uint32_t starstruck_renderer2d_text_width(const char *text, uint32_t scale)
+{
+    struct text_style style;
+    if (text == NULL || scale == 0U || scale > 8U) return 0U;
+    style = text_style(scale, 0);
+    return measure(&style, text);
 }
 
 static void circle(
@@ -621,9 +776,9 @@ static void draw_window_chrome(
 
     /* Title: dark navy with a white line under it so it reads on glass. */
     starstruck_renderer2d_text(renderer, x + 10, y + 12,
-        title != NULL ? title : "STARSTRUCKOS", 0xFFFFFFU, 1U);
+        title != NULL ? title : "StarstruckOS", 0xFFFFFFU, 1U);
     starstruck_renderer2d_text(renderer, x + 10, y + 11,
-        title != NULL ? title : "STARSTRUCKOS", 0x10304CU, 1U);
+        title != NULL ? title : "StarstruckOS", 0x10304CU, 1U);
 
     /* Caption buttons, in the same spots desktop_layout.c hit-tests. */
     close_x = x + (int32_t)width - (int32_t)frame - (int32_t)close_w;
@@ -688,13 +843,13 @@ void starstruck_renderer2d_aero_window(
         height - STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT -
             STARSTRUCK_DESKTOP_WINDOW_FRAME, 6U, 0xF8FDFFU, 235U);
     starstruck_renderer2d_text(renderer, x + 20, y + 48,
-        "WELCOME TO STARSTRUCKOS", 0x28658BU, 2U);
+        "Welcome to StarstruckOS", 0x28658BU, 2U);
     starstruck_renderer2d_text(renderer, x + 20, y + 76,
-        "AERO GLASS DESKTOP PREVIEW", 0x477B96U, 1U);
+        "Aero glass desktop preview", 0x477B96U, 1U);
     starstruck_renderer2d_round_rect(renderer, x + 20, y + 100,
         width - 40U, 36U, 8U, 0xC4E8F6U, 105U);
     starstruck_renderer2d_text(renderer, x + 32, y + 114,
-        "FILE EXPLORER  BROWSER  TERMINAL  STORE", 0x376E8BU, 1U);
+        "File Explorer  Browser  Terminal  Store", 0x376E8BU, 1U);
 }
 
 static uint32_t triangle_wave(uint32_t x, uint32_t period, uint32_t amplitude)
@@ -1022,15 +1177,17 @@ static void draw_aero_background(
     width = renderer->info->width; height = renderer->info->height;
     if (width < 80U || height < 80U) {
         starstruck_renderer2d_gradient(renderer, 0x0C1F4AU, 0x1F5A7EU);
-        starstruck_renderer2d_text(renderer, 2, 2, "STARSTRUCKOS", 0xFFFFFFU, 1U);
+        starstruck_renderer2d_text(renderer, 2, 2, "StarstruckOS", 0xFFFFFFU, 1U);
         return;
     }
     draw_night_wallpaper(renderer, width, height);
 
     if (width < 320U || height < 160U) {
         starstruck_renderer2d_text(renderer,
-            (int32_t)(width / 2U) - 42, (int32_t)(height / 2U) - 4,
-            "STARSTRUCKOS", 0xFFFFFFU, 1U);
+            (int32_t)(width / 2U) -
+                (int32_t)(starstruck_renderer2d_text_width("StarstruckOS", 1U) / 2U),
+            (int32_t)(height / 2U) - 4,
+            "StarstruckOS", 0xFFFFFFU, 1U);
         return;
     }
     /* Same geometry as desktop_layout.c, so clicks land on what is drawn. */
@@ -1137,11 +1294,13 @@ static void draw_aero_background(
             starstruck_renderer2d_aero_window(renderer,
                 (int32_t)(width / 2U) - 260,
                 (int32_t)(height / 2U) - 145,
-                520U, 290U, "STARSTRUCKOS");
+                520U, 290U, "StarstruckOS");
         } else {
             starstruck_renderer2d_text(renderer,
-                (int32_t)(width / 2U) - 36, (int32_t)(height / 2U) - 4,
-                "STARSTRUCKOS", 0xFFFFFFU, 1U);
+                (int32_t)(width / 2U) -
+                    (int32_t)(starstruck_renderer2d_text_width("StarstruckOS", 1U) / 2U),
+                (int32_t)(height / 2U) - 4,
+                "StarstruckOS", 0xFFFFFFU, 1U);
         }
     }
 }
@@ -1179,10 +1338,10 @@ void starstruck_renderer2d_start_menu(
     const struct starstruck_desktop_layout *layout)
 {
     static const char *const names[STARSTRUCK_DESKTOP_START_ITEMS] = {
-        "FILES", "BROWSER", "TERMINAL", "APP STORE"
+        "Files", "Browser", "Terminal", "App Store"
     };
     static const char *const notes[STARSTRUCK_DESKTOP_START_ITEMS] = {
-        "BROWSE YOUR FILES", "OPEN WEB PAGES", "RUN COMMANDS", "GET MORE APPS"
+        "Browse your files", "Open web pages", "Run commands", "Get more apps"
     };
     static const uint32_t colors[STARSTRUCK_DESKTOP_START_ITEMS] = {
         0xE5B84BU, 0x4A9EE8U, 0x27465FU, 0x65B97DU
@@ -1225,13 +1384,13 @@ void starstruck_renderer2d_start_menu(
     starstruck_renderer2d_fill(renderer, x + 31, y + 26, 2U, 2U, 0x6A8399U);
     starstruck_renderer2d_fill(renderer, x + 33, y + 28, 2U, 2U, 0x6A8399U);
     starstruck_renderer2d_text(renderer, x + 42, y + 21,
-        "SEARCH APPS AND FILES", 0x7C93A6U, 1U);
+        "Search apps and files", 0x7C93A6U, 1U);
 
     /* Left: white pane with the pinned apps. Rows match desktop_layout.c. */
     starstruck_renderer2d_round_rect(renderer, x + 10, y + 44,
         212U, pane_height, 10U, 0xFAFDFFU, 240U);
     starstruck_renderer2d_text(renderer, x + 24, y + 54,
-        "PINNED", 0x2F5E80U, 1U);
+        "Pinned", 0x2F5E80U, 1U);
     for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i) {
         const struct starstruck_desktop_rect *item = &layout->start_items[i];
         if (item->height == 0U ||
@@ -1262,13 +1421,13 @@ void starstruck_renderer2d_start_menu(
     starstruck_renderer2d_text(renderer, avatar_x - 5, avatar_y - 7,
         "S", 0xFFFFFFU, 2U);
     starstruck_renderer2d_text(renderer, avatar_x - 18, avatar_y + 28,
-        "SCRIPT", 0xFFFFFFU, 1U);
+        "Script", 0xFFFFFFU, 1U);
     starstruck_renderer2d_blend(renderer, column_x + 12, avatar_y + 44,
         column_width - 24U, 1U, 0xFFFFFFU, 70U);
     /* Links under the picture, as on Windows 7. Rows match desktop_layout.c. */
     for (i = 0U; i < STARSTRUCK_DESKTOP_START_LINKS; ++i) {
         static const char *const links[STARSTRUCK_DESKTOP_START_LINKS] = {
-            "SETTINGS", "TASK MANAGER"
+            "Settings", "Task Manager"
         };
         const struct starstruck_desktop_rect *link = &layout->start_links[i];
         if (link->height == 0U)
@@ -1279,7 +1438,38 @@ void starstruck_renderer2d_start_menu(
             links[i], 0xFFFFFFU, 1U);
     }
     starstruck_renderer2d_text(renderer, avatar_x - 36,
-        y + (int32_t)height - 24, "STARSTRUCKOS", 0xB9DDF4U, 1U);
+        y + (int32_t)height - 24, "StarstruckOS", 0xB9DDF4U, 1U);
+}
+
+/* Copy the next line of `text` that fits `max_width` pixels into `line`,
+   breaking after a space when it can. Returns how many characters it used,
+   counting the space or newline it broke at. */
+static size_t wrap_line(const char *text, size_t length, uint32_t max_width,
+                        char *line, size_t capacity)
+{
+    size_t used = 0U, out = 0U, space_out = 0U, space_used = 0U;
+    while (used < length && text[used] != '\n' && out + 1U < capacity) {
+        line[out] = text[used];
+        line[out + 1U] = '\0';
+        if (out > 0U && starstruck_renderer2d_text_width(line, 1U) > max_width) {
+            if (space_out > 0U) {
+                line[space_out] = '\0';
+                return space_used;
+            }
+            line[out] = '\0';
+            return used;
+        }
+        if (text[used] == ' ') {
+            space_out = out;
+            space_used = used + 1U;
+        }
+        ++out;
+        ++used;
+    }
+    line[out] = '\0';
+    if (used < length && text[used] == '\n')
+        ++used;
+    return used;
 }
 
 void starstruck_renderer2d_app_window(
@@ -1309,7 +1499,7 @@ void starstruck_renderer2d_app_window(
     size_t browser_content_length,
     uint8_t browser_address_focus)
 {
-    const char *title = "STARSTRUCKOS";
+    const char *title = "StarstruckOS";
     int32_t body_x = x + STARSTRUCK_DESKTOP_WINDOW_BODY_X;
     int32_t body_y = y + STARSTRUCK_DESKTOP_WINDOW_BODY_Y;
     uint32_t body_width = width > STARSTRUCK_DESKTOP_WINDOW_FRAME * 2U ?
@@ -1322,12 +1512,12 @@ void starstruck_renderer2d_app_window(
         return;
 
     switch (app_id) {
-    case 1U: title = "FILE EXPLORER"; break;
-    case 2U: title = "BROWSER"; break;
-    case 3U: title = "TERMINAL"; break;
-    case 4U: title = "APP STORE"; break;
-    case 5U: title = "SETTINGS"; break;
-    case 6U: title = "TASK MANAGER"; break;
+    case 1U: title = "File Explorer"; break;
+    case 2U: title = "Browser"; break;
+    case 3U: title = "Terminal"; break;
+    case 4U: title = "App Store"; break;
+    case 5U: title = "Settings"; break;
+    case 6U: title = "Task Manager"; break;
     default: break;
     }
 
@@ -1350,10 +1540,10 @@ void starstruck_renderer2d_app_window(
             6U, 0xC8E2F0U, 220U);
         starstruck_renderer2d_text(
             renderer, body_x + 16, body_y + 18,
-            "QUICK ACCESS", 0x23445AU, 1U);
+            "Quick access", 0x23445AU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 140, body_y + 10,
-            explorer_editor_open != 0U ? "FILE:" : "PATH:",
+            explorer_editor_open != 0U ? "File:" : "Path:",
             0x23445AU, 1U);
         if (explorer_editor_open != 0U && explorer_editor_path != 0)
             starstruck_renderer2d_text(
@@ -1366,17 +1556,17 @@ void starstruck_renderer2d_app_window(
         if (explorer_editor_open == 0U) {
             starstruck_renderer2d_text(
                 renderer, body_x + 140, body_y + 34,
-                "UP ONE LEVEL", 0x45677AU, 1U);
+                "Up one level", 0x45677AU, 1U);
             starstruck_renderer2d_text(
                 renderer, body_x + 260, body_y + 34,
-                "NEW FOLDER", 0x45677AU, 1U);
+                "New folder", 0x45677AU, 1U);
             starstruck_renderer2d_text(
                 renderer, body_x + 370, body_y + 34,
-                "NEW FILE", 0x45677AU, 1U);
+                "New file", 0x45677AU, 1U);
         } else {
             starstruck_renderer2d_text(
                 renderer, body_x + 140, body_y + 34,
-                "TEXT EDITOR", 0x45677AU, 1U);
+                "Text editor", 0x45677AU, 1U);
         }
         if (explorer_editor_open != 0U) {
             size_t offset = 0U;
@@ -1384,7 +1574,7 @@ void starstruck_renderer2d_app_window(
             if (explorer_editor_content != 0 && explorer_editor_length == 0U)
                 starstruck_renderer2d_text(
                     renderer, body_x + 140, body_y + 62,
-                    "EMPTY FILE", 0x45677AU, 1U);
+                    "Empty file", 0x45677AU, 1U);
             while (explorer_editor_content != 0 &&
                    offset < explorer_editor_length && line_number < 6U) {
                 char line[43];
@@ -1397,21 +1587,22 @@ void starstruck_renderer2d_app_window(
                     explorer_editor_content[offset] == '\n')
                     ++offset;
                 line[length] = '\0';
-                starstruck_renderer2d_text(
+                starstruck_renderer2d_text_fit(
                     renderer, body_x + 140,
                     body_y + 62 + (int32_t)line_number * 18,
-                    line, 0x23445AU, 1U);
+                    line, 0x23445AU, 1U,
+                    body_width > 156U ? body_width - 156U : 0U);
                 ++line_number;
             }
             if (offset < explorer_editor_length)
                 starstruck_renderer2d_text(
                     renderer, body_x + 140, body_y + 170,
-                    "MORE TEXT NOT SHOWN", 0x45677AU, 1U);
+                    "More text not shown", 0x45677AU, 1U);
             starstruck_renderer2d_text(
                 renderer, body_x + 140,
                 body_y + (int32_t)body_height - 18,
                 explorer_editor_dirty != 0U ?
-                    "UNSAVED - CTRL+S SAVE" : "CTRL+S SAVE - ESC CLOSE",
+                    "Unsaved - Ctrl+S save" : "Ctrl+S save - Esc close",
                 explorer_editor_dirty != 0U ? 0xA04B36U : 0x45677AU, 1U);
         } else {
         {
@@ -1439,7 +1630,7 @@ void starstruck_renderer2d_app_window(
                         &explorer_entries[start + i];
                     const char *prefix =
                         entry->type == STARSTRUCK_VFS_DIRECTORY ?
-                        "DIR " : "FILE ";
+                        "Dir " : "File ";
                     size_t j = 0U;
                     size_t p = 0U;
                     size_t n = 0U;
@@ -1468,7 +1659,7 @@ void starstruck_renderer2d_app_window(
             starstruck_renderer2d_text(
                 renderer, body_x + 330,
                 body_y + (int32_t)body_height - 18,
-                page > 0U ? "PREV" : "    ",
+                page > 0U ? "Prev" : "    ",
                 page > 0U ? 0x23445AU : 0xA0B5C0U, 1U);
             starstruck_renderer2d_text(
                 renderer, body_x + 385,
@@ -1477,7 +1668,7 @@ void starstruck_renderer2d_app_window(
             starstruck_renderer2d_text(
                 renderer, body_x + 440,
                 body_y + (int32_t)body_height - 18,
-                page + 1U < pages ? "NEXT" : "    ",
+                page + 1U < pages ? "Next" : "    ",
                 page + 1U < pages ? 0x23445AU : 0xA0B5C0U, 1U);
         }
         if (explorer_status != 0 && explorer_entries == 0)
@@ -1499,7 +1690,7 @@ void starstruck_renderer2d_app_window(
         starstruck_renderer2d_text(
             renderer, body_x + 66, body_y + 18,
             browser_address != 0 && browser_address[0] != '\0' ?
-                browser_address : "CTRL+L TO ENTER ADDRESS",
+                browser_address : "Ctrl+L to enter address",
             0x23445AU, 1U);
         if (browser_title != 0)
             starstruck_renderer2d_text(
@@ -1507,16 +1698,10 @@ void starstruck_renderer2d_app_window(
                 browser_title, 0x23445AU, 1U);
         while (browser_content != 0 && offset < browser_content_length &&
                line_number < 6U) {
-            char line[53];
-            size_t length = 0U;
-            while (offset < browser_content_length &&
-                   browser_content[offset] != '\n' &&
-                   length < sizeof(line) - 1U)
-                line[length++] = browser_content[offset++];
-            if (offset < browser_content_length &&
-                browser_content[offset] == '\n')
-                ++offset;
-            line[length] = '\0';
+            char line[96];
+            offset += wrap_line(browser_content + offset,
+                browser_content_length - offset,
+                body_width > 36U ? body_width - 36U : 0U, line, sizeof(line));
             starstruck_renderer2d_text(
                 renderer, body_x + 18,
                 body_y + 78 + (int32_t)line_number * 18,
@@ -1526,13 +1711,13 @@ void starstruck_renderer2d_app_window(
         if (offset < browser_content_length)
             starstruck_renderer2d_text(
                 renderer, body_x + 18, body_y + 170,
-                "MORE TEXT NOT SHOWN", 0x45677AU, 1U);
+                "More text not shown", 0x45677AU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 18,
             body_y + (int32_t)body_height - 18,
             browser_address_focus != 0U ?
-                "TYPE ADDRESS - ENTER TO OPEN - ESC CANCEL" :
-                "CTRL+L EDIT ADDRESS",
+                "Type address - Enter to open - Esc cancel" :
+                "Ctrl+L edit address",
             0x45677AU, 1U);
     } else if (app_id == 3U) {
         starstruck_renderer2d_round_rect(
@@ -1540,14 +1725,14 @@ void starstruck_renderer2d_app_window(
             body_height - 16U, 6U, 0x101C28U, 248U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 18,
-            "STARSTRUCKOS TERMINAL", 0xD8F3FFU, 1U);
+            "StarstruckOS terminal", 0xD8F3FFU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 42,
-            "INPUT:", 0x7DE0A5U, 1U);
+            "Input:", 0x7DE0A5U, 1U);
         if (terminal_input != 0)
-            starstruck_renderer2d_text(
+            starstruck_renderer2d_text_mono(
                 renderer, body_x + 60, body_y + 42,
-                terminal_input, 0xFFFFFFU, 1U);
+                terminal_input, 0xFFFFFFU);
         if (terminal_output != 0) {
             size_t i;
             size_t count = terminal_output->count <
@@ -1557,15 +1742,15 @@ void starstruck_renderer2d_app_window(
                 const char *line =
                     starstruck_terminal_output_line(terminal_output, i);
                 if (line != 0)
-                    starstruck_renderer2d_text(
+                    starstruck_renderer2d_text_mono(
                         renderer, body_x + 18,
                         body_y + 64 + (int32_t)i * 18,
-                        line, 0xA8D6E8U, 1U);
+                        line, 0xA8D6E8U);
             }
         } else if (terminal_status != 0) {
-            starstruck_renderer2d_text(
+            starstruck_renderer2d_text_mono(
                 renderer, body_x + 18, body_y + 64,
-                terminal_status, 0xA8D6E8U, 1U);
+                terminal_status, 0xA8D6E8U);
         }
     } else if (app_id == 4U) {
         uint32_t card_width = (body_width - 32U) / 2U;
@@ -1579,43 +1764,43 @@ void starstruck_renderer2d_app_window(
             6U, 0xFFFFFFU, 220U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 20,
-            "INSTALLED APPS", 0x23445AU, 1U);
+            "Installed apps", 0x23445AU, 1U);
         starstruck_renderer2d_text(
             renderer, catalog_x, body_y + 20,
-            "PACKAGE CATALOG", 0x23445AU, 1U);
+            "Package catalog", 0x23445AU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 62,
-            "FILE EXPLORER", 0x23445AU, 1U);
+            "File Explorer", 0x23445AU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 180, body_y + 62,
-            "OPEN", 0x24734BU, 1U);
+            "Open", 0x24734BU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 92,
-            "BROWSER", 0x23445AU, 1U);
+            "Browser", 0x23445AU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 180, body_y + 92,
-            "OPEN", 0x24734BU, 1U);
+            "Open", 0x24734BU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 122,
-            "TERMINAL", 0x23445AU, 1U);
+            "Terminal", 0x23445AU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 180, body_y + 122,
-            "OPEN", 0x24734BU, 1U);
+            "Open", 0x24734BU, 1U);
         starstruck_renderer2d_text(
             renderer, catalog_x, body_y + 62,
-            "MORE APPS", 0x23445AU, 1U);
+            "More apps", 0x23445AU, 1U);
         starstruck_renderer2d_text(
             renderer, catalog_x, body_y + 92,
-            "PACKAGE INSTALLS", 0x45677AU, 1U);
+            "Package installs", 0x45677AU, 1U);
         starstruck_renderer2d_text(
             renderer, catalog_x, body_y + 110,
-            "COMING SOON", 0xA06A2BU, 1U);
+            "Coming soon", 0xA06A2BU, 1U);
         starstruck_renderer2d_text(
             renderer, catalog_x, body_y + 152,
-            "NEEDS STORAGE + USERLAND", 0x45677AU, 1U);
+            "Needs storage + userland", 0x45677AU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 164,
-            "SELECT OPEN TO LAUNCH", 0x45677AU, 1U);
+            "Select Open to launch", 0x45677AU, 1U);
     }
 }
 
