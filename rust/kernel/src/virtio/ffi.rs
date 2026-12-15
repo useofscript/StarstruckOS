@@ -21,6 +21,7 @@ use super::pci::{
     BarKind, PciConfigSpace, VirtioCapabilityError, VirtioDeviceKind, VirtioRegion,
     classify_device, decode_bar, parse_virtio_capabilities,
 };
+use crate::drivers::display::Rect;
 use crate::storage::block::BlockDevice;
 use crate::storage::exfat::ExfatFileSystem;
 use crate::storage::ext2::Ext2FileSystem;
@@ -31,6 +32,8 @@ use crate::storage::partition::{
     PartitionDevice, PartitionError, PartitionTable, TableKind, check_gpt_backup,
     read_partition_table,
 };
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Reads one dword of the probed function's configuration space.
 ///
@@ -1337,6 +1340,225 @@ pub unsafe extern "C" fn starstruck_rust_virtio_gpu_test_picture(
     }
 }
 
+pub const GPU_SCREEN_OK: u32 = 0;
+pub const GPU_SCREEN_BAD_ARGUMENT: u32 = 1;
+pub const GPU_SCREEN_INIT_FAILED: u32 = 2;
+pub const GPU_SCREEN_START_FAILED: u32 = 3;
+pub const GPU_SCREEN_FLUSH_FAILED: u32 = 4;
+/// The device did not finish its reset: DMA may still be live, so the caller
+/// must keep every page it handed over out of circulation.
+pub const GPU_SCREEN_RESET_FAILED: u32 = 5;
+pub const GPU_SCREEN_NOT_OPEN: u32 = 6;
+/// Another call into the screen session is still running.
+pub const GPU_SCREEN_BUSY: u32 = 7;
+
+/// The one virtio-gpu device the kernel shows the desktop on. It lives from
+/// [`starstruck_rust_virtio_gpu_screen_open`] to
+/// [`starstruck_rust_virtio_gpu_screen_close`]; the driver borrows the
+/// transport for that whole time, so both sit in statics.
+struct ScreenSlot {
+    transport: UnsafeCell<Option<MmioBlkTransport>>,
+    gpu: UnsafeCell<Option<VirtioGpu<'static, MmioBlkTransport>>>,
+    busy: AtomicBool,
+}
+
+// SAFETY: every access goes through `ScreenSlot::enter`, which lets only one
+// caller in at a time.
+unsafe impl Sync for ScreenSlot {}
+
+static SCREEN: ScreenSlot = ScreenSlot {
+    transport: UnsafeCell::new(None),
+    gpu: UnsafeCell::new(None),
+    busy: AtomicBool::new(false),
+};
+
+impl ScreenSlot {
+    /// Run `f` with the slot to itself, or return [`GPU_SCREEN_BUSY`] if a
+    /// call is already inside (for example from an interrupt handler).
+    fn enter(
+        &'static self,
+        f: impl FnOnce(
+            &'static mut Option<MmioBlkTransport>,
+            &'static mut Option<VirtioGpu<'static, MmioBlkTransport>>,
+        ) -> u32,
+    ) -> u32 {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return GPU_SCREEN_BUSY;
+        }
+        // SAFETY: `busy` gives this call sole access until it is cleared
+        // below, and the statics live forever.
+        let status = f(unsafe { &mut *self.transport.get() }, unsafe {
+            &mut *self.gpu.get()
+        });
+        self.busy.store(false, Ordering::Release);
+        status
+    }
+}
+
+fn write_detail(detail_out: *mut u32, detail: u32) {
+    if !detail_out.is_null() {
+        // SAFETY: the caller passes null or a writable u32.
+        unsafe { detail_out.write(detail) };
+    }
+}
+
+/// Take over the first virtio-gpu device for the desktop: show `backing`
+/// (`width` x `height`, BGRX, rows `width * 4` bytes apart) on scanout 0 and
+/// keep the device running so [`starstruck_rust_virtio_gpu_screen_flush`]
+/// can show what the CPU draws there.
+///
+/// On any error the device is reset before returning, unless the status is
+/// [`GPU_SCREEN_RESET_FAILED`]. `detail_out` (may be null) gets a driver
+/// error code.
+///
+/// # Safety
+///
+/// As for [`starstruck_rust_virtio_gpu_test_picture`]. In addition the
+/// register mappings, the two pages and `backing` must stay in place, and
+/// bus mastering on, until [`starstruck_rust_virtio_gpu_screen_close`]
+/// returns [`GPU_SCREEN_OK`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_virtio_gpu_screen_open(
+    mmio: *const VirtioBlkMmioFfi,
+    queue_page: *const VirtioDmaPageFfi,
+    command_page: *const VirtioDmaPageFfi,
+    backing: *const VirtioGpuBackingFfi,
+    width: u32,
+    height: u32,
+    detail_out: *mut u32,
+) -> u32 {
+    write_detail(detail_out, 0);
+    if mmio.is_null() || queue_page.is_null() || command_page.is_null() || backing.is_null() {
+        return GPU_SCREEN_BAD_ARGUMENT;
+    }
+    // SAFETY: checked non-null; caller guarantees they point to valid values.
+    let (mmio, queue_page, command_page, backing) =
+        unsafe { (*mmio, *queue_page, *command_page, *backing) };
+    let (Some(queue_mem), Some(command_mem)) = (dma_region(&queue_page), dma_region(&command_page))
+    else {
+        return GPU_SCREEN_BAD_ARGUMENT;
+    };
+    let Ok(backing_len) = usize::try_from(backing.len) else {
+        return GPU_SCREEN_BAD_ARGUMENT;
+    };
+    if queue_page.phys == command_page.phys
+        || backing.virt == 0
+        || backing.phys == 0
+        || !backing.virt.is_multiple_of(DMA_PAGE_SIZE as u64)
+        || !backing.phys.is_multiple_of(DMA_PAGE_SIZE as u64)
+    {
+        return GPU_SCREEN_BAD_ARGUMENT;
+    }
+    let backing_mem = DmaRegion {
+        virt: backing.virt as *mut u8,
+        phys: backing.phys,
+        len: backing_len,
+    };
+    // SAFETY: the caller guarantees the windows are mapped with these lengths.
+    let transport = unsafe {
+        MmioBlkTransport::new(
+            mmio.common as *mut u8,
+            mmio.common_length as usize,
+            mmio.notify as *mut u8,
+            mmio.notify_length as usize,
+            mmio.notify_offset_multiplier,
+            mmio.device as *mut u8,
+            mmio.device_length as usize,
+        )
+    };
+    let Some(transport) = transport else {
+        return GPU_SCREEN_BAD_ARGUMENT;
+    };
+    SCREEN.enter(|slot_transport, slot_gpu| {
+        if slot_gpu.is_some() || slot_transport.is_some() {
+            return GPU_SCREEN_BAD_ARGUMENT;
+        }
+        let transport: *mut MmioBlkTransport = slot_transport.insert(transport);
+        // SAFETY: the transport lives in the static slot. It is cleared only
+        // after the driver that borrows it has been consumed (below and in
+        // `starstruck_rust_virtio_gpu_screen_close`).
+        let transport = unsafe { &mut *transport };
+        // SAFETY: the pages meet `init`'s requirements (see above).
+        let mut gpu =
+            match unsafe { VirtioGpu::init(transport, queue_mem, command_mem, POLL_LIMIT) } {
+                Ok(gpu) => gpu,
+                Err(error) => {
+                    write_detail(detail_out, gpu_error_code(error));
+                    *slot_transport = None;
+                    return GPU_SCREEN_INIT_FAILED;
+                }
+            };
+        // SAFETY: the backing meets `start_with_size`'s requirements, and
+        // stays in place until close (caller's contract).
+        if let Err(error) = unsafe { gpu.start_with_size(backing_mem, width, height) } {
+            write_detail(detail_out, gpu_error_code(error));
+            let reset = gpu.shutdown().is_ok();
+            *slot_transport = None;
+            return if reset {
+                GPU_SCREEN_START_FAILED
+            } else {
+                GPU_SCREEN_RESET_FAILED
+            };
+        }
+        *slot_gpu = Some(gpu);
+        GPU_SCREEN_OK
+    })
+}
+
+/// Show the rectangle `x, y, width, height` (clipped to the screen) of the
+/// backing on the screen opened by
+/// [`starstruck_rust_virtio_gpu_screen_open`]. On
+/// [`GPU_SCREEN_FLUSH_FAILED`] the screen stays open; the caller decides
+/// whether to close it.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_virtio_gpu_screen_flush(
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    detail_out: *mut u32,
+) -> u32 {
+    write_detail(detail_out, 0);
+    SCREEN.enter(|_, slot_gpu| {
+        let Some(gpu) = slot_gpu.as_mut() else {
+            return GPU_SCREEN_NOT_OPEN;
+        };
+        match gpu.flush(Rect::new(x, y, width, height)) {
+            Ok(()) => GPU_SCREEN_OK,
+            Err(error) => {
+                write_detail(detail_out, gpu_error_code(error));
+                GPU_SCREEN_FLUSH_FAILED
+            }
+        }
+    })
+}
+
+/// Reset the screen's device, which stops all DMA, and forget it. After
+/// [`GPU_SCREEN_OK`] the caller may release the register mappings, pages
+/// and backing; after [`GPU_SCREEN_RESET_FAILED`] it must keep them.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_virtio_gpu_screen_close(detail_out: *mut u32) -> u32 {
+    write_detail(detail_out, 0);
+    SCREEN.enter(|slot_transport, slot_gpu| {
+        let Some(gpu) = slot_gpu.take() else {
+            return GPU_SCREEN_NOT_OPEN;
+        };
+        let status = match gpu.shutdown() {
+            Ok(()) => GPU_SCREEN_OK,
+            Err(error) => {
+                write_detail(detail_out, gpu_error_code(error));
+                GPU_SCREEN_RESET_FAILED
+            }
+        };
+        *slot_transport = None;
+        status
+    })
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -2251,5 +2473,67 @@ mod tests {
             GPU_TEST_BAD_ARGUMENT
         );
         assert_eq!((result.width, result.height, result.flushes), (0, 0, 0));
+    }
+
+    #[test]
+    fn gpu_screen_refuses_bad_arguments_and_calls_before_open() {
+        let mut detail = 99;
+        // Nothing is open in host tests: flush and close say so.
+        assert_eq!(
+            starstruck_rust_virtio_gpu_screen_flush(0, 0, 8, 8, &mut detail),
+            GPU_SCREEN_NOT_OPEN
+        );
+        assert_eq!(detail, 0);
+        assert_eq!(
+            starstruck_rust_virtio_gpu_screen_close(core::ptr::null_mut()),
+            GPU_SCREEN_NOT_OPEN
+        );
+        let mmio = VirtioBlkMmioFfi::default();
+        let queue = VirtioDmaPageFfi {
+            virt: 0x1000,
+            phys: 0x1000,
+        };
+        let command = VirtioDmaPageFfi {
+            virt: 0x2000,
+            phys: 0x2000,
+        };
+        let backing = VirtioGpuBackingFfi {
+            virt: 0x10_0000,
+            phys: 0x10_0000,
+            len: 0x40_0000,
+        };
+        let open = |queue: &VirtioDmaPageFfi, command: &VirtioDmaPageFfi, backing| unsafe {
+            starstruck_rust_virtio_gpu_screen_open(
+                &mmio,
+                queue,
+                command,
+                backing,
+                1280,
+                800,
+                core::ptr::null_mut(),
+            )
+        };
+        assert_eq!(open(&queue, &queue, &backing), GPU_SCREEN_BAD_ARGUMENT);
+        let crooked = VirtioGpuBackingFfi {
+            virt: 0x10_0004,
+            ..backing
+        };
+        assert_eq!(open(&queue, &command, &crooked), GPU_SCREEN_BAD_ARGUMENT);
+        // Unmapped (null) register windows are refused before any access.
+        assert_eq!(open(&queue, &command, &backing), GPU_SCREEN_BAD_ARGUMENT);
+        assert_eq!(
+            unsafe {
+                starstruck_rust_virtio_gpu_screen_open(
+                    core::ptr::null(),
+                    &queue,
+                    &command,
+                    &backing,
+                    1,
+                    1,
+                    core::ptr::null_mut(),
+                )
+            },
+            GPU_SCREEN_BAD_ARGUMENT
+        );
     }
 }
