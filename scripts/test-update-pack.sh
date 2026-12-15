@@ -1,0 +1,120 @@
+#!/bin/sh
+# Builds update bundles with starstruck-boot-sign and checks that the
+# updater's rules accept good bundles and refuse bad ones.
+# Usage: scripts/test-update-pack.sh TOOL WORK_DIR
+# Throwaway keys only; nothing here is a real release key.
+set -eu
+
+TOOL=$1
+WORK=$2
+ISSUED=1800000000
+NOW=$((ISSUED + 3600))
+failures=0
+
+rm -rf -- "${WORK:?}"
+mkdir -p "$WORK"
+
+pass() { printf 'update pack case %s passed\n' "$1"; }
+bad() { printf 'FAIL: update pack case %s\n' "$1" >&2; failures=$((failures + 1)); }
+
+# expect_ok NAME CMD...  /  expect_fail NAME WANTED_TEXT CMD...
+expect_ok() {
+    name=$1; shift
+    if "$@" >"$WORK/out.txt" 2>&1; then pass "$name"; else cat "$WORK/out.txt" >&2; bad "$name"; fi
+}
+expect_fail() {
+    name=$1; want=$2; shift 2
+    if "$@" >"$WORK/out.txt" 2>&1; then
+        bad "$name (was accepted)"
+    elif grep -q -- "$want" "$WORK/out.txt"; then
+        pass "$name"
+    else
+        cat "$WORK/out.txt" >&2; bad "$name (wrong reason)"
+    fi
+}
+
+"$TOOL" keygen "$WORK/release.key" "$WORK/release.pub"
+"$TOOL" keygen "$WORK/other.key" "$WORK/other.pub"
+
+head -c 70000 /dev/urandom > "$WORK/kernel.elf"
+head -c 3000 /dev/urandom > "$WORK/initrd.img"
+head -c 200000 /dev/urandom > "$WORK/apps.img"
+
+"$TOOL" sign "$WORK/release.key" "$WORK/boot.manifest" --svn 5 --release 100 \
+    --image kernel '\EFI\STARSTRUCK\kernel.elf' "$WORK/kernel.elf"
+"$TOOL" sign "$WORK/release.key" "$WORK/boot-old.manifest" --svn 4 --release 100 \
+    --image kernel '\EFI\STARSTRUCK\kernel.elf' "$WORK/kernel.elf"
+
+pack() {
+    out=$1; shift
+    "$TOOL" pack-update "$WORK/release.key" "$WORK/$out" --svn 5 --release 100 --from 90 \
+        --issued "$ISSUED" --kernel "$WORK/kernel.elf" "$@"
+}
+verify() {
+    dir=$1; shift
+    "$TOOL" verify-update "$WORK/release.pub" "$WORK/$dir" "$@"
+}
+
+# --- Making bundles ---
+expect_ok pack-good pack good --boot-manifest "$WORK/boot.manifest" \
+    --initrd "$WORK/initrd.img" --system apps.img "$WORK/apps.img"
+for f in update.manifest boot.manifest kernel.elf initrd.img apps.img; do
+    [ -f "$WORK/good/$f" ] || bad "pack-good has $f"
+done
+cmp -s "$WORK/good/kernel.elf" "$WORK/kernel.elf" || bad "kernel copied unchanged"
+expect_ok pack-minimal pack minimal --boot-manifest "$WORK/boot.manifest"
+expect_fail pack-existing-dir "must not exist" pack good --boot-manifest "$WORK/boot.manifest"
+expect_fail pack-boot-manifest-mismatch "boot manifest does not match" \
+    pack old-bm --boot-manifest "$WORK/boot-old.manifest"
+[ ! -f "$WORK/old-bm/update.manifest" ] || bad "nothing signed written on failure"
+expect_fail pack-bad-name "bad bundle name" pack badname \
+    --boot-manifest "$WORK/boot.manifest" --system ../escape.img "$WORK/apps.img"
+expect_fail pack-upper-name "bad bundle name" pack upper \
+    --boot-manifest "$WORK/boot.manifest" --system Apps.img "$WORK/apps.img"
+expect_fail pack-reserved-name "bad bundle name" pack reserved \
+    --boot-manifest "$WORK/boot.manifest" --system update.manifest "$WORK/apps.img"
+expect_fail pack-duplicate "name used twice" pack dup \
+    --boot-manifest "$WORK/boot.manifest" --system kernel.elf "$WORK/apps.img"
+expect_fail pack-no-kernel-file "cannot copy" pack nokernel \
+    --boot-manifest "$WORK/boot.manifest" --system x.img "$WORK/missing"
+expect_fail pack-from-not-lower "must be lower" \
+    "$TOOL" pack-update "$WORK/release.key" "$WORK/fromhigh" --svn 5 --release 100 --from 100 \
+    --boot-manifest "$WORK/boot.manifest" --kernel "$WORK/kernel.elf"
+expect_fail pack-missing-svn "required" \
+    "$TOOL" pack-update "$WORK/release.key" "$WORK/nosvn" --release 100 --from 90 \
+    --boot-manifest "$WORK/boot.manifest" --kernel "$WORK/kernel.elf"
+
+# --- Checking bundles the way the updater will ---
+expect_ok verify-good verify good --installed 95 --minimum-svn 4 --now "$NOW"
+expect_ok verify-minimal verify minimal --installed 95 --now "$NOW"
+expect_ok verify-offline verify good --installed 95 --allow-stale
+expect_fail verify-other-key "not trusted" \
+    "$TOOL" verify-update "$WORK/other.pub" "$WORK/good" --installed 95 --now "$NOW"
+expect_fail verify-expired "expired" verify good --installed 95 --now $((ISSUED + 31 * 86400))
+expect_fail verify-no-clock "clock unknown" verify good --installed 95 --now 0
+expect_fail verify-same-release "not newer" verify good --installed 100 --now "$NOW"
+expect_fail verify-too-old "too old to upgrade" verify good --installed 80 --now "$NOW"
+expect_fail verify-rollback "below the minimum" verify good --installed 95 --minimum-svn 6 --now "$NOW"
+
+cp -r "$WORK/good" "$WORK/tampered"
+printf 'x' | dd of="$WORK/tampered/apps.img" bs=1 seek=1000 conv=notrunc 2>/dev/null
+expect_fail verify-tampered-file "manifest: apps.img" verify tampered --installed 95 --now "$NOW"
+
+cp -r "$WORK/good" "$WORK/missing-file"
+rm "$WORK/missing-file/initrd.img"
+expect_fail verify-missing-file "manifest: initrd.img" verify missing-file --installed 95 --now "$NOW"
+
+cp -r "$WORK/good" "$WORK/edited-manifest"
+printf '\377' | dd of="$WORK/edited-manifest/update.manifest" bs=1 seek=36 conv=notrunc 2>/dev/null
+expect_fail verify-edited-manifest "signature" verify edited-manifest --installed 95 --now "$NOW"
+
+cp -r "$WORK/good" "$WORK/swapped-bm"
+cp "$WORK/boot-old.manifest" "$WORK/swapped-bm/boot.manifest"
+expect_fail verify-swapped-boot-manifest "manifest: boot.manifest" \
+    verify swapped-bm --installed 95 --now "$NOW"
+
+if [ "$failures" -ne 0 ]; then
+    printf 'update pack tests: %d failed\n' "$failures" >&2
+    exit 1
+fi
+printf 'update pack tests passed\n'

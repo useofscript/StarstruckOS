@@ -209,12 +209,21 @@ test: test-boot-signature
 # Host signing tool: keygen, keys-c, sign, verify.
 BOOT_SIGN_TOOL := $(BUILD)/starstruck-boot-sign
 
-$(BOOT_SIGN_TOOL): boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c boot/tools/boot_manifest_writer.h boot/state/boot_manifest.c boot/state/boot_manifest.h boot/state/boot_verify.c boot/state/boot_verify.h $(MONOCYPHER_SRCS) | $(BUILD)
+$(BOOT_SIGN_TOOL): boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c boot/tools/boot_manifest_writer.h boot/tools/update_manifest_writer.c boot/tools/update_manifest_writer.h boot/state/boot_manifest.c boot/state/boot_manifest.h boot/state/boot_verify.c boot/state/boot_verify.h boot/state/update_manifest.c boot/state/update_manifest.h $(MONOCYPHER_SRCS) | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iboot/state -Iboot/tools -Ithird_party/monocypher \
 		boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c \
+		boot/tools/update_manifest_writer.c boot/state/update_manifest.c \
 		boot/state/boot_manifest.c boot/state/boot_verify.c $(MONOCYPHER_SRCS) -o $@
 
 boot-sign-tool: $(BOOT_SIGN_TOOL)
+
+# Builds and checks real update bundles with the signing tool
+# Placed after BOOT_SIGN_TOOL is set, so the tool is built first.
+# (docs/security/UPDATE_MANIFEST.md#making-a-bundle).
+.PHONY: test-update-pack
+test: test-update-pack
+test-update-pack: $(BOOT_SIGN_TOOL)
+	scripts/test-update-pack.sh $(BOOT_SIGN_TOOL) $(BUILD)/update-pack-test
 
 # The loader's trusted public keys. Pass public key files (32 bytes each,
 # made with `starstruck-boot-sign keygen`), never secret keys:
