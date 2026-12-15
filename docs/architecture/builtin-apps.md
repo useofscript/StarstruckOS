@@ -127,7 +127,7 @@ it yet, so it would wrongly say "off" on every machine.
 
 | App | Why | Waits for |
 | --- | --- | --- |
-| Notepad (Text Editor) | Everyone expects one; Explorer already has an editor inside it, so this frees it into its own window | Nothing |
+| Notepad (Text Editor) | Everyone expects one; Explorer already has an editor inside it, so this frees it into its own window (built) | Bigger and lasting notes wait for P1 persistent storage |
 | Calculator | Small, expected, zero RAM to speak of (built: 48 bytes of state) | Nothing |
 | About this PC | One page: version, memory, CPU, screen; the same data as Settings > System | Nothing |
 | Storage (disk usage) | Shows what fills the disk | P1 persistent storage |
@@ -145,6 +145,20 @@ numbers counted in millionths: up to 12 digits before the point and 6 after.
 Anything bigger shows "Too big" rather than a wrong answer, and dividing by
 zero says so. The keyboard works too: digits, + - * / = Enter, Backspace,
 Esc to start over and Delete to clear the number being typed.
+
+**Notepad (built).** `kernel/x86_64/notepad_app.c`, opened from the fourth
+link in the start menu's right column. It has New and Save buttons, the
+note's name (with a * while there are unsaved changes), a character count,
+and a status line with the cursor's line and column. Text wraps at the
+window's edge and uses the terminal's fixed-width font so columns line up.
+Keys: arrows, Home and End (with Ctrl for the whole note), Backspace,
+Delete, Enter, Ctrl+S to save and Ctrl+N for a new note. New asks twice
+before it throws away unsaved text. Save writes the note to the in-memory
+file system as /note1.txt, /note2.txt and so on, so it shows in Explorer.
+Two limits come from Storage, and the window says so plainly: a note holds
+256 characters (the file system's file size today) and notes are kept only
+until restart. Both lift when P1 persistent storage lands; Notepad needs
+no change beyond raising its capacity constant.
 
 ### 2.6 Sound: the audio menu and Settings > Sound
 
@@ -299,7 +313,7 @@ the real thing in one line of `kernel.c`.
    from Kernel core (3.1). A start menu link follows separately.
 4. Done: Updates and Security pages, on clearly marked placeholder data.
 5. Accounts, Fyxa, Time and language pages.
-6. Calculator: done. Notepad as its own window next.
+6. Calculator and Notepad: done.
 7. File Explorer improvements, one at a time.
 8. Sound (2.6): the audio interface with the placeholder and the audio
    menu's own code; then the taskbar speaker button and the pop-up wired

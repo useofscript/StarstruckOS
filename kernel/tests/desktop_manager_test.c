@@ -218,6 +218,10 @@ int main(void)
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_CALCULATOR);
     assert(manager.window_visible == 1U);
     press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.start_links[3].x + 4,
+             layout.start_links[3].y + 4);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NOTEPAD);
+    press_at(&manager, &layout, 530, 760);
     press_at(&manager, &layout, layout.start_links[1].x + 4,
              layout.start_links[1].y + 4);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
