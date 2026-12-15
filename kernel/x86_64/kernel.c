@@ -38,6 +38,8 @@
 #include "syscall_entry.h"
 #include "syscall_gate.h"
 #include "user_process.h"
+#include "user_process_reap.h"
+#include "handle_table.h"
 #include "pci.h"
 #include "pci_native.h"
 #include "virtio_probe.h"
@@ -128,6 +130,8 @@ static struct starstruck_x64_syscall_context starstruck_syscall_context;
 static struct starstruck_address_space starstruck_smoke_space;
 static struct starstruck_address_space starstruck_smoke_second_space;
 static struct starstruck_x64_user_process starstruck_user_smoke_process;
+static struct starstruck_handle_table starstruck_user_smoke_handles;
+static uint32_t starstruck_user_smoke_released;
 static struct starstruck_x64_user_process starstruck_user_fault_process;
 static struct starstruck_x64_user_process starstruck_user_irq_process;
 static uint64_t starstruck_user_irq_task_id;
@@ -2634,8 +2638,23 @@ static uint64_t user_smoke_entry(void *argument)
     __builtin_trap();
 }
 
+#define STARSTRUCK_USER_SMOKE_HANDLE_KIND 1U
+#define STARSTRUCK_USER_SMOKE_HANDLE_OBJECT 0x5AU
+
+/* Teardown callback: the smoke's one handle names no real object. */
+static void user_smoke_release_handle(void *context, uint32_t kind, uint32_t object)
+{
+    if (context != &starstruck_user_smoke_released ||
+        kind != STARSTRUCK_USER_SMOKE_HANDLE_KIND ||
+        object != STARSTRUCK_USER_SMOKE_HANDLE_OBJECT)
+        kernel_panic("ring-3 smoke released an unexpected handle");
+    ++starstruck_user_smoke_released;
+}
+
 static void run_user_mode_smoke(void)
 {
+    uint32_t smoke_handle = 0U;
+    int exit_status_valid = 0;
     uint64_t code_physical = 0U;
     uint64_t stack_physical = 0U;
     uint64_t exit_status = 0U;
@@ -2667,7 +2686,16 @@ static void run_user_mode_smoke(void)
             &starstruck_smoke_space,
             STARSTRUCK_USER_SMOKE_CODE_PAGE,
             STARSTRUCK_USER_SMOKE_STACK_TOP,
-            0x202U))
+            0x202U) ||
+        starstruck_rust_handle_table_init(&starstruck_user_smoke_handles) !=
+            STARSTRUCK_HANDLE_OK ||
+        !starstruck_x64_user_process_attach_handles(
+            &starstruck_user_smoke_process, &starstruck_user_smoke_handles) ||
+        starstruck_rust_handle_insert(
+            &starstruck_user_smoke_handles,
+            STARSTRUCK_USER_SMOKE_HANDLE_KIND, 1U,
+            STARSTRUCK_USER_SMOKE_HANDLE_OBJECT, &smoke_handle) !=
+            STARSTRUCK_HANDLE_OK)
         kernel_panic("unable to prepare ring-3 syscall smoke process");
     if (code_physical == 0U || stack_physical == 0U)
         kernel_panic("ring-3 smoke pages have invalid physical backing");
@@ -2693,14 +2721,19 @@ static void run_user_mode_smoke(void)
             starstruck_user_smoke_task_id, &exit_status))
         kernel_panic("ring-3 process failed to yield cooperatively");
 
+    /* Exit, then the full teardown: reap, close handles, destroy. */
+    exit_status = 0U;
     if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
-        !starstruck_x64_scheduler_get_exit_status(
+        starstruck_x64_user_process_reap(
             &starstruck_scheduler_state,
-            starstruck_user_smoke_task_id, &exit_status) ||
-        exit_status != 0x5AU ||
-        !starstruck_x64_scheduler_reap(
-            &starstruck_scheduler_state, starstruck_user_smoke_task_id) ||
-        !starstruck_x64_user_process_destroy(&starstruck_user_smoke_process) ||
+            &starstruck_user_smoke_process,
+            starstruck_user_smoke_task_id,
+            user_smoke_release_handle, &starstruck_user_smoke_released,
+            &exit_status, &exit_status_valid) !=
+            STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
+        exit_status_valid != 1 || exit_status != 0x5AU ||
+        starstruck_user_smoke_released != 1U ||
+        starstruck_rust_handle_table_validate(&starstruck_user_smoke_handles) != 0 ||
         !starstruck_address_space_unmap_user_page(
             &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_STACK_PAGE) ||
         !starstruck_address_space_unmap_user_page(

@@ -754,6 +754,17 @@ int starstruck_x64_scheduler_reap(
     task = &scheduler->tasks[index];
     if (!scheduler_task_stack_is_inactive(scheduler, task))
         return 0;
+    /*
+     * Only a finished task may be reaped. Check before releasing anything: a
+     * task that is ready but has not run yet also has an inactive stack, and
+     * releasing its address space first would leave it scheduled without one.
+     */
+    {
+        const struct starstruck_task *runtime_task =
+            starstruck_task_find(&scheduler->runtime->manager, task_id);
+        if (runtime_task == NULL || runtime_task->state != STARSTRUCK_TASK_ZOMBIE)
+            return 0;
+    }
     if (task->user_process != NULL &&
         (!starstruck_x64_user_process_is_bound_to(
              task->user_process, scheduler, task_id) ||
