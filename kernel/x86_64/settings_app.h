@@ -1,0 +1,95 @@
+#ifndef STARSTRUCK_X86_64_SETTINGS_APP_H
+#define STARSTRUCK_X86_64_SETTINGS_APP_H
+
+#include <stdint.h>
+#include "renderer2d.h"
+
+/*
+ * Settings, the control panel (docs/architecture/builtin-apps.md 2.1).
+ * A list of pages on the left and the chosen page on the right, drawn in
+ * the app window's body. All state lives in one small struct: no heap.
+ *
+ * Choices last until restart for now; saving them waits for persistent
+ * storage and the settings store (builtin-apps.md 3.2).
+ */
+
+enum starstruck_settings_page {
+    STARSTRUCK_SETTINGS_PAGE_SYSTEM = 0,
+    STARSTRUCK_SETTINGS_PAGE_PERSONALIZATION,
+    STARSTRUCK_SETTINGS_PAGE_PRIVACY,
+    STARSTRUCK_SETTINGS_PAGE_FYXA,
+    STARSTRUCK_SETTINGS_PAGE_UPDATES,
+    STARSTRUCK_SETTINGS_PAGE_SECURITY,
+    STARSTRUCK_SETTINGS_PAGE_ACCOUNTS,
+    STARSTRUCK_SETTINGS_PAGE_TIME,
+    STARSTRUCK_SETTINGS_PAGE_COUNT
+};
+
+/* Privacy switches, in the order the Privacy page lists them. */
+enum starstruck_settings_privacy {
+    STARSTRUCK_SETTINGS_CRASH_REPORT_UPLOAD = 0,
+    STARSTRUCK_SETTINGS_LOCATION_SERVICES,
+    STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC,
+    STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL,
+    STARSTRUCK_SETTINGS_PRIVACY_COUNT
+};
+
+/* Body layout, relative to the window body's top-left corner. */
+#define STARSTRUCK_SETTINGS_SIDEBAR_X 8
+#define STARSTRUCK_SETTINGS_SIDEBAR_WIDTH 124U
+#define STARSTRUCK_SETTINGS_NAV_Y 30
+#define STARSTRUCK_SETTINGS_NAV_STEP 26
+#define STARSTRUCK_SETTINGS_NAV_HEIGHT 24U
+#define STARSTRUCK_SETTINGS_CONTENT_X 146
+#define STARSTRUCK_SETTINGS_ROW_Y 44
+#define STARSTRUCK_SETTINGS_ROW_STEP 34
+#define STARSTRUCK_SETTINGS_SWITCH_WIDTH 34U
+#define STARSTRUCK_SETTINGS_SWITCH_HEIGHT 16U
+/* The smallest body the app draws into; the default window is larger. */
+#define STARSTRUCK_SETTINGS_MIN_WIDTH 400U
+#define STARSTRUCK_SETTINGS_MIN_HEIGHT 240U
+
+struct starstruck_settings_state {
+    uint8_t page;
+    uint8_t privacy[STARSTRUCK_SETTINGS_PRIVACY_COUNT];
+    /* Days the local diagnostic history is kept (setup default 14). */
+    uint8_t diagnostic_history_days;
+    /* Set once anything was changed, so the page can say it is not saved. */
+    uint8_t changed;
+};
+
+/* Facts the System page shows, filled in by the kernel before each draw. */
+struct starstruck_settings_info {
+    uint64_t memory_total_kib;
+    uint64_t memory_used_kib;
+    uint32_t screen_width;
+    uint32_t screen_height;
+    uint64_t uptime_seconds;
+};
+
+/* Start with the first-boot defaults (etc/starstruckos/setup-defaults.conf). */
+void starstruck_settings_init(struct starstruck_settings_state *state);
+
+/* Draw the app into the window body at (x, y), width x height pixels. */
+void starstruck_settings_draw(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height,
+    const struct starstruck_settings_state *state,
+    const struct starstruck_settings_info *info);
+
+/*
+ * A left click at (x, y) relative to the body's top-left corner. Returns 1
+ * when something changed and the window must be redrawn, else 0.
+ */
+int starstruck_settings_click(
+    struct starstruck_settings_state *state,
+    uint32_t width, uint32_t height, int32_t x, int32_t y);
+
+/* Short helpers the draw code and the tests share. */
+const char *starstruck_settings_page_name(uint32_t page);
+/* Write "1234 MIB" style text (NUL-terminated); returns its length. */
+uint32_t starstruck_settings_format_mib(uint64_t kib, char *out, uint32_t capacity);
+/* Write "3:07:42" (hours not padded) for an uptime in seconds; same return. */
+uint32_t starstruck_settings_format_uptime(uint64_t seconds, char *out, uint32_t capacity);
+
+#endif
