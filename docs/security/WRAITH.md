@@ -205,8 +205,8 @@ Interface the screen needs from the WRAITH service (typed IPC, the caller's iden
 
 Each step is a small PR with host tests; steps 1 to 4 need nothing from other areas.
 
-1. This document. **Done** with this PR.
-2. `rust/wraith`: definitions format and checker, and the hash-list lookup (`make test-wraith`).
+1. This document. **Done.**
+2. `rust/wraith`: definitions format and checker, and the hash-list lookup (`make test-wraith`). **Done** (`rust/wraith/src/definitions.rs`).
 3. Streaming pattern matcher with the chunk overlap, fuzz-style tests with random and crafted input.
 4. Launch decision (pure logic over origin, signature, hash and pattern results, allow-list, mode) and the quarantine record format.
 5. SHA-256 library decision added to CRYPTO_DECISION.md; whole-file scan function (hash + patterns in one pass) over a caller's reader.

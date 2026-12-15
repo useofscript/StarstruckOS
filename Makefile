@@ -156,6 +156,13 @@ test-boot-verify: | $(BUILD)
 		nm -u $(BUILD)/boot_verify_combined.o; \
 		echo "boot verification must not depend on outside symbols"; exit 1; fi
 
+# Fyxa WRAITH, the built-in antivirus (docs/security/WRAITH.md): pure-logic
+# host tests for the no_std library.
+.PHONY: test-wraith
+test: test-wraith
+test-wraith:
+	cargo +1.100.1 test --manifest-path rust/Cargo.toml --locked -p starstruck-wraith --target x86_64-unknown-linux-gnu
+
 # Signed update manifest (docs/security/UPDATE_MANIFEST.md).
 .PHONY: test-update-manifest
 test: test-update-manifest

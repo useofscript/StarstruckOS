@@ -1,0 +1,9 @@
+[package]
+name = "starstruck-wraith"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Fyxa WRAITH pure logic: definitions, matching and launch decisions (docs/security/WRAITH.md)"
+
+[lib]
+crate-type = ["rlib"]
