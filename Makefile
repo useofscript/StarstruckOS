@@ -837,7 +837,7 @@ $(BUILD)/kernel64-syscall-entry.o: kernel/x86_64/syscall_entry.c kernel/x86_64/s
 $(BUILD)/kernel64-syscall-entry-asm.o: kernel/x86_64/syscall_entry.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64-syscall.o: kernel/x86_64/syscall.c kernel/x86_64/syscall.h kernel/x86_64/syscall_args.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_fault.h kernel/x86_64/address_space.h | $(BUILD)
+$(BUILD)/kernel64-syscall.o: kernel/x86_64/syscall.c kernel/x86_64/syscall.h kernel/x86_64/syscall_args.h kernel/x86_64/handle_table.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_fault.h kernel/x86_64/address_space.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
 

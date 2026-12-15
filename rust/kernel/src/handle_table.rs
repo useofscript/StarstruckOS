@@ -140,6 +140,13 @@ impl HandleTable {
         Ok(entry.object)
     }
 
+    /// Report the kind, rights and object of an open handle of any kind,
+    /// without changing the table.
+    pub fn describe(&self, handle: u32) -> Result<(u8, u8, u32), i32> {
+        let entry = &self.entries[self.slot_of(handle)?];
+        Ok((entry.kind, entry.rights, entry.object))
+    }
+
     /// Close `handle` and report what it referred to.
     pub fn close(&mut self, handle: u32) -> Result<ClosedHandle, i32> {
         let slot = self.slot_of(handle)?;
@@ -302,6 +309,41 @@ pub unsafe extern "C" fn starstruck_rust_handle_lookup(
     }
 }
 
+/// Describe an open handle of any kind. The optional outputs receive its
+/// kind, rights and object; the table is not changed.
+///
+/// # Safety
+/// `table` must be readable and valid; non-null outputs must be separate,
+/// writable, aligned u32s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_handle_describe(
+    table: *const HandleTable,
+    handle: u32,
+    kind_out: *mut u32,
+    rights_out: *mut u32,
+    object_out: *mut u32,
+) -> i32 {
+    unsafe {
+        write_out(kind_out, 0);
+        write_out(rights_out, 0);
+        write_out(object_out, 0);
+    }
+    let Some(table) = (unsafe { table_ref(table) }) else {
+        return HANDLE_EINVAL;
+    };
+    match table.describe(handle) {
+        Ok((kind, rights, object)) => {
+            unsafe {
+                write_out(kind_out, u32::from(kind));
+                write_out(rights_out, u32::from(rights));
+                write_out(object_out, object);
+            }
+            HANDLE_OK
+        }
+        Err(error) => error,
+    }
+}
+
 /// Close a handle. The optional outputs receive what it referred to.
 ///
 /// # Safety
@@ -414,6 +456,53 @@ mod tests {
     const READ: u8 = 1;
     const WRITE: u8 = 2;
     const DUPLICATE: u8 = 4;
+
+    #[test]
+    fn describe_reports_any_open_handle_without_changing_it() {
+        let mut table = HandleTable::new();
+        let handle = table.insert(KIND_MEMORY, READ | WRITE, 77).unwrap();
+        assert_eq!(table.describe(handle), Ok((KIND_MEMORY, READ | WRITE, 77)));
+        assert_eq!(table.live, 1);
+        assert_eq!(table.describe(0), Err(HANDLE_EBADF));
+        assert_eq!(table.describe(handle + 1), Err(HANDLE_EBADF));
+        table.close(handle).unwrap();
+        assert_eq!(table.describe(handle), Err(HANDLE_EBADF));
+
+        let handle = table.insert(KIND_CHANNEL, WRITE, 9).unwrap();
+        let (mut kind, mut rights, mut object) = (7u32, 7u32, 7u32);
+        let result = unsafe {
+            starstruck_rust_handle_describe(&table, handle, &mut kind, &mut rights, &mut object)
+        };
+        assert_eq!(result, HANDLE_OK);
+        assert_eq!(
+            (kind, rights, object),
+            (u32::from(KIND_CHANNEL), u32::from(WRITE), 9)
+        );
+        let result = unsafe {
+            starstruck_rust_handle_describe(
+                &table,
+                handle,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                &mut object,
+            )
+        };
+        assert_eq!((result, object), (HANDLE_OK, 9));
+        let result = unsafe {
+            starstruck_rust_handle_describe(&table, 0, &mut kind, &mut rights, &mut object)
+        };
+        assert_eq!((result, kind, rights, object), (HANDLE_EBADF, 0, 0, 0));
+        let result = unsafe {
+            starstruck_rust_handle_describe(
+                core::ptr::null(),
+                handle,
+                &mut kind,
+                &mut rights,
+                &mut object,
+            )
+        };
+        assert_eq!(result, HANDLE_EINVAL);
+    }
 
     #[test]
     fn insert_lookup_close_round_trip() {

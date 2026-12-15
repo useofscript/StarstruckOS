@@ -22,8 +22,17 @@ static void test_decode_matches_syscall_numbers(void)
         STARSTRUCK_X64_SYSCALL_KIND_WRITE);
     assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_YIELD) ==
         STARSTRUCK_X64_SYSCALL_KIND_YIELD);
-    assert(starstruck_rust_syscall_decode(3U) ==
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_CLOSE) ==
+        STARSTRUCK_X64_SYSCALL_KIND_CLOSE);
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_DUPLICATE) ==
+        STARSTRUCK_X64_SYSCALL_KIND_DUPLICATE);
+    assert(starstruck_rust_syscall_decode(5U) ==
         STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
+    assert(starstruck_rust_syscall_handle_check(0U) == -9);
+    assert(starstruck_rust_syscall_handle_check(UINT32_MAX) == (int64_t)UINT32_MAX);
+    assert(starstruck_rust_syscall_handle_check((uint64_t)UINT32_MAX + 1U) == -9);
+    assert(starstruck_rust_syscall_rights_check(0xFFU) == 0xFF);
+    assert(starstruck_rust_syscall_rights_check(0x100U) == -22);
     assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_VECTOR) ==
         STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
     /* Upper bits are not ignored. */

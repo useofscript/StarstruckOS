@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "address_space.h"
+#include "handle_table.h"
 #include "scheduler.h"
 #include "syscall.h"
 #include "user_process.h"
@@ -26,6 +27,38 @@ static unsigned int yield_calls;
 static int yield_should_fail;
 static int copy_should_fail;
 static int write_should_fail;
+static struct starstruck_handle_table test_handles;
+static int process_has_handles;
+static unsigned int retain_calls;
+static unsigned int release_calls;
+static uint32_t last_kind;
+static uint32_t last_object;
+static int retain_should_fail;
+static int object_context_tag;
+
+struct starstruck_handle_table *starstruck_x64_user_process_handles(
+    const struct starstruck_x64_user_process *process)
+{
+    assert(process == &test_process);
+    return process_has_handles ? &test_handles : NULL;
+}
+
+static int count_retain(void *context, uint32_t kind, uint32_t object)
+{
+    assert(context == &object_context_tag);
+    ++retain_calls;
+    last_kind = kind;
+    last_object = object;
+    return !retain_should_fail;
+}
+
+static void count_release(void *context, uint32_t kind, uint32_t object)
+{
+    assert(context == &object_context_tag);
+    ++release_calls;
+    last_kind = kind;
+    last_object = object;
+}
 
 int starstruck_address_space_validate(
     const struct starstruck_address_space *space)
@@ -164,6 +197,13 @@ static void reset_fixture(void)
     yield_should_fail = 0;
     copy_should_fail = 0;
     write_should_fail = 0;
+    assert(starstruck_rust_handle_table_init(&test_handles) == STARSTRUCK_HANDLE_OK);
+    process_has_handles = 1;
+    retain_calls = 0U;
+    release_calls = 0U;
+    last_kind = 0U;
+    last_object = 0U;
+    retain_should_fail = 0;
 }
 
 static int64_t dispatch_write(
@@ -185,7 +225,7 @@ static int64_t dispatch_write(
 static void test_successful_stdout_and_stderr(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -202,7 +242,7 @@ static void test_successful_stdout_and_stderr(void)
 static void test_rejects_invalid_descriptor_and_length(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -217,7 +257,7 @@ static void test_rejects_invalid_descriptor_and_length(void)
 static void test_rejects_bad_user_memory_and_copy_failure(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -234,7 +274,7 @@ static void test_rejects_bad_user_memory_and_copy_failure(void)
 static void test_reports_output_failure_and_zero_length(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -251,7 +291,7 @@ static void test_reports_output_failure_and_zero_length(void)
 static void test_rejects_kernel_origin_frame_without_mutation(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -269,7 +309,7 @@ static void test_rejects_kernel_origin_frame_without_mutation(void)
 static void test_yield_success_and_scheduler_failure(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -291,7 +331,7 @@ static void test_yield_success_and_scheduler_failure(void)
 static void test_unknown_syscall_returns_enosys(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -300,6 +340,168 @@ static void test_unknown_syscall_returns_enosys(void)
     assert(starstruck_x64_syscall_dispatch(&context, &frame));
     assert((int64_t)frame.rax == -38);
     assert(write_calls == 0U);
+}
+
+#define TEST_KIND 3U
+#define TEST_OBJECT 40U
+#define TEST_READ 1U
+#define TEST_WRITE 2U
+#define TEST_GRANT 4U
+
+static struct starstruck_x64_syscall_context handle_context(void)
+{
+    return (struct starstruck_x64_syscall_context){
+        &test_scheduler, capture_write, &captured_length,
+        count_retain, count_release, &object_context_tag
+    };
+}
+
+static int64_t dispatch_handle_call(
+    struct starstruck_x64_syscall_context *context,
+    uint64_t number,
+    uint64_t first,
+    uint64_t second)
+{
+    struct starstruck_x64_interrupt_frame frame;
+    reset_frame(&frame);
+    frame.rax = number;
+    frame.rdi = first;
+    frame.rsi = second;
+    assert(starstruck_x64_syscall_dispatch(context, &frame));
+    return (int64_t)frame.rax;
+}
+
+static uint32_t insert_test_handle(uint32_t rights)
+{
+    uint32_t handle = 0U;
+    assert(starstruck_rust_handle_insert(&test_handles, TEST_KIND, rights,
+        TEST_OBJECT, &handle) == STARSTRUCK_HANDLE_OK);
+    return handle;
+}
+
+static void test_duplicate_then_close_moves_references(void)
+{
+    struct starstruck_x64_syscall_context context = handle_context();
+    uint32_t kind = 0U, rights = 0U, object = 0U;
+    uint32_t source;
+    int64_t copy;
+    reset_fixture();
+    source = insert_test_handle(TEST_READ | TEST_WRITE);
+
+    copy = dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        source, TEST_READ);
+    assert(copy > 0 && copy <= (int64_t)UINT32_MAX && (uint32_t)copy != source);
+    assert(retain_calls == 1U && release_calls == 0U);
+    assert(last_kind == TEST_KIND && last_object == TEST_OBJECT);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 2);
+    assert(starstruck_rust_handle_describe(&test_handles, (uint32_t)copy,
+        &kind, &rights, &object) == STARSTRUCK_HANDLE_OK);
+    assert(kind == TEST_KIND && rights == TEST_READ && object == TEST_OBJECT);
+
+    /* A copy with fewer rights can never give them back. */
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        (uint64_t)copy, TEST_READ | TEST_WRITE) == -13);
+    assert(retain_calls == 1U);
+
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_CLOSE,
+        (uint64_t)copy, 0U) == 0);
+    assert(release_calls == 1U);
+    assert(last_kind == TEST_KIND && last_object == TEST_OBJECT);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 1);
+
+    /* The old number is dead and closing it again releases nothing. */
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_CLOSE,
+        (uint64_t)copy, 0U) == -9);
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        (uint64_t)copy, TEST_READ) == -9);
+    assert(retain_calls == 1U && release_calls == 1U);
+
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_CLOSE,
+        source, 0U) == 0);
+    assert(release_calls == 2U);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 0);
+    assert(write_calls == 0U && yield_calls == 0U);
+}
+
+static void test_handle_arguments_are_checked_first(void)
+{
+    struct starstruck_x64_syscall_context context = handle_context();
+    uint32_t source;
+    reset_fixture();
+    source = insert_test_handle(TEST_READ);
+
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_CLOSE, 0U, 0U) == -9);
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_CLOSE,
+        (1ULL << 32) | source, 0U) == -9);
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        source, 0U) == -22);
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        source, 0x100U | TEST_READ) == -22);
+    /* A bad handle is reported before bad rights. */
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        0U, 0U) == -9);
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        source, TEST_GRANT) == -13);
+    assert(retain_calls == 0U && release_calls == 0U);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 1);
+}
+
+static void test_handle_calls_need_object_ops_and_a_table(void)
+{
+    struct starstruck_x64_syscall_context bare = {
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
+    };
+    struct starstruck_x64_syscall_context half = handle_context();
+    struct starstruck_x64_syscall_context context = handle_context();
+    uint32_t source;
+    reset_fixture();
+    source = insert_test_handle(TEST_READ);
+    half.retain_object = NULL;
+
+    assert(dispatch_handle_call(&bare, STARSTRUCK_X64_SYSCALL_CLOSE, source, 0U) == -38);
+    assert(dispatch_handle_call(&bare, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        source, TEST_READ) == -38);
+    assert(dispatch_handle_call(&half, STARSTRUCK_X64_SYSCALL_CLOSE, source, 0U) == -38);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 1);
+
+    process_has_handles = 0;
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_CLOSE, source, 0U) == -9);
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        source, TEST_READ) == -9);
+    assert(retain_calls == 0U && release_calls == 0U);
+}
+
+static void test_duplicate_failures_leave_no_reference_behind(void)
+{
+    struct starstruck_x64_syscall_context context = handle_context();
+    uint32_t source;
+    uint32_t filler = 0U;
+    reset_fixture();
+    source = insert_test_handle(TEST_READ);
+
+    retain_should_fail = 1;
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        source, TEST_READ) == -12);
+    assert(retain_calls == 1U && release_calls == 0U);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 1);
+    retain_should_fail = 0;
+
+    while (starstruck_rust_handle_table_validate(&test_handles) <
+           (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS)
+        assert(starstruck_rust_handle_insert(&test_handles, TEST_KIND,
+            TEST_READ, TEST_OBJECT, &filler) == STARSTRUCK_HANDLE_OK);
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        source, TEST_READ) == -24);
+    assert(retain_calls == 1U && release_calls == 0U);
+
+    /* A damaged table is refused before any reference is taken. */
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_CLOSE,
+        filler, 0U) == 0);
+    assert(release_calls == 1U);
+    test_handles.reserved = 1U;
+    assert(dispatch_handle_call(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        source, TEST_READ) == -22);
+    assert(retain_calls == 1U && release_calls == 1U);
 }
 
 int main(void)
@@ -311,5 +513,9 @@ int main(void)
     test_rejects_kernel_origin_frame_without_mutation();
     test_yield_success_and_scheduler_failure();
     test_unknown_syscall_returns_enosys();
+    test_duplicate_then_close_moves_references();
+    test_handle_arguments_are_checked_first();
+    test_handle_calls_need_object_ops_and_a_table();
+    test_duplicate_failures_leave_no_reference_behind();
     return 0;
 }

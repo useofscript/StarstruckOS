@@ -15,6 +15,8 @@
 #define STARSTRUCK_X64_SYSCALL_KIND_EXIT 0U
 #define STARSTRUCK_X64_SYSCALL_KIND_WRITE 1U
 #define STARSTRUCK_X64_SYSCALL_KIND_YIELD 2U
+#define STARSTRUCK_X64_SYSCALL_KIND_CLOSE 3U
+#define STARSTRUCK_X64_SYSCALL_KIND_DUPLICATE 4U
 #define STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN 0xFFFFFFFFU
 
 /* Map a raw RAX value to one of the STARSTRUCK_X64_SYSCALL_KIND_* values. */
@@ -31,5 +33,11 @@ int64_t starstruck_rust_syscall_write_check(
     uint64_t user_buffer,
     uint64_t length,
     uint32_t sink_present);
+
+/* A handle argument: the handle (1..UINT32_MAX) or -EBADF. */
+int64_t starstruck_rust_syscall_handle_check(uint64_t raw);
+
+/* A rights argument: the mask (1..255) or -EINVAL. */
+int64_t starstruck_rust_syscall_rights_check(uint64_t raw);
 
 #endif
