@@ -211,7 +211,7 @@ Each step is a small PR with host tests; steps 1 to 4 need nothing from other ar
 2. `rust/wraith`: definitions format and checker, and the hash-list lookup (`make test-wraith`). **Done** (`rust/wraith/src/definitions.rs`).
 3. Streaming pattern matcher with the chunk overlap, fuzz-style tests with random and crafted input. **Done** (`rust/wraith/src/matcher.rs`).
 4. Launch decision (pure logic over origin, signature, hash and pattern results, allow-list, mode). **Done** (`rust/wraith/src/launch.rs`).
-4a. Quarantine record format.
+4a. Quarantine record format and masking. **Done** (`rust/wraith/src/quarantine.rs`).
 5. SHA-256 library decision added to CRYPTO_DECISION.md; whole-file scan function (hash + patterns in one pass) over a caller's reader.
 6. Definitions-only update bundle kind.
 7. The WRAITH service and scanner worker, once processes, IPC, the broker and Storage exist.

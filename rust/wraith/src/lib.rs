@@ -13,6 +13,7 @@ extern crate std;
 pub mod definitions;
 pub mod launch;
 pub mod matcher;
+pub mod quarantine;
 
 /// The product name shown to people. Kept in this one place so it can be
 /// changed without touching anything else; screens take it from here.
