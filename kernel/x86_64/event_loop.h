@@ -32,6 +32,12 @@ struct starstruck_event_loop {
     void *keyboard_context;
     uint8_t terminal_focused;
     uint64_t dispatched_lines;
+    /*
+     * Keyboard events the focused terminal took in the last step. Mouse
+     * events don't change the terminal, so the desktop redraws the terminal
+     * only when this is non-zero (or a command line ran).
+     */
+    size_t terminal_keys;
 };
 
 void starstruck_event_loop_init(

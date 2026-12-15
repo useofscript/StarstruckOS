@@ -15,6 +15,7 @@ void starstruck_event_loop_init(
     loop->keyboard_handler = 0;
     loop->keyboard_context = 0;
     loop->terminal_focused = 1U;
+    loop->terminal_keys = 0U;
     loop->dispatched_lines = 0U;
 }
 
@@ -85,9 +86,11 @@ size_t starstruck_event_loop_step(
         event_budget = STARSTRUCK_EVENT_LOOP_MAX_EVENTS;
 
     processed = 0U;
+    loop->terminal_keys = 0U;
     if (loop->terminal_focused != 0U) {
         processed = starstruck_tty_poll_keyboard(
             loop->terminal, loop->keyboard, event_budget);
+        loop->terminal_keys = processed;
     } else {
         struct starstruck_keyboard_event event;
         while (processed < event_budget &&

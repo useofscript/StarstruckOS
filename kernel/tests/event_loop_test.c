@@ -78,8 +78,10 @@ int main(void)
     assert(starstruck_keyboard_enqueue(&keyboard, 0x17U));
     processed = starstruck_event_loop_step(&loop, 2U, capture_line, &capture);
     assert(processed == 2U && capture.calls == 0U);
+    assert(loop.terminal_keys == 2U);
     processed = starstruck_event_loop_step(&loop, 2U, capture_line, &capture);
     assert(processed == 0U && capture.calls == 0U);
+    assert(loop.terminal_keys == 0U);
 
     assert(starstruck_keyboard_enqueue(&keyboard, 0x1CU));
     processed = starstruck_event_loop_step(&loop, 64U, capture_line, &capture);
@@ -143,6 +145,8 @@ int main(void)
 
         processed = starstruck_event_loop_step(&loop, 1U, 0, 0);
         assert(processed == 1U);
+        /* Mouse events never count as terminal input. */
+        assert(loop.terminal_focused == 1U && loop.terminal_keys == 0U);
         assert(pointer_state.x == 325 && pointer_state.y == 237);
         assert(pointer_state.buttons == 1U);
         assert(pointer_state.events_applied == 1U);
@@ -156,6 +160,19 @@ int main(void)
         assert(pointer_state.events_applied == 2U);
         assert(pointer_capture.calls == 2U);
         assert(pointer_capture.x == 305 && pointer_capture.y == 247);
+
+        /* A key and a mouse move in one step: only the key counts. */
+        assert(starstruck_keyboard_enqueue(&keyboard, 0x23U)); /* h */
+        pointer_event.delta_x = 1;
+        assert(starstruck_pointer_queue_push(&pointer_queue, &pointer_event));
+        processed = starstruck_event_loop_step(&loop, 8U, 0, 0);
+        assert(processed == 2U && loop.terminal_keys == 1U);
+        /* With the terminal unfocused, keys go to the handler instead. */
+        assert(starstruck_event_loop_set_terminal_focus(&loop, 0));
+        assert(starstruck_keyboard_enqueue(&keyboard, 0x23U));
+        processed = starstruck_event_loop_step(&loop, 8U, 0, 0);
+        assert(processed == 1U && loop.terminal_keys == 0U);
+        assert(starstruck_event_loop_set_terminal_focus(&loop, 1));
 
         assert(!starstruck_event_loop_attach_pointer(&loop, &pointer_queue, 0));
         assert(starstruck_event_loop_attach_pointer(&loop, 0, 0));
