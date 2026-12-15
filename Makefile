@@ -873,7 +873,7 @@ $(BUILD)/kernel64-calculator-app.o: kernel/x86_64/calculator_app.c kernel/x86_64
 test: test-x64-calculator-app
 test-x64-calculator-app: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/calculator_app.c kernel/x86_64/renderer2d.c \
+		kernel/x86_64/calculator_app.c kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c \
 		kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
 		boot/uefi/framebuffer.c kernel/tests/calculator_app_test.c -o $(BUILD)/x64_calculator_app_test
 	$(BUILD)/x64_calculator_app_test
