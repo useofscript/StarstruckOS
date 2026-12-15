@@ -77,7 +77,7 @@ Verdicts for files that are not from outside are cached by file identity and Sto
 - **Scheduled:** a quick scan once a week while the machine is idle and on mains power (default on; owner can change the day or turn it off).
 - **New downloads:** later, once Storage can notify about new files (§10).
 
-What a scan reads: the file's bytes in fixed 64 KiB pieces, once. It computes SHA-256 for the hash list and runs the pattern matcher over the same bytes. Files larger than 256 MiB get the hash check only. **Archives are not unpacked in v1:** an unpacker is a large attack surface. WRAITH scans an archive's raw bytes and checks files again when they are extracted and when they are started.
+What a scan reads: the file's bytes in fixed 64 KiB pieces, once. It computes SHA-256 for the hash list and runs the pattern matcher over the same bytes. Files larger than 256 MiB are hashed in full, but patterns are checked in their first 256 MiB only (no pattern may end past that point, §4), so big files cost no more than 256 MiB of matching. **Archives are not unpacked in v1:** an unpacker is a large attack surface. WRAITH scans an archive's raw bytes and checks files again when they are extracted and when they are started.
 
 ### 3.4 Detection names
 
@@ -212,6 +212,7 @@ Each step is a small PR with host tests; steps 1 to 4 need nothing from other ar
 3. Streaming pattern matcher with the chunk overlap, fuzz-style tests with random and crafted input. **Done** (`rust/wraith/src/matcher.rs`).
 4. Launch decision (pure logic over origin, signature, hash and pattern results, allow-list, mode). **Done** (`rust/wraith/src/launch.rs`).
 4a. Quarantine record format and masking. **Done** (`rust/wraith/src/quarantine.rs`).
-5. SHA-256 library decision added to CRYPTO_DECISION.md; whole-file scan function (hash + patterns in one pass) over a caller's reader.
+5. Whole-file scan function (hash + patterns in one pass) over a caller's reader, with the SHA-256 implementation passed in by the caller. **Done** (`rust/wraith/src/scan.rs`).
+5a. SHA-256 library decision added to CRYPTO_DECISION.md. **Waiting on the owner:** it brings in outside code with its own licence (see §4).
 6. Definitions-only update bundle kind.
 7. The WRAITH service and scanner worker, once processes, IPC, the broker and Storage exist.
