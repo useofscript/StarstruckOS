@@ -227,6 +227,12 @@ const fn is_name_byte(byte: u8) -> bool {
     byte >= 0x21 && byte <= 0x7e
 }
 
+/// Whether `name` is a valid detection family name: 1 to 47 bytes of
+/// printable ASCII without spaces.
+pub fn is_valid_name(name: &[u8]) -> bool {
+    !name.is_empty() && name.len() < NAME_RECORD_SIZE && name.iter().all(|&b| is_name_byte(b))
+}
+
 /// Checks one 48-byte name record and returns the name's length.
 fn check_name(record: &[u8]) -> Result<usize, DefinitionsError> {
     let len = record
