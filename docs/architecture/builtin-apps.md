@@ -105,8 +105,53 @@ update slots, signatures or Sentinel rules themselves.
 | Storage (disk usage) | Shows what fills the disk | P1 persistent storage |
 | Recovery | Friendly front end for Sentinel: make or restore a recovery point | Security and recovery's interface |
 | Screenshot tool | Expected by switchers; saves locally only | Persistent storage |
-| Sound | Volume and output device | The user-space audio service (P6) |
+| Sound | Now its own section: 2.6 | Drivers' audio interface (3.3) |
 | Network | Wi-Fi and wired, off until turned on | P4 networking |
+
+### 2.6 Sound: the audio menu and Settings > Sound
+
+Asked for on Dec 15, 2026: a proper audio menu behind the taskbar volume
+control, like the one switchers know from Windows, with surround sound and a
+way into advanced device and driver settings.
+
+**The audio menu** (a glass pop-up that opens from a speaker button at the
+right end of the taskbar, the way the start menu opens from the orb):
+
+- **Volume:** a slider from 0 to 100 with the number beside it, and the
+  speaker icon as a mute button. The taskbar speaker shows the level with
+  one to three waves, and a cross when muted.
+- **Output:** the device sound plays on (speakers, headphones, a monitor
+  over HDMI, a USB headset). One tap picks it.
+- **Input:** the microphone in use, picked the same way, with its own mute.
+- **Virtual surround:** one switch, "VIRTUAL SURROUND", with the line
+  "7.1 SOUND IN HEADPHONES" under it. This is StarstruckOS's own
+  feature: the sound engine mixes surround channels down to two ears so
+  games and films sound like they come from around you. It is not anyone
+  else's product and the screen names no other brand. Off by default,
+  and greyed out when the output device can't use it.
+- **Advanced sound settings:** a link at the bottom that opens Settings at
+  the Sound page.
+- Clicking outside, pressing Esc or pressing the speaker again closes it.
+
+**Settings > Sound** (the "advanced" screen, like Windows' Sound control
+panel and Device Manager in one page):
+
+- Every output and input device in a list, the default one marked.
+- For the selected device: its driver's name and version, how it is
+  connected (PCI, USB, HDMI, virtio), its sample rate and bit depth, and
+  whether the driver is working.
+- Buttons: "SET AS DEFAULT", "DISABLE DEVICE" / "ENABLE DEVICE" and
+  "RESTART DRIVER". Choosing a different driver for a device comes later,
+  once signed driver packages exist (Drivers with Security and recovery);
+  until then the page says so instead of offering a button that can't work.
+
+**How it is built.** The screens read and change sound through one small
+interface, `kernel/x86_64/audio_source.h` (3.3). Until Drivers provide it,
+a placeholder fills it with sample devices that do nothing, and both
+screens say "SAMPLE DEVICES - NO SOUND DRIVER YET" so nobody is fooled.
+The menu keeps its state in one fixed-size struct (well under 1 KiB) and
+reads the device list only when it opens or when the interface says the
+list changed; it costs nothing while closed.
 
 ## 3. What the apps need from other parts of the system
 
@@ -157,6 +202,42 @@ What is still missing, to pass to Kernel core:
    checks as `check-setup-defaults.py`. Until then Settings changes last
    only until restart, and the screen says so.
 
+### 3.3 From Drivers (for the audio menu and Settings > Sound)
+
+There is no audio driver or sound engine yet (ROADMAP: Audio). The desktop
+needs one read call and a few small change calls. Everything is fixed size,
+copied out, and safe to call from the desktop task about once a second;
+none of it may block.
+
+1. **A snapshot of the sound state**, filled into a struct the caller owns:
+   - up to 4 output and 4 input devices, each with a stable id, a short
+     name (up to 31 characters, plain ASCII), its kind (speakers,
+     headphones, HDMI or DisplayPort, USB, built-in microphone, line in),
+     its channel count, and whether it is the default and whether it is
+     enabled;
+   - output volume and input volume (0 to 100) and each one's mute;
+   - whether virtual surround is supported on the current output and
+     whether it is on;
+   - a change counter that goes up whenever any of the above changes
+     (a headset plugged in, the volume changed by a keyboard key), so the
+     menu redraws only then.
+2. **Set the volume** of output or input (0 to 100).
+3. **Mute or unmute** output or input.
+4. **Pick the default device** for output or input by id.
+5. **Turn virtual surround on or off.** The mixing itself (surround down to
+   two ears) lives in the sound engine, not in the desktop.
+6. **Driver info for one device:** driver name, driver version, bus (PCI,
+   USB, HDMI, virtio), PCI or USB vendor and device ids, sample rate, bit
+   depth, and a status (working, not started, failed with a short reason).
+7. **Enable or disable a device, and restart its driver.** These change the
+   system, so once the privileged broker exists they must go through it
+   and check that the owner asked.
+
+Each call returns 1 for done or 0 for refused, so the screen can show
+"COULD NOT CHANGE THIS" instead of guessing. The desktop reaches them
+through a table of function pointers, so the placeholder can be swapped for
+the real thing in one line of `kernel.c`.
+
 ## 4. Order of work
 
 1. Done: this plan and the roadmap entry.
@@ -170,6 +251,9 @@ What is still missing, to pass to Kernel core:
 5. Accounts, Fyxa, Time and language pages.
 6. Notepad and Calculator as their own windows.
 7. File Explorer improvements, one at a time.
+8. Sound (2.6): the audio interface with the placeholder and the audio
+   menu's own code; then the taskbar speaker button and the pop-up wired
+   in; then Settings > Sound. Each is its own pull request.
 
 Each step is one pull request with host tests and a picture of the new
 screen.
