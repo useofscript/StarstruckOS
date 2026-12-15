@@ -27,7 +27,19 @@ struct starstruck_renderer2d {
     int32_t clip_top;
     int32_t clip_right;
     int32_t clip_bottom;
+    /*
+     * The control the pointer rests on, one of STARSTRUCK_RENDERER2D_HOVER_*:
+     * the start orb or a window caption button is drawn lit up. Zero means
+     * none. Dock icons take their hover as a parameter instead.
+     */
+    uint32_t hover_control;
 };
+
+#define STARSTRUCK_RENDERER2D_HOVER_NONE 0U
+#define STARSTRUCK_RENDERER2D_HOVER_START_ORB 1U
+#define STARSTRUCK_RENDERER2D_HOVER_MINIMIZE 2U
+#define STARSTRUCK_RENDERER2D_HOVER_MAXIMIZE 3U
+#define STARSTRUCK_RENDERER2D_HOVER_CLOSE 4U
 
 int starstruck_renderer2d_init(
     struct starstruck_renderer2d *renderer,
@@ -84,6 +96,9 @@ void starstruck_renderer2d_set_clip(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height);
 void starstruck_renderer2d_clear_clip(struct starstruck_renderer2d *renderer);
+/* Light up the start orb or a caption button on the next draws (or none). */
+void starstruck_renderer2d_set_hover_control(
+    struct starstruck_renderer2d *renderer, uint32_t control);
 
 int starstruck_renderer2d_present_rows(
     struct starstruck_renderer2d *screen,

@@ -91,6 +91,7 @@ int starstruck_renderer2d_init(
     renderer->info = info;
     renderer->mapped_bytes = mapped_bytes;
     renderer->clip_active = 0U;
+    renderer->hover_control = STARSTRUCK_RENDERER2D_HOVER_NONE;
     return 1;
 }
 
@@ -119,6 +120,15 @@ void starstruck_renderer2d_set_clip(
 void starstruck_renderer2d_clear_clip(struct starstruck_renderer2d *renderer)
 {
     if (renderer != NULL) renderer->clip_active = 0U;
+}
+
+void starstruck_renderer2d_set_hover_control(
+    struct starstruck_renderer2d *renderer, uint32_t control)
+{
+    if (renderer == NULL) return;
+    renderer->hover_control =
+        control <= STARSTRUCK_RENDERER2D_HOVER_CLOSE ?
+            control : STARSTRUCK_RENDERER2D_HOVER_NONE;
 }
 
 /* Fast skips for loops that draw one column or row at a time. */
@@ -553,6 +563,7 @@ static void draw_window_chrome(
     const uint32_t cap_h = STARSTRUCK_DESKTOP_CAPTION_HEIGHT;
     const int32_t gap = (int32_t)STARSTRUCK_DESKTOP_CAPTION_GAP;
     int32_t close_x, max_x, min_x, cap_y, gx, gy, i;
+    uint32_t hover;
     /*
      * Glass frame: soft shadow, blur only the slim title bar (the body
      * covers the rest, so blurring it would be wasted work), a pale blue
@@ -580,15 +591,31 @@ static void draw_window_chrome(
     max_x = close_x - gap - (int32_t)cap_w;
     min_x = max_x - gap - (int32_t)cap_w;
     cap_y = y + STARSTRUCK_DESKTOP_CAPTION_TOP;
+    /*
+     * Hover, as on Windows 7: the button under the pointer gets brighter
+     * glass and a soft glow around it (pale blue, or warm red for close).
+     */
+    hover = renderer->hover_control;
+    if (hover == STARSTRUCK_RENDERER2D_HOVER_MINIMIZE ||
+        hover == STARSTRUCK_RENDERER2D_HOVER_MAXIMIZE) {
+        int32_t hx = hover == STARSTRUCK_RENDERER2D_HOVER_MINIMIZE ?
+            min_x : max_x;
+        starstruck_renderer2d_round_rect(renderer, hx - 2, cap_y - 2,
+            cap_w + 4U, cap_h + 4U, 6U, 0x7FD8FFU, 90U);
+    }
     draw_caption_button(renderer, min_x, cap_y, cap_w, cap_h,
-        0xF2F8FFU, 0xB6D3F0U);
+        hover == STARSTRUCK_RENDERER2D_HOVER_MINIMIZE ? 0xFFFFFFU : 0xF2F8FFU,
+        hover == STARSTRUCK_RENDERER2D_HOVER_MINIMIZE ? 0xD2EEFFU : 0xB6D3F0U);
     draw_caption_button(renderer, max_x, cap_y, cap_w, cap_h,
-        0xF2F8FFU, 0xB6D3F0U);
+        hover == STARSTRUCK_RENDERER2D_HOVER_MAXIMIZE ? 0xFFFFFFU : 0xF2F8FFU,
+        hover == STARSTRUCK_RENDERER2D_HOVER_MAXIMIZE ? 0xD2EEFFU : 0xB6D3F0U);
     /* Close is wider and red, with a faint warm glow, as on Windows 7. */
     starstruck_renderer2d_round_rect(renderer, close_x - 2, cap_y - 2,
-        close_w + 4U, cap_h + 4U, 6U, 0xFF5A3CU, 30U);
+        close_w + 4U, cap_h + 4U, 6U, 0xFF5A3CU,
+        hover == STARSTRUCK_RENDERER2D_HOVER_CLOSE ? 110U : 30U);
     draw_caption_button(renderer, close_x, cap_y, close_w, cap_h,
-        0xFFB5A4U, 0xE0412FU);
+        hover == STARSTRUCK_RENDERER2D_HOVER_CLOSE ? 0xFFD2C6U : 0xFFB5A4U,
+        hover == STARSTRUCK_RENDERER2D_HOVER_CLOSE ? 0xF8563CU : 0xE0412FU);
     /* Minimize: a short bar near the bottom. */
     starstruck_renderer2d_fill(renderer, min_x + 9, cap_y + 11,
         8U, 2U, 0x163352U);
@@ -797,7 +824,15 @@ static void draw_start_orb(
     int32_t cx = x + radius, cy = y + radius;
     int64_t r2 = (int64_t)radius * radius;
     int32_t dx, dy, d;
+    /* Under the pointer the ball glows: a halo, a brighter core and more
+     * light from below. Its reflection picks this up by itself. */
+    uint8_t hover = renderer->hover_control ==
+        STARSTRUCK_RENDERER2D_HOVER_START_ORB;
+    uint32_t core = hover ? 0x5DBBFFU : 0x3C9BE8U;
+    int64_t lift = hover ? 255 : 200;
 
+    if (hover)
+        circle(renderer, cx, cy, (uint32_t)radius + 3U, 0x7FD8FFU, 80U);
     circle(renderer, cx + 1, cy + 3, (uint32_t)radius, 0x061A33U, 90U);
     for (dy = -radius; dy <= radius; ++dy) {
         for (dx = -radius; dx <= radius; ++dx) {
@@ -807,12 +842,12 @@ static void draw_start_orb(
             uint32_t rgb;
             if (dist > r2) continue;
             /* Rim to core: 0..255 as the distance shrinks. */
-            rgb = lerp_rgb(0x0B3F86U, 0x3C9BE8U,
+            rgb = lerp_rgb(0x0B3F86U, core,
                 (uint32_t)(255 - (dist * 255) / r2), 255U);
             /* Light coming up through the bottom of the ball. */
             if (glow < r2 / 2)
                 rgb = lerp_rgb(rgb, 0x8EE6FFU,
-                    (uint32_t)(((r2 / 2 - glow) * 200) / (r2 / 2)), 255U);
+                    (uint32_t)(((r2 / 2 - glow) * lift) / (r2 / 2)), 255U);
             starstruck_renderer2d_pixel(renderer, cx + dx, cy + dy, rgb);
         }
     }
