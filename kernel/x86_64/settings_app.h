@@ -22,6 +22,7 @@ enum starstruck_settings_page {
     STARSTRUCK_SETTINGS_PAGE_FYXA,
     /* Drawn by updates_page.c; Settings only lists it. */
     STARSTRUCK_SETTINGS_PAGE_UPDATES,
+    /* Drawn by security_page.c; Settings only lists it. */
     STARSTRUCK_SETTINGS_PAGE_SECURITY,
     STARSTRUCK_SETTINGS_PAGE_ACCOUNTS,
     STARSTRUCK_SETTINGS_PAGE_TIME,

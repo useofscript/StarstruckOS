@@ -22,7 +22,7 @@ static const char *const page_plans[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
     "",
     "WHETHER FYXA RUNS AND WHAT IT MAY DO.",
     "",
-    "SECURE BOOT AND RECOVERY POINTS.",
+    "",
     "YOUR LOCAL ACCOUNT AND PASSWORD.",
     "TIME ZONE, NETWORK TIME AND KEYBOARD."
 };
@@ -281,8 +281,10 @@ void starstruck_settings_draw(
         break;
     case STARSTRUCK_SETTINGS_PAGE_SOUND:
     case STARSTRUCK_SETTINGS_PAGE_UPDATES:
-        /* The kernel draws sound_page.c or updates_page.c here, with its
-         * backend; those pages say themselves what is not saved. */
+    case STARSTRUCK_SETTINGS_PAGE_SECURITY:
+        /* The kernel draws sound_page.c, updates_page.c or security_page.c
+         * here, with its backend; those pages say themselves what is not
+         * connected or saved. */
         return;
     default:
         if (state->page < STARSTRUCK_SETTINGS_PAGE_COUNT) {

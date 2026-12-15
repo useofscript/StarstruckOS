@@ -31,6 +31,8 @@
 #include "sound_page.h"
 #include "update_source.h"
 #include "updates_page.h"
+#include "security_source.h"
+#include "security_page.h"
 #include "shell.h"
 #include "vfs.h"
 #include "explorer_paging.h"
@@ -144,6 +146,13 @@ static struct starstruck_sound_page starstruck_sound_page_state;
 static struct starstruck_update_placeholder starstruck_update_sample;
 static struct starstruck_update_backend starstruck_update_backend_state;
 static struct starstruck_updates_page starstruck_updates_page_state;
+/*
+ * Settings > Security. Until Security and recovery connect their service,
+ * every fact reads as unknown (security_source.c), never as "on".
+ */
+static struct starstruck_security_placeholder starstruck_security_sample;
+static struct starstruck_security_backend starstruck_security_backend_state;
+static struct starstruck_security_page starstruck_security_page_state;
 static struct starstruck_renderer2d starstruck_desktop_renderer;
 /* RAM copy of the screen the desktop draws into before showing a frame. */
 static struct starstruck_renderer2d starstruck_desktop_back_renderer;
@@ -1760,6 +1769,12 @@ static void desktop_draw_settings(struct starstruck_renderer2d *target)
             body.x + STARSTRUCK_SETTINGS_CONTENT_X, body.y,
             body.width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U,
             body.height, &starstruck_updates_page_state);
+    if (starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SECURITY &&
+        body.width > (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X + 12U)
+        starstruck_security_page_draw(target,
+            body.x + STARSTRUCK_SETTINGS_CONTENT_X, body.y,
+            body.width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U,
+            body.height, &starstruck_security_page_state);
 }
 
 /* Read the update state again for Settings > Updates. */
@@ -1770,6 +1785,16 @@ static void desktop_updates_refresh(void)
     starstruck_updates_page_state.rollback_armed = 0U;
     starstruck_updates_page_refresh(&starstruck_updates_page_state,
         &starstruck_update_backend_state);
+}
+
+/* Read the protection state again for Settings > Security. */
+static void desktop_security_refresh(void)
+{
+    /* A fresh visit starts without the last press's message or question. */
+    starstruck_security_page_state.result = STARSTRUCK_SECURITY_PAGE_RESULT_NONE;
+    starstruck_security_page_state.recovery_armed = 0U;
+    starstruck_security_page_refresh(&starstruck_security_page_state,
+        &starstruck_security_backend_state);
 }
 
 /* Read the sound devices again for the Sound page and the sound menu. */
@@ -2261,6 +2286,18 @@ static void desktop_pointer_event(
                         body.height,
                         state->x - body.x - STARSTRUCK_SETTINGS_CONTENT_X,
                         state->y - body.y);
+            } else if (starstruck_settings_app.page ==
+                       STARSTRUCK_SETTINGS_PAGE_SECURITY) {
+                if (changed != 0)
+                    desktop_security_refresh();
+                else if (body.width > (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X + 12U)
+                    changed = starstruck_security_page_click(
+                        &starstruck_security_page_state,
+                        &starstruck_security_backend_state,
+                        body.width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U,
+                        body.height,
+                        state->x - body.x - STARSTRUCK_SETTINGS_CONTENT_X,
+                        state->y - body.y);
             }
         }
         if (changed == 0 && desktop_task_manager_visible() &&
@@ -2326,6 +2363,10 @@ static void desktop_pointer_event(
                         STARSTRUCK_DESKTOP_APP_SETTINGS &&
                     starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_UPDATES)
                     desktop_updates_refresh();
+                if (starstruck_desktop_manager_state.active_app ==
+                        STARSTRUCK_DESKTOP_APP_SETTINGS &&
+                    starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SECURITY)
+                    desktop_security_refresh();
                 if (starstruck_desktop_manager_state.active_app ==
                     STARSTRUCK_DESKTOP_APP_BROWSER) {
                     if (starstruck_browser_initialized == 0U) {
@@ -3649,6 +3690,9 @@ static __attribute__((noreturn)) void start_desktop_session(
         starstruck_update_placeholder_init(&starstruck_update_sample,
             &starstruck_update_backend_state);
         starstruck_updates_page_init(&starstruck_updates_page_state);
+        starstruck_security_placeholder_init(&starstruck_security_sample,
+            &starstruck_security_backend_state);
+        starstruck_security_page_init(&starstruck_security_page_state);
         /* Read once so the taskbar speaker shows the volume from the start. */
         (void)starstruck_audio_menu_refresh(&starstruck_audio_menu_state,
             &starstruck_audio_backend_state);
