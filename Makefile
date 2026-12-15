@@ -27,7 +27,7 @@ UEFI_LDS := /usr/lib/elf_x86_64_efi.lds
 UEFI_CRT := /usr/lib/crt0-efi-x86_64.o
 
 .PHONY: all run test test-pci test-boot-abi test-boot-state test-crash-record test-recovery-validate test-boot-manifest \
-        uefi-app test-uefi test-perf-budget test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-frame-metadata test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-address-space test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-interrupts test-x64-syscall-gate test-x64-syscall-entry test-x64-syscall-dispatch test-x64-syscall-args test-x64-handle-table test-x64-exception-policy test-x64-user-fault test-x64-user-iret-frame test-x64-user-range test-x64-user-process test-x64-user-process-private test-x64-user-process-launch test-x64-user-process-elf-launch test-x64-user-stack test-x64-user-elf test-x64-xstate test-x64-boot-metadata test-x64-keyboard test-x64-ps2 test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-explorer-paging test-x64-task-manager test-x64-task-context test-x64-task-runtime test-x64-scheduler test-x64-kernel-stack test-x64-kernel-stack-backing test-x64-vfs test-x64-terminal-output audio-assets test-audio install-audio clean
+        uefi-app test-uefi test-perf-budget test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-frame-metadata test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-pmm test-x64-vmm test-x64-address-space test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-interrupts test-x64-syscall-gate test-x64-syscall-entry test-x64-syscall-dispatch test-x64-syscall-args test-x64-handle-table test-x64-channel test-x64-exception-policy test-x64-user-fault test-x64-user-iret-frame test-x64-user-range test-x64-user-process test-x64-user-process-private test-x64-user-process-launch test-x64-user-process-elf-launch test-x64-user-stack test-x64-user-elf test-x64-xstate test-x64-boot-metadata test-x64-keyboard test-x64-ps2 test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-explorer-paging test-x64-task-manager test-x64-task-context test-x64-task-runtime test-x64-scheduler test-x64-kernel-stack test-x64-kernel-stack-backing test-x64-vfs test-x64-terminal-output audio-assets test-audio install-audio clean
 
 all: $(BUILD)/starstruckos.img
 
@@ -66,7 +66,7 @@ $(BUILD)/starstruckos.img: $(BUILD)/stage1.bin $(BUILD)/stage2.bin $(BUILD)/kern
 run: $(BUILD)/starstruckos.img
 	$(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img
 
-test: test-pci test-boot-abi test-boot-state test-crash-record test-recovery-validate test-boot-manifest test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-frame-metadata test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-interrupts test-x64-syscall-gate test-x64-syscall-entry test-x64-syscall-dispatch test-x64-syscall-args test-x64-handle-table test-x64-interrupt-frame test-x64-exception-policy test-x64-user-fault test-x64-user-iret-frame test-x64-user-range test-x64-user-process test-x64-user-process-private test-x64-user-process-launch test-x64-user-process-elf-launch test-x64-user-stack test-x64-user-elf test-x64-xstate test-x64-boot-metadata test-x64-pmm test-x64-vmm test-x64-address-space test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-explorer-paging test-x64-vfs test-x64-terminal-output test-x64-task-manager test-x64-task-context test-x64-task-runtime test-x64-scheduler test-x64-kernel-stack test-x64-kernel-stack-backing $(BUILD)/starstruckos.img
+test: test-pci test-boot-abi test-boot-state test-crash-record test-recovery-validate test-boot-manifest test-uefi-config test-uefi-elf64 test-uefi-memory-map test-uefi-frame-metadata test-uefi-boot-info test-uefi-framebuffer test-uefi-stack test-uefi-paging test-uefi-handoff-map test-uefi-pe-sections test-uefi-transition test-x64-tss test-x64-interrupts test-x64-syscall-gate test-x64-syscall-entry test-x64-syscall-dispatch test-x64-syscall-args test-x64-handle-table test-x64-channel test-x64-interrupt-frame test-x64-exception-policy test-x64-user-fault test-x64-user-iret-frame test-x64-user-range test-x64-user-process test-x64-user-process-private test-x64-user-process-launch test-x64-user-process-elf-launch test-x64-user-stack test-x64-user-elf test-x64-xstate test-x64-boot-metadata test-x64-pmm test-x64-vmm test-x64-address-space test-x64-vrange test-x64-heap test-x64-heap-memory test-x64-terminal test-x64-event-loop test-x64-shell test-x64-renderer2d test-x64-compositor test-x64-mouse test-x64-ps2-mouse test-x64-pointer test-x64-desktop-layout test-x64-desktop-manager test-x64-explorer-paging test-x64-vfs test-x64-terminal-output test-x64-task-manager test-x64-task-context test-x64-task-runtime test-x64-scheduler test-x64-kernel-stack test-x64-kernel-stack-backing $(BUILD)/starstruckos.img
 	@set +e; timeout 5s $(QEMU) -drive format=raw,file=$(BUILD)/starstruckos.img -display none -serial stdio -monitor none -no-reboot -no-shutdown > $(BUILD)/serial.log 2>&1; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/serial.log; echo "QEMU exited unexpectedly: $$result"; exit 1; fi
 	@grep -q "STARSTRUCKOS: kernel online" $(BUILD)/serial.log
@@ -422,6 +422,12 @@ test-x64-syscall-args: $(BUILD)/rust-kernel-host.a | $(BUILD)
 		$(BUILD)/rust-kernel-host.a -Wl,--gc-sections -o $(BUILD)/x64_syscall_args_test
 	$(BUILD)/x64_syscall_args_test
 
+test-x64-channel: $(BUILD)/rust-kernel-host.a | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
+		kernel/tests/channel_test.c \
+		$(BUILD)/rust-kernel-host.a -Wl,--gc-sections -o $(BUILD)/x64_channel_test
+	$(BUILD)/x64_channel_test
+
 test-x64-handle-table: $(BUILD)/rust-kernel-host.a | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include \
 		kernel/tests/handle_table_test.c \
@@ -532,7 +538,7 @@ test-x64-xstate: | $(BUILD)
 		-o $(BUILD)/x64_xstate_test
 	$(BUILD)/x64_xstate_test
 
-$(BUILD)/rust-kernel-host.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs rust/kernel/src/handle_table.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs rust/kernel/src/drivers/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
+$(BUILD)/rust-kernel-host.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs rust/kernel/src/handle_table.rs rust/kernel/src/channel.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs rust/kernel/src/drivers/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
 	cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu --release
 	cp rust/target/x86_64-unknown-linux-gnu/release/libstarstruck_kernel.a $@
 
@@ -805,7 +811,7 @@ $(BUILD)/kernel64-task-manager.o: kernel/x86_64/task_manager.c kernel/x86_64/tas
 $(BUILD)/kernel64-xstate.o: kernel/x86_64/xstate.c kernel/x86_64/xstate.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_XSTATE_FREESTANDING -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/rust-xstate.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs rust/kernel/src/handle_table.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs rust/kernel/src/drivers/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
+$(BUILD)/rust-xstate.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs rust/kernel/src/handle_table.rs rust/kernel/src/channel.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs rust/kernel/src/drivers/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
 	cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-none --release
 	cp rust/target/x86_64-unknown-none/release/libstarstruck_kernel.a $@
 

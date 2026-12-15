@@ -23,6 +23,12 @@ Initial calls:
 | 0 | `exit` | status in RDI | Does not return |
 | 1 | `write` | fd in RDI, user buffer in RSI, byte count in RDX | Bytes written or negative errno |
 | 2 | `yield` | none | 0 on resume |
+| 3 | `close` | handle in RDI | 0 or negative errno |
+| 4 | `duplicate` | handle in RDI, rights in RSI | New handle or negative errno |
+
+`close` and `duplicate` work on the caller's handle table; see
+`handles.md` for their errors and how each handle holds one object
+reference.
 
 The initial `exit` implementation records the supplied status in the scheduler task
 until the bootstrap context reaps it; parent wait/notification semantics are not
