@@ -151,6 +151,34 @@ static void test_create_map_and_destroy(void)
         STARSTRUCK_VMM_PAGE_SIZE + 1U,
         STARSTRUCK_VMM_USER_ACCESS_READ));
 
+    /* Compact 16-byte records: the first and last window pages round-trip. */
+    assert(sizeof(space.mappings[0]) == 16U);
+    assert(starstruck_address_space_user_page_index(
+        STARSTRUCK_ADDRESS_SPACE_USER_BASE) == 0U);
+    assert(starstruck_address_space_user_page_index(
+        STARSTRUCK_ADDRESS_SPACE_USER_LIMIT - STARSTRUCK_VMM_PAGE_SIZE) ==
+        UINT32_MAX);
+    {
+        size_t i;
+        int saw_first = 0, saw_last = 0;
+        for (i = 0U; i < space.mapping_count; ++i) {
+            uint64_t va = starstruck_address_space_mapping_virtual_address(
+                &space.mappings[i]);
+            if (va == STARSTRUCK_ADDRESS_SPACE_USER_BASE) {
+                assert(space.mappings[i].virtual_page == 0U);
+                assert(space.mappings[i].physical_address == first_page);
+                saw_first = 1;
+            }
+            if (va == STARSTRUCK_ADDRESS_SPACE_USER_LIMIT -
+                    STARSTRUCK_VMM_PAGE_SIZE) {
+                assert(space.mappings[i].virtual_page == UINT32_MAX);
+                assert(space.mappings[i].physical_address == last_page);
+                saw_last = 1;
+            }
+        }
+        assert(saw_first && saw_last);
+    }
+
     {
         volatile uint8_t *first_bytes = (volatile uint8_t *)(uintptr_t)first_page;
         volatile uint8_t *second_bytes = (volatile uint8_t *)(uintptr_t)second_page;
