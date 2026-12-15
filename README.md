@@ -2,6 +2,14 @@
 
 **StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted, privacy-first, performance-first desktop OS with its own kernel, system services, application model, and a permissioned native integration for Fyxa AI.
 
+## Meet Fyxa
+
+<img src="assets/brand/fyxa/fyxa-standing.png" alt="Fyxa, the StarstruckOS mascot: a white robot bunny girl with cyan-striped ears and glowing blue eyes" width="180" align="right">
+
+**Fyxa** is the StarstruckOS mascot, a robot bunny girl brought over from the [Sysfix](https://github.com/Guts-Bolts/Sysfix) project. She waves hello in the welcome window, keeps you company in Settings (About, Fyxa and Updates), and will greet you on the first-boot setup screens. Her art is in [`assets/brand/fyxa`](assets/brand/fyxa).
+
+<br clear="right">
+
 ## Core principles
 
 - **Privacy by default:** no mandatory account, telemetry, cloud AI, advertising identifiers, or hidden data collection. Local operation is the baseline.

@@ -1,4 +1,5 @@
 #include "settings_app.h"
+#include "mascot.h"
 
 /* Colours shared with the start menu and Explorer. */
 #define SETTINGS_INK 0x1B3A52U
@@ -11,7 +12,7 @@
 
 static const char *const page_names[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
     "System", "Sound", "Personalization", "Privacy", "Fyxa",
-    "Updates", "Security", "Accounts", "Time and language"
+    "Updates", "Security", "Accounts", "Time and language", "About"
 };
 
 /* What each page not built yet will hold, so the screen is honest. */
@@ -24,7 +25,8 @@ static const char *const page_plans[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
     "",
     "",
     "Your local account and password.",
-    "Time zone, network time and keyboard."
+    "Time zone, network time and keyboard.",
+    ""
 };
 
 static const char *const privacy_names[STARSTRUCK_SETTINGS_PRIVACY_COUNT] = {
@@ -238,6 +240,40 @@ static void draw_privacy(struct starstruck_renderer2d *renderer,
     }
 }
 
+/* About: what this system is, with Fyxa sitting on the right. */
+static void draw_about(struct starstruck_renderer2d *renderer,
+                       int32_t x, int32_t y, uint32_t width, uint32_t height)
+{
+    const struct starstruck_sprite *fyxa = &starstruck_mascot_about;
+    const uint32_t gap = 4U, reflect_rows = 28U;
+    int32_t row = y + STARSTRUCK_SETTINGS_ROW_Y;
+
+    draw_heading(renderer, x, y, "About", "Made to be fast, light and private.");
+    draw_fact(renderer, x, row + 4, "Name", "StarstruckOS");
+    draw_fact(renderer, x, row + 22, "Version", "Developer preview");
+    draw_fact(renderer, x, row + 40, "Mascot", "Fyxa");
+    starstruck_renderer2d_text(renderer, x, row + 66,
+        "Fyxa is our robot bunny and your", SETTINGS_INK, 1U);
+    starstruck_renderer2d_text(renderer, x, row + 78,
+        "optional helper. She only works on", SETTINGS_INK, 1U);
+    starstruck_renderer2d_text(renderer, x, row + 90,
+        "this PC and never sends your data.", SETTINGS_INK, 1U);
+    starstruck_renderer2d_text(renderer, x, row + 112,
+        "No telemetry. No ads.", SETTINGS_MUTED, 1U);
+    starstruck_renderer2d_text(renderer, x, row + 124,
+        "No account needed.", SETTINGS_MUTED, 1U);
+    /* Fyxa hovers at the bottom right with her reflection under her, if
+     * there is room beside the text. */
+    if (width >= 200U + fyxa->width &&
+        height >= 20U + fyxa->height + gap + reflect_rows) {
+        int32_t fx = x + (int32_t)width - (int32_t)fyxa->width - 6;
+        int32_t fy = y + (int32_t)height - (int32_t)fyxa->height -
+            (int32_t)(gap + reflect_rows) - 4;
+        (void)starstruck_sprite_draw_hovering(renderer, fyxa, fx, fy,
+            gap, reflect_rows, 120U);
+    }
+}
+
 void starstruck_settings_draw(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height,
@@ -268,7 +304,7 @@ void starstruck_settings_draw(
             starstruck_renderer2d_round_rect(renderer, x + 14, row_y + 6,
                 3U, STARSTRUCK_SETTINGS_NAV_HEIGHT - 12U, 1U, SETTINGS_ACCENT, 255U);
         }
-        starstruck_renderer2d_text(renderer, x + 24, row_y + 8, page_names[i],
+        starstruck_renderer2d_text(renderer, x + 24, row_y + 7, page_names[i],
             i == state->page ? SETTINGS_INK : 0x3E6683U, 1U);
     }
 
@@ -278,6 +314,9 @@ void starstruck_settings_draw(
         break;
     case STARSTRUCK_SETTINGS_PAGE_PRIVACY:
         draw_privacy(renderer, content_x, y, width, state);
+        break;
+    case STARSTRUCK_SETTINGS_PAGE_ABOUT:
+        draw_about(renderer, content_x, y, content_width, height);
         break;
     case STARSTRUCK_SETTINGS_PAGE_SOUND:
     case STARSTRUCK_SETTINGS_PAGE_UPDATES:
@@ -293,6 +332,17 @@ void starstruck_settings_draw(
                 "This page is on the way. It will hold", SETTINGS_INK, 1U);
             starstruck_renderer2d_text(renderer, content_x, y + STARSTRUCK_SETTINGS_ROW_Y + 20,
                 page_plans[state->page], SETTINGS_MUTED, 1U);
+            /* Fyxa keeps her own page company until it is built: standing
+             * with open hands (Script's pick), hovering over her reflection. */
+            if (state->page == STARSTRUCK_SETTINGS_PAGE_FYXA &&
+                content_width >= 260U + starstruck_mascot_standing.width &&
+                height >= 70U + starstruck_mascot_standing.height) {
+                const struct starstruck_sprite *fyxa = &starstruck_mascot_standing;
+                int32_t fx = content_x + (int32_t)content_width - (int32_t)fyxa->width - 24;
+                int32_t fy = y + (int32_t)height - (int32_t)fyxa->height - 44;
+                (void)starstruck_sprite_draw_hovering(renderer, fyxa, fx, fy,
+                    4U, 30U, 130U);
+            }
         }
         break;
     }
