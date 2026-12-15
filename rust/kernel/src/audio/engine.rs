@@ -121,6 +121,38 @@ pub struct DeviceRecord {
     pub info: DriverInfo,
 }
 
+/// A driver's hook that puts the output volume on its hardware: `percent`
+/// (0 to 100) and `muted`. `context` and `param` are the values the driver
+/// gave [`AudioEngine::set_output_control`]. Returns false when the hardware
+/// did not take it.
+pub type ApplyVolumeFn = fn(context: u64, param: u64, percent: u8, muted: bool) -> bool;
+
+/// One output device whose hardware volume follows the menu.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OutputControl {
+    pub apply: Option<ApplyVolumeFn>,
+    pub context: u64,
+    pub param: u64,
+    pub device_id: u32,
+    pub reserved: u32,
+}
+
+impl PartialEq for OutputControl {
+    fn eq(&self, other: &Self) -> bool {
+        // Hooks compare by address.
+        self.apply.map(|f| f as usize) == other.apply.map(|f| f as usize)
+            && self.context == other.context
+            && self.param == other.param
+            && self.device_id == other.device_id
+    }
+}
+
+impl Eq for OutputControl {}
+
+/// Why a device's hardware volume stopped working, as Settings shows it.
+pub const REASON_VOLUME_FAILED: &[u8] = b"Sound card stopped answering";
+
 /// The engine. Kernel-owned; see `kernel/x86_64/audio_engine.h`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,10 +161,11 @@ pub struct AudioEngine {
     records: [[DeviceRecord; MAX_DEVICES]; DIRECTIONS],
     next_id: u32,
     reserved: u32,
+    output: OutputControl,
 }
 
 /// Size and alignment that `audio_engine.h` reserves for the engine.
-pub const ENGINE_BYTES: usize = 1216;
+pub const ENGINE_BYTES: usize = 1248;
 pub const ENGINE_ALIGN: usize = 8;
 
 const _: () = {
@@ -156,6 +189,7 @@ const _: () = {
     assert!(offset_of!(DriverInfo, reason) == 76);
     assert!(size_of::<DriverInfo>() == 108);
     assert!(size_of::<Backend>() == 9 * size_of::<usize>());
+    assert!(size_of::<OutputControl>() == 32);
     assert!(size_of::<AudioEngine>() <= ENGINE_BYTES);
     assert!(align_of::<AudioEngine>() <= ENGINE_ALIGN);
 };
@@ -269,6 +303,13 @@ impl AudioEngine {
             records: [[RECORD; MAX_DEVICES]; DIRECTIONS],
             next_id: 1,
             reserved: 0,
+            output: OutputControl {
+                apply: None,
+                context: 0,
+                param: 0,
+                device_id: 0,
+                reserved: 0,
+            },
         }
     }
 
@@ -311,8 +352,69 @@ impl AudioEngine {
             .find(|device| device.is_default != 0)
     }
 
+    /// Every change ends here: the menu sees a new generation and the
+    /// hardware volume is brought in line.
     fn changed(&mut self) {
         self.state.generation = self.state.generation.wrapping_add(1);
+        self.apply_output();
+    }
+
+    /// Puts volume and mute on the device that has a hardware volume. Its
+    /// sound follows the menu while it is the default output and is muted
+    /// otherwise. If the hardware stops taking it, the device is reported
+    /// as failed and the hook is dropped.
+    fn apply_output(&mut self) {
+        let control = self.output;
+        let Some(apply) = control.apply else {
+            return;
+        };
+        let Some(device) = self.device(control.device_id).copied() else {
+            // The device was removed.
+            self.output = OutputControl::default();
+            return;
+        };
+        let playing = device.is_default != 0 && device.enabled != 0;
+        let muted = self.state.muted[OUTPUT] != 0 || !playing;
+        if !apply(
+            control.context,
+            control.param,
+            self.state.volume[OUTPUT],
+            muted,
+        ) {
+            // Dropped first, so reporting the failure does not call it again.
+            self.output = OutputControl::default();
+            let _ = self.report_failure(control.device_id, REASON_VOLUME_FAILED);
+        }
+    }
+
+    /// For drivers: the hardware volume of output device `id` follows the
+    /// menu's volume and mute from now on, starting with the current ones.
+    /// One device at a time; a later call replaces an earlier one.
+    pub fn set_output_control(
+        &mut self,
+        id: u32,
+        apply: ApplyVolumeFn,
+        context: u64,
+        param: u64,
+    ) -> Result<(), EngineError> {
+        let (direction, _) = self.find(id).ok_or(EngineError::UnknownDevice)?;
+        if direction != OUTPUT {
+            return Err(EngineError::OutOfRange);
+        }
+        self.output = OutputControl {
+            apply: Some(apply),
+            context,
+            param,
+            device_id: id,
+            reserved: 0,
+        };
+        self.apply_output();
+        Ok(())
+    }
+
+    /// The device whose hardware volume follows the menu, if any.
+    pub fn output_control(&self) -> Option<OutputControl> {
+        self.output.apply.is_some().then_some(self.output)
     }
 
     /// Keeps exactly one enabled default per direction when any device is
@@ -868,6 +970,105 @@ mod tests {
         let device = engine.device(id).unwrap();
         assert_eq!(device.name[NAME_MAX - 1], 0);
         assert_eq!(&device.name[..9], b"A VERY LO");
+    }
+
+    /// A pretend sound card: what the hook last set, and whether it answers.
+    #[derive(Default)]
+    struct FakeCard {
+        calls: u32,
+        percent: u8,
+        muted: bool,
+        dead: bool,
+    }
+
+    fn fake_apply(context: u64, param: u64, percent: u8, muted: bool) -> bool {
+        // SAFETY: the tests pass a pointer to a live `FakeCard`.
+        let card = unsafe { &mut *(context as *mut FakeCard) };
+        assert_eq!(param, 0x1234);
+        card.calls += 1;
+        card.percent = percent;
+        card.muted = muted;
+        !card.dead
+    }
+
+    #[test]
+    fn hardware_volume_follows_the_menu() {
+        let mut card = FakeCard::default();
+        let context = &mut card as *mut FakeCard as u64;
+        let mut engine = AudioEngine::new();
+        let line = engine
+            .add_device(&device(OUTPUT, KIND_SPEAKERS, b"Line out"))
+            .unwrap();
+        let mic = engine
+            .add_device(&device(INPUT, KIND_MICROPHONE, b"Mic"))
+            .unwrap();
+        assert_eq!(
+            engine.set_output_control(mic, fake_apply, context, 0x1234),
+            Err(EngineError::OutOfRange)
+        );
+        assert_eq!(
+            engine.set_output_control(99, fake_apply, context, 0x1234),
+            Err(EngineError::UnknownDevice)
+        );
+        engine
+            .set_output_control(line, fake_apply, context, 0x1234)
+            .unwrap();
+        // The current setting goes out at once.
+        assert_eq!((card.calls, card.percent, card.muted), (1, 50, false));
+        assert_eq!(engine.output_control().unwrap().device_id, line);
+
+        engine.set_volume(OUTPUT, 80).unwrap();
+        assert_eq!((card.percent, card.muted), (80, false));
+        engine.set_mute(OUTPUT, 1).unwrap();
+        assert!(card.muted);
+        engine.set_mute(OUTPUT, 0).unwrap();
+        assert!(!card.muted);
+
+        // Another output becomes the default: this one goes quiet.
+        let hdmi = engine
+            .add_device(&device(OUTPUT, KIND_DISPLAY, b"Monitor"))
+            .unwrap();
+        assert!(!card.muted, "adding a device keeps the default");
+        engine.set_default(OUTPUT, hdmi).unwrap();
+        assert!(card.muted);
+        engine.set_default(OUTPUT, line).unwrap();
+        assert!(!card.muted);
+        engine.set_enabled(line, 0).unwrap();
+        assert!(card.muted, "turned off");
+        engine.set_enabled(line, 1).unwrap();
+        engine.set_default(OUTPUT, line).unwrap();
+        assert!(!card.muted);
+
+        // Removing the device drops the hook.
+        let calls = card.calls;
+        engine.remove_device(line).unwrap();
+        assert_eq!(engine.output_control(), None);
+        engine.set_volume(OUTPUT, 10).unwrap();
+        assert_eq!(card.calls, calls);
+    }
+
+    #[test]
+    fn a_card_that_stops_answering_is_reported() {
+        let mut card = FakeCard::default();
+        let context = &mut card as *mut FakeCard as u64;
+        let mut engine = AudioEngine::new();
+        let line = engine
+            .add_device(&device(OUTPUT, KIND_SPEAKERS, b"Line out"))
+            .unwrap();
+        engine
+            .set_output_control(line, fake_apply, context, 0x1234)
+            .unwrap();
+        card.dead = true;
+        engine.set_volume(OUTPUT, 70).unwrap();
+        assert_eq!(engine.output_control(), None);
+        let info = engine.driver_info(line).unwrap();
+        assert_eq!(info.status, DRIVER_FAILED);
+        assert_eq!(&info.reason[..28], REASON_VOLUME_FAILED);
+        assert_eq!(engine.device(line).unwrap().enabled, 0);
+        // No more calls once dropped.
+        let calls = card.calls;
+        engine.set_volume(OUTPUT, 20).unwrap();
+        assert_eq!(card.calls, calls);
     }
 
     #[test]

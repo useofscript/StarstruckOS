@@ -4808,9 +4808,12 @@ static void exercise_virtio_blk_devices(const struct virtio_probe_summary *summa
  * HD Audio start-up (docs/architecture/audio.md, steps 3 and 4). Maps the
  * register window, lends the controller one DMA page for its command rings
  * and one for samples, lets Rust list the jacks and play a quarter-second
- * test tone, and gives everything back. The tone only plays through QEMU's
+ * test tone, and gives the pages back. The tone only plays through QEMU's
  * virtual codec: on a real sound card only "get" commands are sent and
- * nothing plays. Any failure means no sound.
+ * nothing plays. On QEMU's codec the first output also stays on, with the
+ * register window mapped and memory space on (bus mastering off), so the
+ * menu's volume slider and mute switch set the card's volume. Any failure
+ * means no sound.
  */
 #define HDA_MMIO_SLOT 8U
 #define HDA_REGISTER_PAGES 4U
@@ -4878,7 +4881,31 @@ static void report_hda_jacks(const struct starstruck_hda_report *report)
         debug_write("; jacks not listed: ");
         debug_write_u64(report->endpoints_dropped);
     }
-    debug_write("; back in reset\r\n");
+    if (report->live.status == STARSTRUCK_HDA_LIVE_ON)
+        debug_write("; kept on for volume control\r\n");
+    else
+        debug_write("; back in reset\r\n");
+}
+
+static void check_hda_volume(void)
+{
+    struct starstruck_hda_volume_check check;
+    uint32_t status = starstruck_rust_hda_check_volume(&starstruck_audio_engine_state, &check);
+
+    if (status == STARSTRUCK_HDA_CHECK_OK)
+        debug_write("STARSTRUCKOS: sound card volume follows the menu: full ");
+    else
+        debug_write("STARSTRUCKOS: sound card volume check failed (reason ");
+    if (status != STARSTRUCK_HDA_CHECK_OK) {
+        debug_write_u64(status);
+        debug_write("); full ");
+    }
+    debug_write_u64(check.full);
+    debug_write(", half ");
+    debug_write_u64(check.half);
+    debug_write(", muted ");
+    debug_write_u64(check.muted);
+    debug_write("\r\n");
 }
 
 static void report_hda_tone(const struct starstruck_hda_report *report)
@@ -4925,6 +4952,7 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
     uint32_t pci_ids;
     uint32_t listed;
     uint32_t status;
+    uint32_t keep_on;
     uint32_t i;
 
     if (!summary->hda_have_first)
@@ -4946,7 +4974,7 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
 
     mmio.registers = registers.virtual_base;
     mmio.dma_virtual = HDA_DMA_PAGE;
-    mmio.options = STARSTRUCK_HDA_OPTION_TEST_TONE;
+    mmio.options = STARSTRUCK_HDA_OPTION_TEST_TONE | STARSTRUCK_HDA_OPTION_KEEP_ON;
     mmio.reserved = 0U;
     if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
             &starstruck_physical_memory, mmio.dma_virtual, &mmio.dma_physical)) {
@@ -4981,10 +5009,18 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
     for (i = 0U; i < sizeof(report); ++i)
         ((uint8_t *)&report)[i] = 0U;
     status = starstruck_rust_hda_start_and_list(&mmio, &report);
+    keep_on = status == STARSTRUCK_HDA_START_OK &&
+        report.live.status == STARSTRUCK_HDA_LIVE_ON;
 
-    /* Bus mastering off again, whatever happened: the controller can no longer DMA. */
+    /*
+     * Bus mastering off again, whatever happened: the controller can no
+     * longer DMA. With an output kept on, its registers stay reachable.
+     */
     if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
-            PCI_COMMAND_OFFSET, original_command))
+            PCI_COMMAND_OFFSET,
+            keep_on ? (original_command | PCI_COMMAND_MEMORY_SPACE | PCI_COMMAND_INTX_DISABLE) &
+                    ~(uint32_t)PCI_COMMAND_BUS_MASTER
+                    : original_command))
         kernel_panic("unable to restore HD Audio PCI command register");
 
     if (status == STARSTRUCK_HDA_START_STOP_FAILED) {
@@ -4999,16 +5035,21 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
                 &starstruck_physical_memory, mmio.sample_physical, mmio.sample_virtual))
             kernel_panic("unable to release HD Audio sample page");
     }
-    unmap_virtio_region(&registers);
+    /* Kept on: the window stays mapped for the rest of the run (slot 8 is HD Audio's). */
+    if (!keep_on)
+        unmap_virtio_region(&registers);
 
     if (status == STARSTRUCK_HDA_START_OK) {
         report_hda_jacks(&report);
         report_hda_tone(&report);
         listed = starstruck_rust_hda_add_to_engine(&starstruck_audio_engine_state, &report,
-            (uint16_t)(pci_ids & 0xFFFFU), (uint16_t)(pci_ids >> 16));
+            (uint16_t)(pci_ids & 0xFFFFU), (uint16_t)(pci_ids >> 16),
+            keep_on ? registers.virtual_base : 0U);
         debug_write("STARSTRUCKOS: sound menu lists HD Audio jacks: ");
         debug_write_u64(listed);
         debug_write("\r\n");
+        if (keep_on)
+            check_hda_volume();
     } else if (status != STARSTRUCK_HDA_START_STOP_FAILED) {
         debug_write("STARSTRUCKOS: HD Audio start-up stopped (error ");
         debug_write_u64(status);
