@@ -57,6 +57,14 @@ int32_t starstruck_rust_handle_lookup(
     uint32_t required_rights,
     uint32_t *object_out);
 
+/* Any kind; outputs may be NULL. Does not change the table. */
+int32_t starstruck_rust_handle_describe(
+    const struct starstruck_handle_table *table,
+    uint32_t handle,
+    uint32_t *kind_out,
+    uint32_t *rights_out,
+    uint32_t *object_out);
+
 /* kind_out and object_out may be NULL. */
 int32_t starstruck_rust_handle_close(
     struct starstruck_handle_table *table,

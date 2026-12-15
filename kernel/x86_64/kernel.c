@@ -134,7 +134,10 @@ static struct starstruck_address_space starstruck_smoke_space;
 static struct starstruck_address_space starstruck_smoke_second_space;
 static struct starstruck_x64_user_process starstruck_user_smoke_process;
 static struct starstruck_handle_table starstruck_user_smoke_handles;
-static uint32_t starstruck_user_smoke_released;
+static struct {
+    uint32_t retained;
+    uint32_t released;
+} starstruck_user_smoke_references;
 static struct starstruck_x64_user_process starstruck_user_fault_process;
 static struct starstruck_x64_user_process starstruck_user_irq_process;
 static uint64_t starstruck_user_irq_task_id;
@@ -2688,15 +2691,31 @@ static uint64_t user_smoke_entry(void *argument)
 
 #define STARSTRUCK_USER_SMOKE_HANDLE_KIND 1U
 #define STARSTRUCK_USER_SMOKE_HANDLE_OBJECT 0x5AU
+/* First handle in a fresh table (slot 0, generation 1); user_smoke.S uses it. */
+#define STARSTRUCK_USER_SMOKE_HANDLE 0x10001U
 
-/* Teardown callback: the smoke's one handle names no real object. */
+/*
+ * Reference callbacks for the smoke's one object. It is not a real kernel
+ * object; these only count, so the smoke can check that every handle took
+ * and dropped exactly one reference.
+ */
+static int user_smoke_retain_handle(void *context, uint32_t kind, uint32_t object)
+{
+    if (context != &starstruck_user_smoke_references ||
+        kind != STARSTRUCK_USER_SMOKE_HANDLE_KIND ||
+        object != STARSTRUCK_USER_SMOKE_HANDLE_OBJECT)
+        kernel_panic("ring-3 smoke retained an unexpected handle");
+    ++starstruck_user_smoke_references.retained;
+    return 1;
+}
+
 static void user_smoke_release_handle(void *context, uint32_t kind, uint32_t object)
 {
-    if (context != &starstruck_user_smoke_released ||
+    if (context != &starstruck_user_smoke_references ||
         kind != STARSTRUCK_USER_SMOKE_HANDLE_KIND ||
         object != STARSTRUCK_USER_SMOKE_HANDLE_OBJECT)
         kernel_panic("ring-3 smoke released an unexpected handle");
-    ++starstruck_user_smoke_released;
+    ++starstruck_user_smoke_references.released;
 }
 
 static void run_user_mode_smoke(void)
@@ -2743,7 +2762,8 @@ static void run_user_mode_smoke(void)
             &starstruck_user_smoke_handles,
             STARSTRUCK_USER_SMOKE_HANDLE_KIND, 1U,
             STARSTRUCK_USER_SMOKE_HANDLE_OBJECT, &smoke_handle) !=
-            STARSTRUCK_HANDLE_OK)
+            STARSTRUCK_HANDLE_OK ||
+        smoke_handle != STARSTRUCK_USER_SMOKE_HANDLE)
         kernel_panic("unable to prepare ring-3 syscall smoke process");
     if (code_physical == 0U || stack_physical == 0U)
         kernel_panic("ring-3 smoke pages have invalid physical backing");
@@ -2751,6 +2771,11 @@ static void run_user_mode_smoke(void)
     starstruck_syscall_context.scheduler = &starstruck_scheduler_state;
     starstruck_syscall_context.write = syscall_terminal_write;
     starstruck_syscall_context.write_context = &starstruck_terminal_output_state;
+    /* The entry path keeps its own copy of the context; update that one. */
+    if (!starstruck_x64_syscall_entry_set_object_ops(
+            user_smoke_retain_handle, user_smoke_release_handle,
+            &starstruck_user_smoke_references))
+        kernel_panic("unable to set ring-3 smoke handle callbacks");
     if (!starstruck_x64_scheduler_create_user_process(
             &starstruck_scheduler_state,
             &starstruck_user_smoke_process,
@@ -2776,11 +2801,13 @@ static void run_user_mode_smoke(void)
             &starstruck_scheduler_state,
             &starstruck_user_smoke_process,
             starstruck_user_smoke_task_id,
-            user_smoke_release_handle, &starstruck_user_smoke_released,
+            user_smoke_release_handle, &starstruck_user_smoke_references,
             &exit_status, &exit_status_valid) !=
             STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
         exit_status_valid != 1 || exit_status != 0x5AU ||
-        starstruck_user_smoke_released != 1U ||
+        /* duplicate took one reference, close and teardown dropped two. */
+        starstruck_user_smoke_references.retained != 1U ||
+        starstruck_user_smoke_references.released != 2U ||
         starstruck_rust_handle_table_validate(&starstruck_user_smoke_handles) != 0 ||
         !starstruck_address_space_unmap_user_page(
             &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_STACK_PAGE) ||
@@ -2789,6 +2816,10 @@ static void run_user_mode_smoke(void)
         !starstruck_address_space_destroy(&starstruck_smoke_space) ||
         !terminal_output_matches_smoke())
         kernel_panic("ring-3 syscall, terminal output, yield, exit, or cleanup smoke failed");
+
+    /* No real kernel object kinds exist yet: close/duplicate return ENOSYS. */
+    if (!starstruck_x64_syscall_entry_set_object_ops(NULL, NULL, NULL))
+        kernel_panic("unable to clear ring-3 smoke handle callbacks");
 
     debug_write("STARSTRUCKOS: ring3 syscall smoke passed\r\n");
     debug_write("STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed\r\n");

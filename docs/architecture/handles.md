@@ -88,7 +88,33 @@ Programs launched from an ELF file get their table at launch:
 empty and attaches it before the process is scheduled. If that fails, the
 process is destroyed and the image unloaded, so nothing half-made is left.
 
+## System calls
+
+Programs reach their table through two system calls (numbers in
+`kernel/x86_64/syscall.h`; argument checks in
+`rust/kernel/src/syscall_args.rs`):
+
+| Number | Call | Result |
+| --- | --- | --- |
+| 3 | `close(handle)` | 0, or `-EBADF` if the caller has no such open handle |
+| 4 | `duplicate(handle, rights)` | the new handle, or `-EBADF`, `-EINVAL` (rights not a non-zero 8-bit mask), `-EACCES` (rights the source lacks), `-EMFILE` (table full), `-ENOMEM` (object refused a new reference) |
+
+Every open handle holds one reference on its object. The kernel passes two
+callbacks in the syscall context: `retain_object` and `release_object`.
+`duplicate` takes the new reference before the new handle exists and gives
+it back if the table then refuses, so no handle ever lacks a reference and no
+reference is left without a handle. `close` drops the reference after the
+handle is gone. `release_object` has the same shape as the teardown callback,
+so one function serves `close`, and process teardown and reap.
+
+Rights only shrink: a copy made with fewer rights can never be duplicated
+back up. Closed numbers stay dead because the slot's generation changes.
+Until the first real object kind exists the callbacks are not set outside
+the boot smoke, and both calls return `-ENOSYS`. The ring-3 boot smoke
+duplicates its handle, closes the copy, checks that closing it again fails
+with `-EBADF`, and checks the reference counts at the end.
+
 ## Next steps
 
-1. Add `close` and `duplicate` syscalls that go through the table.
-2. Use handles for the first IPC object (a bounded message channel).
+1. Use handles for the first IPC object (a bounded message channel), with
+   real `retain_object`/`release_object` callbacks.
