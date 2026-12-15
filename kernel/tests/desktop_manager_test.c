@@ -198,6 +198,20 @@ int main(void)
     assert(!starstruck_desktop_manager_handle_pointer(&manager, &layout, &event, 0));
     assert(!starstruck_desktop_manager_init(0, &layout));
 
+    /* The start menu's right-column links open Settings and Task Manager. */
+    press_at(&manager, &layout, 530, 760);
+    assert(layout.start_menu_open == 1U);
+    press_at(&manager, &layout, layout.start_links[0].x + 4,
+             layout.start_links[0].y + 4);
+    assert(layout.start_menu_open == 0U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
+    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.start_links[1].x + 4,
+             layout.start_links[1].y + 4);
+    assert(layout.start_menu_open == 0U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
+    assert(manager.window_visible == 1U);
+
     puts("x86-64 Aero desktop window manager tests passed");
     return 0;
 }

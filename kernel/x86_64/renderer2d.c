@@ -1261,6 +1261,19 @@ void starstruck_renderer2d_start_menu(
         "SCRIPT", 0xFFFFFFU, 1U);
     starstruck_renderer2d_blend(renderer, column_x + 12, avatar_y + 44,
         column_width - 24U, 1U, 0xFFFFFFU, 70U);
+    /* Links under the picture, as on Windows 7. Rows match desktop_layout.c. */
+    for (i = 0U; i < STARSTRUCK_DESKTOP_START_LINKS; ++i) {
+        static const char *const links[STARSTRUCK_DESKTOP_START_LINKS] = {
+            "SETTINGS", "TASK MANAGER"
+        };
+        const struct starstruck_desktop_rect *link = &layout->start_links[i];
+        if (link->height == 0U)
+            continue;
+        starstruck_renderer2d_round_rect(renderer, link->x, link->y,
+            link->width, link->height, 6U, 0xFFFFFFU, 28U);
+        starstruck_renderer2d_text(renderer, link->x + 8, link->y + 8,
+            links[i], 0xFFFFFFU, 1U);
+    }
     starstruck_renderer2d_text(renderer, avatar_x - 36,
         y + (int32_t)height - 24, "STARSTRUCKOS", 0xB9DDF4U, 1U);
 }

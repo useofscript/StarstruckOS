@@ -48,6 +48,14 @@
 #define STARSTRUCK_DESKTOP_START_ITEM_STEP 38
 #define STARSTRUCK_DESKTOP_START_ITEM_WIDTH 196U
 #define STARSTRUCK_DESKTOP_START_ITEM_HEIGHT 34U
+/* Start menu links in the right column, under the account picture:
+ * Settings, then Task Manager (like Control Panel on Windows 7). */
+#define STARSTRUCK_DESKTOP_START_LINKS 2U
+#define STARSTRUCK_DESKTOP_START_LINK_X 238
+#define STARSTRUCK_DESKTOP_START_LINK_Y 130
+#define STARSTRUCK_DESKTOP_START_LINK_STEP 26
+#define STARSTRUCK_DESKTOP_START_LINK_WIDTH 102U
+#define STARSTRUCK_DESKTOP_START_LINK_HEIGHT 22U
 
 enum starstruck_desktop_hit {
     STARSTRUCK_DESKTOP_HIT_NONE = 0,
@@ -67,7 +75,10 @@ enum starstruck_desktop_hit {
     STARSTRUCK_DESKTOP_HIT_START_ITEM_2,
     STARSTRUCK_DESKTOP_HIT_START_ITEM_3,
     /* Anywhere else on an open start menu. */
-    STARSTRUCK_DESKTOP_HIT_START_MENU
+    STARSTRUCK_DESKTOP_HIT_START_MENU,
+    /* Right-column links: Settings, Task Manager. */
+    STARSTRUCK_DESKTOP_HIT_START_LINK_0,
+    STARSTRUCK_DESKTOP_HIT_START_LINK_1
 };
 
 struct starstruck_desktop_rect {
@@ -93,6 +104,7 @@ struct starstruck_desktop_layout {
     struct starstruck_desktop_rect orb;
     struct starstruck_desktop_rect start_menu;
     struct starstruck_desktop_rect start_items[STARSTRUCK_DESKTOP_START_ITEMS];
+    struct starstruck_desktop_rect start_links[STARSTRUCK_DESKTOP_START_LINKS];
 };
 
 int starstruck_desktop_layout_init(
