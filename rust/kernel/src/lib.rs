@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod account_names;
+pub mod audio;
 pub mod channel;
 pub mod drivers;
 pub mod ffi;
