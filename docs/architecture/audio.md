@@ -66,7 +66,7 @@ Code:
 | --- | --- |
 | The menu's interface (Desktop work) | `kernel/x86_64/audio_source.h`, plan in `builtin-apps.md` 3.3 |
 | Audio engine: the real backend behind that interface | `rust/kernel/src/audio/engine.rs`, C header `kernel/x86_64/audio_engine.h` |
-| Virtual surround | `rust/kernel/src/audio/surround.rs` (planned) |
+| Virtual surround | `rust/kernel/src/audio/surround.rs`, table made by `scripts/surround-coefficients.py` |
 | Intel HD Audio driver | `rust/kernel/src/drivers/hda.rs` (planned) |
 | Whole-system device list | `rust/kernel/src/drivers/device_list.rs` (planned) |
 
@@ -220,12 +220,12 @@ and come with signed updates.
 
 | Step | What | Status |
 | --- | --- | --- |
-| 1 | This page, the audio engine behind the menu's interface, roadmap items | This change |
+| 1 | This page, the audio engine behind the menu's interface, roadmap items | Done (Dec 15, 2026) |
 | 2 | Find HD Audio controllers in the PCI scan; QEMU test adds one | Planned |
 | 3 | Reset the controller, read the codecs, list outputs and inputs | Planned |
 | 4 | Play a test tone in QEMU, checked from a recorded WAV file | Planned |
 | 5 | Apply volume and mute to playback | Planned |
-| 6 | Virtual surround engine with host tests | Planned |
+| 6 | Virtual surround engine with host tests | Done (Dec 15, 2026) |
 | 7 | Whole-system device list, if the Desktop work wants that page | Planned |
 | 8 | Microphone input, virtio-sound | Later |
 
