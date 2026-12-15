@@ -784,6 +784,23 @@ test-x64-task-manager-app: | $(BUILD)
 		boot/uefi/framebuffer.c kernel/tests/task_manager_app_test.c -o $(BUILD)/x64_task_manager_app_test
 	$(BUILD)/x64_task_manager_app_test
 
+$(BUILD)/kernel64-audio-source.o: kernel/x86_64/audio_source.c kernel/x86_64/audio_source.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
+
+$(BUILD)/kernel64-audio-menu.o: kernel/x86_64/audio_menu.c kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/renderer2d.h kernel/x86_64/desktop_layout.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
+
+# Audio menu and its sound interface (docs/architecture/builtin-apps.md 2.6):
+# host tests, added the same way as the Settings tests above.
+.PHONY: test-x64-audio-menu
+test: test-x64-audio-menu
+test-x64-audio-menu: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
+		kernel/x86_64/audio_menu.c kernel/x86_64/audio_source.c kernel/x86_64/renderer2d.c \
+		kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
+		boot/uefi/framebuffer.c kernel/tests/audio_menu_test.c -o $(BUILD)/x64_audio_menu_test
+	$(BUILD)/x64_audio_menu_test
+
 $(BUILD)/kernel64-shell.o: kernel/x86_64/shell.c kernel/x86_64/shell.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
