@@ -930,6 +930,19 @@ impl IndexCache {
 impl<D: BlockDevice> NtfsFileSystem<D> {
     /// Check the boot sector and the core metadata files of `device` and
     /// mount it read-only.
+    /// Whether block 0 of `device` carries the NTFS boot-sector signature.
+    /// Other readers use this to skip NTFS volumes: an NTFS boot sector
+    /// keeps FAT's layout, so a FAT reader would otherwise take it for a
+    /// damaged FAT volume.
+    pub fn has_signature(device: &mut D) -> Result<bool, FsError> {
+        if device.block_size_bytes() as usize != BLOCK_SIZE {
+            return Ok(false);
+        }
+        let mut boot = [0u8; BLOCK_SIZE];
+        device.read_blocks(0, 1, &mut boot)?;
+        Ok(&boot[3..11] == b"NTFS    ")
+    }
+
     pub fn mount(mut device: D) -> Result<Self, FsError> {
         if device.block_size_bytes() as usize != BLOCK_SIZE {
             return Err(FsError::Unsupported);
@@ -2522,6 +2535,11 @@ pub(crate) mod tests {
     }
 
     impl Built {
+        /// The whole volume, to place on a disk image.
+        pub(crate) fn into_bytes(self) -> Vec<u8> {
+            self.bytes
+        }
+
         fn read_stream(&self, runs: &[(Option<u64>, u64)], offset: usize, len: usize) -> Vec<u8> {
             stream_ranges(runs, self.cluster, offset, len)
                 .into_iter()

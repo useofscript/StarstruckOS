@@ -837,6 +837,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@command -v mtype >/dev/null
 	@command -v mkfs.exfat >/dev/null
 	@command -v fsck.exfat >/dev/null
+	@command -v mkntfs >/dev/null
+	@command -v ntfscp >/dev/null
 	@command -v python3 >/dev/null
 	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
@@ -853,8 +855,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	mcopy -i $(BUILD)/uefi-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
 	mcopy -i $(BUILD)/uefi-esp.img $(BUILD)/uefi-test-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
 	rm -f $(BUILD)/virtio-blk-scratch.img; \
-	truncate -s 3M $(BUILD)/virtio-blk-scratch.img; \
-	printf 'label: gpt\nfirst-lba: 34\nstart=34, size=1000, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-scratch"\nstart=1100, size=400, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-fat"\nstart=1600, size=414, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-ext2"\nstart=2048, size=4000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-exfat"\n' | sfdisk -q $(BUILD)/virtio-blk-scratch.img; \
+	truncate -s 5M $(BUILD)/virtio-blk-scratch.img; \
+	printf 'label: gpt\nfirst-lba: 34\nstart=34, size=1000, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-scratch"\nstart=1100, size=400, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-fat"\nstart=1600, size=414, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-ext2"\nstart=2048, size=4000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-exfat"\nstart=6144, size=3000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-ntfs"\n' | sfdisk -q $(BUILD)/virtio-blk-scratch.img; \
 	printf 'STARSTRUCK VIRTIO-BLK SCRATCH DISK' | dd of=$(BUILD)/virtio-blk-scratch.img conv=notrunc status=none; \
 	printf 'STARSTRUCK SCRATCH PARTITION ONE' | dd of=$(BUILD)/virtio-blk-scratch.img bs=512 seek=34 conv=notrunc status=none; \
 	mkfs.vfat -F 12 -i 53545231 -n STARSTRUCK --offset 1100 $(BUILD)/virtio-blk-scratch.img 200 >/dev/null; \
@@ -874,6 +876,12 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	python3 -I scripts/exfat-add-file.py $(BUILD)/virtio-blk-exfat.img 0 Starstruck Hello.txt $(BUILD)/virtio-blk-exfat-hello.txt; \
 	fsck.exfat -n $(BUILD)/virtio-blk-exfat.img >$(BUILD)/virtio-blk-exfat-fsck.log 2>&1 || { cat $(BUILD)/virtio-blk-exfat-fsck.log; echo "fsck.exfat found problems on the exFAT test volume"; exit 1; }; \
 	dd if=$(BUILD)/virtio-blk-exfat.img of=$(BUILD)/virtio-blk-scratch.img bs=512 seek=2048 conv=notrunc status=none; \
+	printf 'STARSTRUCK NTFS FILE MARKER\nRead by the Rust NTFS reader at boot.\n' > $(BUILD)/virtio-blk-ntfs-hello.txt; \
+	rm -f $(BUILD)/virtio-blk-ntfs.img; \
+	truncate -s $$((3000 * 512)) $(BUILD)/virtio-blk-ntfs.img; \
+	mkntfs -q -F -Q -c 4096 -s 512 -p 6144 -H 255 -S 63 -L STARSTRUCK $(BUILD)/virtio-blk-ntfs.img >$(BUILD)/virtio-blk-ntfs-mkntfs.log 2>&1 || { cat $(BUILD)/virtio-blk-ntfs-mkntfs.log; echo "mkntfs could not make the NTFS test volume"; exit 1; }; \
+	LC_ALL=C.UTF-8 ntfscp $(BUILD)/virtio-blk-ntfs.img $(BUILD)/virtio-blk-ntfs-hello.txt Starstruck.txt >$(BUILD)/virtio-blk-ntfs-ntfscp.log 2>&1 || { cat $(BUILD)/virtio-blk-ntfs-ntfscp.log; echo "ntfscp could not copy the marker file"; exit 1; }; \
+	dd if=$(BUILD)/virtio-blk-ntfs.img of=$(BUILD)/virtio-blk-scratch.img bs=512 seek=6144 conv=notrunc status=none; \
 	sha256sum $(BUILD)/virtio-blk-scratch.img > $(BUILD)/virtio-blk-scratch.img.sha256; \
 	rm -f $(BUILD)/virtio-blk-writable.img; \
 	truncate -s 4M $(BUILD)/virtio-blk-writable.img; \
@@ -910,11 +918,12 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: x86_64 entry reached" $(BUILD)/uefi-debug.log || { echo "Kernel entry marker missing"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk modern device discovered at" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk modern device discovered"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: read-only PCI scan complete; functions: [0-9]*; virtio: 2; virtio-blk: 2; rejected: 0" $(BUILD)/uefi-debug.log || { echo "Unexpected read-only PCI scan summary"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 6144; scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: virtio-blk partition table: GPT; partitions: 4; first: LBA 34, sectors 1000; partition marker verified; backup GPT verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk partition scan"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 10240; scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk partition table: GPT; partitions: 5; first: LBA 34, sectors 1000; partition marker verified; backup GPT verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk partition scan"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk FAT12 volume on partition 2; read /STARSTRUCK/HELLO.TXT: 64 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk FAT read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk ext2 volume on partition 3; read /starstruck/hello.txt: 66 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk ext2 read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk exFAT volume on partition 4; read /starstruck/hello.txt: 68 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk exFAT read"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk NTFS volume on partition 5; read /starstruck.txt: 66 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk NTFS read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 8192; writable scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk writable scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk scratch sector 40 written, flushed, read back and verified; block layer sectors 41-42 written, flushed and verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch write"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@for sector in 40 41 42; do test "$$(dd if=$(BUILD)/virtio-blk-writable.img bs=512 skip=$$sector count=1 status=none | head -c 32)" = "STARSTRUCK VIRTIO-BLK WRITE TEST" || { echo "virtio-blk write did not reach sector $$sector"; exit 1; }; done
