@@ -10,12 +10,21 @@
 //! silent, so no computer beeps at start-up. On real hardware only "get"
 //! commands are sent and no codec setting changes.
 //!
+//! When asked ([`OPTION_KEEP_ON`]), the first output of QEMU's virtual codec
+//! is left switched on afterwards, with the controller out of reset, so the
+//! menu's volume slider and mute switch can set its volume. Those later
+//! commands go one at a time through the immediate command registers
+//! ([`Immediate`]): no rings, no DMA, bus mastering off. A real sound card
+//! still goes back into reset.
+//!
 //! Everything waits by polling with a fixed budget (no interrupts, no
 //! timer), and every wait gives up quietly: a controller that misbehaves
 //! means no sound, never a stuck boot.
 
-use crate::audio::engine::{AudioEngine, DRIVER_WORKING, NewDevice, OUTPUT};
-use crate::drivers::hda_codec::{self, CodecBus, Endpoint, EndpointList, MAX_ENDPOINTS};
+use crate::audio::engine::{ApplyVolumeFn, AudioEngine, DRIVER_WORKING, NewDevice, OUTPUT};
+use crate::drivers::hda_codec::{
+    self, AMP_GAIN_MUTED, CodecBus, Endpoint, EndpointList, MAX_ENDPOINTS, VolumeAmp,
+};
 use crate::drivers::hda_stream::{self, StreamError};
 use crate::drivers::pic_pit::{HardwarePorts, PitClock, pit_read_count};
 
@@ -38,6 +47,10 @@ pub const REG_RINTCNT: u16 = 0x5A;
 pub const REG_RIRBCTL: u16 = 0x5C;
 pub const REG_RIRBSTS: u16 = 0x5D;
 pub const REG_RIRBSIZE: u16 = 0x5E;
+/// Immediate command: the command out, the answer back, and their status.
+pub const REG_ICOI: u16 = 0x60;
+pub const REG_IRII: u16 = 0x64;
+pub const REG_ICIS: u16 = 0x68;
 
 const GCTL_CRST: u32 = 1 << 0;
 const STATESTS_MASK: u16 = 0x7FFF;
@@ -56,6 +69,10 @@ const RING_SIZE_256: u8 = 0x2;
 const RIRBSTS_CLEAR: u8 = 0x5;
 /// RIRB extended answer: set for unsolicited answers (jack plugged and so on).
 const RIRB_EX_UNSOLICITED: u32 = 1 << 4;
+/// ICIS: a command is on its way (software sets it, the controller clears
+/// it), and an answer is ready (write 1 to clear).
+const ICIS_BUSY: u16 = 1 << 0;
+const ICIS_VALID: u16 = 1 << 1;
 
 /// Where the rings sit in the one DMA page. CORB: 256 x 4 bytes. RIRB:
 /// 256 x 8 bytes. Both must be 128-byte aligned; a page start is.
@@ -274,6 +291,69 @@ impl<H: HdaHardware> CodecBus for Bus<'_, H> {
 
 /// [`start_and_list`] option: play the test tone (QEMU's virtual codec only).
 pub const OPTION_TEST_TONE: u32 = 1 << 0;
+/// [`start_and_list`] option: leave the first output of QEMU's virtual codec
+/// on, muted, with the controller out of reset, for the volume slider.
+pub const OPTION_KEEP_ON: u32 = 1 << 1;
+
+/// Sends codec commands one at a time through the immediate command
+/// registers. Needs only the register window: no rings and no DMA.
+pub struct Immediate<'a, H: HdaHardware> {
+    pub hw: &'a mut H,
+}
+
+impl<H: HdaHardware> CodecBus for Immediate<'_, H> {
+    fn command(&mut self, command: u32) -> Option<u32> {
+        let mut idle = false;
+        for _ in 0..ANSWER_POLLS {
+            if self.hw.read16(REG_ICIS) & ICIS_BUSY == 0 {
+                idle = true;
+                break;
+            }
+            self.hw.pause();
+        }
+        if !idle {
+            return None;
+        }
+        self.hw.write32(REG_ICOI, command);
+        // Clears the last answer's flag and sends this command.
+        self.hw.write16(REG_ICIS, ICIS_VALID | ICIS_BUSY);
+        for _ in 0..ANSWER_POLLS {
+            let status = self.hw.read16(REG_ICIS);
+            if status & ICIS_VALID != 0 && status & ICIS_BUSY == 0 {
+                return Some(self.hw.read32(REG_IRII));
+            }
+            self.hw.pause();
+        }
+        None
+    }
+}
+
+// Whether the volume control was kept on. Shared with C (`hda_probe.h`).
+pub const LIVE_NOT_ASKED: u32 = 0;
+pub const LIVE_ON: u32 = 1;
+/// No virtual codec: a real sound card goes back into reset.
+pub const LIVE_SKIPPED_REAL_HARDWARE: u32 = 2;
+pub const LIVE_NO_OUTPUT: u32 = 3;
+/// The output has no amp to set.
+pub const LIVE_NO_AMP: u32 = 4;
+pub const LIVE_CODEC_FAILED: u32 = 5;
+
+/// The output left on for the volume slider. Shared with C as
+/// `struct starstruck_hda_live_output` (`hda_probe.h`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LiveOutput {
+    /// One of the `LIVE_*` values.
+    pub status: u32,
+    pub pin: u8,
+    pub converter: u8,
+    pub reserved: [u8; 2],
+    /// The amp the volume moves.
+    pub amp: VolumeAmp,
+    pub amp_reserved: [u8; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<LiveOutput>() == 16);
 
 /// Vendor id (upper 16 bits of a codec's id) of QEMU's virtual codecs.
 pub const QEMU_CODEC_VENDOR: u32 = 0x1AF4;
@@ -331,9 +411,11 @@ pub struct HdaReport {
     pub tone_pin: u8,
     pub tone_converter: u8,
     pub tone_reserved: [u8; 2],
+    /// The output kept on for the volume slider ([`OPTION_KEEP_ON`]).
+    pub live: LiveOutput,
 }
 
-const _: () = assert!(core::mem::size_of::<HdaReport>() == 280);
+const _: () = assert!(core::mem::size_of::<HdaReport>() == 296);
 
 pub const REPORT_OK: u32 = 0;
 pub const REPORT_BAD_ARGUMENT: u32 = 1;
@@ -360,8 +442,68 @@ impl Default for HdaReport {
             tone_pin: 0,
             tone_converter: 0,
             tone_reserved: [0; 2],
+            live: LiveOutput::default(),
         }
     }
+}
+
+/// Switches on the first output of a QEMU codec, muted and with no stream,
+/// so the volume slider can set it later.
+fn keep_output_on(
+    hw: &mut impl HdaHardware,
+    rings: &mut Rings,
+    endpoints: &EndpointList,
+    virtual_codecs: u16,
+) -> LiveOutput {
+    let mut live = LiveOutput::default();
+    if virtual_codecs == 0 {
+        live.status = LIVE_SKIPPED_REAL_HARDWARE;
+        return live;
+    }
+    let Some(jack) = endpoints
+        .as_slice()
+        .iter()
+        .find(|e| e.direction == OUTPUT as u8 && virtual_codecs & (1 << e.codec) != 0)
+    else {
+        live.status = LIVE_NO_OUTPUT;
+        return live;
+    };
+    let mut bus = Bus { hw, rings };
+    let path = match hda_codec::find_output_path(&mut bus, jack.codec, jack.node) {
+        Ok(Some(path)) => path,
+        Ok(None) => {
+            live.status = LIVE_NO_OUTPUT;
+            return live;
+        }
+        Err(_) => {
+            live.status = LIVE_CODEC_FAILED;
+            return live;
+        }
+    };
+    let amp = match hda_codec::volume_amp(&mut bus, &path) {
+        Ok(Some(amp)) => amp,
+        Ok(None) => {
+            live.status = LIVE_NO_AMP;
+            return live;
+        }
+        Err(_) => {
+            live.status = LIVE_CODEC_FAILED;
+            return live;
+        }
+    };
+    // Stream tag 0: no stream plays until a player starts one.
+    let opened = hda_codec::open_output(&mut bus, &path, 0, hda_stream::FORMAT_48K_16BIT_STEREO)
+        .and_then(|()| hda_codec::set_volume(&mut bus, &amp, 0, true));
+    if opened.is_err() {
+        let _ = hda_codec::close_output(&mut bus, &path);
+        live.status = LIVE_CODEC_FAILED;
+        return live;
+    }
+    live.status = LIVE_ON;
+    live.pin = path.pin;
+    live.converter = path.converter;
+    live.amp = amp;
+    live
 }
 
 /// Plays the test tone through the first output jack of a QEMU codec.
@@ -471,7 +613,8 @@ fn play_test_tone(
 }
 
 /// Starts the controller, reads every codec, plays the test tone if
-/// `options` asks for it, and puts the controller back into reset.
+/// `options` asks for it, and puts the controller back into reset (unless
+/// an output was kept on for the volume slider: `report.live`).
 /// `StopFailed` means DMA may still be live: the caller must keep the DMA
 /// page and the sample page out of use.
 pub fn start_and_list(hw: &mut impl HdaHardware, options: u32) -> HdaReport {
@@ -522,6 +665,9 @@ pub fn start_and_list(hw: &mut impl HdaHardware, options: u32) -> HdaReport {
                 if options & OPTION_TEST_TONE != 0 {
                     play_test_tone(hw, &mut rings, &endpoints, virtual_codecs, &mut report);
                 }
+                if options & OPTION_KEEP_ON != 0 && report.status == REPORT_OK {
+                    report.live = keep_output_on(hw, &mut rings, &endpoints, virtual_codecs);
+                }
             }
             Err(error) => report.status = error as u32,
         }
@@ -534,14 +680,17 @@ pub fn start_and_list(hw: &mut impl HdaHardware, options: u32) -> HdaReport {
         report.endpoints_dropped = endpoints.dropped;
         return report;
     }
+    report.endpoints = endpoints.items;
+    report.endpoint_count = endpoints.count as u32;
+    report.endpoints_dropped = endpoints.dropped;
+    if report.live.status == LIVE_ON {
+        // Stays out of reset: the codec forgets everything in reset.
+        return report;
+    }
     let gctl = hw.read32(REG_GCTL);
     hw.write32(REG_GCTL, gctl & !GCTL_CRST);
     // Entering reset is best effort: the rings are already stopped.
     let _ = wait_gctl(hw, false);
-
-    report.endpoints = endpoints.items;
-    report.endpoint_count = endpoints.count as u32;
-    report.endpoints_dropped = endpoints.dropped;
     report
 }
 
@@ -576,6 +725,21 @@ struct Mmio {
     clock: Option<PitClock>,
 }
 
+impl Mmio {
+    /// Register access only, for immediate commands after start-up. The DMA
+    /// and sample hooks are never used by [`Immediate`].
+    fn registers_only(registers: u64) -> Self {
+        Self {
+            registers: registers as *mut u8,
+            dma: core::ptr::null_mut(),
+            dma_physical: 0,
+            sample: core::ptr::null_mut(),
+            sample_physical: 0,
+            clock: None,
+        }
+    }
+}
+
 impl HdaHardware for Mmio {
     fn read8(&mut self, offset: u16) -> u8 {
         // SAFETY: `offset` is a register inside the mapped 16 KiB window.
@@ -602,11 +766,17 @@ impl HdaHardware for Mmio {
         unsafe { core::ptr::write_volatile(self.registers.add(offset as usize) as *mut u32, value) }
     }
     fn corb_write(&mut self, index: u8, command: u32) {
+        if self.dma.is_null() {
+            return;
+        }
         let at = CORB_OFFSET as usize + index as usize * 4;
         // SAFETY: the CORB is the first 1 KiB of the mapped DMA page.
         unsafe { core::ptr::write_volatile(self.dma.add(at) as *mut u32, command.to_le()) }
     }
     fn rirb_read(&mut self, index: u8) -> (u32, u32) {
+        if self.dma.is_null() {
+            return (0, 0);
+        }
         let at = RIRB_OFFSET as usize + index as usize * 8;
         // SAFETY: the RIRB is 2 KiB at offset 1 KiB of the mapped DMA page.
         unsafe {
@@ -620,6 +790,9 @@ impl HdaHardware for Mmio {
         self.dma_physical
     }
     fn bdl_write(&mut self, entry: u8, address: u64, length: u32, flags: u32) {
+        if self.dma.is_null() {
+            return;
+        }
         let at = hda_stream::BDL_OFFSET as usize + entry as usize * 16;
         // SAFETY: the BDL is 16-byte entries at offset 3 KiB of the DMA page;
         // `entry` is below `BDL_ENTRIES`, so it stays inside the page.
@@ -653,7 +826,8 @@ impl HdaHardware for Mmio {
 }
 
 /// C entry point: start the controller, list its jacks, play the test tone
-/// if asked (QEMU only), put it back in reset. Returns the report's status.
+/// if asked (QEMU only), put it back in reset unless an output was kept on.
+/// Returns the report's status.
 ///
 /// # Safety
 ///
@@ -702,16 +876,42 @@ pub const DRIVER_BUS: &[u8] = b"PCI";
 pub const DRIVER_SAMPLE_RATE: u32 = 48_000;
 pub const DRIVER_BITS: u8 = 16;
 
+/// The engine's hook for the output kept on: `context` is the register
+/// window's virtual address, `param` the [`VolumeAmp`] packed.
+fn apply_volume(context: u64, param: u64, percent: u8, muted: bool) -> bool {
+    if context == 0 {
+        return false;
+    }
+    let mut hw = Mmio::registers_only(context);
+    let mut bus = Immediate { hw: &mut hw };
+    hda_codec::set_volume(&mut bus, &VolumeAmp::unpack(param), percent, muted).is_ok()
+}
+
 /// Puts the jacks a successful start-up found into the audio engine, so the
 /// sound menu lists them. `vendor_id` and `device_id` are the controller's
-/// PCI ids, shown in the menu's driver details. Returns how many jacks were
-/// added; jacks that do not fit (the engine keeps 4 per direction) are left
-/// out, and a failed start-up adds nothing.
+/// PCI ids, shown in the menu's driver details. `registers` is the register
+/// window's virtual address when the kernel kept it mapped for the output
+/// left on (`report.live`), else 0: then that jack's volume follows the
+/// menu. Returns how many jacks were added; jacks that do not fit (the
+/// engine keeps 4 per direction) are left out, and a failed start-up adds
+/// nothing.
 pub fn add_to_engine(
     engine: &mut AudioEngine,
     report: &HdaReport,
     vendor_id: u16,
     device_id: u16,
+    registers: u64,
+) -> u32 {
+    let hook = (registers != 0).then_some((apply_volume as ApplyVolumeFn, registers));
+    add_jacks(engine, report, vendor_id, device_id, hook)
+}
+
+fn add_jacks(
+    engine: &mut AudioEngine,
+    report: &HdaReport,
+    vendor_id: u16,
+    device_id: u16,
+    hook: Option<(ApplyVolumeFn, u64)>,
 ) -> u32 {
     if report.status != REPORT_OK {
         return 0;
@@ -733,15 +933,120 @@ pub fn add_to_engine(
             bits: DRIVER_BITS,
             status: DRIVER_WORKING,
         };
-        if engine.add_device(&device).is_ok() {
-            added += 1;
+        let Ok(id) = engine.add_device(&device) else {
+            continue;
+        };
+        added += 1;
+        let live = &report.live;
+        if let Some((apply, context)) = hook
+            && live.status == LIVE_ON
+            && jack.direction == OUTPUT as u8
+            && jack.codec == live.amp.codec
+            && jack.node == live.pin
+        {
+            let _ = engine.set_output_control(id, apply, context, live.amp.pack());
         }
     }
     added
 }
 
+// What the volume check found. Shared with C (`hda_probe.h`).
+pub const CHECK_OK: u32 = 0;
+/// No jack's volume follows the menu.
+pub const CHECK_NO_CONTROL: u32 = 1;
+/// The sound card stopped answering.
+pub const CHECK_NO_ANSWER: u32 = 2;
+/// The card answered with other settings than the menu's.
+pub const CHECK_WRONG: u32 = 3;
+
+/// What the sound card's volume amp held at full volume, half volume and
+/// muted. Shared with C as `struct starstruck_hda_volume_check`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VolumeCheck {
+    pub status: u32,
+    pub full: u32,
+    pub half: u32,
+    pub muted: u32,
+}
+
+/// Moves the menu's output volume to 100%, 50% and muted through the
+/// engine, reading the card's amp back after each with `read`, then puts
+/// the volume and mute back as they were.
+fn check_volume(
+    engine: &mut AudioEngine,
+    read: &mut impl FnMut(u64, &VolumeAmp) -> Option<u32>,
+) -> VolumeCheck {
+    let mut check = VolumeCheck::default();
+    let Some(control) = engine.output_control() else {
+        check.status = CHECK_NO_CONTROL;
+        return check;
+    };
+    let amp = VolumeAmp::unpack(control.param);
+    let before = engine.snapshot();
+    let _ = engine.set_mute(OUTPUT, 0);
+    let _ = engine.set_volume(OUTPUT, 100);
+    let full = read(control.context, &amp);
+    let _ = engine.set_volume(OUTPUT, 50);
+    let half = read(control.context, &amp);
+    let _ = engine.set_mute(OUTPUT, 1);
+    let muted = read(control.context, &amp);
+    let _ = engine.set_volume(OUTPUT, u32::from(before.volume[OUTPUT]));
+    let _ = engine.set_mute(OUTPUT, u32::from(before.muted[OUTPUT]));
+    let (Some(full), Some(half), Some(muted), Some(_)) =
+        (full, half, muted, engine.output_control())
+    else {
+        check.status = CHECK_NO_ANSWER;
+        return check;
+    };
+    check.full = full;
+    check.half = half;
+    check.muted = muted;
+    let expected_mute = if amp.can_mute != 0 { AMP_GAIN_MUTED } else { 0 };
+    check.status = if full == u32::from(hda_codec::volume_step(&amp, 100))
+        && half == u32::from(hda_codec::volume_step(&amp, 50))
+        && muted == expected_mute
+    {
+        CHECK_OK
+    } else {
+        CHECK_WRONG
+    };
+    check
+}
+
+/// C entry point: checks that the sound card's volume follows the menu (see
+/// [`check_volume`]). Returns the check's status.
+///
+/// # Safety
+///
+/// `engine` must be null or an engine filled by
+/// `starstruck_rust_hda_add_to_engine` whose register window is still
+/// mapped, not otherwise in use during the call. `out` must be null or valid
+/// for a write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_hda_check_volume(
+    engine: *mut AudioEngine,
+    out: *mut VolumeCheck,
+) -> u32 {
+    // SAFETY: forwarded caller contract.
+    let Some(engine) = (unsafe { engine.as_mut() }) else {
+        return CHECK_NO_CONTROL;
+    };
+    let check = check_volume(engine, &mut |registers, amp| {
+        let mut hw = Mmio::registers_only(registers);
+        hda_codec::read_volume(&mut Immediate { hw: &mut hw }, amp).ok()
+    });
+    // SAFETY: forwarded caller contract.
+    if let Some(out) = unsafe { out.as_mut() } {
+        *out = check;
+    }
+    check.status
+}
+
 /// C entry point for [`add_to_engine`]. Returns how many jacks were added
 /// (0 when either pointer is null).
+///
+/// A non-zero `registers` must stay mapped while the engine is in use.
 ///
 /// # Safety
 ///
@@ -755,10 +1060,13 @@ pub unsafe extern "C" fn starstruck_rust_hda_add_to_engine(
     report: *const HdaReport,
     vendor_id: u16,
     device_id: u16,
+    registers: u64,
 ) -> u32 {
     // SAFETY: forwarded caller contract.
     match unsafe { (engine.as_mut(), report.as_ref()) } {
-        (Some(engine), Some(report)) => add_to_engine(engine, report, vendor_id, device_id),
+        (Some(engine), Some(report)) => {
+            add_to_engine(engine, report, vendor_id, device_id, registers)
+        }
         _ => 0,
     }
 }
@@ -767,10 +1075,11 @@ pub unsafe extern "C" fn starstruck_rust_hda_add_to_engine(
 mod tests {
     extern crate std;
     use super::*;
-    use crate::audio::engine::INPUT;
+    use crate::audio::engine::{DRIVER_FAILED, INPUT};
     use crate::drivers::hda_codec::PIN_CONTROL_OUT;
     use crate::drivers::hda_codec::fake::{DUPLEX, FakeCodec};
     use crate::drivers::hda_stream::{CTL_RESET, CTL_RUN, SAMPLE_BYTES};
+    use std::boxed::Box;
     use std::vec::Vec;
 
     /// The first output stream, as QEMU lays them out (4 input streams).
@@ -827,6 +1136,11 @@ mod tests {
         clock_stopped: bool,
         /// BDL address, buffer length and format when RUN was last set.
         started: Option<(u64, u32, u16)>,
+        // Immediate command registers.
+        icoi: u32,
+        irii: u32,
+        icis: u16,
+        immediate_dead: bool,
     }
 
     const DMA_PHYS: u64 = 0x1_2345_6000;
@@ -872,6 +1186,10 @@ mod tests {
                 now: 0,
                 clock_stopped: false,
                 started: None,
+                icoi: 0,
+                irii: 0,
+                icis: 0,
+                immediate_dead: false,
             }
         }
 
@@ -963,12 +1281,14 @@ mod tests {
                 REG_CORBWP => self.corbwp,
                 REG_CORBRP => self.corbrp,
                 REG_RIRBWP => self.rirbwp,
+                REG_ICIS => self.icis,
                 _ => 0,
             }
         }
         fn read32(&mut self, offset: u16) -> u32 {
             match offset {
                 REG_GCTL => self.gctl,
+                REG_IRII => self.irii,
                 o if o == SD => self.sd_ctl,
                 o if o == SD + 0x04 => {
                     let position = self.sd_lpib;
@@ -1026,6 +1346,19 @@ mod tests {
                     }
                 }
                 REG_RINTCNT => self.rintcnt = value & 0xFF,
+                REG_ICIS => {
+                    // As QEMU: VALID is write-1-to-clear; BUSY sends ICOI
+                    // and the answer comes back at once.
+                    self.icis &= !(value & ICIS_VALID);
+                    if value & ICIS_BUSY != 0 {
+                        if self.immediate_dead || self.gctl & GCTL_CRST == 0 {
+                            self.icis |= ICIS_BUSY;
+                        } else if let Some(answer) = self.codec.answer(self.icoi) {
+                            self.irii = answer;
+                            self.icis |= ICIS_VALID;
+                        }
+                    }
+                }
                 o if o == SD + 0x0C => self.sd_lvi = value & 0xFF,
                 o if o == SD + 0x12 => self.sd_fmt = value & 0x7F7F,
                 _ => {}
@@ -1064,6 +1397,7 @@ mod tests {
                         self.gctl = value & 0x103;
                     }
                 }
+                REG_ICOI => self.icoi = value,
                 REG_CORBLBASE => self.corb_base = (self.corb_base & !0xFFFF_FFFF) | value as u64,
                 REG_CORBUBASE => {
                     self.corb_base = (self.corb_base & 0xFFFF_FFFF) | ((value as u64) << 32)
@@ -1160,7 +1494,8 @@ mod tests {
         let mut hw = FakeHda::new();
         let report = start_and_list(&mut hw, 0);
         let mut engine = AudioEngine::new();
-        assert_eq!(add_to_engine(&mut engine, &report, 0x8086, 0x293E), 2);
+        assert_eq!(add_to_engine(&mut engine, &report, 0x8086, 0x293E, 0), 2);
+        assert_eq!(engine.output_control(), None, "nothing kept on");
         let state = engine.snapshot();
         assert_eq!(state.count, [1, 1]);
         assert_eq!(state.sample_data, 0);
@@ -1182,19 +1517,148 @@ mod tests {
         report.status = REPORT_BAD_ARGUMENT;
         report.endpoint_count = 1;
         let mut engine = AudioEngine::new();
-        assert_eq!(add_to_engine(&mut engine, &report, 0, 0), 0);
+        assert_eq!(add_to_engine(&mut engine, &report, 0, 0, 0), 0);
         assert_eq!(engine.snapshot().count, [0, 0]);
         // SAFETY: null pointers are refused before any use.
         unsafe {
             assert_eq!(
-                starstruck_rust_hda_add_to_engine(core::ptr::null_mut(), &report, 0, 0),
+                starstruck_rust_hda_add_to_engine(core::ptr::null_mut(), &report, 0, 0, 0),
                 0
             );
             assert_eq!(
-                starstruck_rust_hda_add_to_engine(&mut engine, core::ptr::null(), 0, 0),
+                starstruck_rust_hda_add_to_engine(&mut engine, core::ptr::null(), 0, 0, 0),
                 0
             );
         }
+    }
+
+    /// The engine's hook in tests: `context` points at a live `FakeHda`.
+    fn fake_apply(context: u64, param: u64, percent: u8, muted: bool) -> bool {
+        // SAFETY: the tests pass a pointer to a `FakeHda` that outlives the
+        // engine's use, and hold no other borrow of it during the call.
+        let hw = unsafe { &mut *(context as *mut FakeHda) };
+        hda_codec::set_volume(
+            &mut Immediate { hw },
+            &VolumeAmp::unpack(param),
+            percent,
+            muted,
+        )
+        .is_ok()
+    }
+
+    fn fake_read(context: u64, amp: &VolumeAmp) -> Option<u32> {
+        // SAFETY: as for `fake_apply`.
+        let hw = unsafe { &mut *(context as *mut FakeHda) };
+        hda_codec::read_volume(&mut Immediate { hw }, amp).ok()
+    }
+
+    #[test]
+    fn keeps_the_output_on_and_the_slider_sets_its_volume() {
+        let mut hw = Box::new(FakeHda::new());
+        let report = start_and_list(&mut *hw, OPTION_TEST_TONE | OPTION_KEEP_ON);
+        assert_eq!(report.status, REPORT_OK);
+        assert_eq!(report.tone_status, TONE_PLAYED);
+        assert_eq!(report.live.status, LIVE_ON);
+        assert_eq!((report.live.pin, report.live.converter), (3, 2));
+        assert_eq!(report.live.amp.zero_db_step, 0x4A);
+        // Out of reset, rings stopped, output on and muted, no stream.
+        assert_eq!(hw.gctl & GCTL_CRST, GCTL_CRST);
+        assert_eq!(hw.corbctl & RING_RUN, 0);
+        assert_eq!(hw.rirbctl & RING_RUN, 0);
+        assert_eq!(hw.codec.settings[3].pin_control, PIN_CONTROL_OUT);
+        assert_eq!(hw.codec.settings[2].stream_id, 0);
+        assert_eq!(hw.codec.settings[2].out_amp & 0xFF, AMP_GAIN_MUTED);
+
+        let context = &mut *hw as *mut FakeHda as u64;
+        let mut engine = AudioEngine::new();
+        assert_eq!(
+            add_jacks(
+                &mut engine,
+                &report,
+                0x8086,
+                0x293E,
+                Some((fake_apply, context))
+            ),
+            2
+        );
+        let out = *engine.default_device(OUTPUT).unwrap();
+        assert_eq!(engine.output_control().unwrap().device_id, out.id);
+        // The engine's 50% goes out at once: 18 dB down is step 56.
+        assert_eq!(hw.codec.settings[2].out_amp & 0xFF, 56);
+        engine.set_volume(OUTPUT, 100).unwrap();
+        assert_eq!(hw.codec.settings[2].out_amp & 0xFF, 0x4A);
+        engine.set_mute(OUTPUT, 1).unwrap();
+        assert_eq!(hw.codec.settings[2].out_amp & 0xFF, AMP_GAIN_MUTED);
+        engine.set_mute(OUTPUT, 0).unwrap();
+        engine.set_volume(OUTPUT, 0).unwrap();
+        assert_eq!(hw.codec.settings[2].out_amp & 0xFF, AMP_GAIN_MUTED);
+        engine.set_volume(OUTPUT, 50).unwrap();
+
+        let check = check_volume(&mut engine, &mut fake_read);
+        assert_eq!(
+            check,
+            VolumeCheck {
+                status: CHECK_OK,
+                full: 0x4A,
+                half: 56,
+                muted: AMP_GAIN_MUTED,
+            }
+        );
+        // Volume and mute are put back.
+        assert_eq!(engine.snapshot().volume[OUTPUT], 50);
+        assert_eq!(engine.snapshot().muted[OUTPUT], 0);
+        assert_eq!(hw.codec.settings[2].out_amp & 0xFF, 56);
+    }
+
+    #[test]
+    fn a_card_that_stops_answering_fails_the_check() {
+        let mut hw = Box::new(FakeHda::new());
+        let report = start_and_list(&mut *hw, OPTION_KEEP_ON);
+        let context = &mut *hw as *mut FakeHda as u64;
+        let mut engine = AudioEngine::new();
+        add_jacks(&mut engine, &report, 0, 0, Some((fake_apply, context)));
+        assert_eq!(
+            check_volume(&mut AudioEngine::new(), &mut fake_read).status,
+            CHECK_NO_CONTROL
+        );
+        hw.immediate_dead = true;
+        let check = check_volume(&mut engine, &mut fake_read);
+        assert_eq!(check.status, CHECK_NO_ANSWER);
+        let out = engine.devices(OUTPUT)[0];
+        assert_eq!(out.enabled, 0);
+        assert_eq!(engine.driver_info(out.id).unwrap().status, DRIVER_FAILED);
+    }
+
+    #[test]
+    fn real_sound_cards_go_back_to_reset() {
+        let mut hw = tone_hw();
+        hw.codec.vendor_id = 0x10EC_0269;
+        let report = start_and_list(&mut hw, OPTION_TEST_TONE | OPTION_KEEP_ON);
+        assert_eq!(report.status, REPORT_OK);
+        assert_eq!(report.live.status, LIVE_SKIPPED_REAL_HARDWARE);
+        assert_eq!(hw.codec.set_commands, 0, "no codec setting changed");
+        assert_eq!(hw.gctl & GCTL_CRST, 0);
+        let mut engine = AudioEngine::new();
+        assert_eq!(add_to_engine(&mut engine, &report, 0, 0, 0x1000), 2);
+        assert_eq!(engine.output_control(), None);
+    }
+
+    #[test]
+    fn immediate_commands_give_up_quietly() {
+        let mut hw = FakeHda::new();
+        // In reset: no answer comes.
+        assert_eq!(Immediate { hw: &mut hw }.command(0x000F_0000), None);
+        hw.gctl = GCTL_CRST;
+        assert_eq!(
+            Immediate { hw: &mut hw }.command(0x000F_0000),
+            None,
+            "still busy from the last command"
+        );
+        hw.icis = 0;
+        assert_eq!(
+            Immediate { hw: &mut hw }.command(0x000F_0000),
+            Some(0x1AF4_0022)
+        );
     }
 
     #[test]

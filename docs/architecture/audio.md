@@ -27,7 +27,7 @@ data anywhere, asks a server for device names, or records what is played.
    debug log.
 2. **Small and fixed.** No heap. Every table has a fixed size (4 audio
    devices each way, as the menu's interface allows). The audio engine is
-   1216 bytes; the surround engine under 4 KiB.
+   1248 bytes; the surround engine under 4 KiB.
 3. **Cheap at run time.** Mixing and surround use whole-number (fixed-point)
    math, which is fast in the kernel and gives the same result on every
    machine. Surround costs about 16 small filters per sample at 48 kHz.
@@ -172,6 +172,20 @@ menu lists LINE OUT and LINE IN; with no sound card it shows "no sound
 devices". The placeholder stays in `audio_source.c` for the screens' host
 tests.
 
+Volume and mute reach the sound card (step 5b, Dec 15, 2026). On QEMU's
+codec the driver leaves the first output switched on after start-up (muted,
+no stream), keeps the controller out of reset and the register window
+mapped, and turns bus mastering off. The engine then calls the driver
+whenever the volume, mute or default output changes, and the driver sets the
+output's amp with one immediate command (no rings, no DMA): 100% is 0 dB,
+lower settings follow the same curve as playback (50% is 18 dB down), and
+mute uses the amp's mute switch. A jack that is not the default output is
+muted. If the card stops answering, Settings shows the device as failed with
+"Sound card stopped answering". At start-up the kernel checks it once (100%,
+50%, mute, then back) and logs what the card held. A real sound card still
+goes back into reset after start-up, so its slider only changes software
+gain for now; switching real cards on waits for real-hardware testing.
+
 ### 5.2 How the engine answers each call
 
 All calls return 1 for done and 0 for refused, as `audio_source.h` says.
@@ -192,7 +206,7 @@ engine converts what drivers report.
 
 ### 5.3 Memory
 
-The engine is 1216 bytes of kernel memory, reserved by the kernel. The menu's
+The engine is 1248 bytes of kernel memory, reserved by the kernel. The menu's
 own copy of a snapshot is 336 bytes.
 
 ## 6. StarstruckOS virtual surround
@@ -265,7 +279,7 @@ and come with signed updates.
 | 3 | Reset the controller, read the codecs, list outputs and inputs | Done (Dec 15, 2026) |
 | 4 | Play a test tone in QEMU, checked from a recorded WAV file | Done (Dec 15, 2026) |
 | 5a | The sound menu lists the jacks the HD Audio driver found | Done (Dec 15, 2026) |
-| 5b | Apply volume and mute to the sound card | Planned |
+| 5b | Apply volume and mute to the sound card | Done (Dec 15, 2026), QEMU's codec only |
 | 6 | Virtual surround engine with host tests | Done (Dec 15, 2026) |
 | 7 | Whole-system device list, if the Desktop work wants that page | Planned |
 | 8 | Microphone input, virtio-sound | Later |

@@ -17,7 +17,7 @@
  * null pointer.
  */
 
-#define STARSTRUCK_AUDIO_ENGINE_BYTES 1216U
+#define STARSTRUCK_AUDIO_ENGINE_BYTES 1248U
 
 struct starstruck_audio_engine {
     _Alignas(8) uint8_t opaque[STARSTRUCK_AUDIO_ENGINE_BYTES];

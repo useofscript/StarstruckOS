@@ -62,6 +62,20 @@ uint32_t starstruck_rust_hda_pci_probe(
 
 /* struct starstruck_hda_mmio.options: play the test tone (QEMU's virtual codec only). */
 #define STARSTRUCK_HDA_OPTION_TEST_TONE 1U
+/*
+ * ... and leave the first output of QEMU's virtual codec on, muted, with the
+ * controller out of reset, so the volume slider can set it. A real sound
+ * card still goes back into reset.
+ */
+#define STARSTRUCK_HDA_OPTION_KEEP_ON 2U
+
+/* Whether an output was kept on (struct starstruck_hda_report.live.status). */
+#define STARSTRUCK_HDA_LIVE_NOT_ASKED 0U
+#define STARSTRUCK_HDA_LIVE_ON 1U
+#define STARSTRUCK_HDA_LIVE_SKIPPED_REAL_HARDWARE 2U
+#define STARSTRUCK_HDA_LIVE_NO_OUTPUT 3U
+#define STARSTRUCK_HDA_LIVE_NO_AMP 4U
+#define STARSTRUCK_HDA_LIVE_CODEC_FAILED 5U
 
 /* What happened to the test tone (struct starstruck_hda_report.tone_status). */
 #define STARSTRUCK_HDA_TONE_NOT_ASKED 0U
@@ -99,6 +113,32 @@ struct starstruck_hda_endpoint {
 
 _Static_assert(sizeof(struct starstruck_hda_endpoint) == 28, "HD Audio endpoint ABI");
 
+/* The amp the volume slider moves. */
+struct starstruck_hda_volume_amp {
+    uint8_t codec;
+    uint8_t node;
+    /* The step that means 0 dB, and the highest step. */
+    uint8_t zero_db_step;
+    uint8_t steps;
+    /* One step, in quarter decibels. */
+    uint8_t step_quarter_db;
+    uint8_t can_mute;
+};
+
+_Static_assert(sizeof(struct starstruck_hda_volume_amp) == 6, "HD Audio volume amp ABI");
+
+struct starstruck_hda_live_output {
+    /* One of the STARSTRUCK_HDA_LIVE_* values. */
+    uint32_t status;
+    uint8_t pin;
+    uint8_t converter;
+    uint8_t reserved[2];
+    struct starstruck_hda_volume_amp amp;
+    uint8_t amp_reserved[2];
+};
+
+_Static_assert(sizeof(struct starstruck_hda_live_output) == 16, "HD Audio live output ABI");
+
 struct starstruck_hda_report {
     uint32_t status;
     /* Codecs that stopped answering while being read. */
@@ -126,9 +166,11 @@ struct starstruck_hda_report {
     uint8_t tone_pin;
     uint8_t tone_converter;
     uint8_t tone_reserved[2];
+    /* The output kept on for the volume slider (STARSTRUCK_HDA_OPTION_KEEP_ON). */
+    struct starstruck_hda_live_output live;
 };
 
-_Static_assert(sizeof(struct starstruck_hda_report) == 280, "HD Audio report ABI");
+_Static_assert(sizeof(struct starstruck_hda_report) == 296, "HD Audio report ABI");
 
 struct starstruck_hda_mmio {
     /* Virtual address of the 16 KiB register window, mapped uncached. */
@@ -148,8 +190,11 @@ _Static_assert(sizeof(struct starstruck_hda_mmio) == 48, "HD Audio MMIO ABI");
 
 /*
  * Starts the controller, lists its jacks into `report`, plays the test tone
- * when asked (QEMU only) and puts it back in reset. Memory space and bus
- * mastering must be enabled. Returns the status.
+ * when asked (QEMU only) and puts it back in reset, unless an output was
+ * kept on (report->live.status == STARSTRUCK_HDA_LIVE_ON): then the
+ * register window and memory space must stay on for the volume slider (bus
+ * mastering can go off). Memory space and bus mastering must be enabled for
+ * the call. Returns the status.
  */
 uint32_t starstruck_rust_hda_start_and_list(
     const struct starstruck_hda_mmio *mmio, struct starstruck_hda_report *report);
@@ -159,12 +204,37 @@ struct starstruck_audio_engine;
 /*
  * Puts the jacks of a successful start-up into the audio engine
  * (audio_engine.h), so the sound menu lists them. vendor_id and device_id
- * are the controller's PCI ids, shown in the menu's driver details. Returns
- * how many jacks were added (the engine keeps 4 per direction); 0 for a
- * failed start-up or a null pointer.
+ * are the controller's PCI ids, shown in the menu's driver details.
+ * registers is the register window's virtual address when an output was
+ * kept on, else 0: then that jack's volume and mute follow the menu, and the
+ * window must stay mapped. Returns how many jacks were added (the engine
+ * keeps 4 per direction); 0 for a failed start-up or a null pointer.
  */
 uint32_t starstruck_rust_hda_add_to_engine(
     struct starstruck_audio_engine *engine, const struct starstruck_hda_report *report,
-    uint16_t vendor_id, uint16_t device_id);
+    uint16_t vendor_id, uint16_t device_id, uint64_t registers);
+
+/* What the volume check found (struct starstruck_hda_volume_check.status). */
+#define STARSTRUCK_HDA_CHECK_OK 0U
+#define STARSTRUCK_HDA_CHECK_NO_CONTROL 1U
+#define STARSTRUCK_HDA_CHECK_NO_ANSWER 2U
+#define STARSTRUCK_HDA_CHECK_WRONG 3U
+
+/* The card's amp at full volume, half volume and muted (gain | 0x80 for mute). */
+struct starstruck_hda_volume_check {
+    uint32_t status;
+    uint32_t full;
+    uint32_t half;
+    uint32_t muted;
+};
+
+_Static_assert(sizeof(struct starstruck_hda_volume_check) == 16, "HD Audio volume check ABI");
+
+/*
+ * Moves the engine's output volume to 100%, 50% and muted, reads the card's
+ * amp back after each, and puts volume and mute back. Returns the status.
+ */
+uint32_t starstruck_rust_hda_check_volume(
+    struct starstruck_audio_engine *engine, struct starstruck_hda_volume_check *out);
 
 #endif

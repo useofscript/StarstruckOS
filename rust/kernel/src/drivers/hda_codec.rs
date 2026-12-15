@@ -567,6 +567,166 @@ pub fn open_output(
     Ok(())
 }
 
+/// 4-bit verb that reads an amp's gain and mute bit.
+pub const VERB4_GET_AMP_GAIN_MUTE: u32 = 0xB;
+/// Payload bits for reading an amp: the output amp, left channel.
+pub const AMP_GET_OUTPUT: u32 = 1 << 15;
+pub const AMP_GET_LEFT: u32 = 1 << 13;
+/// The mute bit in an amp's caps and in its gain.
+pub const AMP_CAP_MUTE: u32 = 1 << 31;
+pub const AMP_GAIN_MUTED: u32 = 1 << 7;
+
+/// The amp the volume slider moves: the first output amp on the way from
+/// the converter to the jack. Shared with C inside the start-up report.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VolumeAmp {
+    pub codec: u8,
+    pub node: u8,
+    /// The step that means 0 dB, and the highest step.
+    pub zero_db_step: u8,
+    pub steps: u8,
+    /// How much one step changes the sound, in quarter decibels.
+    pub step_quarter_db: u8,
+    /// 1 if the amp has a mute switch.
+    pub can_mute: u8,
+}
+
+const _: () = assert!(core::mem::size_of::<VolumeAmp>() == 6);
+
+impl VolumeAmp {
+    /// Packs the amp into one number, for the audio engine's hook.
+    pub const fn pack(self) -> u64 {
+        self.codec as u64
+            | (self.node as u64) << 8
+            | (self.zero_db_step as u64) << 16
+            | (self.steps as u64) << 24
+            | (self.step_quarter_db as u64) << 32
+            | (self.can_mute as u64) << 40
+    }
+
+    pub const fn unpack(packed: u64) -> Self {
+        Self {
+            codec: packed as u8,
+            node: (packed >> 8) as u8,
+            zero_db_step: (packed >> 16) as u8,
+            steps: (packed >> 24) as u8,
+            step_quarter_db: (packed >> 32) as u8,
+            can_mute: (packed >> 40) as u8,
+        }
+    }
+}
+
+/// Loudness of each volume percent in quarter decibels below full: the
+/// engine's curve (percent cubed, `volume_to_gain_q15`) is
+/// 60 x log10(percent / 100) dB. Index 0 is unused (0% is silence).
+pub const VOLUME_QUARTER_DB: [i16; 101] = [
+    0, -480, -408, -365, -336, -312, -293, -277, -263, -251, -240, -230, -221, -213, -205, -198,
+    -191, -185, -179, -173, -168, -163, -158, -153, -149, -144, -140, -136, -133, -129, -125, -122,
+    -119, -116, -112, -109, -106, -104, -101, -98, -96, -93, -90, -88, -86, -83, -81, -79, -77,
+    -74, -72, -70, -68, -66, -64, -62, -60, -59, -57, -55, -53, -52, -50, -48, -47, -45, -43, -42,
+    -40, -39, -37, -36, -34, -33, -31, -30, -29, -27, -26, -25, -23, -22, -21, -19, -18, -17, -16,
+    -15, -13, -12, -11, -10, -9, -8, -6, -5, -4, -3, -2, -1, 0,
+];
+
+/// The output amp that will carry the volume for `path`, if any: the
+/// converter's, then the mixer's or selector's, then the jack's.
+pub fn volume_amp(
+    bus: &mut impl CodecBus,
+    path: &OutputPath,
+) -> Result<Option<VolumeAmp>, CodecError> {
+    let candidates = [
+        (path.converter, path.converter_caps),
+        (path.middle, path.middle_caps),
+        (path.pin, path.pin_caps),
+    ];
+    for (node, caps) in candidates {
+        if node == 0 || caps & WIDGET_CAP_OUT_AMP == 0 {
+            continue;
+        }
+        let mut amp = get_parameter(bus, path.codec, node, PARAM_AMP_OUT_CAPS)?;
+        if amp == 0 {
+            amp = get_parameter(bus, path.codec, path.group, PARAM_AMP_OUT_CAPS)?;
+        }
+        let steps = ((amp >> 8) & 0x7F) as u8;
+        let can_mute = amp & AMP_CAP_MUTE != 0;
+        if steps == 0 && !can_mute {
+            continue;
+        }
+        return Ok(Some(VolumeAmp {
+            codec: path.codec,
+            node,
+            zero_db_step: ((amp & 0x7F) as u8).min(steps),
+            steps,
+            step_quarter_db: (((amp >> 16) & 0x7F) as u8).saturating_add(1),
+            can_mute: u8::from(can_mute),
+        }));
+    }
+    Ok(None)
+}
+
+/// The amp step for a volume percent: 100% is 0 dB (never a boost), lower
+/// settings follow [`VOLUME_QUARTER_DB`], rounded to the nearest step.
+pub fn volume_step(amp: &VolumeAmp, percent: u8) -> u8 {
+    if percent == 0 {
+        return 0;
+    }
+    let below = -i32::from(VOLUME_QUARTER_DB[usize::from(percent.min(100))]);
+    let size = i32::from(amp.step_quarter_db.max(1));
+    let steps_down = (below + size / 2) / size;
+    (i32::from(amp.zero_db_step) - steps_down).max(0) as u8
+}
+
+/// The amp setting for a volume: gain bits, plus the mute bit when muted
+/// (or at 0% on an amp that can mute).
+pub fn volume_payload(amp: &VolumeAmp, percent: u8, muted: bool) -> u32 {
+    let silent = muted || percent == 0;
+    let gain = if silent {
+        0
+    } else {
+        u32::from(volume_step(amp, percent))
+    };
+    let mute = if silent && amp.can_mute != 0 {
+        AMP_MUTE
+    } else {
+        0
+    };
+    AMP_SET_OUTPUT | AMP_SET_LEFT | AMP_SET_RIGHT | mute | gain
+}
+
+/// Sets the volume amp for both channels.
+pub fn set_volume(
+    bus: &mut impl CodecBus,
+    amp: &VolumeAmp,
+    percent: u8,
+    muted: bool,
+) -> Result<(), CodecError> {
+    send(
+        bus,
+        command16(
+            amp.codec,
+            amp.node,
+            VERB4_SET_AMP_GAIN_MUTE,
+            volume_payload(amp, percent, muted),
+        ),
+    )?;
+    Ok(())
+}
+
+/// Reads the volume amp's left channel back: gain, with
+/// [`AMP_GAIN_MUTED`] set when muted.
+pub fn read_volume(bus: &mut impl CodecBus, amp: &VolumeAmp) -> Result<u32, CodecError> {
+    Ok(send(
+        bus,
+        command16(
+            amp.codec,
+            amp.node,
+            VERB4_GET_AMP_GAIN_MUTE,
+            AMP_GET_OUTPUT | AMP_GET_LEFT,
+        ),
+    )? & 0xFF)
+}
+
 /// Undoes [`open_output`]: jack off, converter muted and detached from any
 /// stream. Best effort: a codec that stopped answering is left as it is.
 pub fn close_output(bus: &mut impl CodecBus, path: &OutputPath) -> Result<(), CodecError> {
@@ -608,8 +768,9 @@ pub mod fake {
     pub const SELECTOR: u32 = (WIDGET_TYPE_SELECTOR << 20) | WIDGET_CAP_STEREO;
     pub const PIN_OUT: u32 = PIN_CAP_OUTPUT;
     pub const PIN_IN: u32 = PIN_CAP_INPUT;
-    /// Amp caps the fake reports: 74 steps, 0 dB at step 74 (as QEMU).
-    pub const AMP_CAPS: u32 = (0x4A << 8) | 0x4A;
+    /// Amp caps the fake reports, as QEMU's: mute switch, 1 dB steps
+    /// (step size 3), 74 steps, 0 dB at step 74.
+    pub const AMP_CAPS: u32 = AMP_CAP_MUTE | (3 << 16) | (0x4A << 8) | 0x4A;
 
     /// Config default for a jack of `device` type, wired to a real jack.
     pub const fn jack(device: u32) -> u32 {
@@ -663,6 +824,14 @@ pub mod fake {
                 // A 4-bit verb with a 16-bit payload.
                 let verb = (command >> 16) & 0xF;
                 let payload = command & 0xFFFF;
+                if verb == VERB4_GET_AMP_GAIN_MUTE {
+                    let slot = self
+                        .settings
+                        .get(node as usize)
+                        .copied()
+                        .unwrap_or_default();
+                    return Some(slot.out_amp & 0xFF);
+                }
                 self.set_commands += 1;
                 if let Some(slot) = self.settings.get_mut(node as usize) {
                     match verb {
@@ -933,6 +1102,86 @@ mod tests {
     fn caps_node_ranges() {
         assert_eq!(node_range((2 << 16) | 200, MAX_WIDGETS), (2, MAX_WIDGETS));
         assert_eq!(node_range((250 << 16) | 20, MAX_WIDGETS), (250, 6));
+    }
+
+    #[test]
+    fn volume_curve_matches_the_engine() {
+        for percent in 1..=100u32 {
+            let expected = 240.0 * libm_log10(percent as f64 / 100.0);
+            let got = VOLUME_QUARTER_DB[percent as usize] as f64;
+            assert!(
+                (got - expected).abs() <= 0.5,
+                "{percent}%: {got} vs {expected}"
+            );
+        }
+    }
+
+    fn libm_log10(x: f64) -> f64 {
+        extern crate std;
+        x.log10()
+    }
+
+    #[test]
+    fn volume_steps_follow_the_curve_and_never_boost() {
+        let amp = VolumeAmp {
+            codec: 0,
+            node: 2,
+            zero_db_step: 0x4A,
+            steps: 0x4A,
+            step_quarter_db: 4,
+            can_mute: 1,
+        };
+        assert_eq!(volume_step(&amp, 100), 74);
+        // 50% is 18 dB down: 18 steps of 1 dB.
+        assert_eq!(volume_step(&amp, 50), 56);
+        assert_eq!(volume_step(&amp, 10), 14);
+        assert_eq!(volume_step(&amp, 1), 0);
+        assert_eq!(volume_step(&amp, 0), 0);
+        let mut previous = 0;
+        for percent in 1..=100 {
+            let step = volume_step(&amp, percent);
+            assert!(step >= previous && step <= amp.zero_db_step);
+            previous = step;
+        }
+        assert_eq!(volume_payload(&amp, 50, false), 0xB000 | 56);
+        assert_eq!(volume_payload(&amp, 50, true), 0xB000 | 0x80);
+        assert_eq!(volume_payload(&amp, 0, false), 0xB000 | 0x80);
+        // An amp with no mute switch goes to its lowest step instead.
+        let quiet = VolumeAmp { can_mute: 0, ..amp };
+        assert_eq!(volume_payload(&quiet, 50, true), 0xB000);
+        // An amp whose 0 dB is below the top never goes above 0 dB.
+        let boost = VolumeAmp {
+            zero_db_step: 40,
+            steps: 127,
+            step_quarter_db: 2,
+            ..amp
+        };
+        assert_eq!(volume_step(&boost, 100), 40);
+        assert_eq!(volume_step(&boost, 50), 4);
+    }
+
+    #[test]
+    fn finds_the_volume_amp_and_sets_it() {
+        let mut codec = FakeCodec::new(&DUPLEX);
+        let path = find_output_path(&mut codec, 0, 3).unwrap().unwrap();
+        let amp = volume_amp(&mut codec, &path).unwrap().unwrap();
+        assert_eq!(
+            amp,
+            VolumeAmp {
+                codec: 0,
+                node: 2,
+                zero_db_step: 0x4A,
+                steps: 0x4A,
+                step_quarter_db: 4,
+                can_mute: 1,
+            }
+        );
+        assert_eq!(VolumeAmp::unpack(amp.pack()), amp);
+        set_volume(&mut codec, &amp, 50, false).unwrap();
+        assert_eq!(codec.settings[2].out_amp, 0xB000 | 56);
+        assert_eq!(read_volume(&mut codec, &amp).unwrap(), 56);
+        set_volume(&mut codec, &amp, 50, true).unwrap();
+        assert_eq!(read_volume(&mut codec, &amp).unwrap(), AMP_GAIN_MUTED);
     }
 
     #[test]
