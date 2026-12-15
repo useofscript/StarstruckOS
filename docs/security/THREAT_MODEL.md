@@ -141,6 +141,20 @@ Status key: **Present** = in source and tested; **Partial** = some parts exist; 
 | Recovery leaks data to the cloud | No network by default; no uploads without explicit consent | Planned policy |
 | Repair destroys user data | Never-autonomous list (format, delete user files, reinstall, change keys); recovery point required | Planned policy |
 
+### 5.6 Known malware and untrusted programs (A1, A2, A3, A5)
+
+Design: [GUARD.md](GUARD.md).
+
+| Threat | Mitigation | Status |
+|---|---|---|
+| Owner starts a known malicious program from outside | Launch check against the hash list and patterns before any code runs; quarantine on an exact match | Planned |
+| Owner starts an unknown unsigned program from outside by mistake | One-time "run this?" prompt on the trusted path; allow-list keyed by content hash | Planned |
+| A signed package is later found malicious | Hash-list revocation applies to signed packages too | Planned |
+| Crafted file attacks the scanner | Bounded, allocation-free parser and matcher; scanner in its own read-only process | Planned |
+| Old definitions replayed to hide a detection | Definitions version only goes up; delivered inside signed update bundles | Planned |
+| Malware or Fyxa turns protection off | No app API changes Guard; Fyxa may only suggest scans or quarantine; pause needs the owner's password | Planned |
+| Scans leak data | No network in Guard; no hashes or samples leave the device | Planned policy |
+
 ## 6. Known gaps in today's kernel
 
 These are facts about the current source, recorded so other areas can plan for them. None is a bug in a shipped feature; user mode is still limited to fixed boot-time smoke tests.
