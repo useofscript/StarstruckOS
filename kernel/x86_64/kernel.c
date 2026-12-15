@@ -119,17 +119,20 @@ static struct starstruck_x64_task_context starstruck_bootstrap_context;
 static struct starstruck_task_runtime starstruck_task_runtime_state;
 static struct starstruck_x64_scheduler starstruck_scheduler_state;
 static struct starstruck_x64_syscall_context starstruck_syscall_context;
-static struct starstruck_address_space starstruck_user_smoke_space;
+/*
+ * The boot self-tests run one after another, and each destroys its address
+ * space before the next starts (destroy zeroes the object, and create refuses
+ * one that is not zero). So they share one object, plus a second for the AVX
+ * test that needs two programs at once: 8 KiB of .bss instead of 24 KiB.
+ */
+static struct starstruck_address_space starstruck_smoke_space;
+static struct starstruck_address_space starstruck_smoke_second_space;
 static struct starstruck_x64_user_process starstruck_user_smoke_process;
-static struct starstruck_address_space starstruck_user_fault_space;
 static struct starstruck_x64_user_process starstruck_user_fault_process;
-static struct starstruck_address_space starstruck_user_irq_space;
 static struct starstruck_x64_user_process starstruck_user_irq_process;
 static uint64_t starstruck_user_irq_task_id;
-static struct starstruck_address_space starstruck_user_xstate_a_space;
 static struct starstruck_x64_user_process starstruck_user_xstate_a_process;
 static uint64_t starstruck_user_xstate_a_task_id;
-static struct starstruck_address_space starstruck_user_xstate_b_space;
 static struct starstruck_x64_user_process starstruck_user_xstate_b_process;
 static uint64_t starstruck_user_xstate_b_task_id;
 static volatile uint8_t starstruck_user_irq_test_active;
@@ -138,7 +141,6 @@ static volatile uint64_t starstruck_user_irq_frame_count;
 static uint64_t starstruck_user_fault_task_id;
 static uint64_t starstruck_user_smoke_task_id;
 static struct starstruck_x64_user_fault_record starstruck_last_user_fault;
-static struct starstruck_address_space starstruck_scheduler_smoke_space;
 static uint64_t starstruck_scheduler_prewarm_task_id;
 static uint64_t starstruck_scheduler_smoke_task_id;
 static volatile uint8_t starstruck_scheduler_smoke_passed;
@@ -2474,7 +2476,7 @@ static uint64_t scheduler_address_space_smoke_task(void *argument)
         starstruck_scheduler_state.current;
 
     __asm__ __volatile__("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
-    if (space != &starstruck_scheduler_smoke_space || current == NULL ||
+    if (space != &starstruck_smoke_space || current == NULL ||
         current->context == NULL ||
         (current_cr3 & 0x000FFFFFFFFFF000ULL) !=
             space->vmm.root_physical_address ||
@@ -2515,27 +2517,27 @@ static void run_user_mode_smoke(void)
         (uintptr_t)starstruck_user_smoke_start);
     if (code_size == 0U || code_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
         !starstruck_address_space_create(
-            &starstruck_user_smoke_space,
+            &starstruck_smoke_space,
             &starstruck_virtual_memory,
             &starstruck_physical_memory,
             16U) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_user_smoke_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_SMOKE_CODE_PAGE, &code_physical) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_user_smoke_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_SMOKE_STACK_PAGE, &stack_physical) ||
         !starstruck_address_space_copy_to_user(
-            &starstruck_user_smoke_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_SMOKE_CODE_PAGE,
             starstruck_user_smoke_start, code_size) ||
         !starstruck_address_space_seal_user_page(
-            &starstruck_user_smoke_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_SMOKE_CODE_PAGE,
             (STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE)) ||
         !starstruck_x64_user_process_prepare(
             &starstruck_user_smoke_process,
-            &starstruck_user_smoke_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_SMOKE_CODE_PAGE,
             STARSTRUCK_USER_SMOKE_STACK_TOP,
             0x202U))
@@ -2573,10 +2575,10 @@ static void run_user_mode_smoke(void)
             &starstruck_scheduler_state, starstruck_user_smoke_task_id) ||
         !starstruck_x64_user_process_destroy(&starstruck_user_smoke_process) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_user_smoke_space, STARSTRUCK_USER_SMOKE_STACK_PAGE) ||
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_STACK_PAGE) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_user_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE) ||
-        !starstruck_address_space_destroy(&starstruck_user_smoke_space) ||
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_space) ||
         !terminal_output_matches_smoke())
         kernel_panic("ring-3 syscall, terminal output, yield, exit, or cleanup smoke failed");
 
@@ -2604,27 +2606,27 @@ static void run_user_fault_smoke(void)
     starstruck_last_user_fault = (struct starstruck_x64_user_fault_record){0};
     if (code_size == 0U || code_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
         !starstruck_address_space_create(
-            &starstruck_user_fault_space,
+            &starstruck_smoke_space,
             &starstruck_virtual_memory,
             &starstruck_physical_memory,
             16U) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_user_fault_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_FAULT_CODE_PAGE, &code_physical) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_user_fault_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_FAULT_STACK_PAGE, &stack_physical) ||
         !starstruck_address_space_copy_to_user(
-            &starstruck_user_fault_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_FAULT_CODE_PAGE,
             starstruck_user_fault_smoke_start, code_size) ||
         !starstruck_address_space_seal_user_page(
-            &starstruck_user_fault_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_FAULT_CODE_PAGE,
             (STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE)) ||
         !starstruck_x64_user_process_prepare(
             &starstruck_user_fault_process,
-            &starstruck_user_fault_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_FAULT_CODE_PAGE,
             STARSTRUCK_USER_FAULT_STACK_TOP,
             0x202U))
@@ -2665,10 +2667,10 @@ static void run_user_fault_smoke(void)
             &starstruck_scheduler_state, starstruck_user_fault_task_id) ||
         !starstruck_x64_user_process_destroy(&starstruck_user_fault_process) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_user_fault_space, STARSTRUCK_USER_FAULT_STACK_PAGE) ||
+            &starstruck_smoke_space, STARSTRUCK_USER_FAULT_STACK_PAGE) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_user_fault_space, STARSTRUCK_USER_FAULT_CODE_PAGE) ||
-        !starstruck_address_space_destroy(&starstruck_user_fault_space))
+            &starstruck_smoke_space, STARSTRUCK_USER_FAULT_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_space))
         kernel_panic("ring-3 page-fault containment or cleanup smoke failed");
 
     debug_write("STARSTRUCKOS: ring-3 user page-fault containment smoke passed\r\n");
@@ -2722,28 +2724,28 @@ static void run_user_irq_return_smoke(void)
 
     if (code_size == 0U || code_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
         !starstruck_address_space_create(
-            &starstruck_user_irq_space,
+            &starstruck_smoke_space,
             &starstruck_virtual_memory,
             &starstruck_physical_memory,
             16U) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_user_irq_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_IRQ_CODE_PAGE, &code_physical) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_user_irq_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_IRQ_STACK_PAGE, &stack_physical) ||
         !starstruck_address_space_copy_to_user(
-            &starstruck_user_irq_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_IRQ_CODE_PAGE,
             starstruck_user_irq_smoke_start, code_size) ||
         !starstruck_address_space_seal_user_page(
-            &starstruck_user_irq_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_IRQ_CODE_PAGE,
             STARSTRUCK_VMM_USER_ACCESS_READ |
                 STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
         !starstruck_x64_user_process_prepare(
             &starstruck_user_irq_process,
-            &starstruck_user_irq_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_IRQ_CODE_PAGE,
             STARSTRUCK_USER_IRQ_STACK_TOP,
             0x202U) ||
@@ -2785,10 +2787,10 @@ static void run_user_irq_return_smoke(void)
             &starstruck_scheduler_state, starstruck_user_irq_task_id) ||
         !starstruck_x64_user_process_destroy(&starstruck_user_irq_process) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_user_irq_space, STARSTRUCK_USER_IRQ_STACK_PAGE) ||
+            &starstruck_smoke_space, STARSTRUCK_USER_IRQ_STACK_PAGE) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_user_irq_space, STARSTRUCK_USER_IRQ_CODE_PAGE) ||
-        !starstruck_address_space_destroy(&starstruck_user_irq_space))
+            &starstruck_smoke_space, STARSTRUCK_USER_IRQ_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_space))
         kernel_panic("ring-3 IRQ frame validation, IRETQ return, or cleanup failed");
 
     debug_write("STARSTRUCKOS: ring-3 hardware IRQ0 return and cleanup smoke passed\r\n");
@@ -2826,41 +2828,41 @@ static void run_user_xstate_smoke(void)
     if (code_a_size == 0U || code_a_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
         code_b_size == 0U || code_b_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
         !starstruck_address_space_create(
-            &starstruck_user_xstate_a_space,
+            &starstruck_smoke_space,
             &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
         !starstruck_address_space_create(
-            &starstruck_user_xstate_b_space,
+            &starstruck_smoke_second_space,
             &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_user_xstate_a_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_XSTATE_CODE_PAGE, &code_a_physical) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_user_xstate_a_space,
+            &starstruck_smoke_space,
             STARSTRUCK_USER_XSTATE_STACK_PAGE, &stack_a_physical) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_user_xstate_b_space,
+            &starstruck_smoke_second_space,
             STARSTRUCK_USER_XSTATE_CODE_PAGE, &code_b_physical) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_user_xstate_b_space,
+            &starstruck_smoke_second_space,
             STARSTRUCK_USER_XSTATE_STACK_PAGE, &stack_b_physical) ||
         !starstruck_address_space_copy_to_user(
-            &starstruck_user_xstate_a_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
+            &starstruck_smoke_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
             starstruck_user_xstate_a_start, code_a_size) ||
         !starstruck_address_space_copy_to_user(
-            &starstruck_user_xstate_b_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
+            &starstruck_smoke_second_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
             starstruck_user_xstate_b_start, code_b_size) ||
         !starstruck_address_space_seal_user_page(
-            &starstruck_user_xstate_a_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
+            &starstruck_smoke_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
             STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
         !starstruck_address_space_seal_user_page(
-            &starstruck_user_xstate_b_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
+            &starstruck_smoke_second_space, STARSTRUCK_USER_XSTATE_CODE_PAGE,
             STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
         !starstruck_x64_user_process_prepare(
-            &starstruck_user_xstate_a_process, &starstruck_user_xstate_a_space,
+            &starstruck_user_xstate_a_process, &starstruck_smoke_space,
             STARSTRUCK_USER_XSTATE_CODE_PAGE, STARSTRUCK_USER_XSTATE_STACK_TOP,
             0x202U) ||
         !starstruck_x64_user_process_prepare(
-            &starstruck_user_xstate_b_process, &starstruck_user_xstate_b_space,
+            &starstruck_user_xstate_b_process, &starstruck_smoke_second_space,
             STARSTRUCK_USER_XSTATE_CODE_PAGE, STARSTRUCK_USER_XSTATE_STACK_TOP,
             0x202U) ||
         !starstruck_x64_scheduler_create_user_process(
@@ -2896,15 +2898,15 @@ static void run_user_xstate_smoke(void)
         !starstruck_x64_user_process_destroy(&starstruck_user_xstate_a_process) ||
         !starstruck_x64_user_process_destroy(&starstruck_user_xstate_b_process) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_user_xstate_a_space, STARSTRUCK_USER_XSTATE_STACK_PAGE) ||
+            &starstruck_smoke_space, STARSTRUCK_USER_XSTATE_STACK_PAGE) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_user_xstate_a_space, STARSTRUCK_USER_XSTATE_CODE_PAGE) ||
+            &starstruck_smoke_space, STARSTRUCK_USER_XSTATE_CODE_PAGE) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_user_xstate_b_space, STARSTRUCK_USER_XSTATE_STACK_PAGE) ||
+            &starstruck_smoke_second_space, STARSTRUCK_USER_XSTATE_STACK_PAGE) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_user_xstate_b_space, STARSTRUCK_USER_XSTATE_CODE_PAGE) ||
-        !starstruck_address_space_destroy(&starstruck_user_xstate_a_space) ||
-        !starstruck_address_space_destroy(&starstruck_user_xstate_b_space))
+            &starstruck_smoke_second_space, STARSTRUCK_USER_XSTATE_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_space) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_second_space))
         kernel_panic("user-mode AVX state isolation or cleanup smoke failed");
 
     debug_write("STARSTRUCKOS: user-mode AVX task-state isolation smoke passed\r\n");
@@ -3060,15 +3062,15 @@ static __attribute__((noreturn)) void start_desktop_session(
         kernel_panic("unable to prewarm shared kernel task-stack mappings");
 
     if (!starstruck_address_space_create(
-            &starstruck_scheduler_smoke_space,
+            &starstruck_smoke_space,
             &starstruck_virtual_memory,
             &starstruck_physical_memory,
             16U) ||
         !starstruck_x64_scheduler_create_in_address_space(
             &starstruck_scheduler_state,
-            &starstruck_scheduler_smoke_space,
+            &starstruck_smoke_space,
             scheduler_address_space_smoke_task,
-            &starstruck_scheduler_smoke_space,
+            &starstruck_smoke_space,
             &starstruck_scheduler_smoke_task_id) ||
         !starstruck_x64_scheduler_run(&starstruck_scheduler_state) ||
         starstruck_scheduler_smoke_passed == 0U ||
@@ -3077,7 +3079,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         !starstruck_x64_scheduler_reap(
             &starstruck_scheduler_state,
             starstruck_scheduler_smoke_task_id) ||
-        !starstruck_address_space_destroy(&starstruck_scheduler_smoke_space))
+        !starstruck_address_space_destroy(&starstruck_smoke_space))
         kernel_panic("unable to validate scheduler address-space switching");
 
     debug_write("STARSTRUCKOS: scheduler CR3 and TSS smoke test passed\r\n");
