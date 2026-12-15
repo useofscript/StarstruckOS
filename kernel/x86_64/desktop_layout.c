@@ -265,6 +265,31 @@ uint32_t starstruck_desktop_hover_slot(
     return STARSTRUCK_DESKTOP_DOCK_SLOTS;
 }
 
+enum starstruck_desktop_hit starstruck_desktop_hover_target(
+    const struct starstruck_desktop_layout *layout,
+    int32_t x,
+    int32_t y)
+{
+    enum starstruck_desktop_hit hit = starstruck_desktop_hit_test(layout, x, y);
+    switch (hit) {
+    case STARSTRUCK_DESKTOP_HIT_DOCK_0:
+    case STARSTRUCK_DESKTOP_HIT_DOCK_1:
+    case STARSTRUCK_DESKTOP_HIT_DOCK_2:
+    case STARSTRUCK_DESKTOP_HIT_DOCK_3:
+    case STARSTRUCK_DESKTOP_HIT_DOCK_4:
+    case STARSTRUCK_DESKTOP_HIT_START_ORB:
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE:
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE:
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:
+        return hit;
+    default:
+        return STARSTRUCK_DESKTOP_HIT_NONE;
+    }
+}
+
+/* The orb's hover halo reaches a few pixels above the shelf. */
+#define STARSTRUCK_DESKTOP_ORB_HALO_REACH 4U
+
 int starstruck_desktop_taskbar_damage(
     const struct starstruck_desktop_layout *layout,
     struct starstruck_desktop_rect *damage)
@@ -273,7 +298,9 @@ int starstruck_desktop_taskbar_damage(
         layout->shelf.width == 0U || layout->shelf.height == 0U)
         return 0;
     *damage = layout->shelf;
-    damage->height += STARSTRUCK_DESKTOP_SHELF_MARGIN;
+    damage->y -= (int32_t)STARSTRUCK_DESKTOP_ORB_HALO_REACH;
+    damage->height += STARSTRUCK_DESKTOP_ORB_HALO_REACH +
+        STARSTRUCK_DESKTOP_SHELF_MARGIN;
     return 1;
 }
 
@@ -308,6 +335,34 @@ int starstruck_desktop_taskbar_redraw_alone(
         return 0;
     if (layout->start_menu_open != 0U && layout->has_start_menu != 0U &&
         reaches(&layout->start_menu, &damage))
+        return 0;
+    return 1;
+}
+
+int starstruck_desktop_caption_damage(
+    const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *damage)
+{
+    if (layout == 0 || damage == 0 || layout->has_window == 0U ||
+        layout->window.width == 0U || layout->window.height == 0U)
+        return 0;
+    *damage = layout->window;
+    if (damage->height > STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT)
+        damage->height = STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT;
+    return 1;
+}
+
+int starstruck_desktop_caption_redraw_alone(
+    const struct starstruck_desktop_layout *layout)
+{
+    struct starstruck_desktop_rect caption, taskbar;
+    if (!starstruck_desktop_caption_damage(layout, &caption))
+        return 0;
+    if (starstruck_desktop_taskbar_damage(layout, &taskbar) &&
+        reaches(&taskbar, &caption))
+        return 0;
+    if (layout->start_menu_open != 0U && layout->has_start_menu != 0U &&
+        reaches(&layout->start_menu, &caption))
         return 0;
     return 1;
 }

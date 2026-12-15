@@ -12,6 +12,35 @@ static struct starstruck_framebuffer_info info(uint32_t format)
     return value;
 }
 
+/* The desktop with a terminal window, as the kernel draws it, for hover tests. */
+static void hover_scene(struct starstruck_renderer2d *r, uint32_t control)
+{
+    starstruck_renderer2d_set_hover_control(r, control);
+    starstruck_renderer2d_desktop_taskbar_hover(r, 1U << 2, 2U,
+        STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    starstruck_renderer2d_app_window(
+        r, 60, 40, 520U, 250U, 3U,
+        "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
+        "HELP", "", 0, "HELP ABOUT CLEAR ECHO",
+        0, 0, 0, 0U, 0U);
+}
+
+/* Count pixels that differ inside and outside [x0,x1) x [y0,y1). */
+static void hover_diff(const uint32_t *a, const uint32_t *b,
+    int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+    uint32_t *inside, uint32_t *outside)
+{
+    int32_t x, y;
+    *inside = 0U;
+    *outside = 0U;
+    for (y = 0; y < 400; ++y)
+        for (x = 0; x < 640; ++x)
+            if (a[y * 640 + x] != b[y * 640 + x]) {
+                if (x >= x0 && x < x1 && y >= y0 && y < y1) ++*inside;
+                else ++*outside;
+            }
+}
+
 int main(void)
 {
     uint32_t buffer[64U * 48U] = {0U};
@@ -552,6 +581,91 @@ int main(void)
             STARSTRUCK_DESKTOP_DOCK_SLOTS, 3U);
         starstruck_renderer2d_clear_clip(&rpart);
         for (i = 0U; i < 640U * 400U; ++i) assert(part[i] == hover[i]);
+    }
+
+    /*
+     * Hover on the start orb and the caption buttons: each lights up only
+     * its own spot (the orb's reflection on the shelf floor included), and
+     * redrawing just the taskbar or just the title bar with the new hover
+     * gives the same frame as a full redraw.
+     */
+    {
+        static uint32_t plain[640U * 400U], lit[640U * 400U], part[640U * 400U];
+        struct starstruck_framebuffer_info hfb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_renderer2d rp, rl, rpart;
+        struct starstruck_desktop_layout layout;
+        struct starstruck_desktop_rect damage;
+        uint32_t inside, outside, c, i;
+        hfb.width = 640U;
+        hfb.height = 400U;
+        hfb.pixels_per_scanline = 640U;
+        hfb.byte_size = sizeof(plain);
+        assert(starstruck_desktop_layout_init(&layout, 640U, 400U));
+        assert(starstruck_desktop_layout_set_window(&layout, 60, 40, 520U, 250U));
+        assert(starstruck_renderer2d_init(&rp, plain, sizeof(plain), &hfb));
+        assert(starstruck_renderer2d_init(&rl, lit, sizeof(lit), &hfb));
+        assert(starstruck_renderer2d_init(&rpart, part, sizeof(part), &hfb));
+        assert(rp.hover_control == STARSTRUCK_RENDERER2D_HOVER_NONE);
+        hover_scene(&rp, STARSTRUCK_RENDERER2D_HOVER_NONE);
+
+        /* Orb: brighter core, all changes inside the taskbar near the orb. */
+        hover_scene(&rl, STARSTRUCK_RENDERER2D_HOVER_START_ORB);
+        assert(starstruck_desktop_taskbar_damage(&layout, &damage));
+        hover_diff(plain, lit, layout.orb.x - 4, damage.y,
+            layout.orb.x + (int32_t)layout.orb.width + 4,
+            damage.y + (int32_t)damage.height, &inside, &outside);
+        assert(inside > 200U && outside == 0U);
+        {
+            uint32_t at = (uint32_t)(layout.orb.y + 6) * 640U +
+                (uint32_t)(layout.orb.x + 18);
+            assert((lit[at] & 0xFFU) >= (plain[at] & 0xFFU));
+            at = (uint32_t)(layout.orb.y + 26) * 640U +
+                (uint32_t)(layout.orb.x + 8);
+            assert((lit[at] & 0xFFU) > (plain[at] & 0xFFU));
+        }
+        /* Taskbar-only redraw of the orb hover matches the full frame. */
+        for (i = 0U; i < 640U * 400U; ++i) part[i] = plain[i];
+        starstruck_renderer2d_set_clip(&rpart, damage.x, damage.y,
+            damage.width, damage.height);
+        hover_scene(&rpart, STARSTRUCK_RENDERER2D_HOVER_START_ORB);
+        starstruck_renderer2d_clear_clip(&rpart);
+        for (i = 0U; i < 640U * 400U; ++i) assert(part[i] == lit[i]);
+
+        /* Caption buttons: each changes only around itself. */
+        for (c = 0U; c < 3U; ++c) {
+            enum starstruck_desktop_hit hit = starstruck_desktop_hover_target(
+                &layout, layout.controls[c].x + 3, layout.controls[c].y + 3);
+            uint32_t control =
+                hit == STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE ?
+                    STARSTRUCK_RENDERER2D_HOVER_MINIMIZE :
+                hit == STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE ?
+                    STARSTRUCK_RENDERER2D_HOVER_MAXIMIZE :
+                    STARSTRUCK_RENDERER2D_HOVER_CLOSE;
+            assert(hit == STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE ||
+                   hit == STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE ||
+                   hit == STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE);
+            hover_scene(&rl, control);
+            hover_diff(plain, lit, layout.controls[c].x - 3,
+                layout.controls[c].y - 3,
+                layout.controls[c].x + (int32_t)layout.controls[c].width + 3,
+                layout.controls[c].y + (int32_t)layout.controls[c].height + 3,
+                &inside, &outside);
+            assert(inside > 50U && outside == 0U);
+
+            /* Title-bar-only redraw matches the full frame. */
+            assert(starstruck_desktop_caption_damage(&layout, &damage));
+            assert(starstruck_desktop_caption_redraw_alone(&layout));
+            for (i = 0U; i < 640U * 400U; ++i) part[i] = plain[i];
+            starstruck_renderer2d_set_clip(&rpart, damage.x, damage.y,
+                damage.width, damage.height);
+            hover_scene(&rpart, control);
+            starstruck_renderer2d_clear_clip(&rpart);
+            for (i = 0U; i < 640U * 400U; ++i) assert(part[i] == lit[i]);
+        }
+        /* Unknown values mean no hover. */
+        starstruck_renderer2d_set_hover_control(&rl, 99U);
+        assert(rl.hover_control == STARSTRUCK_RENDERER2D_HOVER_NONE);
+        starstruck_renderer2d_set_hover_control(0, 1U);
     }
 
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);

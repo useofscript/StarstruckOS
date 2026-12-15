@@ -78,16 +78,20 @@ the darker glass of the taskbar, so it stays readable over any wallpaper.
 - Hovering an icon gives it a soft glass highlight, like Windows 7: on an
   app that is not open, a faint plate with a bright top edge and a pale glow
   rising from the floor; on an open app, a brighter version of its plate.
-  The kernel hit-tests on every pointer move
-  (`starstruck_desktop_hover_slot`) and redraws only when the hovered slot
-  changes. It then redraws just the taskbar strip, the shelf plus the 12 px
-  below it (`starstruck_desktop_taskbar_damage`), into the back buffer with
-  the renderer's clip, and copies only those rows to the screen. That is
-  about a sixth of a full redraw. When a window, the open start menu or
-  their shadows reach into the strip
-  (`starstruck_desktop_taskbar_redraw_alone`), or there is no back buffer,
-  it does a full redraw instead. Hover on the orb and on window buttons
-  comes next.
+  Hovering the start orb makes the ball glow: a pale blue halo, a brighter
+  core and more light from below (its reflection follows by itself).
+- The kernel hit-tests on every pointer move
+  (`starstruck_desktop_hover_target`: a dock icon, the orb or a caption
+  button) and redraws only when the target changes, both the old spot and
+  the new one. For icons and the orb it redraws just the taskbar strip, the
+  shelf plus 4 px above it (the orb's halo) and the 12 px below it
+  (`starstruck_desktop_taskbar_damage`), into the back buffer with the
+  renderer's clip, and copies only those rows to the screen. That is about a
+  sixth of a full redraw. When a window, the open start menu or their
+  shadows reach into the strip (`starstruck_desktop_taskbar_redraw_alone`),
+  or there is no back buffer, it does a full redraw instead. The renderer
+  takes the orb and caption hover as `starstruck_renderer2d_set_hover_control`,
+  so the long app-window call did not grow.
 
 ### 2.1.1 Start menu
 
@@ -113,9 +117,15 @@ the darker glass of the taskbar, so it stays readable over any wallpaper.
   drags the window; maximize fills the screen down to 16 px above the shelf.
 - A 4 px glass frame surrounds the white app body, so apps get almost the
   whole window instead of sitting inside a wide border.
+- Hovering a caption button gives it brighter glass and a soft glow around
+  it, pale blue for minimize and maximize and a stronger warm red for close.
+  Only the window's title bar is redrawn (`starstruck_desktop_caption_damage`,
+  the whole bar, since its glass is blurred as one piece), unless the
+  taskbar or the open start menu reach into it
+  (`starstruck_desktop_caption_redraw_alone`).
 - Not built yet: double-click to maximize, keyboard shortcuts (Alt+F4,
   Win+Up/Down), resizing from the edges, a right-click menu on the title
-  bar, and hover and pressed states on the buttons.
+  bar, and pressed states on the buttons.
 
 ### 2.2 Wallpaper
 
@@ -235,10 +245,11 @@ Each item is one small pull request with host tests, in this order:
    glass), using the desktop manager's app IDs. Search, places and Shut down
    wait for the features behind them.
 6. Done: taskbar marks for open and focused apps, driven by the desktop
-   manager's state, and the hover highlight on taskbar icons.
+   manager's state, and hover highlights on taskbar icons, the start orb
+   and the window's caption buttons.
 7. Damage tracking so only changed areas are redrawn. First part done: the
-   renderer's clip rectangle, used by taskbar hover to redraw only the
-   taskbar strip.
+   renderer's clip rectangle, used by hover to redraw only the taskbar
+   strip or the window's title bar.
 8. Tier selection and automatic step-down, plus a Settings switch.
 9. Real icon artwork (small, palette-friendly bitmaps) to replace the colour
    tiles; the reflection code needs no change.

@@ -149,7 +149,9 @@ static uint8_t starstruck_desktop_manager_ready;
 static uint8_t starstruck_desktop_redraw_pending;
 /* Dock slot under the pointer (DOCK_SLOTS for none), and whether the back
  * buffer holds a whole frame, so a taskbar-only redraw can build on it. */
-static uint32_t starstruck_desktop_hover = STARSTRUCK_DESKTOP_DOCK_SLOTS;
+/* What the pointer rests on, for hover highlights (HIT_NONE for nothing). */
+static enum starstruck_desktop_hit starstruck_desktop_hover =
+    STARSTRUCK_DESKTOP_HIT_NONE;
 static uint8_t starstruck_desktop_back_painted;
 static char starstruck_terminal_status[64] = "TYPE HELP";
 static struct starstruck_terminal_output starstruck_terminal_output_state;
@@ -1646,33 +1648,44 @@ static void browser_navigate(void)
     }
 }
 
-static void desktop_redraw(void)
+/* The dock slot to light up for a hover target, or the slot count for none. */
+static uint32_t desktop_hover_dock_slot(enum starstruck_desktop_hit target)
 {
-    /* Draw into the back buffer when there is one, else straight on screen. */
-    struct starstruck_renderer2d *target = starstruck_desktop_back_ready != 0U ?
-        &starstruck_desktop_back_renderer : &starstruck_desktop_renderer;
+    if (target >= STARSTRUCK_DESKTOP_HIT_DOCK_0 &&
+        target <= STARSTRUCK_DESKTOP_HIT_DOCK_4)
+        return (uint32_t)(target - STARSTRUCK_DESKTOP_HIT_DOCK_0);
+    return STARSTRUCK_DESKTOP_DOCK_SLOTS;
+}
 
-    if (starstruck_renderer_ready == 0U ||
-        starstruck_desktop_manager_ready == 0U)
-        return;
-
-    starstruck_cursor_drawn = 0U;
-    if (starstruck_desktop_manager_state.active_app ==
-        STARSTRUCK_DESKTOP_APP_FILE_EXPLORER) {
-        refresh_explorer_listing();
-        if (starstruck_explorer_entry_count == 0U)
-            starstruck_explorer_selected_row = 0U;
-        else if (starstruck_explorer_selected_row >=
-                 STARSTRUCK_EXPLORER_PAGE_SIZE)
-            starstruck_explorer_selected_row = STARSTRUCK_EXPLORER_PAGE_SIZE - 1U;
+/* The renderer's name for a hovered orb or caption button. */
+static uint32_t desktop_hover_control(enum starstruck_desktop_hit target)
+{
+    switch (target) {
+    case STARSTRUCK_DESKTOP_HIT_START_ORB:
+        return STARSTRUCK_RENDERER2D_HOVER_START_ORB;
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE:
+        return STARSTRUCK_RENDERER2D_HOVER_MINIMIZE;
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE:
+        return STARSTRUCK_RENDERER2D_HOVER_MAXIMIZE;
+    case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:
+        return STARSTRUCK_RENDERER2D_HOVER_CLOSE;
+    default:
+        return STARSTRUCK_RENDERER2D_HOVER_NONE;
     }
+}
+
+/* Draw the whole desktop scene (wallpaper, taskbar, window, start menu). */
+static void desktop_draw_scene(struct starstruck_renderer2d *target)
+{
+    starstruck_renderer2d_set_hover_control(target,
+        desktop_hover_control(starstruck_desktop_hover));
     starstruck_renderer2d_desktop_taskbar_hover(
         target,
         starstruck_desktop_manager_running_mask(
             &starstruck_desktop_manager_state),
         starstruck_desktop_manager_focused_slot(
             &starstruck_desktop_manager_state),
-        starstruck_desktop_hover);
+        desktop_hover_dock_slot(starstruck_desktop_hover));
     if (starstruck_desktop_manager_state.window_visible != 0U) {
         starstruck_renderer2d_app_window(
             target,
@@ -1703,6 +1716,29 @@ static void desktop_redraw(void)
     }
     starstruck_renderer2d_start_menu(target,
         &starstruck_desktop_layout_state);
+}
+
+static void desktop_redraw(void)
+{
+    /* Draw into the back buffer when there is one, else straight on screen. */
+    struct starstruck_renderer2d *target = starstruck_desktop_back_ready != 0U ?
+        &starstruck_desktop_back_renderer : &starstruck_desktop_renderer;
+
+    if (starstruck_renderer_ready == 0U ||
+        starstruck_desktop_manager_ready == 0U)
+        return;
+
+    starstruck_cursor_drawn = 0U;
+    if (starstruck_desktop_manager_state.active_app ==
+        STARSTRUCK_DESKTOP_APP_FILE_EXPLORER) {
+        refresh_explorer_listing();
+        if (starstruck_explorer_entry_count == 0U)
+            starstruck_explorer_selected_row = 0U;
+        else if (starstruck_explorer_selected_row >=
+                 STARSTRUCK_EXPLORER_PAGE_SIZE)
+            starstruck_explorer_selected_row = STARSTRUCK_EXPLORER_PAGE_SIZE - 1U;
+    }
+    desktop_draw_scene(target);
     if (target != &starstruck_desktop_renderer &&
         !starstruck_renderer2d_present_rows(
             &starstruck_desktop_renderer, target, 0U,
@@ -1714,61 +1750,68 @@ static void desktop_redraw(void)
 }
 
 /*
- * Redraw only the taskbar strip (for hover changes), using the renderer's
- * clip: the rest of the back buffer already holds the last full frame. When
- * that is not safe (no back buffer yet, a full redraw already queued, or a
- * window or the start menu reaching into the taskbar area), queue a full
- * redraw instead.
+ * Redraw only the part of the screen a hover target sits in (the taskbar
+ * strip for dock icons and the orb, the title bar for caption buttons),
+ * using the renderer's clip: the rest of the back buffer already holds the
+ * last full frame. When that is not safe (no back buffer yet, a full redraw
+ * already queued, or another glass surface reaching into that area), queue
+ * a full redraw instead.
  */
-static void desktop_redraw_taskbar(void)
+static void desktop_redraw_hover_area(enum starstruck_desktop_hit target)
 {
     struct starstruck_renderer2d *back = &starstruck_desktop_back_renderer;
+    const struct starstruck_desktop_layout *layout =
+        &starstruck_desktop_layout_state;
     struct starstruck_desktop_rect damage;
+    int alone;
 
-    if (starstruck_renderer_ready == 0U ||
+    if (target == STARSTRUCK_DESKTOP_HIT_NONE ||
+        starstruck_renderer_ready == 0U ||
         starstruck_desktop_manager_ready == 0U ||
         starstruck_desktop_redraw_pending != 0U)
         return;
+    if (target == STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE ||
+        target == STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE ||
+        target == STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE)
+        alone = starstruck_desktop_caption_redraw_alone(layout) &&
+            starstruck_desktop_caption_damage(layout, &damage);
+    else
+        alone = starstruck_desktop_taskbar_redraw_alone(layout) &&
+            starstruck_desktop_taskbar_damage(layout, &damage);
     if (starstruck_desktop_back_ready == 0U ||
-        starstruck_desktop_back_painted == 0U ||
-        !starstruck_desktop_taskbar_redraw_alone(
-            &starstruck_desktop_layout_state) ||
-        !starstruck_desktop_taskbar_damage(
-            &starstruck_desktop_layout_state, &damage) ||
-        damage.y < 0) {
+        starstruck_desktop_back_painted == 0U || !alone ||
+        damage.y < 0 ||
+        (uint64_t)damage.y + damage.height >
+            starstruck_desktop_renderer.info->height) {
         starstruck_desktop_redraw_pending = 1U;
         return;
     }
     starstruck_renderer2d_set_clip(back, damage.x, damage.y,
         damage.width, damage.height);
-    starstruck_renderer2d_desktop_taskbar_hover(
-        back,
-        starstruck_desktop_manager_running_mask(
-            &starstruck_desktop_manager_state),
-        starstruck_desktop_manager_focused_slot(
-            &starstruck_desktop_manager_state),
-        starstruck_desktop_hover);
+    desktop_draw_scene(back);
     starstruck_renderer2d_clear_clip(back);
     /* Put the screen back under the cursor before those rows are replaced. */
     cursor_restore_background();
     if (!starstruck_renderer2d_present_rows(&starstruck_desktop_renderer,
             back, (uint32_t)damage.y, damage.height))
-        kernel_panic("unable to show the taskbar redraw");
+        kernel_panic("unable to show the hover redraw");
     cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
 }
 
-/* Track the dock icon under the pointer; redraw the taskbar when it changes. */
+/* Track what the pointer rests on; redraw the old and new spots on change. */
 static void desktop_update_hover(const struct starstruck_pointer_state *state)
 {
-    uint32_t slot;
+    enum starstruck_desktop_hit target, previous;
     if (starstruck_desktop_layout_ready == 0U)
         return;
-    slot = starstruck_desktop_hover_slot(
+    target = starstruck_desktop_hover_target(
         &starstruck_desktop_layout_state, state->x, state->y);
-    if (slot == starstruck_desktop_hover)
+    previous = starstruck_desktop_hover;
+    if (target == previous)
         return;
-    starstruck_desktop_hover = slot;
-    desktop_redraw_taskbar();
+    starstruck_desktop_hover = target;
+    desktop_redraw_hover_area(previous);
+    desktop_redraw_hover_area(target);
 }
 
 static int desktop_store_click(
@@ -1828,7 +1871,7 @@ static void desktop_pointer_event(
         if (changed != 0) {
             starstruck_desktop_redraw_pending = 1U;
             /* The full redraw that is now queued draws the new hover too. */
-            starstruck_desktop_hover = starstruck_desktop_hover_slot(
+            starstruck_desktop_hover = starstruck_desktop_hover_target(
                 &starstruck_desktop_layout_state, state->x, state->y);
             if (previous_app != starstruck_desktop_manager_state.active_app) {
                 starstruck_explorer_rename_active = 0U;

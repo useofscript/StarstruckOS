@@ -126,9 +126,10 @@ int main(void)
         assert(starstruck_desktop_hover_slot(0, 0, 0) ==
                STARSTRUCK_DESKTOP_DOCK_SLOTS);
         assert(starstruck_desktop_taskbar_damage(&layout, &damage));
-        assert(damage.x == layout.shelf.x && damage.y == layout.shelf.y);
+        /* The shelf, the orb's halo just above it and the shadow below. */
+        assert(damage.x == layout.shelf.x && damage.y == layout.shelf.y - 4);
         assert(damage.width == layout.shelf.width);
-        assert(damage.height == layout.shelf.height +
+        assert(damage.height == layout.shelf.height + 4U +
                STARSTRUCK_DESKTOP_SHELF_MARGIN);
         assert(damage.y + (int32_t)damage.height == 800);
         assert(!starstruck_desktop_taskbar_damage(&layout, 0));
@@ -156,6 +157,71 @@ int main(void)
         assert(starstruck_desktop_layout_set_start_menu_open(&layout, 0U));
         assert(starstruck_desktop_taskbar_redraw_alone(&layout));
         assert(!starstruck_desktop_taskbar_redraw_alone(0));
+    }
+
+    /* Hover targets, the title-bar damage area and when it redraws alone. */
+    {
+        struct starstruck_desktop_rect damage;
+        assert(starstruck_desktop_layout_init(&layout, 1280U, 800U));
+        assert(starstruck_desktop_hover_target(&layout,
+                   layout.dock[1].x + 5, layout.dock[1].y + 5) ==
+               STARSTRUCK_DESKTOP_HIT_DOCK_1);
+        assert(starstruck_desktop_hover_target(&layout,
+                   layout.orb.x + 18, layout.orb.y + 18) ==
+               STARSTRUCK_DESKTOP_HIT_START_ORB);
+        assert(starstruck_desktop_hover_target(&layout, 5, 5) ==
+               STARSTRUCK_DESKTOP_HIT_NONE);
+        assert(starstruck_desktop_hover_target(0, 0, 0) ==
+               STARSTRUCK_DESKTOP_HIT_NONE);
+        /* No window, no title bar. */
+        starstruck_desktop_layout_hide_window(&layout);
+        assert(!starstruck_desktop_caption_damage(&layout, &damage));
+        assert(!starstruck_desktop_caption_redraw_alone(&layout));
+
+        assert(starstruck_desktop_layout_set_window(&layout, 200, 120, 500U, 300U));
+        assert(starstruck_desktop_hover_target(&layout,
+                   layout.controls[0].x + 3, layout.controls[0].y + 3) ==
+               starstruck_desktop_hit_test(&layout,
+                   layout.controls[0].x + 3, layout.controls[0].y + 3));
+        {
+            uint32_t c;
+            int seen_close = 0, seen_min = 0, seen_max = 0;
+            for (c = 0U; c < 3U; ++c) {
+                enum starstruck_desktop_hit h = starstruck_desktop_hover_target(
+                    &layout, layout.controls[c].x + 3, layout.controls[c].y + 3);
+                seen_close |= h == STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE;
+                seen_min |= h == STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE;
+                seen_max |= h == STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE;
+            }
+            assert(seen_close && seen_min && seen_max);
+        }
+        /* The title bar and the window body are not hover targets. */
+        assert(starstruck_desktop_hover_target(&layout, 230, 130) ==
+               STARSTRUCK_DESKTOP_HIT_NONE);
+        assert(starstruck_desktop_hover_target(&layout, 300, 300) ==
+               STARSTRUCK_DESKTOP_HIT_NONE);
+
+        assert(starstruck_desktop_caption_damage(&layout, &damage));
+        assert(damage.x == 200 && damage.y == 120);
+        assert(damage.width == 500U &&
+               damage.height == STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT);
+        assert(!starstruck_desktop_caption_damage(&layout, 0));
+        assert(!starstruck_desktop_caption_damage(0, &damage));
+        assert(starstruck_desktop_caption_redraw_alone(&layout));
+        /* The open start menu is far below this title bar... */
+        assert(starstruck_desktop_layout_set_start_menu_open(&layout, 1U));
+        assert(starstruck_desktop_caption_redraw_alone(&layout));
+        /* ...but not below one that sits just above the menu. */
+        assert(starstruck_desktop_layout_set_window(&layout,
+                   layout.start_menu.x, layout.start_menu.y - 20, 300U, 200U));
+        assert(!starstruck_desktop_caption_redraw_alone(&layout));
+        assert(starstruck_desktop_layout_set_start_menu_open(&layout, 0U));
+        assert(starstruck_desktop_caption_redraw_alone(&layout));
+        /* A window dropped down next to the taskbar is not alone either. */
+        assert(starstruck_desktop_layout_set_window(&layout, 200,
+                   layout.shelf.y - 40, 500U, 60U));
+        assert(!starstruck_desktop_caption_redraw_alone(&layout));
+        assert(!starstruck_desktop_caption_redraw_alone(0));
     }
 
     puts("x86-64 desktop layout and hit-test tests passed");

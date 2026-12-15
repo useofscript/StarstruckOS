@@ -130,8 +130,20 @@ uint32_t starstruck_desktop_hover_slot(
     int32_t y);
 
 /*
- * The area a taskbar-only redraw must cover: the glass shelf and the shadow
- * under it. Returns 0 when the screen has no taskbar.
+ * What the pointer rests on, for hover highlights: a dock icon
+ * (HIT_DOCK_0..4), the start orb, or a window's minimize, maximize or close
+ * button; HIT_NONE for anything else (including spots that a window or the
+ * open start menu covers).
+ */
+enum starstruck_desktop_hit starstruck_desktop_hover_target(
+    const struct starstruck_desktop_layout *layout,
+    int32_t x,
+    int32_t y);
+
+/*
+ * The area a taskbar-only redraw must cover: the glass shelf, the shadow
+ * under it and the orb's hover halo just above it. Returns 0 when the
+ * screen has no taskbar.
  */
 int starstruck_desktop_taskbar_damage(
     const struct starstruck_desktop_layout *layout,
@@ -143,6 +155,22 @@ int starstruck_desktop_taskbar_damage(
  * into the taskbar area, since those surfaces blur what is behind them.
  */
 int starstruck_desktop_taskbar_redraw_alone(
+    const struct starstruck_desktop_layout *layout);
+
+/*
+ * The area a caption-button redraw must cover: the window's whole title bar
+ * (its glass is blurred as one piece). Returns 0 when no window is shown.
+ */
+int starstruck_desktop_caption_damage(
+    const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *damage);
+
+/*
+ * Whether the title bar can be redrawn on its own: the taskbar and the open
+ * start menu (with their shadows) must stay clear of it, since their glass
+ * is blurred as one piece too.
+ */
+int starstruck_desktop_caption_redraw_alone(
     const struct starstruck_desktop_layout *layout);
 
 #endif
