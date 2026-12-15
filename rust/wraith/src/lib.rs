@@ -11,6 +11,7 @@
 extern crate std;
 
 pub mod definitions;
+pub mod launch;
 pub mod matcher;
 
 /// The product name shown to people. Kept in this one place so it can be
