@@ -1994,6 +1994,7 @@ static void desktop_pointer_event(
     enum starstruck_desktop_app previous_app;
     struct starstruck_desktop_rect window_before;
     uint8_t was_dragging, was_visible;
+    uint32_t was_open = 0U;
     int changed = 0;
     (void)context;
 
@@ -2002,6 +2003,8 @@ static void desktop_pointer_event(
         window_before = starstruck_desktop_manager_state.window;
         was_dragging = starstruck_desktop_manager_state.dragging;
         was_visible = starstruck_desktop_manager_state.window_visible;
+        was_open = starstruck_desktop_manager_open_apps(
+            &starstruck_desktop_manager_state);
         changed = starstruck_desktop_manager_handle_pointer(
             &starstruck_desktop_manager_state,
             &starstruck_desktop_layout_state,
@@ -2074,8 +2077,14 @@ static void desktop_pointer_event(
                         starstruck_browser_address_focus = 0U;
                     }
                 }
+                /*
+                 * Start a fresh terminal only when it was not already open;
+                 * switching back to an open terminal keeps what it showed.
+                 */
                 if (starstruck_desktop_manager_state.active_app ==
-                    STARSTRUCK_DESKTOP_APP_TERMINAL) {
+                        STARSTRUCK_DESKTOP_APP_TERMINAL &&
+                    (was_open & (1U << (STARSTRUCK_DESKTOP_APP_TERMINAL - 1U))) ==
+                        0U) {
                     starstruck_tty_init(&starstruck_terminal);
                     set_terminal_status("TYPE HELP", 9U);
                 }

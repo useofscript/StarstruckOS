@@ -52,11 +52,17 @@ int main(void)
     assert(starstruck_desktop_manager_launch_app(
         &manager, &layout, STARSTRUCK_DESKTOP_APP_STORE));
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_STORE);
-    /* The fifth taskbar slot opens Settings and marks that slot. */
+    /*
+     * The fifth taskbar slot opens Settings and marks that slot. Apps
+     * opened before it stay open on the taskbar (terminal, App Store).
+     */
     press_at(&manager, &layout, layout.dock[4].x + 4, layout.dock[4].y + 4);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
     assert(manager.window_visible == 1U);
-    assert(starstruck_desktop_manager_running_mask(&manager) == 1U << 4);
+    assert(starstruck_desktop_manager_running_mask(&manager) ==
+           ((1U << 2) | (1U << 3) | (1U << 4)));
+    assert(starstruck_desktop_manager_open_apps(&manager) ==
+           ((1U << 2) | (1U << 3) | (1U << 4)));
     assert(starstruck_desktop_manager_focused_slot(&manager) == 4U);
     assert(!starstruck_desktop_manager_launch_app(&manager, &layout,
         (enum starstruck_desktop_app)(STARSTRUCK_DESKTOP_APP_LAST + 1)));
@@ -101,7 +107,8 @@ int main(void)
              manager.window.y + 14);
     assert(manager.window_visible == 0U && manager.minimized == 1U);
     /* A minimized app stays marked as open, but nothing is focused. */
-    assert(starstruck_desktop_manager_running_mask(&manager) == 1U << 0);
+    assert(starstruck_desktop_manager_running_mask(&manager) ==
+           ((1U << 0) | (1U << 2) | (1U << 3) | (1U << 4)));
     assert(starstruck_desktop_manager_focused_slot(&manager) ==
            STARSTRUCK_DESKTOP_DOCK_SLOTS);
     press_at(&manager, &layout, 620, 760);
@@ -134,9 +141,38 @@ int main(void)
              manager.window.y + 20);
     assert(manager.window_visible == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
-    assert(starstruck_desktop_manager_running_mask(&manager) == 0U);
+    /* Only the terminal left the taskbar; the other open apps stay. */
+    assert(starstruck_desktop_manager_running_mask(&manager) ==
+           ((1U << 0) | (1U << 1) | (1U << 3) | (1U << 4)));
     assert(starstruck_desktop_manager_focused_slot(&manager) ==
            STARSTRUCK_DESKTOP_DOCK_SLOTS);
+
+    /* Ending an app (Task Manager's End task) takes it off the taskbar. */
+    assert(starstruck_desktop_manager_end_app(&manager, &layout,
+           STARSTRUCK_DESKTOP_APP_STORE));
+    assert(!starstruck_desktop_manager_end_app(&manager, &layout,
+           STARSTRUCK_DESKTOP_APP_STORE));
+    assert(!starstruck_desktop_manager_end_app(&manager, &layout,
+           STARSTRUCK_DESKTOP_APP_TERMINAL));
+    assert(starstruck_desktop_manager_running_mask(&manager) ==
+           ((1U << 0) | (1U << 1) | (1U << 4)));
+    /* Ending the app on screen closes its window too. */
+    assert(starstruck_desktop_manager_launch_app(&manager, &layout,
+           STARSTRUCK_DESKTOP_APP_BROWSER));
+    assert(starstruck_desktop_manager_focused_slot(&manager) == 1U);
+    assert(starstruck_desktop_manager_end_app(&manager, &layout,
+           STARSTRUCK_DESKTOP_APP_BROWSER));
+    assert(manager.window_visible == 0U && layout.has_window == 0U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
+    assert(starstruck_desktop_manager_running_mask(&manager) ==
+           ((1U << 0) | (1U << 4)));
+    assert(starstruck_desktop_manager_focused_slot(&manager) ==
+           STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    assert(!starstruck_desktop_manager_end_app(0, &layout,
+           STARSTRUCK_DESKTOP_APP_FILE_EXPLORER));
+    assert(!starstruck_desktop_manager_end_app(&manager, &layout,
+           STARSTRUCK_DESKTOP_APP_NONE));
+    assert(starstruck_desktop_manager_open_apps(0) == 0U);
     assert(starstruck_desktop_manager_running_mask(0) == 0U);
     assert(!starstruck_desktop_manager_handle_pointer(0, &layout, &event, &pointer));
     assert(!starstruck_desktop_manager_handle_pointer(&manager, 0, &event, &pointer));
