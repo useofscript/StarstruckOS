@@ -552,6 +552,57 @@ impl<T: BlkTransport> DisplayDevice for VirtioGpuDisplay<'_, T> {
     }
 }
 
+/// Colours of the bars in [`draw_test_picture`], left to right.
+pub const TEST_BARS: [u32; 8] = [
+    0xFF_FF_FF, 0xFF_FF_00, 0x00_FF_FF, 0x00_FF_00, 0xFF_00_FF, 0xFF_00_00, 0x00_00_FF, 0x10_10_10,
+];
+/// Background and border colours of [`draw_test_picture`].
+pub const TEST_BACKGROUND: u32 = 0x0B_10_2A;
+pub const TEST_BORDER: u32 = 0xFF_FF_FF;
+/// The small box the second, partial update draws.
+pub const TEST_BOX: u32 = 0xFF_A5_00;
+
+/// Draw a test picture and show it: colour bars over a dark background with
+/// a white border, flushed as one frame, then a small orange box in the
+/// lower right, flushed on its own (the path every later desktop update
+/// takes). Returns how many flushes reached the device.
+pub fn draw_test_picture<D: DisplayDevice + ?Sized>(display: &mut D) -> Result<u32, DisplayError> {
+    let bounds = display.mode().bounds();
+    let (width, height) = (bounds.width, bounds.height);
+    let screen = display.scanout();
+    screen.fill(bounds, TEST_BACKGROUND);
+    let bar_width = (width / TEST_BARS.len() as u32).max(1);
+    for (i, &colour) in TEST_BARS.iter().enumerate() {
+        screen.fill(
+            Rect::new(i as u32 * bar_width, 0, bar_width, height * 2 / 3),
+            colour,
+        );
+    }
+    let edge = (width.min(height) / 64).max(1);
+    screen.fill(Rect::new(0, 0, width, edge), TEST_BORDER);
+    screen.fill(
+        Rect::new(0, height.saturating_sub(edge), width, edge),
+        TEST_BORDER,
+    );
+    screen.fill(Rect::new(0, 0, edge, height), TEST_BORDER);
+    screen.fill(
+        Rect::new(width.saturating_sub(edge), 0, edge, height),
+        TEST_BORDER,
+    );
+    display.flush(bounds)?;
+
+    let side = (width.min(height) / 8).max(1);
+    let corner = Rect::new(
+        width.saturating_sub(side * 2),
+        height.saturating_sub(side * 2),
+        side,
+        side,
+    );
+    let changed = display.scanout().fill(corner, TEST_BOX);
+    display.flush(changed)?;
+    Ok(2)
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -976,6 +1027,31 @@ mod tests {
         display.shutdown().unwrap();
         assert_eq!(device.status, 0);
         assert!(device.resource.is_none());
+    }
+
+    #[test]
+    fn test_picture_reaches_the_device() {
+        let mut device = FakeGpu::new(160, 96);
+        let (mut qpage, mut cpage) = (page(), page());
+        let mut pixels = vec![0u32; 160 * 96];
+        // SAFETY (test): as in `draws_through_the_display_contract`.
+        let gpu =
+            unsafe { VirtioGpu::init(&mut device, region(&mut qpage), region(&mut cpage), 100) }
+                .unwrap();
+        // SAFETY (test): as above.
+        let mut display = unsafe { VirtioGpuDisplay::start(gpu, backing(&mut pixels)) }.unwrap();
+        assert_eq!(draw_test_picture(&mut display), Ok(2));
+        let seen = &*display.gpu.transport;
+        assert_eq!(seen.flushed[0], Rect::new(0, 0, 160, 96));
+        assert_eq!(seen.flushed[1], Rect::new(136, 72, 12, 12));
+        // Bars (20 pixels wide), border (1 pixel), background, box.
+        assert_eq!(seen.shown(10, 30), TEST_BARS[0]);
+        assert_eq!(seen.shown(150, 30), TEST_BARS[7]);
+        assert_eq!(seen.shown(0, 50), TEST_BORDER);
+        assert_eq!(seen.shown(159, 95), TEST_BORDER);
+        assert_eq!(seen.shown(50, 80), TEST_BACKGROUND);
+        assert_eq!(seen.shown(140, 75), TEST_BOX);
+        display.shutdown().unwrap();
     }
 
     #[test]

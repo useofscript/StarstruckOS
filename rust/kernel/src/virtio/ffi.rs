@@ -16,6 +16,7 @@ use super::blk::{
     BlkError, DmaRegion, MmioBlkTransport, SECTOR_SIZE, ScratchError, VirtioBlk, VirtioBlockDevice,
     write_test_pattern,
 };
+use super::gpu::{GpuError, VirtioGpu, VirtioGpuDisplay, draw_test_picture};
 use super::pci::{
     BarKind, PciConfigSpace, VirtioCapabilityError, VirtioDeviceKind, VirtioRegion,
     classify_device, decode_bar, parse_virtio_capabilities,
@@ -1166,6 +1167,176 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_file_write(
     }
 }
 
+/// Memory the CPU draws into and virtio-gpu reads: one physically contiguous
+/// run, page aligned.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirtioGpuBackingFfi {
+    pub virt: u64,
+    pub phys: u64,
+    pub len: u64,
+}
+
+/// What [`starstruck_rust_virtio_gpu_test_picture`] reports.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VirtioGpuTestResultFfi {
+    /// The mode the picture was drawn in (0 if none was chosen).
+    pub width: u32,
+    pub height: u32,
+    /// Flushes the device completed.
+    pub flushes: u32,
+    /// Non-zero names the driver error when the status is not `GPU_TEST_OK`.
+    pub detail: u32,
+}
+
+pub const GPU_TEST_OK: u32 = 0;
+pub const GPU_TEST_BAD_ARGUMENT: u32 = 1;
+pub const GPU_TEST_INIT_FAILED: u32 = 2;
+pub const GPU_TEST_START_FAILED: u32 = 3;
+pub const GPU_TEST_DRAW_FAILED: u32 = 4;
+/// The device did not finish its reset: DMA may still be live, so the caller
+/// must keep every page it handed over out of circulation.
+pub const GPU_TEST_RESET_FAILED: u32 = 5;
+
+/// Detail code for `GPU_TEST_*` failures.
+const fn gpu_error_code(error: GpuError) -> u32 {
+    match error {
+        GpuError::Transport(_) => 1,
+        GpuError::Queue(_) => 2,
+        GpuError::BadRegion => 3,
+        GpuError::QueueUnavailable => 4,
+        GpuError::QueueTooSmall => 5,
+        GpuError::NotifyOutOfRange => 6,
+        GpuError::DeviceConfigRead => 7,
+        GpuError::NoDisplay => 8,
+        GpuError::BackingTooSmall => 9,
+        GpuError::Timeout => 10,
+        GpuError::UnexpectedCompletion => 11,
+        GpuError::ShortResponse => 12,
+        GpuError::DeviceResponse(_) => 13,
+        GpuError::NotStarted => 14,
+    }
+}
+/// Detail code for a flush that failed while drawing.
+const DETAIL_GPU_FLUSH: u32 = 15;
+
+/// Initialize a virtio-gpu device, draw the test picture on scanout 0 (in
+/// the largest mode that fits `backing`), and reset the device.
+///
+/// Returns one of the `GPU_TEST_*` codes and fills `result_out`. The device
+/// is reset before returning whenever initialization got far enough to touch
+/// it; only [`GPU_TEST_RESET_FAILED`] means that reset did not complete.
+///
+/// # Safety
+///
+/// `mmio` must describe uncached mappings of the device's common, notify and
+/// device-config windows. `queue_page` and `command_page` must each be a
+/// distinct, zeroed, page-aligned 4 KiB page, and `backing` one page-aligned
+/// physically contiguous run of `len` bytes, that the device can reach at
+/// `phys` and the CPU at `virt`, none overlapping, used by nothing else during
+/// the call. `result_out` must be valid for writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_virtio_gpu_test_picture(
+    mmio: *const VirtioBlkMmioFfi,
+    queue_page: *const VirtioDmaPageFfi,
+    command_page: *const VirtioDmaPageFfi,
+    backing: *const VirtioGpuBackingFfi,
+    result_out: *mut VirtioGpuTestResultFfi,
+) -> u32 {
+    if result_out.is_null() {
+        return GPU_TEST_BAD_ARGUMENT;
+    }
+    let mut result = VirtioGpuTestResultFfi::default();
+    // SAFETY: the caller guarantees `result_out` is writable.
+    let finish = |status: u32, result: VirtioGpuTestResultFfi| {
+        unsafe { result_out.write(result) };
+        status
+    };
+    if mmio.is_null() || queue_page.is_null() || command_page.is_null() || backing.is_null() {
+        return finish(GPU_TEST_BAD_ARGUMENT, result);
+    }
+    // SAFETY: checked non-null; caller guarantees they point to valid values.
+    let (mmio, queue_page, command_page, backing) =
+        unsafe { (*mmio, *queue_page, *command_page, *backing) };
+    let (Some(queue_mem), Some(command_mem)) = (dma_region(&queue_page), dma_region(&command_page))
+    else {
+        return finish(GPU_TEST_BAD_ARGUMENT, result);
+    };
+    let Ok(backing_len) = usize::try_from(backing.len) else {
+        return finish(GPU_TEST_BAD_ARGUMENT, result);
+    };
+    if queue_page.phys == command_page.phys
+        || backing.virt == 0
+        || backing.phys == 0
+        || backing_len < DMA_PAGE_SIZE
+        || !backing.virt.is_multiple_of(DMA_PAGE_SIZE as u64)
+        || !backing.phys.is_multiple_of(DMA_PAGE_SIZE as u64)
+    {
+        return finish(GPU_TEST_BAD_ARGUMENT, result);
+    }
+    let backing_mem = DmaRegion {
+        virt: backing.virt as *mut u8,
+        phys: backing.phys,
+        len: backing_len,
+    };
+    // SAFETY: the caller guarantees the windows are mapped with these lengths.
+    let transport = unsafe {
+        MmioBlkTransport::new(
+            mmio.common as *mut u8,
+            mmio.common_length as usize,
+            mmio.notify as *mut u8,
+            mmio.notify_length as usize,
+            mmio.notify_offset_multiplier,
+            mmio.device as *mut u8,
+            mmio.device_length as usize,
+        )
+    };
+    let Some(mut transport) = transport else {
+        return finish(GPU_TEST_BAD_ARGUMENT, result);
+    };
+    // SAFETY: the pages meet `init`'s requirements (see above).
+    let gpu = match unsafe { VirtioGpu::init(&mut transport, queue_mem, command_mem, POLL_LIMIT) } {
+        Ok(gpu) => gpu,
+        Err(error) => {
+            result.detail = gpu_error_code(error);
+            return finish(GPU_TEST_INIT_FAILED, result);
+        }
+    };
+    // SAFETY: the backing meets `start`'s requirements, and nothing in Rust
+    // holds a reference into it.
+    let mut display = match unsafe { VirtioGpuDisplay::start(gpu, backing_mem) } {
+        Ok(display) => display,
+        Err((error, reset)) => {
+            result.detail = gpu_error_code(error);
+            let status = if reset {
+                GPU_TEST_START_FAILED
+            } else {
+                GPU_TEST_RESET_FAILED
+            };
+            return finish(status, result);
+        }
+    };
+    let mode = crate::drivers::display::DisplayDevice::mode(&display);
+    result.width = mode.width();
+    result.height = mode.height();
+    let drawn = draw_test_picture(&mut display);
+    if let Err(error) = display.shutdown() {
+        result.detail = gpu_error_code(error);
+        return finish(GPU_TEST_RESET_FAILED, result);
+    }
+    match drawn {
+        Ok(flushes) => {
+            result.flushes = flushes;
+            finish(GPU_TEST_OK, result)
+        }
+        Err(_) => {
+            result.detail = DETAIL_GPU_FLUSH;
+            finish(GPU_TEST_DRAW_FAILED, result)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -2017,5 +2188,68 @@ mod tests {
     fn blk_ffi_struct_layouts_match_the_c_header() {
         assert_eq!(core::mem::size_of::<VirtioBlkMmioFfi>(), 40);
         assert_eq!(core::mem::size_of::<VirtioDmaPageFfi>(), 16);
+    }
+
+    #[test]
+    fn gpu_ffi_struct_layouts_match_the_c_header() {
+        assert_eq!(core::mem::size_of::<VirtioGpuBackingFfi>(), 24);
+        assert_eq!(core::mem::size_of::<VirtioGpuTestResultFfi>(), 16);
+    }
+
+    #[test]
+    fn gpu_test_picture_refuses_bad_arguments_before_touching_the_device() {
+        let mmio = VirtioBlkMmioFfi::default();
+        let queue = VirtioDmaPageFfi {
+            virt: 0x1000,
+            phys: 0x1000,
+        };
+        let command = VirtioDmaPageFfi {
+            virt: 0x2000,
+            phys: 0x2000,
+        };
+        let backing = VirtioGpuBackingFfi {
+            virt: 0x10_0000,
+            phys: 0x10_0000,
+            len: 0x30_0000,
+        };
+        let mut result = VirtioGpuTestResultFfi::default();
+        let call = |mmio: &VirtioBlkMmioFfi,
+                    queue: &VirtioDmaPageFfi,
+                    command: &VirtioDmaPageFfi,
+                    backing: &VirtioGpuBackingFfi,
+                    result: *mut VirtioGpuTestResultFfi| unsafe {
+            starstruck_rust_virtio_gpu_test_picture(mmio, queue, command, backing, result)
+        };
+
+        // No place to report: refused without a write.
+        assert_eq!(
+            call(&mmio, &queue, &command, &backing, core::ptr::null_mut()),
+            GPU_TEST_BAD_ARGUMENT
+        );
+        // Same page twice.
+        assert_eq!(
+            call(&mmio, &queue, &queue, &backing, &mut result),
+            GPU_TEST_BAD_ARGUMENT
+        );
+        // Backing not page aligned, or too small.
+        let crooked = VirtioGpuBackingFfi {
+            phys: 0x10_0800,
+            ..backing
+        };
+        assert_eq!(
+            call(&mmio, &queue, &command, &crooked, &mut result),
+            GPU_TEST_BAD_ARGUMENT
+        );
+        let tiny = VirtioGpuBackingFfi { len: 16, ..backing };
+        assert_eq!(
+            call(&mmio, &queue, &command, &tiny, &mut result),
+            GPU_TEST_BAD_ARGUMENT
+        );
+        // Unmapped (null) register windows are refused before any access.
+        assert_eq!(
+            call(&mmio, &queue, &command, &backing, &mut result),
+            GPU_TEST_BAD_ARGUMENT
+        );
+        assert_eq!((result.width, result.height, result.flushes), (0, 0, 0));
     }
 }

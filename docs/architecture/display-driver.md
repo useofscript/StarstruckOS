@@ -70,6 +70,15 @@ that needs `flush`. It drives QEMU's virtual graphics card in 2D mode only:
 Memory: two 4 KiB pages plus the frame (`width * height * 4`, about 3 MiB at
 1024x768).
 
+At boot the kernel tries it once on the first virtio-gpu device
+(`run_virtio_gpu_test_picture` in `kernel/x86_64/kernel.c`, entry point
+`starstruck_rust_virtio_gpu_test_picture`): it lends a 4 MiB frame (enough
+for 1280x800), draws colour bars with a border (`draw_test_picture`), flushes
+the whole screen and then one small box, resets the device and hands every
+page back. If the device will not reset, the frame and DMA pages are kept out
+of use instead. The desktop stays on the GOP framebuffer for now; moving it
+onto virtio-gpu, with a frame that stays allocated, is the next step.
+
 ## Tests
 
 - Rust host tests (`cargo test ... drivers::display`): mode rules, encoding,
@@ -78,6 +87,10 @@ Memory: two 4 KiB pages plus the frame (`width * height * 4`, about 3 MiB at
   against a simulated device that keeps its own copy of the picture, so the
   tests check what would be shown, plus mode choice, device errors, a
   silent device and bad memory.
+- QEMU boot (`make test-uefi`, refusal run with `-device virtio-gpu-pci`):
+  the kernel must print that it drew the test picture with 2 flushes and
+  reset the device. This proves QEMU accepted every command; nobody looks at
+  the pixels, which is what the host tests are for.
 - `make test-x64-display`: a C test that checks the Rust mode rules against
   `starstruck_framebuffer_validate` over 200,000 generated framebuffer
   descriptions, and the Rust pixel encoding against what `renderer2d.c`
