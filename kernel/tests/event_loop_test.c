@@ -124,6 +124,37 @@ int main(void)
     assert(capture.length == 2U && capture.line[0] == 'o' && capture.line[1] == 'k');
     assert(loop.dispatched_lines == 2U);
 
+    /* Ctrl+Shift+Esc reaches the desktop even while the terminal has focus. */
+    assert(starstruck_event_loop_set_keyboard_handler(
+        &loop, capture_keyboard, &keyboard_capture));
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x1DU)); /* Ctrl down */
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x2AU)); /* Shift down */
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x01U)); /* Esc down */
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x81U)); /* Esc up */
+    assert(starstruck_keyboard_enqueue(&keyboard, 0xAAU)); /* Shift up */
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x9DU)); /* Ctrl up */
+    processed = starstruck_event_loop_step(&loop, 8U, capture_line, &capture);
+    assert(keyboard_capture.calls == 5U);
+    assert(keyboard_capture.last_scancode == 0x01U);
+    assert(terminal.length == 0U && terminal.line_ready == 0U);
+    /* Esc alone still goes to the terminal, not the desktop. */
+    assert(starstruck_keyboard_enqueue(&keyboard, 0x01U));
+    processed = starstruck_event_loop_step(&loop, 8U, capture_line, &capture);
+    assert(processed == 1U && keyboard_capture.calls == 5U);
+    assert(loop.terminal_keys == 1U);
+    assert(starstruck_event_loop_set_keyboard_handler(&loop, 0, 0));
+    {
+        struct starstruck_keyboard_event shortcut = {0x01U, 0U, 1U, 0x1BU,
+            STARSTRUCK_KEYBOARD_MOD_CTRL | STARSTRUCK_KEYBOARD_MOD_SHIFT};
+        assert(starstruck_event_loop_is_system_shortcut(&shortcut));
+        shortcut.modifiers = STARSTRUCK_KEYBOARD_MOD_CTRL;
+        assert(!starstruck_event_loop_is_system_shortcut(&shortcut));
+        shortcut.modifiers = STARSTRUCK_KEYBOARD_MOD_CTRL | STARSTRUCK_KEYBOARD_MOD_SHIFT;
+        shortcut.extended = 1U;
+        assert(!starstruck_event_loop_is_system_shortcut(&shortcut));
+        assert(!starstruck_event_loop_is_system_shortcut(0));
+    }
+
     /* Pointer events are applied by the foreground consumer under the same budget. */
     {
         struct starstruck_pointer_queue pointer_queue;

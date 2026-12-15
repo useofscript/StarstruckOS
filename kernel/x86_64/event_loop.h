@@ -67,6 +67,13 @@ int starstruck_event_loop_set_pointer_handler(
  * Perform one non-blocking foreground pass. Keyboard and pointer events share
  * a total budget capped at 32; at most one completed line is dispatched.
  */
+/*
+ * Keys that reach the desktop's keyboard handler even while the terminal
+ * has focus: Ctrl+Shift+Esc for Task Manager.
+ */
+int starstruck_event_loop_is_system_shortcut(
+    const struct starstruck_keyboard_event *event);
+
 size_t starstruck_event_loop_step(
     struct starstruck_event_loop *loop,
     size_t event_budget,
