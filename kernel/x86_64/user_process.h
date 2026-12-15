@@ -8,6 +8,7 @@
 #include "user_iret_frame.h"
 
 struct starstruck_x64_scheduler;
+struct starstruck_handle_table;
 
 #define STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID UINT64_MAX
 #define STARSTRUCK_X64_USER_STACK_PAGE_COUNT 2U
@@ -29,7 +30,7 @@ struct starstruck_x64_scheduler;
  * below. The layout lives in user_process_state.h, which only the lifecycle
  * implementation may include (enforced by `make test-x64-user-process-private`).
  */
-#define STARSTRUCK_X64_USER_PROCESS_STORAGE_BYTES 112U
+#define STARSTRUCK_X64_USER_PROCESS_STORAGE_BYTES 120U
 
 struct starstruck_x64_user_process {
     _Alignas(8) uint8_t opaque[STARSTRUCK_X64_USER_PROCESS_STORAGE_BYTES];
@@ -147,7 +148,38 @@ void starstruck_x64_user_process_enter(
     struct starstruck_x64_scheduler *scheduler,
     struct starstruck_x64_user_process *process) __attribute__((noreturn));
 
-/* Release the retained address-space reference and clear the descriptor. */
+/*
+ * Give a prepared, unbound process its handle table (see handle_table.h and
+ * docs/architecture/handles.md). The table must be valid and empty, and the
+ * caller keeps the storage alive until the process is destroyed. A process
+ * has at most one table; it cannot be swapped once attached.
+ */
+int starstruck_x64_user_process_attach_handles(
+    struct starstruck_x64_user_process *process,
+    struct starstruck_handle_table *table);
+
+/* The attached handle table, or NULL if none is attached. */
+struct starstruck_handle_table *starstruck_x64_user_process_handles(
+    const struct starstruck_x64_user_process *process);
+
+/*
+ * Process teardown: close every open handle, calling `release` once per
+ * handle with its kind and object so the caller can drop the kernel object's
+ * reference. Succeeds (returns 1) with no table attached or an empty table.
+ * Returns 0 if `release` is NULL, the process is still bound to a scheduler
+ * task, or the table fails validation.
+ */
+int starstruck_x64_user_process_close_handles(
+    struct starstruck_x64_user_process *process,
+    void (*release)(void *context, uint32_t kind, uint32_t object),
+    void *context);
+
+/*
+ * Release the retained address-space reference and clear the descriptor.
+ * Refuses while the attached handle table still has open handles, so object
+ * references can never leak: close them first with
+ * starstruck_x64_user_process_close_handles.
+ */
 int starstruck_x64_user_process_destroy(
     struct starstruck_x64_user_process *process);
 

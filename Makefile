@@ -438,10 +438,11 @@ test-x64-user-range: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/user_range.c kernel/tests/user_range_test.c -o $(BUILD)/x64_user_range_test
 	$(BUILD)/x64_user_range_test
 
-test-x64-user-process: | $(BUILD)
+test-x64-user-process: $(BUILD)/rust-kernel-host.a | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Ikernel/x86_64 \
 		kernel/x86_64/user_process.c kernel/x86_64/user_iret_frame.c \
-		kernel/tests/user_process_test.c -o $(BUILD)/x64_user_process_test
+		kernel/tests/user_process_test.c $(BUILD)/rust-kernel-host.a \
+		-Wl,--gc-sections -o $(BUILD)/x64_user_process_test
 	$(BUILD)/x64_user_process_test
 
 # The process descriptor's layout is private: only the lifecycle code
@@ -456,11 +457,12 @@ test-x64-user-process-private:
 	fi; \
 	echo "user process layout stays private."
 
-test-x64-user-process-launch: | $(BUILD)
+test-x64-user-process-launch: $(BUILD)/rust-kernel-host.a | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Iboot/include -Ikernel/x86_64 \
 		kernel/x86_64/user_process.c kernel/x86_64/user_process_launch.c \
 		kernel/x86_64/user_stack.c kernel/x86_64/user_iret_frame.c \
-		kernel/tests/user_process_launch_test.c -o $(BUILD)/x64_user_process_launch_test
+		kernel/tests/user_process_launch_test.c $(BUILD)/rust-kernel-host.a \
+		-Wl,--gc-sections -o $(BUILD)/x64_user_process_launch_test
 	$(BUILD)/x64_user_process_launch_test
 
 test-x64-user-stack:  | $(BUILD)
@@ -784,7 +786,7 @@ $(BUILD)/kernel64-user-xstate-smoke.o: kernel/x86_64/user_xstate_smoke.S | $(BUI
 $(BUILD)/kernel64-syscall-gate.o: kernel/x86_64/syscall_gate.c kernel/x86_64/syscall_gate.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/kernel64-user-process.o: kernel/x86_64/user_process.c kernel/x86_64/user_process.h kernel/x86_64/user_process_state.h kernel/x86_64/address_space.h kernel/x86_64/user_iret_frame.h boot/include/boot_info.h | $(BUILD)
+$(BUILD)/kernel64-user-process.o: kernel/x86_64/user_process.c kernel/x86_64/user_process.h kernel/x86_64/user_process_state.h kernel/x86_64/handle_table.h kernel/x86_64/address_space.h kernel/x86_64/user_iret_frame.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
 $(BUILD)/kernel64-user-process-launch.o: kernel/x86_64/user_process_launch.c kernel/x86_64/user_process.h kernel/x86_64/user_stack.h | $(BUILD)
