@@ -12,6 +12,7 @@
 #define STARSTRUCK_VIRTIO_PROBE_BAD_ARGUMENT 3U
 
 #define STARSTRUCK_VIRTIO_KIND_BLOCK 2U
+#define STARSTRUCK_VIRTIO_KIND_GPU 16U
 
 struct starstruck_virtio_region {
     uint32_t bar;
