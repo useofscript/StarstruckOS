@@ -114,7 +114,9 @@ the darker glass of the taskbar, so it stays readable over any wallpaper.
 - Title bar 28 px, with the app's name on the left in dark navy and the
   caption buttons on the right: minimize (26 x 18), maximize (26 x 18) and
   close (40 x 18, red), 2 px apart, as on Windows. Clicking the title bar
-  drags the window; maximize fills the screen down to 16 px above the shelf.
+  drags the window (each drag step redraws only the area the window left
+  and entered; see build step 7); maximize fills the screen down to 16 px
+  above the shelf.
 - A 4 px glass frame surrounds the white app body, so apps get almost the
   whole window instead of sitting inside a wide border.
 - Hovering a caption button gives it brighter glass and a soft glow around
@@ -247,9 +249,15 @@ Each item is one small pull request with host tests, in this order:
 6. Done: taskbar marks for open and focused apps, driven by the desktop
    manager's state, and hover highlights on taskbar icons, the start orb
    and the window's caption buttons.
-7. Damage tracking so only changed areas are redrawn. First part done: the
+7. Damage tracking so only changed areas are redrawn. Done so far: the
    renderer's clip rectangle, used by hover to redraw only the taskbar
-   strip or the window's title bar.
+   strip or the window's title bar; dragging a window redraws only where it
+   was and where it is now (16 px wider all round for its shadow), grown by
+   `starstruck_desktop_expand_damage` to take in whole any glass surface it
+   touches (taskbar strip, open start menu, title bar), since a clipped blur
+   must see the whole surface to match a full redraw. Moves that arrive
+   before the next redraw are merged into one area. Still to do: typing in
+   apps and opening or closing menus.
 8. Tier selection and automatic step-down, plus a Settings switch.
 9. Real icon artwork (small, palette-friendly bitmaps) to replace the colour
    tiles; the reflection code needs no change.

@@ -224,6 +224,63 @@ int main(void)
         assert(!starstruck_desktop_caption_redraw_alone(0));
     }
 
+    /* Growing a damage area so a clipped redraw matches a full one. */
+    {
+        struct starstruck_desktop_rect d, bar;
+        assert(starstruck_desktop_layout_init(&layout, 1280U, 800U));
+        starstruck_desktop_layout_hide_window(&layout);
+        assert(starstruck_desktop_taskbar_damage(&layout, &bar));
+        /* Clear of everything: unchanged. */
+        d.x = 100; d.y = 100; d.width = 200U; d.height = 150U;
+        assert(starstruck_desktop_expand_damage(&layout, &d));
+        assert(d.x == 100 && d.y == 100 && d.width == 200U && d.height == 150U);
+        /* Partly off the screen: cut to the screen. */
+        d.x = -50; d.y = -20; d.width = 200U; d.height = 100U;
+        assert(starstruck_desktop_expand_damage(&layout, &d));
+        assert(d.x == 0 && d.y == 0 && d.width == 150U && d.height == 80U);
+        /* Wholly off the screen: nothing to redraw. */
+        d.x = 2000; d.y = 10; d.width = 10U; d.height = 10U;
+        assert(!starstruck_desktop_expand_damage(&layout, &d));
+        /* Touching the taskbar strip: the whole strip is taken in. */
+        d.x = 600; d.y = bar.y - 10; d.width = 40U; d.height = 20U;
+        assert(starstruck_desktop_expand_damage(&layout, &d));
+        assert(d.x == bar.x && d.width == bar.width);
+        assert(d.y == bar.y - 10 &&
+               d.y + (int32_t)d.height == bar.y + (int32_t)bar.height);
+        /* Touching the open start menu takes the whole menu in (it ends
+         * just above the taskbar strip, so the strip stays out). */
+        assert(starstruck_desktop_layout_set_start_menu_open(&layout, 1U));
+        d.x = layout.start_menu.x + 10; d.y = layout.start_menu.y - 30;
+        d.width = 20U; d.height = 40U;
+        assert(starstruck_desktop_expand_damage(&layout, &d));
+        assert(d.x == layout.start_menu.x && d.y == layout.start_menu.y - 30);
+        assert(d.width == layout.start_menu.width);
+        assert(d.y + (int32_t)d.height ==
+               layout.start_menu.y + (int32_t)layout.start_menu.height);
+        assert(starstruck_desktop_layout_set_start_menu_open(&layout, 0U));
+        /* A window's title bar touched at one end is taken in whole, and a
+         * title bar that then reaches the taskbar brings the strip in too. */
+        assert(starstruck_desktop_layout_set_window(&layout, 300, 200, 400U, 200U));
+        d.x = 690; d.y = 210; d.width = 30U; d.height = 10U;
+        assert(starstruck_desktop_expand_damage(&layout, &d));
+        assert(d.x == 300 && d.y == 200 && d.width == 420U &&
+               d.height == STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT);
+        assert(starstruck_desktop_layout_set_window(&layout, 300,
+                   bar.y - 20, 400U, 60U));
+        d.x = 310; d.y = bar.y - 18; d.width = 10U; d.height = 4U;
+        assert(starstruck_desktop_expand_damage(&layout, &d));
+        {
+            int32_t left = bar.x < 300 ? bar.x : 300;
+            int32_t right = bar.x + (int32_t)bar.width > 700 ?
+                bar.x + (int32_t)bar.width : 700;
+            assert(d.x == left && d.x + (int32_t)d.width == right);
+            assert(d.y == bar.y - 20 &&
+                   d.y + (int32_t)d.height == bar.y + (int32_t)bar.height);
+        }
+        assert(!starstruck_desktop_expand_damage(&layout, 0));
+        assert(!starstruck_desktop_expand_damage(0, &d));
+    }
+
     puts("x86-64 desktop layout and hit-test tests passed");
     return 0;
 }

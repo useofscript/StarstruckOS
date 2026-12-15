@@ -366,3 +366,91 @@ int starstruck_desktop_caption_redraw_alone(
         return 0;
     return 1;
 }
+
+static int overlaps(
+    const struct starstruck_desktop_rect *a,
+    const struct starstruck_desktop_rect *b)
+{
+    return a->width != 0U && a->height != 0U &&
+        b->width != 0U && b->height != 0U &&
+        (int64_t)a->x < (int64_t)b->x + b->width &&
+        (int64_t)b->x < (int64_t)a->x + a->width &&
+        (int64_t)a->y < (int64_t)b->y + b->height &&
+        (int64_t)b->y < (int64_t)a->y + a->height;
+}
+
+/* Grow a to also cover b; returns 1 when a changed. */
+static int take_in(
+    struct starstruck_desktop_rect *a,
+    const struct starstruck_desktop_rect *b)
+{
+    int64_t left = a->x < b->x ? a->x : b->x;
+    int64_t top = a->y < b->y ? a->y : b->y;
+    int64_t right = (int64_t)a->x + a->width;
+    int64_t bottom = (int64_t)a->y + a->height;
+    struct starstruck_desktop_rect grown;
+    if ((int64_t)b->x + b->width > right) right = (int64_t)b->x + b->width;
+    if ((int64_t)b->y + b->height > bottom) bottom = (int64_t)b->y + b->height;
+    grown.x = (int32_t)left;
+    grown.y = (int32_t)top;
+    grown.width = (uint32_t)(right - left);
+    grown.height = (uint32_t)(bottom - top);
+    if (grown.x == a->x && grown.y == a->y &&
+        grown.width == a->width && grown.height == a->height)
+        return 0;
+    *a = grown;
+    return 1;
+}
+
+/* Cut a rectangle down to the screen; returns 0 when nothing is left. */
+static int keep_on_screen(
+    const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *r)
+{
+    int64_t left = r->x, top = r->y;
+    int64_t right = (int64_t)r->x + r->width;
+    int64_t bottom = (int64_t)r->y + r->height;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    if (right > (int64_t)layout->width) right = layout->width;
+    if (bottom > (int64_t)layout->height) bottom = layout->height;
+    if (right <= left || bottom <= top)
+        return 0;
+    r->x = (int32_t)left;
+    r->y = (int32_t)top;
+    r->width = (uint32_t)(right - left);
+    r->height = (uint32_t)(bottom - top);
+    return 1;
+}
+
+int starstruck_desktop_expand_damage(
+    const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *damage)
+{
+    struct starstruck_desktop_rect surfaces[3];
+    uint32_t count = 0U, round, i;
+    if (layout == 0 || damage == 0 || !keep_on_screen(layout, damage))
+        return 0;
+    if (starstruck_desktop_taskbar_damage(layout, &surfaces[count]) &&
+        keep_on_screen(layout, &surfaces[count]))
+        ++count;
+    if (layout->start_menu_open != 0U && layout->has_start_menu != 0U) {
+        surfaces[count] = layout->start_menu;
+        if (keep_on_screen(layout, &surfaces[count]))
+            ++count;
+    }
+    if (starstruck_desktop_caption_damage(layout, &surfaces[count]) &&
+        keep_on_screen(layout, &surfaces[count]))
+        ++count;
+    /* Taking one surface in can make the area touch another; at most one
+     * round per surface, plus one to see that nothing changed. */
+    for (round = 0U; round <= count; ++round) {
+        int grew = 0;
+        for (i = 0U; i < count; ++i)
+            if (overlaps(damage, &surfaces[i]))
+                grew |= take_in(damage, &surfaces[i]);
+        if (!grew)
+            break;
+    }
+    return 1;
+}

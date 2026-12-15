@@ -173,4 +173,15 @@ int starstruck_desktop_caption_damage(
 int starstruck_desktop_caption_redraw_alone(
     const struct starstruck_desktop_layout *layout);
 
+/*
+ * Grow a damage area (say, where a dragged window was and now is) so that a
+ * clipped redraw of it gives the same pixels as a full redraw: it is kept on
+ * the screen, and any glass surface it touches (the taskbar strip, the open
+ * start menu, the window's title bar) is taken in whole, since each is
+ * blurred as one piece. Returns 0 when nothing of it is on the screen.
+ */
+int starstruck_desktop_expand_damage(
+    const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *damage);
+
 #endif

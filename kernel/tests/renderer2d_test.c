@@ -41,6 +41,63 @@ static void hover_diff(const uint32_t *a, const uint32_t *b,
             }
 }
 
+/* The desktop as the kernel draws it, with the window and menu from layout. */
+static void layout_scene(struct starstruck_renderer2d *r,
+    const struct starstruck_desktop_layout *layout)
+{
+    starstruck_renderer2d_desktop_taskbar_hover(r, 1U << 2, 2U,
+        STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    starstruck_renderer2d_app_window(
+        r, layout->window.x, layout->window.y,
+        layout->window.width, layout->window.height, 3U,
+        "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
+        "HELP", "", 0, "HELP ABOUT CLEAR ECHO",
+        0, 0, 0, 0U, 0U);
+    starstruck_renderer2d_start_menu(r, layout);
+}
+
+/*
+ * Draw the window at (ax, ay), then move it to (bx, by) redrawing only the
+ * grown damage area under the clip, and check that matches a full redraw.
+ */
+static void check_window_move(uint32_t *full, uint32_t *part,
+    const struct starstruck_framebuffer_info *fb,
+    int32_t ax, int32_t ay, int32_t bx, int32_t by,
+    uint32_t width, uint32_t height, uint8_t menu_open)
+{
+    struct starstruck_renderer2d rf, rp;
+    struct starstruck_desktop_layout layout;
+    struct starstruck_desktop_rect damage, b;
+    uint32_t i;
+    assert(starstruck_renderer2d_init(&rf, full, fb->byte_size, fb));
+    assert(starstruck_renderer2d_init(&rp, part, fb->byte_size, fb));
+    assert(starstruck_desktop_layout_init(&layout, fb->width, fb->height));
+    assert(starstruck_desktop_layout_set_start_menu_open(&layout, menu_open));
+    assert(starstruck_desktop_layout_set_window(&layout, ax, ay, width, height));
+    layout_scene(&rp, &layout);
+    damage = layout.window;
+    assert(starstruck_desktop_layout_set_window(&layout, bx, by, width, height));
+    b = layout.window;
+    /* What the kernel queues: both spots, 16 px wider all round. */
+    {
+        int32_t left = damage.x < b.x ? damage.x : b.x;
+        int32_t top = damage.y < b.y ? damage.y : b.y;
+        int32_t right = damage.x > b.x ? damage.x : b.x;
+        int32_t bottom = damage.y > b.y ? damage.y : b.y;
+        damage.x = left - 16;
+        damage.y = top - 16;
+        damage.width = (uint32_t)(right - left) + width + 32U;
+        damage.height = (uint32_t)(bottom - top) + height + 32U;
+    }
+    assert(starstruck_desktop_expand_damage(&layout, &damage));
+    starstruck_renderer2d_set_clip(&rp, damage.x, damage.y,
+        damage.width, damage.height);
+    layout_scene(&rp, &layout);
+    starstruck_renderer2d_clear_clip(&rp);
+    layout_scene(&rf, &layout);
+    for (i = 0U; i < fb->width * fb->height; ++i) assert(part[i] == full[i]);
+}
+
 int main(void)
 {
     uint32_t buffer[64U * 48U] = {0U};
@@ -666,6 +723,30 @@ int main(void)
         starstruck_renderer2d_set_hover_control(&rl, 99U);
         assert(rl.hover_control == STARSTRUCK_RENDERER2D_HOVER_NONE);
         starstruck_renderer2d_set_hover_control(0, 1U);
+    }
+
+    /*
+     * Dragging a window: redrawing only where it was and where it is now
+     * (grown to take in any glass it touches) gives the same frame as a
+     * full redraw, in open space, next to the taskbar and over the open
+     * start menu.
+     */
+    {
+        static uint32_t full[640U * 400U], part[640U * 400U];
+        struct starstruck_framebuffer_info dfb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_desktop_layout probe;
+        dfb.width = 640U;
+        dfb.height = 400U;
+        dfb.pixels_per_scanline = 640U;
+        dfb.byte_size = sizeof(full);
+        check_window_move(full, part, &dfb, 60, 40, 90, 70, 300U, 180U, 0U);
+        check_window_move(full, part, &dfb, 90, 70, 60, 40, 300U, 180U, 0U);
+        check_window_move(full, part, &dfb, 60, 40, 70, 140, 400U, 220U, 0U);
+        assert(starstruck_desktop_layout_init(&probe, 640U, 400U));
+        assert(starstruck_desktop_layout_set_start_menu_open(&probe, 1U));
+        check_window_move(full, part, &dfb,
+            probe.start_menu.x + 40, 20, probe.start_menu.x + 60, 30,
+            300U, 180U, 1U);
     }
 
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
