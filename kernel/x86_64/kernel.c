@@ -4757,14 +4757,17 @@ static void exercise_virtio_blk_devices(const struct virtio_probe_summary *summa
 }
 
 /*
- * HD Audio start-up (docs/architecture/audio.md, step 3). Maps the register
- * window, lends the controller one DMA page for its command rings, lets Rust
- * list the jacks, and gives everything back. Only "get" commands are sent:
- * no codec setting changes and nothing plays. Any failure means no sound.
+ * HD Audio start-up (docs/architecture/audio.md, steps 3 and 4). Maps the
+ * register window, lends the controller one DMA page for its command rings
+ * and one for samples, lets Rust list the jacks and play a quarter-second
+ * test tone, and gives everything back. The tone only plays through QEMU's
+ * virtual codec: on a real sound card only "get" commands are sent and
+ * nothing plays. Any failure means no sound.
  */
 #define HDA_MMIO_SLOT 8U
 #define HDA_REGISTER_PAGES 4U
 #define HDA_DMA_PAGE (VIRTIO_BLK_DMA_WINDOW + 8U * STARSTRUCK_VMM_PAGE_SIZE)
+#define HDA_SAMPLE_PAGE (VIRTIO_BLK_DMA_WINDOW + 9U * STARSTRUCK_VMM_PAGE_SIZE)
 
 static void debug_write_hex_u32(uint32_t value)
 {
@@ -4830,6 +4833,39 @@ static void report_hda_jacks(const struct starstruck_hda_report *report)
     debug_write("; back in reset\r\n");
 }
 
+static void report_hda_tone(const struct starstruck_hda_report *report)
+{
+    switch (report->tone_status) {
+    case STARSTRUCK_HDA_TONE_NOT_ASKED:
+        return;
+    case STARSTRUCK_HDA_TONE_PLAYED:
+        debug_write("STARSTRUCKOS: HD Audio test tone played: ");
+        debug_write_u64(STARSTRUCK_HDA_TONE_HZ);
+        debug_write(" Hz, ");
+        debug_write_u64(report->tone_bytes);
+        debug_write(" bytes from converter ");
+        debug_write_u64(report->tone_converter);
+        debug_write(" to pin ");
+        debug_write_u64(report->tone_pin);
+        debug_write(" in ");
+        debug_write_u64(report->tone_ms);
+        debug_write(" ms\r\n");
+        return;
+    case STARSTRUCK_HDA_TONE_SKIPPED_REAL_HARDWARE:
+        debug_write("STARSTRUCKOS: HD Audio test tone skipped: real sound cards stay silent at start-up\r\n");
+        return;
+    default:
+        debug_write("STARSTRUCKOS: HD Audio test tone not played (reason ");
+        debug_write_u64(report->tone_status);
+        debug_write("; ");
+        debug_write_u64(report->tone_bytes);
+        debug_write(" bytes in ");
+        debug_write_u64(report->tone_ms);
+        debug_write(" ms)\r\n");
+        return;
+    }
+}
+
 static void start_hda_controller(const struct virtio_probe_summary *summary)
 {
     const struct virtio_probe_function *function = &summary->hda_function;
@@ -4860,11 +4896,20 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
 
     mmio.registers = registers.virtual_base;
     mmio.dma_virtual = HDA_DMA_PAGE;
+    mmio.options = STARSTRUCK_HDA_OPTION_TEST_TONE;
+    mmio.reserved = 0U;
     if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
             &starstruck_physical_memory, mmio.dma_virtual, &mmio.dma_physical)) {
         unmap_virtio_region(&registers);
         debug_write("STARSTRUCKOS: HD Audio has no DMA page; sound stays off\r\n");
         return;
+    }
+    /* No sample page only means no test tone. */
+    mmio.sample_virtual = HDA_SAMPLE_PAGE;
+    if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+            &starstruck_physical_memory, mmio.sample_virtual, &mmio.sample_physical)) {
+        mmio.sample_virtual = 0U;
+        mmio.sample_physical = 0U;
     }
 
     if (!starstruck_pci_read(function->io, function->bus, function->device, function->function,
@@ -4888,16 +4933,22 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
         kernel_panic("unable to restore HD Audio PCI command register");
 
     if (status == STARSTRUCK_HDA_START_STOP_FAILED) {
-        /* The rings ignored stop; keep the page out of circulation. */
-        debug_write("STARSTRUCKOS: HD Audio rings did not stop; DMA page withheld; sound stays off\r\n");
-    } else if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory,
-                   &starstruck_physical_memory, mmio.dma_physical, mmio.dma_virtual)) {
-        kernel_panic("unable to release HD Audio DMA page");
+        /* DMA ignored stop; keep both pages out of circulation. */
+        debug_write("STARSTRUCKOS: HD Audio DMA did not stop; DMA pages withheld; sound stays off\r\n");
+    } else {
+        if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory,
+                &starstruck_physical_memory, mmio.dma_physical, mmio.dma_virtual))
+            kernel_panic("unable to release HD Audio DMA page");
+        if (mmio.sample_virtual != 0U &&
+            !starstruck_vmm_free_page_at(&starstruck_virtual_memory,
+                &starstruck_physical_memory, mmio.sample_physical, mmio.sample_virtual))
+            kernel_panic("unable to release HD Audio sample page");
     }
     unmap_virtio_region(&registers);
 
     if (status == STARSTRUCK_HDA_START_OK) {
         report_hda_jacks(&report);
+        report_hda_tone(&report);
     } else if (status != STARSTRUCK_HDA_START_STOP_FAILED) {
         debug_write("STARSTRUCKOS: HD Audio start-up stopped (error ");
         debug_write_u64(status);

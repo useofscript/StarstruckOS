@@ -1,16 +1,23 @@
 //! Intel High Definition Audio: starting the controller and talking to codecs.
 //!
-//! Step 3 of `docs/architecture/audio.md`. The controller is taken out of
-//! reset, its two command rings are set up in one DMA page (CORB: commands
-//! out, RIRB: answers back), every codec that answered is read, and the
-//! controller is put back into reset. Only "get" commands are sent, so no
-//! codec setting changes and no sound plays.
+//! Steps 3 and 4 of `docs/architecture/audio.md`. The controller is taken
+//! out of reset, its two command rings are set up in one DMA page (CORB:
+//! commands out, RIRB: answers back), every codec that answered is read, and
+//! the controller is put back into reset.
+//!
+//! When asked ([`OPTION_TEST_TONE`]), a quarter-second test tone is played
+//! in between, but only through QEMU's virtual codec: a real sound card stays
+//! silent, so no computer beeps at start-up. On real hardware only "get"
+//! commands are sent and no codec setting changes.
 //!
 //! Everything waits by polling with a fixed budget (no interrupts, no
 //! timer), and every wait gives up quietly: a controller that misbehaves
 //! means no sound, never a stuck boot.
 
+use crate::audio::engine::OUTPUT;
 use crate::drivers::hda_codec::{self, CodecBus, Endpoint, EndpointList, MAX_ENDPOINTS};
+use crate::drivers::hda_stream::{self, StreamError};
+use crate::drivers::pic_pit::{HardwarePorts, PitClock, pit_read_count};
 
 // Register offsets from the HD Audio specification.
 pub const REG_GCAP: u16 = 0x00;
@@ -78,6 +85,15 @@ pub trait HdaHardware {
     fn rirb_read(&mut self, index: u8) -> (u32, u32);
     /// Physical address of the DMA page.
     fn dma_physical(&self) -> u64;
+    /// Writes BDL entry `entry` at [`hda_stream::BDL_OFFSET`] in the DMA page.
+    fn bdl_write(&mut self, entry: u8, address: u64, length: u32, flags: u32);
+    /// Physical address of the sample page, if the kernel lent one.
+    fn sample_physical(&self) -> Option<u64>;
+    /// Writes 16-bit sample `index` in the sample page.
+    fn sample_write(&mut self, index: usize, value: i16);
+    /// Microseconds since some fixed moment, from a clock that keeps running
+    /// with interrupts off.
+    fn now_micros(&mut self) -> u64;
     fn pause(&mut self) {
         core::hint::spin_loop();
     }
@@ -256,6 +272,33 @@ impl<H: HdaHardware> CodecBus for Bus<'_, H> {
     }
 }
 
+/// [`start_and_list`] option: play the test tone (QEMU's virtual codec only).
+pub const OPTION_TEST_TONE: u32 = 1 << 0;
+
+/// Vendor id (upper 16 bits of a codec's id) of QEMU's virtual codecs.
+pub const QEMU_CODEC_VENDOR: u32 = 0x1AF4;
+/// Stream tag the test tone uses (1 to 15; 0 means "no stream").
+pub const TONE_STREAM_TAG: u8 = 1;
+/// A quarter of a second of 48 kHz 16-bit stereo.
+pub const TONE_TARGET_BYTES: u32 = hda_stream::BYTES_PER_SECOND_48K_16BIT_STEREO / 4;
+pub const TONE_TIMEOUT_MICROS: u64 = 1_000_000;
+
+// What happened to the test tone. Shared with C (`hda_probe.h`).
+pub const TONE_NOT_ASKED: u32 = 0;
+pub const TONE_PLAYED: u32 = 1;
+/// No virtual codec: a real sound card stays silent.
+pub const TONE_SKIPPED_REAL_HARDWARE: u32 = 2;
+/// No output jack with a converter that can reach it.
+pub const TONE_NO_OUTPUT: u32 = 3;
+pub const TONE_NO_STREAM: u32 = 4;
+pub const TONE_CODEC_FAILED: u32 = 5;
+pub const TONE_STREAM_STUCK: u32 = 6;
+/// The stream started but sent less than the whole tone in time.
+pub const TONE_TOO_SLOW: u32 = 7;
+pub const TONE_NO_SAMPLE_PAGE: u32 = 8;
+/// The clock stopped, so the stream was stopped early to be safe.
+pub const TONE_NO_CLOCK: u32 = 9;
+
 /// Everything the start-up learned. Shared with C as
 /// `struct starstruck_hda_report` (`hda_probe.h`).
 #[repr(C)]
@@ -279,9 +322,18 @@ pub struct HdaReport {
     /// Jacks seen after the list was full.
     pub endpoints_dropped: u32,
     pub endpoints: [Endpoint; MAX_ENDPOINTS],
+    /// One of the `TONE_*` values.
+    pub tone_status: u32,
+    /// Bytes the stream sent, and how long it took.
+    pub tone_bytes: u32,
+    pub tone_ms: u32,
+    /// The jack and the converter the tone went through.
+    pub tone_pin: u8,
+    pub tone_converter: u8,
+    pub tone_reserved: [u8; 2],
 }
 
-const _: () = assert!(core::mem::size_of::<HdaReport>() == 264);
+const _: () = assert!(core::mem::size_of::<HdaReport>() == 280);
 
 pub const REPORT_OK: u32 = 0;
 pub const REPORT_BAD_ARGUMENT: u32 = 1;
@@ -302,14 +354,127 @@ impl Default for HdaReport {
             endpoint_count: 0,
             endpoints_dropped: 0,
             endpoints: [Endpoint::EMPTY; MAX_ENDPOINTS],
+            tone_status: TONE_NOT_ASKED,
+            tone_bytes: 0,
+            tone_ms: 0,
+            tone_pin: 0,
+            tone_converter: 0,
+            tone_reserved: [0; 2],
         }
     }
 }
 
-/// Starts the controller, reads every codec, and puts the controller back
-/// into reset. `StopFailed` means DMA may still be live: the caller must
-/// keep the DMA page out of use.
-pub fn start_and_list(hw: &mut impl HdaHardware) -> HdaReport {
+/// Plays the test tone through the first output jack of a QEMU codec.
+fn play_test_tone(
+    hw: &mut impl HdaHardware,
+    rings: &mut Rings,
+    endpoints: &EndpointList,
+    virtual_codecs: u16,
+    report: &mut HdaReport,
+) {
+    if virtual_codecs == 0 {
+        report.tone_status = TONE_SKIPPED_REAL_HARDWARE;
+        return;
+    }
+    let Some(sample_physical) = hw.sample_physical() else {
+        report.tone_status = TONE_NO_SAMPLE_PAGE;
+        return;
+    };
+    if report.output_streams == 0 {
+        report.tone_status = TONE_NO_STREAM;
+        return;
+    }
+    let Some(jack) = endpoints
+        .as_slice()
+        .iter()
+        .find(|e| e.direction == OUTPUT as u8 && virtual_codecs & (1 << e.codec) != 0)
+    else {
+        report.tone_status = TONE_NO_OUTPUT;
+        return;
+    };
+    let path = {
+        let mut bus = Bus {
+            hw: &mut *hw,
+            rings: &mut *rings,
+        };
+        match hda_codec::find_output_path(&mut bus, jack.codec, jack.node) {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                report.tone_status = TONE_NO_OUTPUT;
+                return;
+            }
+            Err(_) => {
+                report.tone_status = TONE_CODEC_FAILED;
+                return;
+            }
+        }
+    };
+    report.tone_pin = path.pin;
+    report.tone_converter = path.converter;
+
+    hda_stream::prepare_tone(hw, sample_physical);
+    let opened = {
+        let mut bus = Bus {
+            hw: &mut *hw,
+            rings: &mut *rings,
+        };
+        let opened = hda_codec::open_output(
+            &mut bus,
+            &path,
+            TONE_STREAM_TAG,
+            hda_stream::FORMAT_48K_16BIT_STEREO,
+        );
+        if opened.is_err() {
+            let _ = hda_codec::close_output(&mut bus, &path);
+        }
+        opened
+    };
+    if opened.is_err() {
+        report.tone_status = TONE_CODEC_FAILED;
+        return;
+    }
+
+    let stream = hda_stream::output_stream(report.input_streams, 0);
+    let played = hda_stream::play(
+        hw,
+        stream,
+        TONE_STREAM_TAG,
+        hda_stream::FORMAT_48K_16BIT_STEREO,
+        TONE_TARGET_BYTES,
+        TONE_TIMEOUT_MICROS,
+    );
+    {
+        let mut bus = Bus {
+            hw: &mut *hw,
+            rings: &mut *rings,
+        };
+        let _ = hda_codec::close_output(&mut bus, &path);
+    }
+    match played {
+        Ok(playback) => {
+            report.tone_bytes = playback.bytes;
+            report.tone_ms = (playback.micros / 1000).min(u32::MAX as u64) as u32;
+            report.tone_status = if playback.finished {
+                TONE_PLAYED
+            } else if playback.clock_stalled {
+                TONE_NO_CLOCK
+            } else {
+                TONE_TOO_SLOW
+            };
+        }
+        Err(StreamError::ResetStuck) => report.tone_status = TONE_STREAM_STUCK,
+        Err(StreamError::StopFailed) => {
+            report.tone_status = TONE_STREAM_STUCK;
+            report.status = StartError::StopFailed as u32;
+        }
+    }
+}
+
+/// Starts the controller, reads every codec, plays the test tone if
+/// `options` asks for it, and puts the controller back into reset.
+/// `StopFailed` means DMA may still be live: the caller must keep the DMA
+/// page and the sample page out of use.
+pub fn start_and_list(hw: &mut impl HdaHardware, options: u32) -> HdaReport {
     let mut report = HdaReport::default();
     let gcap = hw.read16(REG_GCAP);
     report.output_streams = ((gcap >> 12) & 0xF) as u8;
@@ -328,6 +493,7 @@ pub fn start_and_list(hw: &mut impl HdaHardware) -> HdaReport {
     report.codec_mask = mask;
 
     let mut endpoints = EndpointList::default();
+    let mut virtual_codecs = 0u16;
     if mask != 0 {
         match start_rings(hw) {
             Ok(mut rings) => {
@@ -346,17 +512,26 @@ pub fn start_and_list(hw: &mut impl HdaHardware) -> HdaReport {
                                     summary.vendor_id;
                             }
                             report.codecs_read += 1;
+                            if summary.vendor_id >> 16 == QEMU_CODEC_VENDOR {
+                                virtual_codecs |= 1 << codec;
+                            }
                         }
                         Err(_) => report.codecs_failed += 1,
                     }
+                }
+                if options & OPTION_TEST_TONE != 0 {
+                    play_test_tone(hw, &mut rings, &endpoints, virtual_codecs, &mut report);
                 }
             }
             Err(error) => report.status = error as u32,
         }
     }
 
-    if !stop_rings(hw) {
+    if !stop_rings(hw) || report.status == StartError::StopFailed as u32 {
         report.status = StartError::StopFailed as u32;
+        report.endpoints = endpoints.items;
+        report.endpoint_count = endpoints.count as u32;
+        report.endpoints_dropped = endpoints.dropped;
         return report;
     }
     let gctl = hw.read32(REG_GCTL);
@@ -370,24 +545,35 @@ pub fn start_and_list(hw: &mut impl HdaHardware) -> HdaReport {
     report
 }
 
-/// The register window and DMA page as the kernel maps them.
+/// The register window and DMA pages as the kernel maps them.
 /// Shared with C as `struct starstruck_hda_mmio` (`hda_probe.h`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct HdaMmio {
     /// Virtual address of the 16 KiB register window, mapped uncached.
     pub registers: u64,
-    /// Virtual and physical address of one zeroed, uncached-or-coherent page.
+    /// Virtual and physical address of one zeroed, uncached-or-coherent page
+    /// for the command rings and the BDL.
     pub dma_virtual: u64,
     pub dma_physical: u64,
+    /// The same for the sample page (both 0: none lent, so no test tone).
+    pub sample_virtual: u64,
+    pub sample_physical: u64,
+    /// `OPTION_*` bits.
+    pub options: u32,
+    pub reserved: u32,
 }
 
-const _: () = assert!(core::mem::size_of::<HdaMmio>() == 24);
+const _: () = assert!(core::mem::size_of::<HdaMmio>() == 48);
 
 struct Mmio {
     registers: *mut u8,
     dma: *mut u8,
     dma_physical: u64,
+    /// Null when no sample page was lent.
+    sample: *mut u8,
+    sample_physical: u64,
+    clock: Option<PitClock>,
 }
 
 impl HdaHardware for Mmio {
@@ -433,15 +619,47 @@ impl HdaHardware for Mmio {
     fn dma_physical(&self) -> u64 {
         self.dma_physical
     }
+    fn bdl_write(&mut self, entry: u8, address: u64, length: u32, flags: u32) {
+        let at = hda_stream::BDL_OFFSET as usize + entry as usize * 16;
+        // SAFETY: the BDL is 16-byte entries at offset 3 KiB of the DMA page;
+        // `entry` is below `BDL_ENTRIES`, so it stays inside the page.
+        unsafe {
+            let base = self.dma.add(at);
+            core::ptr::write_volatile(base as *mut u64, address.to_le());
+            core::ptr::write_volatile(base.add(8) as *mut u32, length.to_le());
+            core::ptr::write_volatile(base.add(12) as *mut u32, flags.to_le());
+        }
+    }
+    fn sample_physical(&self) -> Option<u64> {
+        (!self.sample.is_null()).then_some(self.sample_physical)
+    }
+    fn sample_write(&mut self, index: usize, value: i16) {
+        if self.sample.is_null() || index >= hda_stream::SAMPLE_BYTES as usize / 2 {
+            return;
+        }
+        // SAFETY: inside the mapped sample page, checked just above.
+        unsafe { core::ptr::write_volatile(self.sample.add(index * 2) as *mut i16, value.to_le()) }
+    }
+    fn now_micros(&mut self) -> u64 {
+        let count = pit_read_count(&mut HardwarePorts);
+        match &mut self.clock {
+            Some(clock) => clock.update(count),
+            None => {
+                self.clock = Some(PitClock::new(count));
+                0
+            }
+        }
+    }
 }
 
-/// C entry point: start the controller, list its jacks, put it back in reset.
-/// Returns the report's status.
+/// C entry point: start the controller, list its jacks, play the test tone
+/// if asked (QEMU only), put it back in reset. Returns the report's status.
 ///
 /// # Safety
 ///
-/// `mmio` must describe a mapped HD Audio register window and a mapped DMA
-/// page that the controller may read and write, with bus mastering enabled.
+/// `mmio` must describe a mapped HD Audio register window and mapped DMA and
+/// sample pages (the sample page may be absent) that the controller may read
+/// and write, with bus mastering enabled.
 /// `report` must be valid for a write. Both may be null (then
 /// `REPORT_BAD_ARGUMENT` is returned and nothing is touched).
 #[unsafe(no_mangle)]
@@ -457,12 +675,20 @@ pub unsafe extern "C" fn starstruck_rust_hda_start_and_list(
     if mmio.registers == 0 || mmio.dma_virtual == 0 || mmio.dma_physical % DMA_BYTES != 0 {
         return REPORT_BAD_ARGUMENT;
     }
+    if mmio.sample_virtual != 0
+        && (mmio.sample_physical == 0 || mmio.sample_physical % DMA_BYTES != 0)
+    {
+        return REPORT_BAD_ARGUMENT;
+    }
     let mut hw = Mmio {
         registers: mmio.registers as *mut u8,
         dma: mmio.dma_virtual as *mut u8,
         dma_physical: mmio.dma_physical,
+        sample: mmio.sample_virtual as *mut u8,
+        sample_physical: mmio.sample_physical,
+        clock: None,
     };
-    let result = start_and_list(&mut hw);
+    let result = start_and_list(&mut hw, mmio.options);
     // SAFETY: checked non-null; the caller guarantees it is writable.
     unsafe { report.write(result) };
     result.status
@@ -470,9 +696,19 @@ pub unsafe extern "C" fn starstruck_rust_hda_start_and_list(
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
-    use crate::audio::engine::{INPUT, OUTPUT};
+    use crate::audio::engine::INPUT;
+    use crate::drivers::hda_codec::PIN_CONTROL_OUT;
     use crate::drivers::hda_codec::fake::{DUPLEX, FakeCodec};
+    use crate::drivers::hda_stream::{CTL_RESET, CTL_RUN, SAMPLE_BYTES};
+    use std::vec::Vec;
+
+    /// The first output stream, as QEMU lays them out (4 input streams).
+    const SD: u16 = 0x100;
+    const SAMPLE_PHYS: u64 = 0x7_6543_2000;
+    /// Bytes the fake stream sends per position read: 1 ms of audio.
+    const BYTES_PER_READ: u32 = 192;
 
     /// A pretend controller that follows the specification, with QEMU's
     /// habits: no command is handled while the "answer ready" flag is up,
@@ -501,6 +737,27 @@ mod tests {
         dma_stuck: bool,
         unsolicited_first: bool,
         writes_after_stop: u32,
+        // One output stream, with QEMU's habits: the reset bit reads back
+        // set, RUN starts the BDL from the top, and the position only moves
+        // while a converter listens for the stream's tag.
+        sd_ctl: u32,
+        sd_lpib: u32,
+        sd_cbl: u32,
+        sd_lvi: u16,
+        sd_fmt: u16,
+        sd_bdl: u64,
+        running: bool,
+        stream_stuck: bool,
+        lpib_stalled: bool,
+        bdl: [(u64, u32, u32); 4],
+        samples: [i16; 2048],
+        sample_page: bool,
+        /// Samples the fake "sent to the speakers".
+        recorded: Vec<i16>,
+        now: u64,
+        clock_stopped: bool,
+        /// BDL address, buffer length and format when RUN was last set.
+        started: Option<(u64, u32, u16)>,
     }
 
     const DMA_PHYS: u64 = 0x1_2345_6000;
@@ -530,6 +787,54 @@ mod tests {
                 dma_stuck: false,
                 unsolicited_first: false,
                 writes_after_stop: 0,
+                sd_ctl: 0,
+                sd_lpib: 0,
+                sd_cbl: 0,
+                sd_lvi: 0,
+                sd_fmt: 0,
+                sd_bdl: 0,
+                running: false,
+                stream_stuck: false,
+                lpib_stalled: false,
+                bdl: [(0, 0, 0); 4],
+                samples: [0; 2048],
+                sample_page: true,
+                recorded: Vec::new(),
+                now: 0,
+                clock_stopped: false,
+                started: None,
+            }
+        }
+
+        fn stream_tag(&self) -> u32 {
+            (self.sd_ctl >> 20) & 0xF
+        }
+
+        /// True if some converter plays this stream's tag, as QEMU checks.
+        fn converter_listens(&self) -> bool {
+            let tag = self.stream_tag();
+            tag != 0 && self.codec.settings.iter().any(|n| n.stream_id >> 4 == tag)
+        }
+
+        /// Sends the next millisecond of samples, walking the BDL.
+        fn advance_stream(&mut self) {
+            if !self.running || self.lpib_stalled || !self.converter_listens() {
+                return;
+            }
+            let entries = self.sd_lvi as usize + 1;
+            for _ in 0..BYTES_PER_READ / 2 {
+                let mut offset = self.sd_lpib;
+                let mut sample_at = None;
+                for &(address, length, _) in &self.bdl[..entries] {
+                    if offset < length {
+                        sample_at = Some(((address - SAMPLE_PHYS) as u32 + offset) / 2);
+                        break;
+                    }
+                    offset -= length;
+                }
+                let sample = sample_at.map_or(0, |i| self.samples[i as usize]);
+                self.recorded.push(sample);
+                self.sd_lpib = (self.sd_lpib + 2) % self.sd_cbl.max(2);
             }
         }
 
@@ -595,6 +900,12 @@ mod tests {
         fn read32(&mut self, offset: u16) -> u32 {
             match offset {
                 REG_GCTL => self.gctl,
+                o if o == SD => self.sd_ctl,
+                o if o == SD + 0x04 => {
+                    let position = self.sd_lpib;
+                    self.advance_stream();
+                    position
+                }
                 _ => 0,
             }
         }
@@ -619,6 +930,7 @@ mod tests {
                         self.corb_run();
                     }
                 }
+                o if o == SD + 0x03 => {}
                 REG_CORBSIZE => self.corbsize = (self.corbsize & 0xF0) | (value & 0x3),
                 REG_RIRBSIZE => self.rirbsize = (self.rirbsize & 0xF0) | (value & 0x3),
                 _ => {}
@@ -645,6 +957,8 @@ mod tests {
                     }
                 }
                 REG_RINTCNT => self.rintcnt = value & 0xFF,
+                o if o == SD + 0x0C => self.sd_lvi = value & 0xFF,
+                o if o == SD + 0x12 => self.sd_fmt = value & 0x7F7F,
                 _ => {}
             }
         }
@@ -664,6 +978,16 @@ mod tests {
                             unsolicited_first: self.unsolicited_first,
                             dma_stuck: self.dma_stuck,
                             writes_after_stop: self.writes_after_stop,
+                            stream_stuck: self.stream_stuck,
+                            lpib_stalled: self.lpib_stalled,
+                            sample_page: self.sample_page,
+                            recorded: core::mem::take(&mut self.recorded),
+                            clock_stopped: self.clock_stopped,
+                            now: self.now,
+                            started: self.started,
+                            // A stuck stream keeps running through a reset.
+                            running: self.running && self.stream_stuck,
+                            sd_ctl: if self.stream_stuck { self.sd_ctl } else { 0 },
                             ..Self::new()
                         };
                         self.statests = self.codec_mask;
@@ -678,6 +1002,31 @@ mod tests {
                 REG_RIRBLBASE => self.rirb_base = (self.rirb_base & !0xFFFF_FFFF) | value as u64,
                 REG_RIRBUBASE => {
                     self.rirb_base = (self.rirb_base & 0xFFFF_FFFF) | ((value as u64) << 32)
+                }
+                o if o == SD => {
+                    let was_running = self.running;
+                    if self.stream_stuck && was_running {
+                        return;
+                    }
+                    if value & CTL_RESET != 0 {
+                        self.sd_ctl = (0x20 << 24) | CTL_RESET;
+                        self.running = false;
+                        self.sd_lpib = 0;
+                        return;
+                    }
+                    self.sd_ctl = (value & 0x1CFF_001F) | (self.sd_ctl & (0x20 << 24));
+                    self.running = value & CTL_RUN != 0;
+                    if self.running && !was_running {
+                        self.sd_lpib = 0;
+                        self.started = Some((self.sd_bdl, self.sd_cbl, self.sd_fmt));
+                    }
+                }
+                o if o == SD + 0x08 => self.sd_cbl = value,
+                o if o == SD + 0x18 => {
+                    self.sd_bdl = (self.sd_bdl & !0xFFFF_FFFF) | (value & 0xFFFF_FF80) as u64
+                }
+                o if o == SD + 0x1C => {
+                    self.sd_bdl = (self.sd_bdl & 0xFFFF_FFFF) | ((value as u64) << 32)
                 }
                 _ => {}
             }
@@ -694,13 +1043,28 @@ mod tests {
         fn dma_physical(&self) -> u64 {
             DMA_PHYS
         }
+        fn bdl_write(&mut self, entry: u8, address: u64, length: u32, flags: u32) {
+            self.bdl[entry as usize] = (address, length, flags);
+        }
+        fn sample_physical(&self) -> Option<u64> {
+            self.sample_page.then_some(SAMPLE_PHYS)
+        }
+        fn sample_write(&mut self, index: usize, value: i16) {
+            self.samples[index] = value;
+        }
+        fn now_micros(&mut self) -> u64 {
+            if !self.clock_stopped {
+                self.now += 10;
+            }
+            self.now
+        }
         fn pause(&mut self) {}
     }
 
     #[test]
     fn starts_reads_the_codec_and_goes_back_to_reset() {
         let mut hw = FakeHda::new();
-        let report = start_and_list(&mut hw);
+        let report = start_and_list(&mut hw, 0);
         assert_eq!(report.status, REPORT_OK);
         assert_eq!((report.version_major, report.version_minor), (1, 0));
         assert_eq!((report.output_streams, report.input_streams), (4, 4));
@@ -738,7 +1102,7 @@ mod tests {
     fn no_codecs_is_not_an_error() {
         let mut hw = FakeHda::new();
         hw.codec_mask = 0;
-        let report = start_and_list(&mut hw);
+        let report = start_and_list(&mut hw, 0);
         assert_eq!(report.status, REPORT_OK);
         assert_eq!(report.codec_mask, 0);
         assert_eq!(report.endpoint_count, 0);
@@ -749,7 +1113,7 @@ mod tests {
         let mut hw = FakeHda::new();
         hw.reset_stuck = true;
         hw.gctl = 0;
-        let report = start_and_list(&mut hw);
+        let report = start_and_list(&mut hw, 0);
         assert_eq!(report.status, StartError::ResetStuck as u32);
         assert_eq!(report.endpoint_count, 0);
     }
@@ -770,7 +1134,7 @@ mod tests {
     fn reports_dma_that_will_not_stop() {
         let mut hw = FakeHda::new();
         hw.dma_stuck = true;
-        let report = start_and_list(&mut hw);
+        let report = start_and_list(&mut hw, 0);
         assert_eq!(report.status, StartError::StopFailed as u32);
     }
 
@@ -778,7 +1142,7 @@ mod tests {
     fn skips_unsolicited_answers() {
         let mut hw = FakeHda::new();
         hw.unsolicited_first = true;
-        let report = start_and_list(&mut hw);
+        let report = start_and_list(&mut hw, 0);
         assert_eq!(report.status, REPORT_OK);
         assert_eq!(report.codec_vendor[0], 0x1AF4_0022);
         assert_eq!(report.endpoint_count, 2);
@@ -788,7 +1152,7 @@ mod tests {
     fn counts_a_codec_that_goes_quiet() {
         let mut hw = FakeHda::new();
         hw.codec.answer_limit = 3;
-        let report = start_and_list(&mut hw);
+        let report = start_and_list(&mut hw, 0);
         assert_eq!(report.status, REPORT_OK);
         assert_eq!(report.codecs_read, 0);
         assert_eq!(report.codecs_failed, 1);
@@ -812,6 +1176,10 @@ mod tests {
             registers: 0,
             dma_virtual: 0x1000,
             dma_physical: 0x2000,
+            sample_virtual: 0,
+            sample_physical: 0,
+            options: 0,
+            reserved: 0,
         };
         // SAFETY: only the argument checks run; nothing is dereferenced.
         unsafe {
@@ -831,11 +1199,140 @@ mod tests {
                 registers: 0x1000,
                 dma_virtual: 0x1000,
                 dma_physical: 0x2400,
+                ..bad
             };
             assert_eq!(
                 starstruck_rust_hda_start_and_list(&misaligned, &mut report),
                 REPORT_BAD_ARGUMENT
             );
+            let misaligned_samples = HdaMmio {
+                registers: 0x1000,
+                sample_virtual: 0x3000,
+                sample_physical: 0x4200,
+                ..bad
+            };
+            assert_eq!(
+                starstruck_rust_hda_start_and_list(&misaligned_samples, &mut report),
+                REPORT_BAD_ARGUMENT
+            );
         }
+    }
+
+    fn tone_hw() -> FakeHda {
+        FakeHda::new()
+    }
+
+    #[test]
+    fn plays_the_test_tone_on_a_virtual_codec() {
+        let mut hw = tone_hw();
+        let report = start_and_list(&mut hw, OPTION_TEST_TONE);
+        assert_eq!(report.status, REPORT_OK);
+        assert_eq!(report.tone_status, TONE_PLAYED);
+        assert!(report.tone_bytes >= TONE_TARGET_BYTES);
+        assert!(report.tone_bytes < TONE_TARGET_BYTES + BYTES_PER_READ);
+        assert_eq!((report.tone_pin, report.tone_converter), (3, 2));
+        // The stream was pointed at the BDL in the DMA page.
+        assert_eq!(
+            hw.started,
+            Some((
+                DMA_PHYS + hda_stream::BDL_OFFSET,
+                SAMPLE_BYTES,
+                hda_stream::FORMAT_48K_16BIT_STEREO
+            ))
+        );
+        // What came out is the tone: stereo pairs, quiet peak, not silence.
+        assert!(hw.recorded.len() as u32 >= TONE_TARGET_BYTES / 2);
+        for pair in hw.recorded.chunks(2) {
+            assert_eq!(pair[0], pair[1]);
+        }
+        let peak = hw.recorded.iter().map(|s| s.unsigned_abs()).max().unwrap();
+        assert_eq!(peak, 4096);
+        for (frame, pair) in hw.recorded.chunks(2).enumerate().take(2048) {
+            assert_eq!(pair[0], hda_stream::tone_sample(frame));
+        }
+        // Everything put back: stream stopped and untagged, jack off,
+        // converter detached and muted, controller in reset.
+        assert!(!hw.running);
+        assert_eq!(hw.sd_ctl & (CTL_RUN | CTL_RESET | (0xF << 20)), 0);
+        assert_eq!(hw.codec.settings[2].stream_id, 0);
+        assert_ne!(hw.codec.settings[2].out_amp & 0x80, 0);
+        assert_eq!(hw.codec.settings[3].pin_control, 0);
+        assert_eq!(hw.gctl & GCTL_CRST, 0);
+    }
+
+    #[test]
+    fn real_sound_cards_stay_silent() {
+        let mut hw = tone_hw();
+        hw.codec.vendor_id = 0x10EC_0269;
+        let report = start_and_list(&mut hw, OPTION_TEST_TONE);
+        assert_eq!(report.status, REPORT_OK);
+        assert_eq!(report.tone_status, TONE_SKIPPED_REAL_HARDWARE);
+        assert_eq!(hw.codec.set_commands, 0, "no codec setting changed");
+        assert!(hw.recorded.is_empty());
+    }
+
+    #[test]
+    fn no_tone_unless_asked() {
+        let mut hw = tone_hw();
+        let report = start_and_list(&mut hw, 0);
+        assert_eq!(report.tone_status, TONE_NOT_ASKED);
+        assert_eq!(hw.codec.set_commands, 0);
+        assert!(hw.recorded.is_empty());
+    }
+
+    #[test]
+    fn no_tone_without_a_sample_page() {
+        let mut hw = tone_hw();
+        hw.sample_page = false;
+        let report = start_and_list(&mut hw, OPTION_TEST_TONE);
+        assert_eq!(report.status, REPORT_OK);
+        assert_eq!(report.tone_status, TONE_NO_SAMPLE_PAGE);
+        assert_eq!(hw.codec.set_commands, 0);
+    }
+
+    #[test]
+    fn gives_up_on_a_stream_that_does_not_move() {
+        let mut hw = tone_hw();
+        hw.lpib_stalled = true;
+        let report = start_and_list(&mut hw, OPTION_TEST_TONE);
+        assert_eq!(report.status, REPORT_OK);
+        assert_eq!(report.tone_status, TONE_TOO_SLOW);
+        assert_eq!(report.tone_bytes, 0);
+        assert!(report.tone_ms >= 1000);
+        assert!(!hw.running);
+        assert_eq!(hw.codec.settings[2].stream_id, 0, "converter detached");
+    }
+
+    #[test]
+    fn stops_early_when_the_clock_stops() {
+        let mut hw = tone_hw();
+        hw.lpib_stalled = true;
+        hw.clock_stopped = true;
+        let report = start_and_list(&mut hw, OPTION_TEST_TONE);
+        assert_eq!(report.status, REPORT_OK);
+        assert_eq!(report.tone_status, TONE_NO_CLOCK);
+        assert!(!hw.running);
+    }
+
+    #[test]
+    fn reports_a_stream_that_will_not_stop() {
+        let mut hw = tone_hw();
+        hw.stream_stuck = true;
+        let report = start_and_list(&mut hw, OPTION_TEST_TONE);
+        assert_eq!(report.tone_status, TONE_STREAM_STUCK);
+        assert_eq!(report.status, StartError::StopFailed as u32);
+        assert_eq!(report.endpoint_count, 2, "jacks still listed");
+    }
+
+    #[test]
+    fn needs_a_converter_on_the_stream() {
+        // Without the converter set to the stream tag, QEMU sends nothing.
+        let mut hw = tone_hw();
+        leave_reset(&mut hw).unwrap();
+        hda_stream::prepare_tone(&mut hw, SAMPLE_PHYS);
+        let played = hda_stream::play(&mut hw, SD, 1, 0x0011, 1000, 5_000).unwrap();
+        assert!(!played.finished);
+        assert_eq!(played.bytes, 0);
+        assert_eq!(hw.codec.settings[2].pin_control & PIN_CONTROL_OUT, 0);
     }
 }
