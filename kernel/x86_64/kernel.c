@@ -2431,8 +2431,13 @@ static uint64_t desktop_event_task(void *context)
             STARSTRUCK_EVENT_LOOP_MAX_EVENTS,
             desktop_command_line,
             0);
+        /*
+         * Typing into the terminal changes its line, so redraw for that; a
+         * mouse move with the terminal open does not (hover redraws its own
+         * small area), so it must not cost a full-screen redraw.
+         */
         if (starstruck_desktop_redraw_pending != 0U ||
-            (processed != 0U &&
+            (starstruck_event_loop_state.terminal_keys != 0U &&
              starstruck_desktop_manager_state.active_app ==
                 STARSTRUCK_DESKTOP_APP_TERMINAL)) {
             desktop_redraw();
