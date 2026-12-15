@@ -17,7 +17,30 @@ int main(void)
     assert(layout.dock[0].y == 744 && layout.dock[0].width == 32U);
     assert(layout.orb.x == 517 && layout.orb.y == 741);
     assert(layout.orb.width == 36U && layout.orb.height == 36U);
-    assert(layout.shelf.width == 294U && layout.shelf.x == 493);
+    /* The group's 294 pixels of glass plus the 40-pixel tray on the right. */
+    assert(layout.shelf.width == 334U && layout.shelf.x == 493);
+    assert(layout.has_volume == 1U);
+    assert(layout.volume_button.x == 787 && layout.volume_button.y == 746);
+    assert(layout.volume_button.width == 28U && layout.volume_button.height == 28U);
+    assert(starstruck_desktop_hit_test(&layout, 800, 760) ==
+           STARSTRUCK_DESKTOP_HIT_VOLUME);
+    assert(starstruck_desktop_hover_target(&layout, 800, 760) ==
+           STARSTRUCK_DESKTOP_HIT_VOLUME);
+    /* The audio menu: above the shelf, its right edge on the shelf's. */
+    assert(layout.has_audio_menu == 1U && layout.audio_menu_open == 0U);
+    assert(layout.audio_menu.x == 527 && layout.audio_menu.y == 468);
+    assert(layout.audio_menu.width == 300U && layout.audio_menu.height == 264U);
+    assert(starstruck_desktop_hit_test(&layout, 700, 600) ==
+           STARSTRUCK_DESKTOP_HIT_NONE);
+    assert(starstruck_desktop_layout_set_audio_menu_open(&layout, 1U));
+    assert(starstruck_desktop_hit_test(&layout, 700, 600) ==
+           STARSTRUCK_DESKTOP_HIT_AUDIO_MENU);
+    assert(starstruck_desktop_hover_target(&layout, 700, 600) ==
+           STARSTRUCK_DESKTOP_HIT_NONE);
+    /* With the menu open the taskbar can't be redrawn on its own. */
+    assert(!starstruck_desktop_taskbar_redraw_alone(&layout));
+    assert(starstruck_desktop_layout_set_audio_menu_open(&layout, 0U));
+    assert(!starstruck_desktop_layout_set_audio_menu_open(0, 1U));
     assert(layout.dock[0].x == 563 && layout.dock[4].x == 731);
     assert(starstruck_desktop_hit_test(&layout, 660, 760) ==
            STARSTRUCK_DESKTOP_HIT_DOCK_2);

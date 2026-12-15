@@ -1041,6 +1041,10 @@ static void draw_aero_background(
     if (shelf_width > width - 24U) shelf_width = width - 24U;
     shelf_x = (width - shelf_width) / 2U;
     shelf_y = height - shelf_h - STARSTRUCK_DESKTOP_SHELF_MARGIN;
+    /* The tray for the speaker button grows the glass to the right; the
+     * icons stay centred (desktop_layout.c makes the same choice). */
+    if (has_orb && shelf_x + shelf_width + STARSTRUCK_DESKTOP_TRAY_WIDTH + 12U <= width)
+        shelf_width += STARSTRUCK_DESKTOP_TRAY_WIDTH;
     floor_y = shelf_y + (uint32_t)STARSTRUCK_DESKTOP_ICON_TOP + icon_size + 1U;
     reflect_rows = shelf_y + shelf_h - 3U - (floor_y + 2U);
     /*

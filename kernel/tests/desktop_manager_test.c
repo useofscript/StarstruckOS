@@ -212,6 +212,38 @@ int main(void)
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
     assert(manager.window_visible == 1U);
 
+    /* The speaker button opens the sound menu; it closes like the start menu. */
+    {
+        const int32_t vx = layout.volume_button.x + 8;
+        const int32_t vy = layout.volume_button.y + 8;
+        const int32_t mx = layout.audio_menu.x + 40;
+        const int32_t my = layout.audio_menu.y + 40;
+        struct starstruck_pointer_state inside = {mx, my, layout.width,
+            layout.height, STARSTRUCK_MOUSE_BUTTON_LEFT, 0U};
+        struct starstruck_mouse_event press = click();
+        assert(layout.has_volume == 1U && layout.has_audio_menu == 1U);
+        press_at(&manager, &layout, vx, vy);
+        assert(layout.audio_menu_open == 1U && layout.start_menu_open == 0U);
+        /* Presses inside the menu are the menu's own; the manager leaves them. */
+        assert(!starstruck_desktop_manager_handle_pointer(
+            &manager, &layout, &press, &inside));
+        assert(layout.audio_menu_open == 1U);
+        /* The speaker again closes it. */
+        press_at(&manager, &layout, vx, vy);
+        assert(layout.audio_menu_open == 0U);
+        /* The orb closes it and opens the start menu in one press. */
+        press_at(&manager, &layout, vx, vy);
+        press_at(&manager, &layout, 530, 760);
+        assert(layout.audio_menu_open == 0U && layout.start_menu_open == 1U);
+        /* The speaker closes the start menu and opens the sound menu. */
+        press_at(&manager, &layout, vx, vy);
+        assert(layout.audio_menu_open == 1U && layout.start_menu_open == 0U);
+        /* Anywhere else just closes it, without launching anything. */
+        press_at(&manager, &layout, 600, 760);
+        assert(layout.audio_menu_open == 0U);
+        assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
+    }
+
     puts("x86-64 Aero desktop window manager tests passed");
     return 0;
 }

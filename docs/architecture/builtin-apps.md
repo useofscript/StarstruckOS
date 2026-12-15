@@ -132,6 +132,10 @@ right end of the taskbar, the way the start menu opens from the orb):
 - **Advanced sound settings:** a link at the bottom that opens Settings at
   the Sound page.
 - Clicking outside, pressing Esc or pressing the speaker again closes it.
+- The menu reads the sound state when it opens and after each change. It
+  does not check on a timer, so it costs nothing while closed. When Drivers
+  adds a change signal (a headset plugged in), that signal will wake the
+  desktop to redraw the speaker.
 
 **Settings > Sound** (the "advanced" screen, like Windows' Sound control
 panel and Device Manager in one page):
