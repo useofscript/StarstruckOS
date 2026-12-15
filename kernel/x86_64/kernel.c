@@ -4007,6 +4007,10 @@ struct virtio_probe_summary {
     /* The first virtio-blk functions found, for the read/write smoke tests. */
     struct virtio_probe_function block_functions[VIRTIO_BLK_MAX_DEVICES];
     struct starstruck_virtio_probe_result block_layouts[VIRTIO_BLK_MAX_DEVICES];
+    /* The first virtio-gpu function found, for the test picture. */
+    uint32_t gpu_have_first;
+    struct virtio_probe_function gpu_function;
+    struct starstruck_virtio_probe_result gpu_layout;
 };
 
 static int virtio_probe_read_config(void *context, uint8_t offset, uint32_t *value)
@@ -4123,8 +4127,13 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
         debug_write(" (read-only probe)\r\n");
     }
     if (result.kind == STARSTRUCK_VIRTIO_KIND_GPU && result.has_device_config != 0U) {
-        /* Discovery only: nothing is written to the device, and the display
-         * stays on the GOP framebuffer until a virtio-gpu driver exists. */
+        /* Discovery writes nothing. After the scan the first device draws one
+         * test picture and is reset; the display stays on the GOP framebuffer. */
+        if (!summary->gpu_have_first) {
+            summary->gpu_have_first = 1U;
+            summary->gpu_function = function;
+            summary->gpu_layout = result;
+        }
         summary->virtio_gpu_devices += 1U;
         debug_write("STARSTRUCKOS: virtio-gpu modern device discovered at ");
         debug_write_hex_byte(found->bus);
@@ -4134,7 +4143,7 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
         debug_write_hex_byte(found->function);
         debug_write("; common config BAR ");
         debug_write_u64(result.common.bar);
-        debug_write(" (read-only probe; not driven yet)\r\n");
+        debug_write(" (read-only probe)\r\n");
     }
     return 1;
 }
@@ -4903,6 +4912,169 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
  * two virtio-blk devices; only a disk signed as a writable scratch disk is
  * ever written.
  */
+/*
+ * virtio-gpu test picture (docs/architecture/display-driver.md): the Rust
+ * driver draws colour bars on scanout 0 of the first virtio-gpu device, then
+ * resets it. The picture lives in a 4 MiB frame (1280 x 800 at most) that is
+ * handed back as soon as the device is reset, so nothing stays allocated. The
+ * desktop keeps using the GOP framebuffer.
+ */
+#define VIRTIO_GPU_BACKING_BASE 0x0000620000000000ULL
+#define VIRTIO_GPU_BACKING_PAGES 1024ULL
+
+static void unmap_virtio_gpu_backing(uint64_t physical_base, uint64_t pages)
+{
+    uint64_t i = pages;
+
+    while (i > 0U) {
+        --i;
+        if (!starstruck_vmm_unmap_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+                physical_base + i * STARSTRUCK_VMM_PAGE_SIZE,
+                VIRTIO_GPU_BACKING_BASE + i * STARSTRUCK_VMM_PAGE_SIZE))
+            kernel_panic("unable to unmap virtio-gpu frame");
+    }
+}
+
+static int map_virtio_gpu_backing(uint64_t *physical_out)
+{
+    uint64_t physical_base;
+    uint64_t i;
+    volatile uint64_t *words;
+
+    if (!starstruck_pmm_alloc_contiguous(
+            &starstruck_physical_memory, VIRTIO_GPU_BACKING_PAGES, &physical_base))
+        return 0;
+    for (i = 0U; i < VIRTIO_GPU_BACKING_PAGES; ++i) {
+        if (!starstruck_vmm_map_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+                physical_base + i * STARSTRUCK_VMM_PAGE_SIZE,
+                VIRTIO_GPU_BACKING_BASE + i * STARSTRUCK_VMM_PAGE_SIZE)) {
+            unmap_virtio_gpu_backing(physical_base, i);
+            if (!starstruck_pmm_free_contiguous(
+                    &starstruck_physical_memory, physical_base, VIRTIO_GPU_BACKING_PAGES))
+                kernel_panic("unable to release virtio-gpu frame");
+            return 0;
+        }
+    }
+    /* Start from black so no old memory contents ever reach the screen. */
+    words = (volatile uint64_t *)(uintptr_t)VIRTIO_GPU_BACKING_BASE;
+    for (i = 0U; i < VIRTIO_GPU_BACKING_PAGES * STARSTRUCK_VMM_PAGE_SIZE / 8U; ++i)
+        words[i] = 0U;
+    *physical_out = physical_base;
+    return 1;
+}
+
+static void run_virtio_gpu_test_picture(const struct virtio_probe_summary *summary)
+{
+    const struct virtio_probe_function *function = &summary->gpu_function;
+    const struct starstruck_virtio_probe_result *layout = &summary->gpu_layout;
+    struct virtio_mmio_mapping common_map;
+    struct virtio_mmio_mapping notify_map;
+    struct virtio_mmio_mapping device_map;
+    struct starstruck_virtio_blk_mmio mmio;
+    struct starstruck_virtio_dma_page queue_page;
+    struct starstruck_virtio_dma_page command_page;
+    struct starstruck_virtio_gpu_backing backing;
+    struct starstruck_virtio_gpu_test_result result = { 0 };
+    uint32_t command_status;
+    uint32_t original_command;
+    uint32_t status;
+
+    if (!summary->gpu_have_first)
+        return;
+    if (!map_virtio_region(function, &layout->common, 0U, &common_map, &mmio.common)) {
+        debug_write("STARSTRUCKOS: virtio-gpu skipped; common window unusable\r\n");
+        return;
+    }
+    if (!map_virtio_region(function, &layout->notify, 1U, &notify_map, &mmio.notify)) {
+        unmap_virtio_region(&common_map);
+        debug_write("STARSTRUCKOS: virtio-gpu skipped; notify window unusable\r\n");
+        return;
+    }
+    if (!map_virtio_region(function, &layout->device, 2U, &device_map, &mmio.device)) {
+        unmap_virtio_region(&notify_map);
+        unmap_virtio_region(&common_map);
+        debug_write("STARSTRUCKOS: virtio-gpu skipped; device window unusable\r\n");
+        return;
+    }
+    mmio.common_length = layout->common.length;
+    mmio.notify_length = layout->notify.length;
+    mmio.device_length = layout->device.length;
+    mmio.notify_offset_multiplier = layout->notify_offset_multiplier;
+
+    if (!map_virtio_gpu_backing(&backing.phys)) {
+        unmap_virtio_region(&device_map);
+        unmap_virtio_region(&notify_map);
+        unmap_virtio_region(&common_map);
+        debug_write("STARSTRUCKOS: virtio-gpu skipped; no memory for a frame\r\n");
+        return;
+    }
+    backing.virt = VIRTIO_GPU_BACKING_BASE;
+    backing.len = VIRTIO_GPU_BACKING_PAGES * STARSTRUCK_VMM_PAGE_SIZE;
+
+    queue_page.virt = VIRTIO_BLK_DMA_WINDOW + 4U * STARSTRUCK_VMM_PAGE_SIZE;
+    command_page.virt = VIRTIO_BLK_DMA_WINDOW + 5U * STARSTRUCK_VMM_PAGE_SIZE;
+    if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+            &starstruck_physical_memory, queue_page.virt, &queue_page.phys) ||
+        !starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+            &starstruck_physical_memory, command_page.virt, &command_page.phys))
+        kernel_panic("unable to allocate virtio-gpu DMA pages");
+
+    if (!starstruck_pci_read(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, &command_status))
+        kernel_panic("unable to read virtio-gpu PCI command register");
+    original_command = command_status & 0xFFFFU;
+    /* The upper half is the status register (write-1-to-clear): write zeros. */
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET,
+            original_command | PCI_COMMAND_MEMORY_SPACE | PCI_COMMAND_BUS_MASTER |
+                PCI_COMMAND_INTX_DISABLE))
+        kernel_panic("unable to enable virtio-gpu bus mastering");
+
+    status = starstruck_rust_virtio_gpu_test_picture(
+        &mmio, &queue_page, &command_page, &backing, &result);
+
+    /* Bus mastering off again, whatever happened: the device can no longer DMA. */
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, original_command))
+        kernel_panic("unable to restore virtio-gpu PCI command register");
+
+    if (status == STARSTRUCK_VIRTIO_GPU_TEST_RESET_FAILED) {
+        /* The device ignored reset; keep everything it could read out of
+         * circulation. The frame stays mapped but unused. */
+        debug_write("STARSTRUCKOS: virtio-gpu reset failed (detail ");
+        debug_write_u64(result.detail);
+        debug_write("); frame and DMA pages withheld\r\n");
+    } else {
+        if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory,
+                &starstruck_physical_memory, command_page.phys, command_page.virt) ||
+            !starstruck_vmm_free_page_at(&starstruck_virtual_memory,
+                &starstruck_physical_memory, queue_page.phys, queue_page.virt))
+            kernel_panic("unable to release virtio-gpu DMA pages");
+        unmap_virtio_gpu_backing(backing.phys, VIRTIO_GPU_BACKING_PAGES);
+        if (!starstruck_pmm_free_contiguous(
+                &starstruck_physical_memory, backing.phys, VIRTIO_GPU_BACKING_PAGES))
+            kernel_panic("unable to release virtio-gpu frame");
+        if (status == STARSTRUCK_VIRTIO_GPU_TEST_OK) {
+            debug_write("STARSTRUCKOS: virtio-gpu drew a ");
+            debug_write_u64(result.width);
+            debug_write("x");
+            debug_write_u64(result.height);
+            debug_write(" test picture (");
+            debug_write_u64(result.flushes);
+            debug_write(" flushes); device reset; display stays on the GOP framebuffer\r\n");
+        } else {
+            debug_write("STARSTRUCKOS: virtio-gpu test picture failed (status ");
+            debug_write_u64(status);
+            debug_write(", detail ");
+            debug_write_u64(result.detail);
+            debug_write("); device reset; display stays on the GOP framebuffer\r\n");
+        }
+    }
+    unmap_virtio_region(&device_map);
+    unmap_virtio_region(&notify_map);
+    unmap_virtio_region(&common_map);
+}
+
 static void probe_virtio_devices(void)
 {
     const struct starstruck_pci_io io = starstruck_pci_native_io();
@@ -4935,6 +5107,7 @@ static void probe_virtio_devices(void)
         debug_write("STARSTRUCKOS: virtio-gpu devices: ");
         debug_write_u64(summary.virtio_gpu_devices);
         debug_write("; display stays on the GOP framebuffer\r\n");
+        run_virtio_gpu_test_picture(&summary);
     }
     exercise_virtio_blk_devices(&summary);
 }
