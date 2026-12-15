@@ -66,9 +66,26 @@ A user process can own one handle table
 - The hot syscall check (`starstruck_x64_user_process_validate`) does not walk
   the table, so system calls pay nothing for this.
 
+## Reaping a process
+
+`starstruck_x64_user_process_reap` (`kernel/x86_64/user_process_reap.h`)
+finishes a process whose task has ended, in ownership order: read the exit
+status (if it exited through the exit call), reap the scheduler task, close
+every handle through the release callback, then destroy the descriptor.
+Everything it can check (binding, table validity, a callback when handles are
+open, the task really being finished) is checked before anything is released,
+so a refusal leaves the process untouched. The ring-3 boot smoke now attaches
+a table with one handle and finishes through this call, so every boot checks
+that a real exit closes the handles.
+
+While adding it, `starstruck_x64_scheduler_reap` was fixed to refuse a task
+that is ready but has never run. Its stack is inactive too, and the old code
+released the task's address-space reference before the runtime refused to
+reap it, leaving a scheduled task without that reference.
+
 ## Next steps
 
-1. Allocate the table together with each launched process and run the close
-   step from the reaping path once processes can exit.
+1. Give processes launched from programs (`starstruck_x64_user_process_launch_elf`)
+   a table as part of launch.
 2. Add `close` and `duplicate` syscalls that go through the table.
 3. Use handles for the first IPC object (a bounded message channel).

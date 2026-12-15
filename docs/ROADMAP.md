@@ -107,7 +107,7 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 - Add a deterministic service manager and per-service memory/CPU budgets.
 - Keep the desktop and ordinary applications unprivileged.
 - Implement the default-deny privileged broker before exposing administrative operations.
-- Progress: a fixed-size, generation-checked per-process handle table with kinds and rights exists in Rust (`rust/kernel/src/handle_table.rs`, Dec 15, 2026); see `docs/architecture/handles.md`. Each user process can now own one table; destroy refuses while handles are open and a teardown step closes them all. Next: allocate a table for each launched process and close it when a process exits.
+- Progress: a fixed-size, generation-checked per-process handle table with kinds and rights exists in Rust (`rust/kernel/src/handle_table.rs`, Dec 15, 2026); see `docs/architecture/handles.md`. Each user process can now own one table; destroy refuses while handles are open, and `starstruck_x64_user_process_reap` finishes an ended process in order (exit status, reap, close handles, destroy). The ring-3 boot smoke uses it with a real handle (Dec 15, 2026). Next: give programs launched from ELF files a table at launch, then `close`/`duplicate` system calls.
 
 **Exit criteria:** isolated unprivileged processes can launch, communicate through validated IPC, be terminated/reaped safely, and cannot access another process's memory or privileged operations.
 

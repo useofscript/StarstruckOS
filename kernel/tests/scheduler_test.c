@@ -1,6 +1,8 @@
 #include "scheduler.h"
 #include "address_space.h"
+#include "handle_table.h"
 #include "user_process.h"
+#include "user_process_reap.h"
 #include "user_process_state.h"
 #include "syscall.h"
 
@@ -126,6 +128,17 @@ static int syscall_test_write(void *context, const char *bytes, size_t length)
         syscall_output[syscall_output_length + i] = bytes[i];
     syscall_output_length += length;
     return 1;
+}
+
+static uint32_t reap_test_release_calls;
+static uint32_t reap_test_released_objects;
+
+static void reap_test_release(void *context, uint32_t kind, uint32_t object)
+{
+    assert(context == NULL);
+    assert(kind == 3U || kind == 5U);
+    ++reap_test_release_calls;
+    reap_test_released_objects += object;
 }
 
 static uint64_t task_user_process(void *argument)
@@ -440,11 +453,22 @@ static void run_scheduler_test(void *unused)
          */
         {
             struct starstruck_x64_user_process scheduled_process = {0};
+            struct starstruck_handle_table handles;
             uint64_t scheduled_task_id = STARSTRUCK_TASK_INVALID_ID;
+            uint32_t handle = 0U;
+            uint64_t status = 0xFFU;
+            int status_valid = -1;
 
             assert(starstruck_x64_user_process_prepare(
                 &scheduled_process, &test_space,
                 TEST_USER_CODE_ENTRY, TEST_USER_STACK_TOP, 0x202U));
+            assert(starstruck_rust_handle_table_init(&handles) == STARSTRUCK_HANDLE_OK);
+            assert(starstruck_x64_user_process_attach_handles(
+                &scheduled_process, &handles));
+            assert(starstruck_rust_handle_insert(
+                &handles, 3U, 1U, 0x33U, &handle) == STARSTRUCK_HANDLE_OK);
+            assert(starstruck_rust_handle_insert(
+                &handles, 5U, 1U, 0x55U, &handle) == STARSTRUCK_HANDLE_OK);
             assert(starstruck_x64_user_process_schedule(
                 &scheduler, &scheduled_process, &scheduled_task_id));
             assert(scheduled_task_id != STARSTRUCK_TASK_INVALID_ID);
@@ -467,14 +491,55 @@ static void run_scheduler_test(void *unused)
                 }
                 assert(found_entry);
             }
+            {
+                /*
+                 * Ready but never run: its stack is inactive, yet it must not
+                 * be reaped, and its address-space reference must stay.
+                 */
+                uint32_t references_before = test_space.reference_count;
+                assert(!starstruck_x64_scheduler_reap(
+                    &scheduler, scheduled_task_id));
+                assert(test_space.reference_count == references_before);
+                assert(reap_test_release_calls == 0U);
+                assert(starstruck_x64_user_process_reap(
+                           &scheduler, &scheduled_process, scheduled_task_id,
+                           reap_test_release, NULL, &status, &status_valid) ==
+                    STARSTRUCK_X64_USER_PROCESS_REAP_ERROR_RUNNING);
+                assert(test_space.reference_count == references_before);
+                assert(reap_test_release_calls == 0U);
+                assert(starstruck_rust_handle_table_validate(&handles) == 2);
+                assert(starstruck_x64_user_process_is_bound_to(
+                    &scheduled_process, &scheduler, scheduled_task_id));
+                /* Open handles need a release callback; nothing changes. */
+                assert(starstruck_x64_user_process_reap(
+                           &scheduler, &scheduled_process, scheduled_task_id,
+                           NULL, NULL, NULL, NULL) ==
+                    STARSTRUCK_X64_USER_PROCESS_REAP_ERROR_ARGUMENT);
+                /* Wrong task id. */
+                assert(starstruck_x64_user_process_reap(
+                           &scheduler, &scheduled_process, scheduled_task_id + 1U,
+                           reap_test_release, NULL, NULL, NULL) ==
+                    STARSTRUCK_X64_USER_PROCESS_REAP_ERROR_ARGUMENT);
+            }
             assert(starstruck_task_runtime_terminate(
                 &runtime, scheduled_task_id));
-            assert(starstruck_x64_scheduler_reap(
-                &scheduler, scheduled_task_id));
-            assert(starstruck_x64_user_process_is_unbound(
-                &scheduled_process));
-            assert(starstruck_x64_user_process_destroy(
-                &scheduled_process));
+            {
+                uint32_t references_before = test_space.reference_count;
+                assert(starstruck_x64_user_process_reap(
+                           &scheduler, &scheduled_process, scheduled_task_id,
+                           reap_test_release, NULL, &status, &status_valid) ==
+                    STARSTRUCK_X64_USER_PROCESS_REAP_OK);
+                /* Terminated without the exit call: no status reported. */
+                assert(status_valid == 0);
+                assert(status == 0xFFU);
+                assert(reap_test_release_calls == 2U);
+                assert(reap_test_released_objects == 0x33U + 0x55U);
+                assert(starstruck_rust_handle_table_validate(&handles) == 0);
+                assert(!starstruck_x64_user_process_is_prepared(
+                    &scheduled_process));
+                /* Task binding and process reference are both gone. */
+                assert(test_space.reference_count == references_before - 2U);
+            }
         }
 
         assert(starstruck_address_space_unmap_user_page(
