@@ -85,6 +85,53 @@ static int syscall_current_process_valid(
     return 1;
 }
 
+int32_t starstruck_x64_channel_connect(
+    struct starstruck_channel_pool *pool,
+    struct starstruck_handle_table *first_table,
+    struct starstruck_handle_table *second_table,
+    uint32_t *first_handle_out,
+    uint32_t *second_handle_out)
+{
+    uint32_t endpoints[2] = {0U, 0U};
+    uint32_t handles[2] = {0U, 0U};
+    uint32_t unused_kind = 0U;
+    uint32_t unused_object = 0U;
+    int32_t result;
+
+    if (first_handle_out != NULL)
+        *first_handle_out = 0U;
+    if (second_handle_out != NULL)
+        *second_handle_out = 0U;
+    if (pool == NULL || first_table == NULL || second_table == NULL ||
+        first_handle_out == NULL || second_handle_out == NULL)
+        return -(int32_t)STARSTRUCK_SYSCALL_EINVAL;
+
+    /* Each endpoint starts with one reference: the handle made for it. */
+    result = starstruck_rust_channel_create(pool, &endpoints[0], &endpoints[1]);
+    if (result != STARSTRUCK_CHANNEL_OK)
+        return result;
+    result = starstruck_rust_handle_insert(first_table,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHTS,
+        endpoints[0], &handles[0]);
+    if (result == STARSTRUCK_HANDLE_OK) {
+        result = starstruck_rust_handle_insert(second_table,
+            STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHTS,
+            endpoints[1], &handles[1]);
+        if (result != STARSTRUCK_HANDLE_OK)
+            (void)starstruck_rust_handle_close(
+                first_table, handles[0], &unused_kind, &unused_object);
+    }
+    if (result != STARSTRUCK_HANDLE_OK) {
+        /* No handle survived, so drop both starting references. */
+        (void)starstruck_rust_channel_release(pool, endpoints[0]);
+        (void)starstruck_rust_channel_release(pool, endpoints[1]);
+        return result;
+    }
+    *first_handle_out = handles[0];
+    *second_handle_out = handles[1];
+    return 0;
+}
+
 static int64_t syscall_write(
     struct starstruck_x64_syscall_context *context,
     struct starstruck_x64_user_process *process,
@@ -217,10 +264,9 @@ static int64_t syscall_channel_create(
 {
     struct starstruck_address_space *space;
     struct starstruck_handle_table *table;
-    uint32_t endpoints[2] = {0U, 0U};
     uint32_t handles[2] = {0U, 0U};
-    uint32_t unused_kind = 0U;
-    uint32_t unused_object = 0U;
+    uint32_t kind = 0U;
+    uint32_t object = 0U;
     int64_t checked;
     int32_t live;
     int32_t result;
@@ -244,36 +290,18 @@ static int64_t syscall_channel_create(
     if (live > (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS - 2)
         return -STARSTRUCK_SYSCALL_EMFILE;
 
-    /* Each endpoint starts with one reference: the handle made for it. */
-    result = starstruck_rust_channel_create(
-        context->channels, &endpoints[0], &endpoints[1]);
-    if (result != STARSTRUCK_CHANNEL_OK)
+    result = starstruck_x64_channel_connect(
+        context->channels, table, table, &handles[0], &handles[1]);
+    if (result != 0)
         return result;
-    result = starstruck_rust_handle_insert(table,
-        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHTS,
-        endpoints[0], &handles[0]);
-    if (result == STARSTRUCK_HANDLE_OK) {
-        result = starstruck_rust_handle_insert(table,
-            STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHTS,
-            endpoints[1], &handles[1]);
-        if (result != STARSTRUCK_HANDLE_OK)
-            (void)starstruck_rust_handle_close(
-                table, handles[0], &unused_kind, &unused_object);
-    }
-    if (result == STARSTRUCK_HANDLE_OK &&
-        !starstruck_address_space_copy_to_user(
+    if (!starstruck_address_space_copy_to_user(
             space, pair_out, handles, sizeof(handles))) {
-        (void)starstruck_rust_handle_close(
-            table, handles[0], &unused_kind, &unused_object);
-        (void)starstruck_rust_handle_close(
-            table, handles[1], &unused_kind, &unused_object);
-        result = -(int32_t)STARSTRUCK_SYSCALL_EFAULT;
-    }
-    if (result != STARSTRUCK_HANDLE_OK) {
-        /* No handle survived, so drop both starting references. */
-        (void)starstruck_rust_channel_release(context->channels, endpoints[0]);
-        (void)starstruck_rust_channel_release(context->channels, endpoints[1]);
-        return result;
+        /* Take both handles back and drop the references they held. */
+        for (size_t i = 0U; i < 2U; ++i)
+            if (starstruck_rust_handle_close(table, handles[i], &kind, &object) ==
+                STARSTRUCK_HANDLE_OK)
+                (void)starstruck_rust_channel_release(context->channels, object);
+        return -STARSTRUCK_SYSCALL_EFAULT;
     }
     return 0;
 }

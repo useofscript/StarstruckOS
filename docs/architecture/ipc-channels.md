@@ -2,7 +2,8 @@
 
 Status: programs can create channels and send and receive through handles
 (system calls 5 to 7). The channel object is in Rust; the ring-3 boot smoke
-runs a real round trip.
+runs a real round trip, and a second smoke has two separate programs talk
+through one channel that the kernel connected before they started.
 
 ## What a channel is
 
@@ -76,8 +77,27 @@ kernel use more memory.
 - **Cost:** the kernel's pool is 4,488 bytes of `.bss`; the calls add about
   1.4 KB of code. Each call does a fixed amount of work.
 
+## Connecting two programs
+
+`starstruck_x64_channel_connect(pool, first_table, second_table, ...)` makes
+a channel and puts one end, with send and receive rights, into each of two
+handle tables. The kernel uses it to join two programs before they run. In a
+fresh table that end is the first handle, `STARSTRUCK_HANDLE_FIRST`
+(`0x10001`), so a program can find it without being told, like a startup
+handle. It is all or nothing: if the second table is full, the first keeps no
+handle and the pool keeps no channel. `channel_create` uses the same function
+with one table for both ends.
+
+The boot smoke "two-program channel smoke" runs this with two programs in
+separate address spaces: one sends "ping", the other answers "pong", and
+while a message has not arrived yet each one yields so the other can run.
+Reaping the first program closes its end; reaping the second frees the
+channel.
+
 ## Next steps
 
-1. Pass a channel handle to another program, so two programs can talk (this
-   needs a way to start a program with a handle from its parent).
-2. A blocking receive once the scheduler can put a task to sleep.
+1. Let a program start another program and pass it a handle (a launch call
+   that takes handles from the parent), so programs, not only the kernel,
+   can connect to each other.
+2. A blocking receive once the scheduler can put a task to sleep, so a
+   waiting program stops yielding in a loop.

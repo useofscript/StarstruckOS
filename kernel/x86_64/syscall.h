@@ -26,6 +26,7 @@
     (STARSTRUCK_X64_CHANNEL_RIGHT_SEND | STARSTRUCK_X64_CHANNEL_RIGHT_RECEIVE)
 
 struct starstruck_channel_pool;
+struct starstruck_handle_table;
 
 typedef int (*starstruck_x64_syscall_write_fn)(
     void *context, const char *bytes, size_t length);
@@ -69,6 +70,21 @@ int starstruck_x64_kernel_object_retain(
     void *context, uint32_t kind, uint32_t object);
 void starstruck_x64_kernel_object_release(
     void *context, uint32_t kind, uint32_t object);
+
+/*
+ * Make a channel and put one end, with send and receive rights, into each
+ * table: this is how the kernel connects two programs before they run. The
+ * two tables may be the same. All or nothing: returns 0 and both handles,
+ * or a negative errno (-EINVAL bad arguments, -ENFILE no free channel,
+ * -EMFILE a table is full) with no handle and no channel left behind. Each
+ * handle owns its end's reference, so close and teardown clean up.
+ */
+int32_t starstruck_x64_channel_connect(
+    struct starstruck_channel_pool *pool,
+    struct starstruck_handle_table *first_table,
+    struct starstruck_handle_table *second_table,
+    uint32_t *first_handle_out,
+    uint32_t *second_handle_out);
 
 /*
  * Dispatch a normalized vector-0x80 frame. Returns zero without changing the

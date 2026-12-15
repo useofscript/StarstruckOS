@@ -745,6 +745,81 @@ static void test_channel_create_failures_leave_nothing_behind(void)
         (int32_t)(2U * STARSTRUCK_CHANNEL_SLOTS));
 }
 
+static struct starstruck_handle_table test_peer_handles;
+
+static void test_connect_puts_one_end_in_each_table(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    uint32_t mine = 0U, theirs = 0U, kind = 0U, rights = 0U, object = 0U;
+    uint8_t message[64];
+    uint32_t length = 0U;
+    reset_fixture();
+    assert(starstruck_rust_handle_table_init(&test_peer_handles) ==
+        STARSTRUCK_HANDLE_OK);
+
+    assert(starstruck_x64_channel_connect(&test_channels, &test_handles,
+        &test_peer_handles, &mine, &theirs) == 0);
+    /* Fresh tables: each program finds its end at the first handle. */
+    assert(mine == STARSTRUCK_HANDLE_FIRST && theirs == STARSTRUCK_HANDLE_FIRST);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 1);
+    assert(starstruck_rust_handle_table_validate(&test_peer_handles) == 1);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 1);
+    assert(starstruck_rust_handle_describe(&test_peer_handles, theirs, &kind,
+        &rights, &object) == STARSTRUCK_HANDLE_OK);
+    assert(kind == STARSTRUCK_X64_OBJECT_KIND_CHANNEL &&
+        rights == STARSTRUCK_X64_CHANNEL_RIGHTS);
+
+    /* This program sends with a system call; the peer's end receives it. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        mine, TEST_USER_BUFFER, 3U) == 0);
+    assert(starstruck_rust_channel_receive(&test_channels, object, message,
+        sizeof(message), &length) == STARSTRUCK_CHANNEL_OK);
+    assert(length == 3U && message[0] == test_user_bytes[0] &&
+        message[2] == test_user_bytes[2]);
+
+    /* Closing the peer's end lets this program see it went away. */
+    assert(starstruck_rust_handle_close(&test_peer_handles, theirs, &kind,
+        &object) == STARSTRUCK_HANDLE_OK);
+    starstruck_x64_kernel_object_release(&test_channels, kind, object);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        mine, TEST_USER_OUT, 64U) == -32);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CLOSE, mine, 0U, 0U) == 0);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
+}
+
+static void test_connect_is_all_or_nothing(void)
+{
+    uint32_t first = 7U, second = 7U, filler = 0U;
+    reset_fixture();
+    assert(starstruck_rust_handle_table_init(&test_peer_handles) ==
+        STARSTRUCK_HANDLE_OK);
+
+    assert(starstruck_x64_channel_connect(NULL, &test_handles,
+        &test_peer_handles, &first, &second) == -22);
+    assert(first == 0U && second == 0U);
+    assert(starstruck_x64_channel_connect(&test_channels, NULL,
+        &test_peer_handles, &first, &second) == -22);
+    assert(starstruck_x64_channel_connect(&test_channels, &test_handles,
+        &test_peer_handles, NULL, &second) == -22);
+
+    /* The second table is full: the first keeps no handle, the pool no channel. */
+    while (starstruck_rust_handle_table_validate(&test_peer_handles) <
+           (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS)
+        assert(starstruck_rust_handle_insert(&test_peer_handles, TEST_KIND,
+            TEST_READ, TEST_OBJECT, &filler) == STARSTRUCK_HANDLE_OK);
+    assert(starstruck_x64_channel_connect(&test_channels, &test_handles,
+        &test_peer_handles, &first, &second) == -24);
+    assert(first == 0U && second == 0U);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 0);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
+
+    /* The same table may hold both ends. */
+    assert(starstruck_x64_channel_connect(&test_channels, &test_handles,
+        &test_handles, &first, &second) == 0);
+    assert(first != second);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 2);
+}
+
 static void test_kernel_object_callbacks(void)
 {
     uint32_t a = 0U, b = 0U;
@@ -786,5 +861,7 @@ int main(void)
     test_channel_rights_kinds_and_arguments();
     test_channel_create_failures_leave_nothing_behind();
     test_kernel_object_callbacks();
+    test_connect_puts_one_end_in_each_table();
+    test_connect_is_all_or_nothing();
     return 0;
 }
