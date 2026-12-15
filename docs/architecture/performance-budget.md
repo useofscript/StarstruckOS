@@ -56,8 +56,8 @@ Toolchain: GCC 13.3.0, GNU ld 2.42, Rust 1.100.1, QEMU 8.2.2, OVMF 2024.02 (Ubun
 
 | Measure | Value | Budget | Headroom |
 |---|---|---|---|
-| Kernel RAM | 7,032 KiB (image 856, stack 64, frame metadata 2,048, allocated 4,064, of which 4,000 is the desktop back buffer) | 7,568 KiB | about 536 KiB, room for normal kernel growth before someone must look |
-| RAM not free for programs | 14,176 KiB (52,764 before boot-services memory was reclaimed) | 16,384 KiB (16 MiB) | about 2.2 MiB, for firmware, loader or desktop changes |
+| Kernel RAM | 7,016 KiB (image 840, stack 64, frame metadata 2,048, allocated 4,064, of which 4,000 is the desktop back buffer) | 7,552 KiB | about 536 KiB, room for normal kernel growth before someone must look |
+| RAM not free for programs | 14,160 KiB (52,764 before boot-services memory was reclaimed) | 16,384 KiB (16 MiB) | about 2.2 MiB, for firmware, loader or desktop changes |
 | Kernel boot | 1,054 ms | 1,100 ms | about 4%; the desktop changes of Dec 14 and 15 (#242, #243) took it from about 886 ms, so the next desktop drawing work needs to win time back |
 | Total boot | 3,218 ms (firmware and loader 2,164, of which 1,000 is the menu wait) | 3,500 ms | about 8% |
 
@@ -90,3 +90,4 @@ What to do:
 | 2026-12-14 | Kernel RAM 9,728 → 9,632 KiB | Each task's saved CPU state area shrank from 4 KiB to 1 KiB (x87, SSE and AVX need 832 bytes), which took 96 KiB off the kernel image. The budget drops by the same amount, keeping the same ~0.5 MiB headroom. |
 | 2026-12-15 | Kernel RAM 9,632 → 7,592 KiB | Frame metadata records went from 8 to 4 bytes per page (boot-info v5), so the table went from 4,088 to 2,048 KiB. Measured kernel RAM 7,032 KiB and "not free" 14,176 KiB (on main as of #241). The kernel budget drops by the same 2,040 KiB. The "not free" budget stays at 16 MiB on purpose: the desktop back buffer had left it only ~170 KiB of room, and this gives about 2.2 MiB back for firmware, loader and desktop changes. |
 | 2026-12-15 | Kernel RAM 7,592 → 7,568 KiB | Address-space mapping records went from 32 to 16 bytes, so each address space is 4,192 bytes instead of 8,288 and the six boot-smoke spaces in kernel `.bss` shrink by 24 KiB. Main had grown to 7,056 KiB (image 880) after #247; this brings it back to 7,032 KiB (image 856) and "not free" to 14,176 KiB. The kernel budget drops by the same 24 KiB. |
+| 2026-12-15 | Kernel RAM 7,568 → 7,552 KiB | The boot self-tests now share two address-space objects instead of six (they run one after another and each is destroyed and zeroed before the next), so kernel `.bss` is 16 KiB smaller. Measured kernel RAM 7,016 KiB (image 840) and "not free" 14,160 KiB. The kernel budget drops by the same 16 KiB. |
