@@ -109,6 +109,20 @@ the setup defaults, remembers the switches until restart, answers every
 action with "not connected yet", and the page says "SAMPLE DATA". Pause,
 "Update from a file" and the history list come in later steps.
 
+**Security (built).** `kernel/x86_64/security_page.c` shows five rows, each
+a coloured dot, a name, a one-word state and one plain line: Secure Boot,
+the startup files check (did this start match the signed boot manifest),
+recovery (Fyxa Sentinel ready, missing or damaged), the last problem in the
+crash and boot records, and the virus and threat check, which says "not
+built yet" because there is none. Under them a recovery points card has
+"Make one" and "Open recovery" (restart into Sentinel; offered only while
+recovery is ready, and the first press asks, the second sends). The page
+talks only to `kernel/x86_64/security_source.h`. Until Security and
+recovery fill it, a placeholder reports every fact as unknown, never as on,
+answers both buttons with "not connected yet", and the page says "SAMPLE
+DATA". The boot-info `SECURE_BOOT` flag is not read: the loader never sets
+it yet, so it would wrongly say "off" on every machine.
+
 ### 2.5 Other must-haves that fit the vision
 
 | App | Why | Waits for |
@@ -219,6 +233,10 @@ the page's commands to `apply` (`kernel/x86_64/update_source.h`).
 3. **Sentinel status:** recovery image present and verified, last crash
    record summary (code and time only, no memory contents), and the list
    of recovery points.
+   The Security page reads these through `struct starstruck_security_view`
+   and sends "make a recovery point" and "restart into recovery" as
+   commands (`kernel/x86_64/security_source.h`); it also needs Secure Boot
+   and the manifest check result from the loader.
 4. **Settings store:** where the owner's choices (privacy switches, Fyxa
    permissions, update reminder) are saved and read back, with the same
    checks as `check-setup-defaults.py`. Until then Settings changes last
@@ -269,8 +287,7 @@ the real thing in one line of `kernel.c`.
 3. Done: Task Manager with both tabs, using today's kernel data;
    Ctrl+Shift+Esc opens it from anywhere. CPU use waits for idle ticks
    from Kernel core (3.1). A start menu link follows separately.
-4. Updates and Security pages, on clearly marked placeholder data.
-   Updates first, then Security.
+4. Done: Updates and Security pages, on clearly marked placeholder data.
 5. Accounts, Fyxa, Time and language pages.
 6. Notepad and Calculator as their own windows.
 7. File Explorer improvements, one at a time.
