@@ -29,6 +29,7 @@
 #include "task_manager_app.h"
 #include "calculator_app.h"
 #include "notepad_app.h"
+#include "audio_engine.h"
 #include "audio_menu.h"
 #include "sound_page.h"
 #include "update_source.h"
@@ -138,7 +139,8 @@ static struct starstruck_notepad_state starstruck_notepad_app;
  * The sound menu. Until the Drivers work gives the desktop a real sound
  * driver, it shows clearly marked sample devices (audio_source.c).
  */
-static struct starstruck_audio_placeholder starstruck_audio_sample;
+/* The real sound backend: drivers add devices, the sound menu reads it. */
+static struct starstruck_audio_engine starstruck_audio_engine_state;
 static struct starstruck_audio_backend starstruck_audio_backend_state;
 static struct starstruck_audio_menu starstruck_audio_menu_state;
 /* Settings > Sound: the devices and their drivers. */
@@ -3791,8 +3793,10 @@ static __attribute__((noreturn)) void start_desktop_session(
         starstruck_taskmgr_init(&starstruck_task_manager_app);
         starstruck_calc_init(&starstruck_calculator_app);
         starstruck_notepad_init(&starstruck_notepad_app);
-        starstruck_audio_placeholder_init(&starstruck_audio_sample,
-            &starstruck_audio_backend_state);
+        /* The sound menu shows what the drivers found, not sample devices. */
+        if (!starstruck_audio_engine_attach(&starstruck_audio_engine_state,
+                &starstruck_audio_backend_state))
+            kernel_panic("unable to attach the audio engine");
         starstruck_audio_menu_init(&starstruck_audio_menu_state);
         starstruck_sound_page_init(&starstruck_sound_page_state);
         starstruck_update_placeholder_init(&starstruck_update_sample,
@@ -4874,6 +4878,8 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
     struct starstruck_hda_report report;
     uint32_t command_status;
     uint32_t original_command;
+    uint32_t pci_ids;
+    uint32_t listed;
     uint32_t status;
     uint32_t i;
 
@@ -4923,6 +4929,11 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
                 PCI_COMMAND_INTX_DISABLE))
         kernel_panic("unable to enable HD Audio bus mastering");
 
+    /* Vendor in the low half, device in the high half; shown in the menu. */
+    if (!starstruck_pci_read(function->io, function->bus, function->device, function->function,
+            0U, &pci_ids))
+        kernel_panic("unable to read HD Audio PCI ids");
+
     for (i = 0U; i < sizeof(report); ++i)
         ((uint8_t *)&report)[i] = 0U;
     status = starstruck_rust_hda_start_and_list(&mmio, &report);
@@ -4949,6 +4960,11 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
     if (status == STARSTRUCK_HDA_START_OK) {
         report_hda_jacks(&report);
         report_hda_tone(&report);
+        listed = starstruck_rust_hda_add_to_engine(&starstruck_audio_engine_state, &report,
+            (uint16_t)(pci_ids & 0xFFFFU), (uint16_t)(pci_ids >> 16));
+        debug_write("STARSTRUCKOS: sound menu lists HD Audio jacks: ");
+        debug_write_u64(listed);
+        debug_write("\r\n");
     } else if (status != STARSTRUCK_HDA_START_STOP_FAILED) {
         debug_write("STARSTRUCKOS: HD Audio start-up stopped (error ");
         debug_write_u64(status);
@@ -5206,6 +5222,9 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     test_kernel_heap_runtime();
     test_legacy_timer_interrupt();
     test_ps2_keyboard_controller();
+    /* Before the drivers, which add the devices they find to it. */
+    if (!starstruck_audio_engine_init(&starstruck_audio_engine_state))
+        kernel_panic("unable to set up the audio engine");
     probe_virtio_devices();
     debug_write("STARSTRUCKOS: boot-info v4, frame metadata, and bootstrap stack validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");

@@ -14,7 +14,7 @@
 //! timer), and every wait gives up quietly: a controller that misbehaves
 //! means no sound, never a stuck boot.
 
-use crate::audio::engine::OUTPUT;
+use crate::audio::engine::{AudioEngine, DRIVER_WORKING, NewDevice, OUTPUT};
 use crate::drivers::hda_codec::{self, CodecBus, Endpoint, EndpointList, MAX_ENDPOINTS};
 use crate::drivers::hda_stream::{self, StreamError};
 use crate::drivers::pic_pit::{HardwarePorts, PitClock, pit_read_count};
@@ -694,6 +694,75 @@ pub unsafe extern "C" fn starstruck_rust_hda_start_and_list(
     result.status
 }
 
+/// What the sound menu shows for every HD Audio jack.
+pub const DRIVER_NAME: &[u8] = b"Intel HD Audio";
+pub const DRIVER_VERSION: &[u8] = b"0.1";
+pub const DRIVER_BUS: &[u8] = b"PCI";
+/// The format the driver plays: 48 kHz, 16-bit.
+pub const DRIVER_SAMPLE_RATE: u32 = 48_000;
+pub const DRIVER_BITS: u8 = 16;
+
+/// Puts the jacks a successful start-up found into the audio engine, so the
+/// sound menu lists them. `vendor_id` and `device_id` are the controller's
+/// PCI ids, shown in the menu's driver details. Returns how many jacks were
+/// added; jacks that do not fit (the engine keeps 4 per direction) are left
+/// out, and a failed start-up adds nothing.
+pub fn add_to_engine(
+    engine: &mut AudioEngine,
+    report: &HdaReport,
+    vendor_id: u16,
+    device_id: u16,
+) -> u32 {
+    if report.status != REPORT_OK {
+        return 0;
+    }
+    let count = (report.endpoint_count as usize).min(MAX_ENDPOINTS);
+    let mut added = 0;
+    for jack in &report.endpoints[..count] {
+        let device = NewDevice {
+            direction: usize::from(jack.direction),
+            kind: jack.kind,
+            channels: jack.channels,
+            name: &jack.name,
+            driver: DRIVER_NAME,
+            version: DRIVER_VERSION,
+            bus: DRIVER_BUS,
+            vendor_id,
+            device_id,
+            sample_rate: DRIVER_SAMPLE_RATE,
+            bits: DRIVER_BITS,
+            status: DRIVER_WORKING,
+        };
+        if engine.add_device(&device).is_ok() {
+            added += 1;
+        }
+    }
+    added
+}
+
+/// C entry point for [`add_to_engine`]. Returns how many jacks were added
+/// (0 when either pointer is null).
+///
+/// # Safety
+///
+/// `engine` must be null or an engine set up with
+/// `starstruck_audio_engine_init`, not otherwise in use during the call.
+/// `report` must be null or a report filled by
+/// `starstruck_rust_hda_start_and_list`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_hda_add_to_engine(
+    engine: *mut AudioEngine,
+    report: *const HdaReport,
+    vendor_id: u16,
+    device_id: u16,
+) -> u32 {
+    // SAFETY: forwarded caller contract.
+    match unsafe { (engine.as_mut(), report.as_ref()) } {
+        (Some(engine), Some(report)) => add_to_engine(engine, report, vendor_id, device_id),
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -1084,6 +1153,48 @@ mod tests {
         assert_eq!(hw.rirbctl & RING_RUN, 0);
         assert_eq!(hw.gctl & GCTL_CRST, 0);
         assert_eq!(hw.writes_after_stop, 0);
+    }
+
+    #[test]
+    fn lists_the_jacks_in_the_sound_menu() {
+        let mut hw = FakeHda::new();
+        let report = start_and_list(&mut hw, 0);
+        let mut engine = AudioEngine::new();
+        assert_eq!(add_to_engine(&mut engine, &report, 0x8086, 0x293E), 2);
+        let state = engine.snapshot();
+        assert_eq!(state.count, [1, 1]);
+        assert_eq!(state.sample_data, 0);
+        let out = engine.default_device(OUTPUT).unwrap();
+        assert_eq!(&out.name[..9], b"LINE OUT\0");
+        assert_eq!(out.kind, report.endpoints[0].kind);
+        let input = engine.default_device(INPUT).unwrap();
+        assert_eq!(&input.name[..8], b"LINE IN\0");
+        let info = engine.driver_info(out.id).unwrap();
+        assert_eq!(&info.driver[..15], b"Intel HD Audio\0");
+        assert_eq!((info.vendor_id, info.device_id), (0x8086, 0x293E));
+        assert_eq!((info.sample_rate, info.bits), (48_000, 16));
+        assert_eq!(info.status, DRIVER_WORKING);
+    }
+
+    #[test]
+    fn a_failed_start_adds_nothing_to_the_sound_menu() {
+        let mut report = HdaReport::default();
+        report.status = REPORT_BAD_ARGUMENT;
+        report.endpoint_count = 1;
+        let mut engine = AudioEngine::new();
+        assert_eq!(add_to_engine(&mut engine, &report, 0, 0), 0);
+        assert_eq!(engine.snapshot().count, [0, 0]);
+        // SAFETY: null pointers are refused before any use.
+        unsafe {
+            assert_eq!(
+                starstruck_rust_hda_add_to_engine(core::ptr::null_mut(), &report, 0, 0),
+                0
+            );
+            assert_eq!(
+                starstruck_rust_hda_add_to_engine(&mut engine, core::ptr::null(), 0, 0),
+                0
+            );
+        }
     }
 
     #[test]
