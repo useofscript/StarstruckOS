@@ -7,3 +7,8 @@ description = "Fyxa WRAITH pure logic: definitions, matching and launch decision
 
 [lib]
 crate-type = ["rlib"]
+
+# SHA-256 for the hash list (docs/security/CRYPTO_DECISION.md, "SHA-256 for
+# Fyxa WRAITH"). Exact version; no default features, so no allocator.
+[dependencies]
+sha2 = { version = "=0.11.3", default-features = false }

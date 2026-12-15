@@ -96,7 +96,7 @@ One file, `wraith.defs`, read-only, memory-mapped so its pages are shared and ca
 
 Limits: at most 262,144 hashes, 4,096 patterns, 65,536 names, 16 MiB in total. Anything malformed (bad magic or version, sizes that do not add up, tables overlapping or outside the file, unsorted or duplicate hashes, name indexes out of range, pattern lengths out of range, non-zero reserved bytes) is refused as a whole. A refused file never half-loads.
 
-**Why SHA-256 for the hash list:** public malware hash lists use SHA-256, so the format can hold entries from them later without converting. Monocypher (CRYPTO_DECISION.md) has SHA-512 and BLAKE2b but not SHA-256, so the SHA-256 implementation is a separate decision, to be added to CRYPTO_DECISION.md before WRAITH hashes anything. The library code takes hashes from its caller, so nothing here depends on that choice.
+**Why SHA-256 for the hash list:** public malware hash lists use SHA-256, so the format can hold entries from them later without converting. Monocypher (CRYPTO_DECISION.md) has SHA-512 and BLAKE2b but not SHA-256, so WRAITH uses RustCrypto `sha2` (CRYPTO_DECISION.md, "SHA-256 for Fyxa WRAITH") through `rust/wraith/src/sha256.rs`. The scan code takes its hasher from the caller, so tests and other callers can still pass their own.
 
 ## 5. Definitions updates
 
@@ -213,6 +213,6 @@ Each step is a small PR with host tests; steps 1 to 4 need nothing from other ar
 4. Launch decision (pure logic over origin, signature, hash and pattern results, allow-list, mode). **Done** (`rust/wraith/src/launch.rs`).
 4a. Quarantine record format and masking. **Done** (`rust/wraith/src/quarantine.rs`).
 5. Whole-file scan function (hash + patterns in one pass) over a caller's reader, with the SHA-256 implementation passed in by the caller. **Done** (`rust/wraith/src/scan.rs`).
-5a. SHA-256 library decision added to CRYPTO_DECISION.md. **Waiting on the owner:** it brings in outside code with its own licence (see §4).
+5a. SHA-256 library decision added to CRYPTO_DECISION.md. **Done** (RustCrypto `sha2`, `rust/wraith/src/sha256.rs`).
 6. Definitions-only update bundle kind.
 7. The WRAITH service and scanner worker, once processes, IPC, the broker and Storage exist.
