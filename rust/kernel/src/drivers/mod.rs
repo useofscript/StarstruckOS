@@ -1,8 +1,12 @@
-//! Device drivers ported from the C kernel.
+//! Device drivers.
 //!
-//! Each driver keeps the C ABI that the existing kernel callers use, so a
-//! port changes where the code lives without changing how it is called.
+//! Drivers ported from the C kernel keep the C ABI that the existing kernel
+//! callers use, so a port changes where the code lives without changing how
+//! it is called. `display` is new: the interface every display driver (GOP
+//! framebuffer now, virtio-gpu next) implements; see
+//! `docs/architecture/display-driver.md`.
 
+pub mod display;
 pub mod pic_pit;
 pub mod pointer;
 pub mod ps2_controller;
