@@ -26,6 +26,7 @@
 #include "desktop_layout.h"
 #include "desktop_manager.h"
 #include "settings_app.h"
+#include "task_manager_app.h"
 #include "shell.h"
 #include "vfs.h"
 #include "explorer_paging.h"
@@ -116,6 +117,7 @@ static struct starstruck_desktop_layout starstruck_desktop_layout_state;
 static struct starstruck_desktop_manager starstruck_desktop_manager_state;
 /* Settings app state (docs/architecture/builtin-apps.md 2.1). */
 static struct starstruck_settings_state starstruck_settings_app;
+static struct starstruck_taskmgr_state starstruck_task_manager_app;
 static struct starstruck_renderer2d starstruck_desktop_renderer;
 /* RAM copy of the screen the desktop draws into before showing a frame. */
 static struct starstruck_renderer2d starstruck_desktop_back_renderer;
@@ -1722,6 +1724,52 @@ static void desktop_draw_settings(struct starstruck_renderer2d *target)
         &starstruck_settings_app, &info);
 }
 
+/* Task Manager: what it shows, read from state the kernel already keeps. */
+static void desktop_task_manager_info(struct starstruck_taskmgr_info *info)
+{
+    size_t i;
+    const struct starstruck_task_manager *tasks =
+        &starstruck_task_runtime_state.manager;
+    info->open_apps = starstruck_desktop_manager_open_apps(
+        &starstruck_desktop_manager_state);
+    info->active_app = (uint32_t)starstruck_desktop_manager_state.active_app;
+    info->window_visible = starstruck_desktop_manager_state.window_visible;
+    info->memory_total_kib = starstruck_physical_memory.managed_pages * 4U;
+    info->memory_used_kib = starstruck_physical_memory.allocated_pages * 4U;
+    info->tasks_running = 0U;
+    info->tasks_ready = 0U;
+    info->tasks_waiting = 0U;
+    for (i = 0U; i < tasks->capacity && i < STARSTRUCK_TASK_MAX_COUNT; ++i) {
+        if (tasks->tasks[i].state == STARSTRUCK_TASK_RUNNING)
+            ++info->tasks_running;
+        else if (tasks->tasks[i].state == STARSTRUCK_TASK_READY)
+            ++info->tasks_ready;
+        else if (tasks->tasks[i].state == STARSTRUCK_TASK_BLOCKED)
+            ++info->tasks_waiting;
+    }
+    /* The PIT runs at 100 Hz (pit_start above). */
+    info->uptime_seconds = starstruck_timer_ticks / 100U;
+}
+
+static int desktop_task_manager_visible(void)
+{
+    return starstruck_desktop_manager_ready != 0U &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_TASK_MANAGER;
+}
+
+static void desktop_draw_task_manager(struct starstruck_renderer2d *target)
+{
+    struct starstruck_taskmgr_info info;
+    struct starstruck_desktop_rect body;
+    desktop_window_body(&body);
+    desktop_task_manager_info(&info);
+    (void)starstruck_taskmgr_sample(&starstruck_task_manager_app, &info);
+    starstruck_taskmgr_draw(target, body.x, body.y, body.width, body.height,
+        &starstruck_task_manager_app, &info);
+}
+
 /* Draw the whole desktop scene (wallpaper, taskbar, window, start menu). */
 static void desktop_draw_scene(struct starstruck_renderer2d *target)
 {
@@ -1764,6 +1812,9 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
         if (starstruck_desktop_manager_state.active_app ==
             STARSTRUCK_DESKTOP_APP_SETTINGS)
             desktop_draw_settings(target);
+        else if (starstruck_desktop_manager_state.active_app ==
+                 STARSTRUCK_DESKTOP_APP_TASK_MANAGER)
+            desktop_draw_task_manager(target);
     }
     starstruck_renderer2d_start_menu(target,
         &starstruck_desktop_layout_state);
@@ -2027,6 +2078,25 @@ static void desktop_pointer_event(
                 body.width, body.height,
                 state->x - body.x, state->y - body.y);
         }
+        if (changed == 0 && desktop_task_manager_visible() &&
+            (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+            (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U) {
+            struct starstruck_desktop_rect body;
+            struct starstruck_taskmgr_info info;
+            uint32_t end_app = 0U;
+            int click;
+            desktop_window_body(&body);
+            desktop_task_manager_info(&info);
+            click = starstruck_taskmgr_click(&starstruck_task_manager_app,
+                &info, body.width, body.height,
+                state->x - body.x, state->y - body.y, &end_app);
+            if (click == STARSTRUCK_TASKMGR_CLICK_END_TASK)
+                (void)starstruck_desktop_manager_end_app(
+                    &starstruck_desktop_manager_state,
+                    &starstruck_desktop_layout_state,
+                    (enum starstruck_desktop_app)end_app);
+            changed = click != STARSTRUCK_TASKMGR_CLICK_NONE;
+        }
         /*
          * A drag step that only moved the window: redraw just where it was
          * and where it is now (a full redraw costs far more on slow
@@ -2240,6 +2310,23 @@ static void desktop_keyboard_event(
     (void)context;
     if (event == 0 || event->pressed == 0U)
         return;
+
+    /* Ctrl+Shift+Esc opens Task Manager from anywhere, as on Windows. */
+    if (starstruck_event_loop_is_system_shortcut(event)) {
+        if (starstruck_desktop_manager_ready != 0U &&
+            starstruck_desktop_manager_launch_app(
+                &starstruck_desktop_manager_state,
+                &starstruck_desktop_layout_state,
+                STARSTRUCK_DESKTOP_APP_TASK_MANAGER)) {
+            (void)starstruck_desktop_layout_set_start_menu_open(
+                &starstruck_desktop_layout_state, 0U);
+            starstruck_browser_address_focus = 0U;
+            (void)starstruck_event_loop_set_terminal_focus(
+                &starstruck_event_loop_state, 0);
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        return;
+    }
 
     if (starstruck_desktop_manager_state.active_app ==
         STARSTRUCK_DESKTOP_APP_BROWSER) {
@@ -2607,7 +2694,11 @@ static void desktop_command_line(void *context, const char *line, size_t length)
 static int desktop_input_pending(void)
 {
     return starstruck_keyboard_state.head != starstruck_keyboard_state.tail ||
-        starstruck_pointer_events.head != starstruck_pointer_events.tail;
+        starstruck_pointer_events.head != starstruck_pointer_events.tail ||
+        /* Task Manager on screen: wake once a second for its memory graph. */
+        (desktop_task_manager_visible() &&
+         starstruck_taskmgr_sample_due(&starstruck_task_manager_app,
+             starstruck_timer_ticks / 100U));
 }
 
 static uint64_t desktop_event_task(void *context)
@@ -2626,6 +2717,19 @@ static uint64_t desktop_event_task(void *context)
          * mouse move with the terminal open does not (hover redraws its own
          * small area), so it must not cost a full-screen redraw.
          */
+        /*
+         * Task Manager on screen: once a second, redraw only its window
+         * body so the memory graph moves (a full redraw costs far more).
+         */
+        if (desktop_task_manager_visible()) {
+            struct starstruck_taskmgr_info info;
+            desktop_task_manager_info(&info);
+            if (starstruck_taskmgr_sample(&starstruck_task_manager_app, &info)) {
+                struct starstruck_desktop_rect body;
+                desktop_window_body(&body);
+                desktop_add_damage(&body);
+            }
+        }
         if (starstruck_desktop_redraw_pending != 0U ||
             (starstruck_event_loop_state.terminal_keys != 0U &&
              starstruck_desktop_manager_state.active_app ==
@@ -3239,6 +3343,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         if (starstruck_desktop_manager_ready != 0U)
             desktop_back_buffer_init();
         starstruck_settings_init(&starstruck_settings_app);
+        starstruck_taskmgr_init(&starstruck_task_manager_app);
         starstruck_desktop_redraw_pending = 1U;
     } else {
         if (!starstruck_pointer_state_init(&starstruck_pointer, 640U, 400U))

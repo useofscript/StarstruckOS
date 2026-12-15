@@ -160,9 +160,12 @@ What is still missing, to pass to Kernel core:
 ## 4. Order of work
 
 1. Done: this plan and the roadmap entry.
-2. Settings window with the System and Privacy pages, opened from the
-   fifth taskbar icon; the other pages say what they will hold.
-3. Task Manager with both tabs, using today's kernel data; Ctrl+Shift+Esc.
+2. Done (#261): Settings window with the System and Privacy pages, opened
+   from the fifth taskbar icon; the other pages say what they will hold.
+   Then (#263): apps stay open when you switch, and the taskbar marks each.
+3. Done: Task Manager with both tabs, using today's kernel data;
+   Ctrl+Shift+Esc opens it from anywhere. CPU use waits for idle ticks
+   from Kernel core (3.1). A start menu link follows separately.
 4. Updates and Security pages, on clearly marked placeholder data.
 5. Accounts, Fyxa, Time and language pages.
 6. Notepad and Calculator as their own windows.

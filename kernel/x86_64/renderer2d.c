@@ -1310,6 +1310,7 @@ void starstruck_renderer2d_app_window(
     case 3U: title = "TERMINAL"; break;
     case 4U: title = "APP STORE"; break;
     case 5U: title = "SETTINGS"; break;
+    case 6U: title = "TASK MANAGER"; break;
     default: break;
     }
 

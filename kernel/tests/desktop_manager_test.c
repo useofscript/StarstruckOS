@@ -67,6 +67,24 @@ int main(void)
     assert(!starstruck_desktop_manager_launch_app(&manager, &layout,
         (enum starstruck_desktop_app)(STARSTRUCK_DESKTOP_APP_LAST + 1)));
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
+
+    /*
+     * Task Manager has no taskbar slot: it is open, but the taskbar marks
+     * and highlights only the apps that have a slot.
+     */
+    assert(starstruck_desktop_manager_launch_app(&manager, &layout,
+           STARSTRUCK_DESKTOP_APP_TASK_MANAGER));
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
+    assert((starstruck_desktop_manager_open_apps(&manager) & (1U << 5)) != 0U);
+    assert(starstruck_desktop_manager_running_mask(&manager) ==
+           ((1U << 2) | (1U << 3) | (1U << 4)));
+    assert(starstruck_desktop_manager_focused_slot(&manager) ==
+           STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    assert(starstruck_desktop_manager_end_app(&manager, &layout,
+           STARSTRUCK_DESKTOP_APP_TASK_MANAGER));
+    assert(manager.window_visible == 0U);
+    assert(starstruck_desktop_manager_launch_app(&manager, &layout,
+           STARSTRUCK_DESKTOP_APP_SETTINGS));
     assert(starstruck_desktop_manager_launch_app(
         &manager, &layout, STARSTRUCK_DESKTOP_APP_FILE_EXPLORER));
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_FILE_EXPLORER);

@@ -1,5 +1,14 @@
 #include "event_loop.h"
 
+int starstruck_event_loop_is_system_shortcut(
+    const struct starstruck_keyboard_event *event)
+{
+    const uint8_t want = STARSTRUCK_KEYBOARD_MOD_CTRL | STARSTRUCK_KEYBOARD_MOD_SHIFT;
+    /* Ctrl+Shift+Esc (Esc is set-1 scancode 0x01), pressed or released. */
+    return event != 0 && event->extended == 0U && event->scancode == 0x01U &&
+        (event->modifiers & want) == want;
+}
+
 void starstruck_event_loop_init(
     struct starstruck_event_loop *loop,
     struct starstruck_keyboard *keyboard,
@@ -88,9 +97,24 @@ size_t starstruck_event_loop_step(
     processed = 0U;
     loop->terminal_keys = 0U;
     if (loop->terminal_focused != 0U) {
-        processed = starstruck_tty_poll_keyboard(
-            loop->terminal, loop->keyboard, event_budget);
-        loop->terminal_keys = processed;
+        /*
+         * Keys go to the terminal, except system shortcuts such as
+         * Ctrl+Shift+Esc (Task Manager), which always reach the desktop.
+         */
+        struct starstruck_keyboard_event event;
+        if (event_budget > STARSTRUCK_TTY_POLL_BUDGET)
+            event_budget = STARSTRUCK_TTY_POLL_BUDGET;
+        while (processed < event_budget &&
+               starstruck_keyboard_next_event(loop->keyboard, &event)) {
+            if (starstruck_event_loop_is_system_shortcut(&event)) {
+                if (loop->keyboard_handler != 0)
+                    loop->keyboard_handler(loop->keyboard_context, &event);
+            } else {
+                (void)starstruck_tty_feed(loop->terminal, &event);
+                ++loop->terminal_keys;
+            }
+            ++processed;
+        }
     } else {
         struct starstruck_keyboard_event event;
         while (processed < event_budget &&
