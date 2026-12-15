@@ -28,6 +28,7 @@
 #include "settings_app.h"
 #include "task_manager_app.h"
 #include "audio_menu.h"
+#include "sound_page.h"
 #include "shell.h"
 #include "vfs.h"
 #include "explorer_paging.h"
@@ -127,6 +128,8 @@ static struct starstruck_taskmgr_state starstruck_task_manager_app;
 static struct starstruck_audio_placeholder starstruck_audio_sample;
 static struct starstruck_audio_backend starstruck_audio_backend_state;
 static struct starstruck_audio_menu starstruck_audio_menu_state;
+/* Settings > Sound: the devices and their drivers. */
+static struct starstruck_sound_page starstruck_sound_page_state;
 static struct starstruck_renderer2d starstruck_desktop_renderer;
 /* RAM copy of the screen the desktop draws into before showing a frame. */
 static struct starstruck_renderer2d starstruck_desktop_back_renderer;
@@ -1729,6 +1732,21 @@ static void desktop_draw_settings(struct starstruck_renderer2d *target)
     info.uptime_seconds = starstruck_timer_ticks / 100U;
     starstruck_settings_draw(target, body.x, body.y, body.width, body.height,
         &starstruck_settings_app, &info);
+    if (starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SOUND &&
+        body.width > (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X + 12U)
+        starstruck_sound_page_draw(target,
+            body.x + STARSTRUCK_SETTINGS_CONTENT_X, body.y,
+            body.width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U,
+            body.height, &starstruck_sound_page_state);
+}
+
+/* Read the sound devices again for the Sound page and the sound menu. */
+static void desktop_sound_refresh(void)
+{
+    starstruck_sound_page_refresh(&starstruck_sound_page_state,
+        &starstruck_audio_backend_state);
+    (void)starstruck_audio_menu_refresh(&starstruck_audio_menu_state,
+        &starstruck_audio_backend_state);
 }
 
 /* Task Manager: what it shows, read from state the kernel already keeps. */
@@ -2108,6 +2126,9 @@ static int desktop_audio_menu_pointer(
     if (result == STARSTRUCK_AUDIO_MENU_ADVANCED) {
         (void)starstruck_desktop_layout_set_audio_menu_open(layout, 0U);
         menu->dragging = 0U;
+        (void)starstruck_settings_show_page(&starstruck_settings_app,
+            STARSTRUCK_SETTINGS_PAGE_SOUND);
+        desktop_sound_refresh();
         (void)starstruck_desktop_manager_launch_app(
             &starstruck_desktop_manager_state, layout,
             STARSTRUCK_DESKTOP_APP_SETTINGS);
@@ -2181,6 +2202,22 @@ static void desktop_pointer_event(
             changed = starstruck_settings_click(&starstruck_settings_app,
                 body.width, body.height,
                 state->x - body.x, state->y - body.y);
+            if (starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SOUND) {
+                if (changed != 0)
+                    desktop_sound_refresh();
+                else if (body.width > (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X + 12U &&
+                         starstruck_sound_page_click(&starstruck_sound_page_state,
+                             &starstruck_audio_backend_state,
+                             body.width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U,
+                             body.height,
+                             state->x - body.x - STARSTRUCK_SETTINGS_CONTENT_X,
+                             state->y - body.y)) {
+                    /* The taskbar speaker follows the new default device. */
+                    (void)starstruck_audio_menu_refresh(&starstruck_audio_menu_state,
+                        &starstruck_audio_backend_state);
+                    changed = 1;
+                }
+            }
         }
         if (changed == 0 && desktop_task_manager_visible() &&
             (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
@@ -2237,6 +2274,10 @@ static void desktop_pointer_event(
                 starstruck_explorer_rename_length = 0U;
                 starstruck_explorer_delete_pending = 0U;
                 starstruck_explorer_status_hold = 0U;
+                if (starstruck_desktop_manager_state.active_app ==
+                        STARSTRUCK_DESKTOP_APP_SETTINGS &&
+                    starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SOUND)
+                    desktop_sound_refresh();
                 if (starstruck_desktop_manager_state.active_app ==
                     STARSTRUCK_DESKTOP_APP_BROWSER) {
                     if (starstruck_browser_initialized == 0U) {
@@ -3422,6 +3463,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         starstruck_audio_placeholder_init(&starstruck_audio_sample,
             &starstruck_audio_backend_state);
         starstruck_audio_menu_init(&starstruck_audio_menu_state);
+        starstruck_sound_page_init(&starstruck_sound_page_state);
         /* Read once so the taskbar speaker shows the volume from the start. */
         (void)starstruck_audio_menu_refresh(&starstruck_audio_menu_state,
             &starstruck_audio_backend_state);

@@ -15,6 +15,8 @@
 
 enum starstruck_settings_page {
     STARSTRUCK_SETTINGS_PAGE_SYSTEM = 0,
+    /* Drawn by sound_page.c; Settings only lists it. */
+    STARSTRUCK_SETTINGS_PAGE_SOUND,
     STARSTRUCK_SETTINGS_PAGE_PERSONALIZATION,
     STARSTRUCK_SETTINGS_PAGE_PRIVACY,
     STARSTRUCK_SETTINGS_PAGE_FYXA,
@@ -38,8 +40,8 @@ enum starstruck_settings_privacy {
 #define STARSTRUCK_SETTINGS_SIDEBAR_X 8
 #define STARSTRUCK_SETTINGS_SIDEBAR_WIDTH 124U
 #define STARSTRUCK_SETTINGS_NAV_Y 30
-#define STARSTRUCK_SETTINGS_NAV_STEP 26
-#define STARSTRUCK_SETTINGS_NAV_HEIGHT 24U
+#define STARSTRUCK_SETTINGS_NAV_STEP 24
+#define STARSTRUCK_SETTINGS_NAV_HEIGHT 22U
 #define STARSTRUCK_SETTINGS_CONTENT_X 146
 #define STARSTRUCK_SETTINGS_ROW_Y 44
 #define STARSTRUCK_SETTINGS_ROW_STEP 34
@@ -84,6 +86,10 @@ void starstruck_settings_draw(
 int starstruck_settings_click(
     struct starstruck_settings_state *state,
     uint32_t width, uint32_t height, int32_t x, int32_t y);
+
+/* Show a page (the sound menu's Advanced link opens Sound). 1 if valid. */
+int starstruck_settings_show_page(struct starstruck_settings_state *state,
+                                  uint32_t page);
 
 /* Short helpers the draw code and the tests share. */
 const char *starstruck_settings_page_name(uint32_t page);
