@@ -1,8 +1,11 @@
 #include "user_process_elf_launch.h"
 
+#include "handle_table.h"
+
 int starstruck_x64_user_process_launch_elf(
     struct starstruck_x64_scheduler *scheduler,
     struct starstruck_x64_user_process *process,
+    struct starstruck_handle_table *handles,
     struct starstruck_address_space *address_space,
     const void *image,
     size_t image_size,
@@ -39,6 +42,16 @@ int starstruck_x64_user_process_launch_elf(
                 address_space, image, image_size))
             return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_CLEANUP;
         return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_PROCESS;
+    }
+
+    /* Give the program its own empty handle table before it can run. */
+    if (handles != NULL &&
+        (starstruck_rust_handle_table_init(handles) != STARSTRUCK_HANDLE_OK ||
+         !starstruck_x64_user_process_attach_handles(process, handles))) {
+        if (!starstruck_x64_user_process_destroy(process) ||
+            !starstruck_x64_user_elf_unload(address_space, image, image_size))
+            return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_CLEANUP;
+        return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_HANDLES;
     }
 
     if (!starstruck_x64_user_process_schedule(

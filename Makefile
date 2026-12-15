@@ -792,7 +792,7 @@ $(BUILD)/kernel64-user-process.o: kernel/x86_64/user_process.c kernel/x86_64/use
 $(BUILD)/kernel64-user-process-launch.o: kernel/x86_64/user_process_launch.c kernel/x86_64/user_process.h kernel/x86_64/user_stack.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/kernel64-user-process-elf-launch.o: kernel/x86_64/user_process_elf_launch.c kernel/x86_64/user_process_elf_launch.h kernel/x86_64/user_process.h kernel/x86_64/user_elf.h kernel/x86_64/scheduler.h | $(BUILD)
+$(BUILD)/kernel64-user-process-elf-launch.o: kernel/x86_64/user_process_elf_launch.c kernel/x86_64/user_process_elf_launch.h kernel/x86_64/handle_table.h kernel/x86_64/user_process.h kernel/x86_64/user_elf.h kernel/x86_64/scheduler.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
 $(BUILD)/kernel64-user-process-reap.o: kernel/x86_64/user_process_reap.c kernel/x86_64/user_process_reap.h kernel/x86_64/user_process.h kernel/x86_64/handle_table.h kernel/x86_64/scheduler.h | $(BUILD)
