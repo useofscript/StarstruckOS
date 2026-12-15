@@ -143,7 +143,7 @@ Status key: **Present** = in source and tested; **Partial** = some parts exist; 
 
 ### 5.6 Known malware and untrusted programs (A1, A2, A3, A5)
 
-Design: [GUARD.md](GUARD.md).
+Design: [WRAITH.md](WRAITH.md).
 
 | Threat | Mitigation | Status |
 |---|---|---|
@@ -152,8 +152,8 @@ Design: [GUARD.md](GUARD.md).
 | A signed package is later found malicious | Hash-list revocation applies to signed packages too | Planned |
 | Crafted file attacks the scanner | Bounded, allocation-free parser and matcher; scanner in its own read-only process | Planned |
 | Old definitions replayed to hide a detection | Definitions version only goes up; delivered inside signed update bundles | Planned |
-| Malware or Fyxa turns protection off | No app API changes Guard; Fyxa may only suggest scans or quarantine; pause needs the owner's password | Planned |
-| Scans leak data | No network in Guard; no hashes or samples leave the device | Planned policy |
+| Malware or Fyxa turns protection off | No app API changes WRAITH; Fyxa may only suggest scans or quarantine; pause needs the owner's password | Planned |
+| Scans leak data | No network in WRAITH; no hashes or samples leave the device | Planned policy |
 
 ## 6. Known gaps in today's kernel
 
