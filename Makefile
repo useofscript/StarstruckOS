@@ -705,7 +705,7 @@ test-x64-compositor: | $(BUILD)
 		-o $(BUILD)/x64_compositor_test
 	$(BUILD)/x64_compositor_test
 
-$(BUILD)/kernel64-renderer2d.o: kernel/x86_64/renderer2d.c kernel/x86_64/renderer2d.h kernel/x86_64/desktop_layout.h kernel/x86_64/terminal_output.h kernel/x86_64/vfs.h kernel/x86_64/explorer_paging.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
+$(BUILD)/kernel64-renderer2d.o: kernel/x86_64/renderer2d.c kernel/x86_64/renderer2d.h kernel/x86_64/font.h kernel/x86_64/font_atlas.h kernel/x86_64/desktop_layout.h kernel/x86_64/terminal_output.h kernel/x86_64/vfs.h kernel/x86_64/explorer_paging.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-renderer2d: | $(BUILD)

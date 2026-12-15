@@ -10,7 +10,7 @@
 #define SOUND_GREEN 0x2E8B57U
 
 static const char *const button_labels[STARSTRUCK_SOUND_PAGE_BUTTONS] = {
-    "MAKE DEFAULT", "TURN OFF", "RESTART"
+    "Make default", "Turn off", "Restart"
 };
 
 /* Zero a block without memset (the kernel is freestanding). */
@@ -20,14 +20,6 @@ static void clear_bytes(void *block, uint32_t size)
     uint32_t i;
     for (i = 0U; i < size; ++i)
         bytes[i] = 0U;
-}
-
-static uint32_t text_length(const char *text)
-{
-    uint32_t length = 0U;
-    while (text[length] != '\0')
-        ++length;
-    return length;
 }
 
 static uint32_t append(char *out, uint32_t capacity, uint32_t length,
@@ -163,14 +155,14 @@ int starstruck_sound_page_button_rect(uint32_t width, uint32_t height,
         height < STARSTRUCK_SOUND_PAGE_MIN_HEIGHT)
         return 0;
     for (i = 0U; i < button; ++i)
-        left += (int32_t)(text_length(button_labels[i]) * 6U + 20U) +
+        left += (int32_t)(starstruck_renderer2d_text_width(button_labels[i], 1U) + 20U) +
             STARSTRUCK_SOUND_PAGE_BUTTON_GAP;
     if (x != 0)
         *x = left;
     if (y != 0)
         *y = (int32_t)height - STARSTRUCK_SOUND_PAGE_BUTTONS_FROM_BOTTOM;
     if (button_width != 0)
-        *button_width = text_length(button_labels[button]) * 6U + 20U;
+        *button_width = starstruck_renderer2d_text_width(button_labels[button], 1U) + 20U;
     return 1;
 }
 
@@ -210,25 +202,25 @@ static void draw_row(struct starstruck_renderer2d *renderer, int32_t x, int32_t 
             STARSTRUCK_SOUND_PAGE_ROW_HEIGHT - 6U, 1U, SOUND_ACCENT, 255U);
     }
     if (device->is_default != 0U) {
-        tag = "DEFAULT";
+        tag = "Default";
     } else if (device->enabled == 0U) {
-        tag = "OFF";
+        tag = "Off";
         tag_color = SOUND_MUTED;
     }
     if (tag != 0) {
-        tag_width = text_length(tag) * 6U + 10U;
+        tag_width = starstruck_renderer2d_text_width(tag, 1U) + 12U;
         starstruck_renderer2d_round_rect(renderer,
             x + (int32_t)width - (int32_t)tag_width - 4, y + 2, tag_width,
             STARSTRUCK_SOUND_PAGE_ROW_HEIGHT - 4U, 5U, tag_color, 40U);
         starstruck_renderer2d_text(renderer,
-            x + (int32_t)width - (int32_t)tag_width + 1, y + 4, tag,
+            x + (int32_t)width - (int32_t)tag_width + 2, y + 4, tag,
             tag_color, 1U);
     }
     /* Long names are cut to fit before the tag. */
-    room = width > tag_width + 24U ? (width - tag_width - 24U) / 6U : 0U;
-    (void)append(name, sizeof(name), 0U, device->name, room);
-    starstruck_renderer2d_text(renderer, x + 10, y + 4, name,
-        device->enabled != 0U ? SOUND_INK : SOUND_MUTED, 1U);
+    room = width > tag_width + 24U ? width - tag_width - 24U : 0U;
+    (void)append(name, sizeof(name), 0U, device->name, sizeof(name));
+    starstruck_renderer2d_text_fit(renderer, x + 10, y + 4, name,
+        device->enabled != 0U ? SOUND_INK : SOUND_MUTED, 1U, room);
 }
 
 static void draw_driver(struct starstruck_renderer2d *renderer, int32_t x, int32_t y,
@@ -237,47 +229,46 @@ static void draw_driver(struct starstruck_renderer2d *renderer, int32_t x, int32
     char line[64];
     uint32_t length;
     const struct starstruck_audio_driver_info *d = &page->driver;
-    const char *status = "WORKING";
+    const char *status = "Working";
     uint32_t status_color = SOUND_GREEN;
 
     starstruck_renderer2d_round_rect(renderer, x, y, width,
         STARSTRUCK_SOUND_PAGE_DETAILS_HEIGHT, 6U, SOUND_PANE, 255U);
     if (page->have_driver == 0U) {
         starstruck_renderer2d_text(renderer, x + 8, y + 11,
-            "NO DRIVER DETAILS FOR THIS DEVICE.", SOUND_MUTED, 1U);
+            "No driver details for this device.", SOUND_MUTED, 1U);
         return;
     }
-    starstruck_renderer2d_text(renderer, x + 8, y + 5, "DRIVER", SOUND_MUTED, 1U);
+    starstruck_renderer2d_text(renderer, x + 8, y + 5, "Driver", SOUND_MUTED, 1U);
     length = append(line, sizeof(line), 0U, d->driver, STARSTRUCK_AUDIO_NAME_MAX);
     length = append(line, sizeof(line), length, " ", 1U);
     length = append(line, sizeof(line), length, d->version, sizeof(d->version));
     if (d->bus[0] != '\0') {
-        length = append(line, sizeof(line), length, " ON ", 4U);
+        length = append(line, sizeof(line), length, " on ", 4U);
         length = append(line, sizeof(line), length, d->bus, sizeof(d->bus));
     }
     /* Cut the line to fit the box. */
-    if (width < 64U)
-        line[0] = '\0';
-    else if (length > (width - 64U) / 6U)
-        line[(width - 64U) / 6U] = '\0';
-    starstruck_renderer2d_text(renderer, x + 56, y + 5, line, SOUND_INK, 1U);
+    (void)length;
+    starstruck_renderer2d_text_fit(renderer, x + 56, y + 5, line, SOUND_INK, 1U,
+        width > 64U ? width - 64U : 0U);
 
-    starstruck_renderer2d_text(renderer, x + 8, y + 18, "FORMAT", SOUND_MUTED, 1U);
+    starstruck_renderer2d_text(renderer, x + 8, y + 18, "Format", SOUND_MUTED, 1U);
     length = append_number(line, sizeof(line), 0U, d->sample_rate);
-    length = append(line, sizeof(line), length, " HZ ", 4U);
+    length = append(line, sizeof(line), length, " Hz ", 4U);
     length = append_number(line, sizeof(line), length, d->bits);
-    (void)append(line, sizeof(line), length, " BIT", 4U);
+    (void)append(line, sizeof(line), length, " bit", 4U);
     starstruck_renderer2d_text(renderer, x + 56, y + 18, line, SOUND_INK, 1U);
     if (d->status == STARSTRUCK_AUDIO_DRIVER_NOT_STARTED) {
-        status = "NOT STARTED";
+        status = "Not started";
         status_color = SOUND_MUTED;
     } else if (d->status == STARSTRUCK_AUDIO_DRIVER_FAILED) {
-        status = d->reason[0] != '\0' ? d->reason : "FAILED";
+        status = d->reason[0] != '\0' ? d->reason : "Failed";
         status_color = SOUND_RED;
     }
-    if (width >= 56U + 18U * 6U + 16U + text_length(status) * 6U) {
-        int32_t sx = x + (int32_t)width - 8 - (int32_t)(text_length(status) * 6U);
-        starstruck_renderer2d_text(renderer, sx - 48, y + 18, "STATUS",
+    if (width >= 56U + 108U + 16U + starstruck_renderer2d_text_width(status, 1U)) {
+        int32_t sx = x + (int32_t)width - 8 -
+            (int32_t)starstruck_renderer2d_text_width(status, 1U);
+        starstruck_renderer2d_text(renderer, sx - 48, y + 18, "Status",
             SOUND_MUTED, 1U);
         starstruck_renderer2d_text(renderer, sx, y + 18, status, status_color, 1U);
     }
@@ -296,21 +287,21 @@ void starstruck_sound_page_draw(struct starstruck_renderer2d *renderer,
     if (renderer == 0 || page == 0 || width < STARSTRUCK_SOUND_PAGE_MIN_WIDTH ||
         height < STARSTRUCK_SOUND_PAGE_MIN_HEIGHT)
         return;
-    starstruck_renderer2d_text(renderer, x, y + 8, "SOUND", SOUND_INK, 2U);
+    starstruck_renderer2d_text(renderer, x, y + 8, "Sound", SOUND_INK, 2U);
     if (page->result == STARSTRUCK_SOUND_PAGE_RESULT_REFUSED) {
-        note = "COULD NOT CHANGE THIS.";
+        note = "Could not change this.";
         note_color = SOUND_RED;
     } else if (page->have_snapshot == 0U) {
-        note = "NO SOUND DEVICES FOUND.";
+        note = "No sound devices found.";
         note_color = SOUND_MUTED;
     } else if (page->snapshot.sample_data != 0U) {
-        note = "SAMPLE DEVICES - NO SOUND DRIVER YET";
+        note = "Sample devices - no sound driver yet";
         note_color = SOUND_AMBER;
     } else if (page->result == STARSTRUCK_SOUND_PAGE_RESULT_DONE) {
-        note = "DONE.";
+        note = "Done.";
         note_color = SOUND_GREEN;
     } else {
-        note = "PICK A DEVICE TO SEE ITS DRIVER.";
+        note = "Pick a device to see its driver.";
         note_color = SOUND_ACCENT;
     }
     starstruck_renderer2d_text(renderer, x, y + 30, note, note_color, 1U);
@@ -328,8 +319,8 @@ void starstruck_sound_page_draw(struct starstruck_renderer2d *renderer,
         }
         if (label_y + STARSTRUCK_SOUND_PAGE_LABEL_HEIGHT <= list_bottom(height))
             starstruck_renderer2d_text(renderer, x, y + label_y + 2,
-                d == STARSTRUCK_AUDIO_OUTPUT ? "OUTPUT - WHERE SOUND PLAYS" :
-                    "INPUT - MICROPHONES", SOUND_MUTED, 1U);
+                d == STARSTRUCK_AUDIO_OUTPUT ? "Output - where sound plays" :
+                    "Input - microphones", SOUND_MUTED, 1U);
         for (i = 0U; i < page->snapshot.count[d] &&
                      i < STARSTRUCK_AUDIO_MAX_DEVICES; ++i) {
             int32_t rx, ry;
@@ -356,7 +347,7 @@ void starstruck_sound_page_draw(struct starstruck_renderer2d *renderer,
         int usable = button_usable(page, b);
         const char *label = button_labels[b];
         if (b == STARSTRUCK_SOUND_PAGE_TURN_OFF_ON && selected->enabled == 0U)
-            label = "TURN ON";
+            label = "Turn on";
         if (!starstruck_sound_page_button_rect(width, height, b, &bx, &by, &bw))
             continue;
         starstruck_renderer2d_round_rect(renderer, x + bx, y + by, bw,
@@ -366,7 +357,7 @@ void starstruck_sound_page_draw(struct starstruck_renderer2d *renderer,
             bw - 2U, STARSTRUCK_SOUND_PAGE_BUTTON_HEIGHT / 2U, 5U,
             0xFFFFFFU, usable ? 50U : 90U);
         starstruck_renderer2d_text(renderer,
-            x + bx + (int32_t)(bw - text_length(label) * 6U) / 2, y + by + 7,
+            x + bx + (int32_t)(bw - starstruck_renderer2d_text_width(label, 1U)) / 2, y + by + 7,
             label, usable ? 0xFFFFFFU : SOUND_MUTED, 1U);
     }
 }

@@ -45,11 +45,11 @@ static void test_formatting(void)
 {
     char text[32];
     assert(starstruck_settings_format_mib(0U, text, sizeof(text)) == 5U);
-    assert(strcmp(text, "0 MIB") == 0);
+    assert(strcmp(text, "0 MiB") == 0);
     assert(starstruck_settings_format_mib(2097152U, text, sizeof(text)) == 8U);
-    assert(strcmp(text, "2048 MIB") == 0);
+    assert(strcmp(text, "2048 MiB") == 0);
     (void)starstruck_settings_format_mib(1048064U, text, sizeof(text));
-    assert(strcmp(text, "1024 MIB") == 0); /* 1023.5 rounds up */
+    assert(strcmp(text, "1024 MiB") == 0); /* 1023.5 rounds up */
     (void)starstruck_settings_format_uptime(0U, text, sizeof(text));
     assert(strcmp(text, "0:00:00") == 0);
     (void)starstruck_settings_format_uptime(3U * 3600U + 7U * 60U + 42U, text, sizeof(text));
@@ -61,7 +61,7 @@ static void test_formatting(void)
     assert(strcmp(text, "204") == 0);
     assert(starstruck_settings_format_mib(5U, text, 0U) == 0U);
     assert(starstruck_settings_format_uptime(5U, 0, 8U) == 0U);
-    assert(strcmp(starstruck_settings_page_name(STARSTRUCK_SETTINGS_PAGE_PRIVACY), "PRIVACY") == 0);
+    assert(strcmp(starstruck_settings_page_name(STARSTRUCK_SETTINGS_PAGE_PRIVACY), "Privacy") == 0);
     assert(strcmp(starstruck_settings_page_name(99U), "") == 0);
 }
 

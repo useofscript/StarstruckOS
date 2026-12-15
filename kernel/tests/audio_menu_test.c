@@ -43,9 +43,9 @@ int main(void)
     assert(snap.volume[STARSTRUCK_AUDIO_OUTPUT] == 60U);
     assert(snap.surround_on == 0U && snap.surround_supported == 0U);
     device = starstruck_audio_default_device(&snap, STARSTRUCK_AUDIO_OUTPUT);
-    assert(device != 0 && strcmp(device->name, "SPEAKERS") == 0);
+    assert(device != 0 && strcmp(device->name, "Speakers") == 0);
     device = starstruck_audio_default_device(&snap, STARSTRUCK_AUDIO_INPUT);
-    assert(device != 0 && strcmp(device->name, "BUILT-IN MICROPHONE") == 0);
+    assert(device != 0 && strcmp(device->name, "Built-in microphone") == 0);
     assert(sizeof(struct starstruck_audio_menu) < 1024U);
 
     /* Surround needs headphones; picking speakers again turns it off. */

@@ -98,6 +98,61 @@ static void check_window_move(uint32_t *full, uint32_t *part,
     for (i = 0U; i < fb->width * fb->height; ++i) assert(part[i] == full[i]);
 }
 
+/* Text uses the Arimo / Cousine glyph tables from font_atlas.h. */
+static void test_text(void)
+{
+    static uint32_t pixels[200U * 40U + 1024U];
+    struct starstruck_framebuffer_info fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+    struct starstruck_renderer2d renderer;
+    uint32_t x, y, wide, narrow, lit;
+
+    fb.width = 200U;
+    fb.height = 40U;
+    fb.pixels_per_scanline = 200U;
+    fb.byte_size = 200ULL * 40ULL * 4ULL;
+
+    /* Proportional: "W" is wider than "i"; lines measure the widest. */
+    wide = starstruck_renderer2d_text_width("W", 1U);
+    narrow = starstruck_renderer2d_text_width("i", 1U);
+    assert(wide > narrow && narrow > 0U);
+    assert(starstruck_renderer2d_text_width("ab\nabcd", 1U) ==
+           starstruck_renderer2d_text_width("abcd", 1U));
+    assert(starstruck_renderer2d_text_width("", 1U) == 0U);
+    /* Headings are bigger than body text. */
+    assert(starstruck_renderer2d_text_width("Settings", 2U) >
+           starstruck_renderer2d_text_width("Settings", 1U));
+    /* Latin-1 letters measure like letters, not like the '?' fallback. */
+    assert(starstruck_renderer2d_text_width("\xC3\xA9", 1U) ==
+           starstruck_renderer2d_text_width("\xC3\xA8", 1U));
+
+    /* Cut text never draws past its box. */
+    assert(starstruck_renderer2d_init(&renderer, pixels, sizeof(pixels), &fb));
+    for (x = 0U; x < 200U * 40U; ++x) pixels[x] = 0U;
+    starstruck_renderer2d_text_fit(&renderer, 2, 4,
+        "A long line that will not fit in this box", 0xFFFFFFU, 1U, 60U);
+    for (y = 0U; y < 40U; ++y)
+        for (x = 63U; x < 200U; ++x)
+            assert(pixels[y * 200U + x] == 0U);
+    lit = 0U;
+    for (y = 0U; y < 40U; ++y)
+        for (x = 0U; x < 62U; ++x)
+            if (pixels[y * 200U + x] != 0U) ++lit;
+    assert(lit > 20U);
+
+    /* Mono: each character takes the same cell. */
+    for (x = 0U; x < 200U * 40U; ++x) pixels[x] = 0U;
+    starstruck_renderer2d_text_mono(&renderer, 0, 4, "iiii", 0xFFFFFFU);
+    for (y = 0U; y < 40U; ++y)
+        for (x = STARSTRUCK_RENDERER2D_MONO_ADVANCE * 4U + 2U; x < 200U; ++x)
+            assert(pixels[y * 200U + x] == 0U);
+    lit = 0U;
+    for (y = 0U; y < 40U; ++y)
+        for (x = STARSTRUCK_RENDERER2D_MONO_ADVANCE * 3U;
+             x < STARSTRUCK_RENDERER2D_MONO_ADVANCE * 4U; ++x)
+            if (pixels[y * 200U + x] != 0U) ++lit;
+    assert(lit > 0U);
+}
+
 int main(void)
 {
     uint32_t buffer[64U * 48U] = {0U};
@@ -118,6 +173,7 @@ int main(void)
     assert(buffer[65] != 0x00123456U);
     starstruck_renderer2d_round_rect(&renderer, 4, 4, 20U, 12U, 4U, 0x336699U, 255U);
     starstruck_renderer2d_text(&renderer, 1, 20, "A7", 0xFFFFFFU, 1U);
+    test_text();
     starstruck_renderer2d_pointer_cursor(&renderer, 20, 10);
     assert(buffer[10U * 64U + 20U] == 0x00172B3AU);
     assert(buffer[12U * 64U + 21U] == 0x00F8FCFFU);
@@ -198,7 +254,14 @@ int main(void)
         assert(starstruck_renderer2d_init(
             &renderer, splash_buffer, sizeof(splash_buffer), &fb));
         starstruck_renderer2d_boot_splash(&renderer);
-        assert(splash_buffer[97U * 320U + 124U] == 0x00FFFFFFU);
+        {
+            /* The centred name has fully white letter pixels in its row. */
+            uint32_t sx, sy, white = 0U;
+            for (sy = 94U; sy < 108U; ++sy)
+                for (sx = 120U; sx < 200U; ++sx)
+                    if (splash_buffer[sy * 320U + sx] == 0x00FFFFFFU) ++white;
+            assert(white > 20U);
+        }
     }
 
     {

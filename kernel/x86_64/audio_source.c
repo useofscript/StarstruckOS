@@ -223,7 +223,7 @@ static int sample_driver_info(void *context, uint32_t device_id,
         return 0;
     for (i = 0U; i < sizeof(*out); ++i)
         ((volatile uint8_t *)out)[i] = 0U;
-    copy_name(out->driver, "SAMPLE DRIVER");
+    copy_name(out->driver, "Sample driver");
     copy_name(out->version, "0.0");
     copy_name(out->bus, device->kind < 6U ? buses[device->kind] : "PCI");
     out->sample_rate = 48000U;
@@ -269,15 +269,15 @@ void starstruck_audio_placeholder_init(
     state->generation = 1U;
     state->sample_data = 1U;
     add_device(state, STARSTRUCK_AUDIO_OUTPUT, 1U,
-               STARSTRUCK_AUDIO_KIND_SPEAKERS, 2U, "SPEAKERS");
+               STARSTRUCK_AUDIO_KIND_SPEAKERS, 2U, "Speakers");
     add_device(state, STARSTRUCK_AUDIO_OUTPUT, 2U,
-               STARSTRUCK_AUDIO_KIND_HEADPHONES, 2U, "HEADPHONES");
+               STARSTRUCK_AUDIO_KIND_HEADPHONES, 2U, "Headphones");
     add_device(state, STARSTRUCK_AUDIO_OUTPUT, 3U,
-               STARSTRUCK_AUDIO_KIND_DISPLAY, 2U, "MONITOR OVER HDMI");
+               STARSTRUCK_AUDIO_KIND_DISPLAY, 2U, "Monitor over HDMI");
     add_device(state, STARSTRUCK_AUDIO_INPUT, 11U,
-               STARSTRUCK_AUDIO_KIND_MICROPHONE, 1U, "BUILT-IN MICROPHONE");
+               STARSTRUCK_AUDIO_KIND_MICROPHONE, 1U, "Built-in microphone");
     add_device(state, STARSTRUCK_AUDIO_INPUT, 12U,
-               STARSTRUCK_AUDIO_KIND_USB, 1U, "USB HEADSET MIC");
+               STARSTRUCK_AUDIO_KIND_USB, 1U, "USB headset mic");
     state->volume[STARSTRUCK_AUDIO_OUTPUT] = 60U;
     state->volume[STARSTRUCK_AUDIO_INPUT] = 80U;
     update_surround_support(state);

@@ -303,7 +303,7 @@ static void draw_picker(struct starstruck_renderer2d *renderer,
         starstruck_renderer2d_round_rect(renderer, x, y, width, 2U, 1U,
             AUDIO_ACCENT, 255U);
     starstruck_renderer2d_text(renderer, x + 10, y + 10,
-        device != 0 ? device->name : "NO DEVICE", device != 0 ? AUDIO_INK : AUDIO_MUTED, 1U);
+        device != 0 ? device->name : "No device", device != 0 ? AUDIO_INK : AUDIO_MUTED, 1U);
     /* A small arrow pointing down (up when the list is open). */
     for (i = 0U; i < 4U; ++i)
         starstruck_renderer2d_fill(renderer,
@@ -341,7 +341,7 @@ static void draw_list(struct starstruck_renderer2d *renderer, int32_t x, int32_t
             device->enabled != 0U ? AUDIO_INK : AUDIO_SWITCH_OFF, 1U);
         if (device->enabled == 0U)
             starstruck_renderer2d_text(renderer,
-                left + (int32_t)width - 60, row + 7, "OFF", AUDIO_SWITCH_OFF, 1U);
+                left + (int32_t)width - 60, row + 7, "Off", AUDIO_SWITCH_OFF, 1U);
     }
 }
 
@@ -372,12 +372,12 @@ void starstruck_audio_menu_draw(struct starstruck_renderer2d *renderer,
             width - 16U, 1U, 0xFFFFFFU, (uint8_t)(70U * (24U - i) / 24U));
     starstruck_renderer2d_round_rect(renderer, x + 2, y + 2, width - 4U, 2U, 1U,
         0xFFFFFFU, 210U);
-    starstruck_renderer2d_text(renderer, x + 16, y + 12, "SOUND", 0xFFFFFFU, 1U);
+    starstruck_renderer2d_text(renderer, x + 16, y + 12, "Sound", 0xFFFFFFU, 1U);
     if (s->sample_data != 0U) {
         starstruck_renderer2d_round_rect(renderer, x + (int32_t)width - 102, y + 8,
             88U, 15U, 7U, 0xFFF1D6U, 235U);
         starstruck_renderer2d_text(renderer, x + (int32_t)width - 95, y + 12,
-            "SAMPLE DATA", AUDIO_AMBER, 1U);
+            "Sample data", AUDIO_AMBER, 1U);
     }
     starstruck_renderer2d_round_rect(renderer, x + 8, y + 30, width - 16U,
         height - 38U, 10U, AUDIO_PANE, 240U);
@@ -403,17 +403,17 @@ void starstruck_audio_menu_draw(struct starstruck_renderer2d *renderer,
     (void)format_number(number, volume);
     starstruck_renderer2d_text(renderer,
         x + STARSTRUCK_AUDIO_MENU_SLIDER_X + (int32_t)STARSTRUCK_AUDIO_MENU_SLIDER_WIDTH + 12,
-        y + STARSTRUCK_AUDIO_MENU_SLIDER_Y + 11, muted != 0U ? "OFF" : number,
+        y + STARSTRUCK_AUDIO_MENU_SLIDER_Y + 11, muted != 0U ? "Off" : number,
         AUDIO_INK, 1U);
     starstruck_renderer2d_blend(renderer, x + 16, y + 76, width - 32U, 1U, 0x9FC3DCU, 120U);
 
     /* Output and input pickers. */
-    starstruck_renderer2d_text(renderer, x + 18, y + 84, "OUTPUT", AUDIO_MUTED, 1U);
+    starstruck_renderer2d_text(renderer, x + 18, y + 84, "Output", AUDIO_MUTED, 1U);
     draw_picker(renderer, x + STARSTRUCK_AUDIO_MENU_OUTPUT_X,
         y + STARSTRUCK_AUDIO_MENU_OUTPUT_Y, STARSTRUCK_AUDIO_MENU_OUTPUT_WIDTH,
         starstruck_audio_default_device(s, STARSTRUCK_AUDIO_OUTPUT),
         menu->list == 1U + STARSTRUCK_AUDIO_OUTPUT);
-    starstruck_renderer2d_text(renderer, x + 18, y + 130, "INPUT", AUDIO_MUTED, 1U);
+    starstruck_renderer2d_text(renderer, x + 18, y + 130, "Input", AUDIO_MUTED, 1U);
     draw_icon_button(renderer, x + STARSTRUCK_AUDIO_MENU_MIC_X,
         y + STARSTRUCK_AUDIO_MENU_INPUT_Y, STARSTRUCK_AUDIO_MENU_PICKER_HEIGHT,
         s->muted[STARSTRUCK_AUDIO_INPUT]);
@@ -427,27 +427,27 @@ void starstruck_audio_menu_draw(struct starstruck_renderer2d *renderer,
 
     /* Virtual surround. */
     starstruck_renderer2d_text(renderer, x + 18, y + STARSTRUCK_AUDIO_MENU_SURROUND_Y + 2,
-        "VIRTUAL SURROUND",
+        "Virtual surround",
         s->surround_supported != 0U ? AUDIO_INK : AUDIO_MUTED, 1U);
     starstruck_renderer2d_text(renderer, x + 18, y + STARSTRUCK_AUDIO_MENU_SURROUND_Y + 14,
-        s->surround_supported != 0U ? "7.1 SOUND IN HEADPHONES" :
-            "PICK HEADPHONES TO USE IT", AUDIO_MUTED, 1U);
+        s->surround_supported != 0U ? "7.1 sound in headphones" :
+            "Pick headphones to use it", AUDIO_MUTED, 1U);
     draw_switch(renderer, x + STARSTRUCK_AUDIO_MENU_SWITCH_X,
         y + STARSTRUCK_AUDIO_MENU_SURROUND_Y, s->surround_on, s->surround_supported);
     starstruck_renderer2d_blend(renderer, x + 16, y + 216, width - 32U, 1U, 0x9FC3DCU, 120U);
 
     /* Advanced link and the honest notes along the bottom. */
     starstruck_renderer2d_text(renderer, x + STARSTRUCK_AUDIO_MENU_ADVANCED_X + 2,
-        y + STARSTRUCK_AUDIO_MENU_ADVANCED_Y + 6, "ADVANCED SOUND SETTINGS",
+        y + STARSTRUCK_AUDIO_MENU_ADVANCED_Y + 6, "Advanced sound settings",
         AUDIO_ACCENT, 1U);
     starstruck_renderer2d_blend(renderer, x + STARSTRUCK_AUDIO_MENU_ADVANCED_X + 2,
         y + STARSTRUCK_AUDIO_MENU_ADVANCED_Y + 15, 138U, 1U, AUDIO_ACCENT, 150U);
     if (menu->refused != 0U)
         starstruck_renderer2d_text(renderer, x + 18, y + (int32_t)height - 18,
-            "COULD NOT CHANGE THIS", AUDIO_RED, 1U);
+            "Could not change this", AUDIO_RED, 1U);
     else if (s->sample_data != 0U)
         starstruck_renderer2d_text(renderer, x + 18, y + (int32_t)height - 18,
-            "SAMPLE DEVICES - NO SOUND DRIVER YET", AUDIO_AMBER, 1U);
+            "Sample devices - no sound driver yet", AUDIO_AMBER, 1U);
 
     /* A dropped-down list goes last, over everything under it. */
     if (menu->list != STARSTRUCK_AUDIO_MENU_LIST_NONE &&

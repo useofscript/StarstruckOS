@@ -12,8 +12,8 @@
 #define TASKMGR_DISABLED 0xA9BBCAU
 
 static const char *const app_names[STARSTRUCK_DESKTOP_APP_LAST + 1U] = {
-    "", "FILE EXPLORER", "BROWSER", "TERMINAL", "APP STORE", "SETTINGS",
-    "TASK MANAGER"
+    "", "File Explorer", "Browser", "Terminal", "App Store", "Settings",
+    "Task Manager"
 };
 
 const char *starstruck_taskmgr_app_name(uint32_t app)
@@ -162,8 +162,8 @@ static void draw_apps(struct starstruck_renderer2d *renderer,
     int32_t bx, by;
     int selected_open;
 
-    starstruck_renderer2d_text(renderer, x + 16, y + 42, "APP", TASKMGR_MUTED, 1U);
-    starstruck_renderer2d_text(renderer, status_x, y + 42, "STATUS", TASKMGR_MUTED, 1U);
+    starstruck_renderer2d_text(renderer, x + 16, y + 42, "App", TASKMGR_MUTED, 1U);
+    starstruck_renderer2d_text(renderer, status_x, y + 42, "Status", TASKMGR_MUTED, 1U);
     starstruck_renderer2d_blend(renderer, x + 8, y + 53, width - 16U, 1U,
         0x9FC3DCU, 140U);
 
@@ -185,25 +185,25 @@ static void draw_apps(struct starstruck_renderer2d *renderer,
         starstruck_renderer2d_text(renderer, x + 16, row_y + 7,
             starstruck_taskmgr_app_name(app), TASKMGR_INK, 1U);
         status = (info->window_visible != 0U && info->active_app == app) ?
-            "ON SCREEN" : "OPEN IN THE BACKGROUND";
+            "On screen" : "Open in the background";
         starstruck_renderer2d_text(renderer, status_x, row_y + 7, status,
             TASKMGR_MUTED, 1U);
     }
     if (shown == 0U)
         starstruck_renderer2d_text(renderer, x + 16, y + STARSTRUCK_TASKMGR_ROW_Y + 7,
-            "NO APPS ARE OPEN.", TASKMGR_MUTED, 1U);
+            "No apps are open.", TASKMGR_MUTED, 1U);
 
     /* Kernel tasks are listed by count only, and cannot be ended here. */
-    length = append_text(text, sizeof(text), 0U, "SYSTEM TASKS: ");
+    length = append_text(text, sizeof(text), 0U, "System tasks: ");
     length = append_number(text, sizeof(text), length,
         (uint64_t)info->tasks_running + info->tasks_ready);
-    length = append_text(text, sizeof(text), length, " ACTIVE - ");
+    length = append_text(text, sizeof(text), length, " active - ");
     length = append_number(text, sizeof(text), length, info->tasks_waiting);
-    (void)append_text(text, sizeof(text), length, " WAITING");
+    (void)append_text(text, sizeof(text), length, " waiting");
     starstruck_renderer2d_text(renderer, x + 16, y + (int32_t)height - 52, text,
         TASKMGR_INK, 1U);
     starstruck_renderer2d_text(renderer, x + 16, y + (int32_t)height - 38,
-        "THEY KEEP THE PC RUNNING. ONLY APPS CAN BE ENDED.", TASKMGR_MUTED, 1U);
+        "They keep the PC running. Only apps can be ended.", TASKMGR_MUTED, 1U);
 
     selected_open = app_open(info, state->selected_app);
     button_origin(width, height, &bx, &by);
@@ -213,7 +213,7 @@ static void draw_apps(struct starstruck_renderer2d *renderer,
     starstruck_renderer2d_round_rect(renderer, x + bx + 1, y + by + 1,
         STARSTRUCK_TASKMGR_BUTTON_WIDTH - 2U, STARSTRUCK_TASKMGR_BUTTON_HEIGHT / 2U,
         5U, 0xFFFFFFU, 60U);
-    starstruck_renderer2d_text(renderer, x + bx + 24, y + by + 8, "END TASK",
+    starstruck_renderer2d_text(renderer, x + bx + 24, y + by + 8, "End task",
         0xFFFFFFU, 1U);
 }
 
@@ -226,14 +226,14 @@ static void draw_performance(struct starstruck_renderer2d *renderer,
     uint32_t length, i, graph_width, graph_height, column;
     int32_t gx = x + 8, gy = y + 66;
 
-    starstruck_renderer2d_text(renderer, x + 8, y + 38, "MEMORY", TASKMGR_INK, 2U);
+    starstruck_renderer2d_text(renderer, x + 8, y + 38, "Memory", TASKMGR_INK, 2U);
     length = starstruck_settings_format_mib(info->memory_used_kib, text, sizeof(text));
-    length = append_text(text, sizeof(text), length, " OF ");
+    length = append_text(text, sizeof(text), length, " of ");
     length += starstruck_settings_format_mib(info->memory_total_kib,
         text + length, (uint32_t)sizeof(text) - length);
-    length = append_text(text, sizeof(text), length, " IN USE - ");
+    length = append_text(text, sizeof(text), length, " in use - ");
     length = append_number(text, sizeof(text), length, used_percent(info));
-    (void)append_text(text, sizeof(text), length, " PERCENT");
+    (void)append_text(text, sizeof(text), length, " percent");
     starstruck_renderer2d_text(renderer, x + 92, y + 44, text, TASKMGR_ACCENT, 1U);
 
     /* The last minute of memory use, newest on the right. */
@@ -262,20 +262,20 @@ static void draw_performance(struct starstruck_renderer2d *renderer,
                 bar, TASKMGR_FILL, 200U);
     }
     starstruck_renderer2d_text(renderer, gx, gy + (int32_t)graph_height + 6,
-        "60 SECONDS AGO", TASKMGR_MUTED, 1U);
+        "60 seconds ago", TASKMGR_MUTED, 1U);
     starstruck_renderer2d_text(renderer, gx + (int32_t)graph_width - 18,
-        gy + (int32_t)graph_height + 6, "NOW", TASKMGR_MUTED, 1U);
+        gy + (int32_t)graph_height + 6, "Now", TASKMGR_MUTED, 1U);
 
-    length = append_text(text, sizeof(text), 0U, "UP FOR ");
+    length = append_text(text, sizeof(text), 0U, "Up for ");
     length += starstruck_settings_format_uptime(info->uptime_seconds,
         text + length, (uint32_t)sizeof(text) - length);
-    length = append_text(text, sizeof(text), length, "   SYSTEM TASKS ");
+    length = append_text(text, sizeof(text), length, "   system tasks ");
     (void)append_number(text, sizeof(text), length, (uint64_t)info->tasks_running +
         info->tasks_ready + info->tasks_waiting);
     starstruck_renderer2d_text(renderer, x + 8, y + (int32_t)height - 36, text,
         TASKMGR_INK, 1U);
     starstruck_renderer2d_text(renderer, x + 8, y + (int32_t)height - 20,
-        "CPU USE: NOT MEASURED YET", TASKMGR_MUTED, 1U);
+        "CPU use: not measured yet", TASKMGR_MUTED, 1U);
     (void)width;
 }
 
@@ -290,10 +290,10 @@ void starstruck_taskmgr_draw(
         return;
 
     draw_tab(renderer, x + STARSTRUCK_TASKMGR_TAB0_X, y + STARSTRUCK_TASKMGR_TAB_Y,
-        STARSTRUCK_TASKMGR_TAB0_WIDTH, "APPS",
+        STARSTRUCK_TASKMGR_TAB0_WIDTH, "Apps",
         state->tab == STARSTRUCK_TASKMGR_TAB_APPS);
     draw_tab(renderer, x + STARSTRUCK_TASKMGR_TAB1_X, y + STARSTRUCK_TASKMGR_TAB_Y,
-        STARSTRUCK_TASKMGR_TAB1_WIDTH, "PERFORMANCE",
+        STARSTRUCK_TASKMGR_TAB1_WIDTH, "Performance",
         state->tab == STARSTRUCK_TASKMGR_TAB_PERFORMANCE);
 
     if (state->tab == STARSTRUCK_TASKMGR_TAB_PERFORMANCE)

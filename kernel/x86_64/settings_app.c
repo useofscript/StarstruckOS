@@ -10,35 +10,35 @@
 #define SETTINGS_TRACK 0xD5E6F1U
 
 static const char *const page_names[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
-    "SYSTEM", "SOUND", "PERSONALIZATION", "PRIVACY", "FYXA",
-    "UPDATES", "SECURITY", "ACCOUNTS", "TIME AND LANGUAGE"
+    "System", "Sound", "Personalization", "Privacy", "Fyxa",
+    "Updates", "Security", "Accounts", "Time and language"
 };
 
 /* What each page not built yet will hold, so the screen is honest. */
 static const char *const page_plans[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
     "",
     "",
-    "GLASS EFFECTS, ACCENT COLOUR AND WALLPAPER.",
+    "Glass effects, accent colour and wallpaper.",
     "",
-    "WHETHER FYXA RUNS AND WHAT IT MAY DO.",
+    "Whether Fyxa runs and what it may do.",
     "",
     "",
-    "YOUR LOCAL ACCOUNT AND PASSWORD.",
-    "TIME ZONE, NETWORK TIME AND KEYBOARD."
+    "Your local account and password.",
+    "Time zone, network time and keyboard."
 };
 
 static const char *const privacy_names[STARSTRUCK_SETTINGS_PRIVACY_COUNT] = {
-    "SEND CRASH REPORTS",
-    "LOCATION SERVICES",
-    "SET THE CLOCK FROM THE INTERNET",
-    "KEEP A DIAGNOSTIC HISTORY"
+    "Send crash reports",
+    "Location services",
+    "Set the clock from the internet",
+    "Keep a diagnostic history"
 };
 
 static const char *const privacy_notes[STARSTRUCK_SETTINGS_PRIVACY_COUNT] = {
-    "UPLOADS A REPORT WHEN SOMETHING CRASHES",
-    "LETS APPS ASK WHERE YOU ARE",
-    "ASKS A TIME SERVER ON THE NETWORK",
-    "STAYS ON THIS PC - KEPT FOR "
+    "Uploads a report when something crashes",
+    "Lets apps ask where you are",
+    "Asks a time server on the network",
+    "Stays on this PC - kept for "
 };
 
 const char *starstruck_settings_page_name(uint32_t page)
@@ -95,7 +95,7 @@ uint32_t starstruck_settings_format_mib(uint64_t kib, char *out, uint32_t capaci
         return 0U;
     /* Round to the nearest MiB so 1023.6 MiB reads as 1024. */
     length = append_number(out, capacity, 0U, (kib + 512U) / 1024U, 1U);
-    return append_text(out, capacity, length, " MIB");
+    return append_text(out, capacity, length, " MiB");
 }
 
 uint32_t starstruck_settings_format_uptime(uint64_t seconds, char *out, uint32_t capacity)
@@ -158,20 +158,20 @@ static void draw_system(struct starstruck_renderer2d *renderer,
     uint32_t length, bar_width;
     int32_t row = y + STARSTRUCK_SETTINGS_ROW_Y;
 
-    draw_heading(renderer, x, y, "SYSTEM", "NOTHING ABOUT THIS PC IS SENT ANYWHERE.");
-    draw_fact(renderer, x, row + 4, "NAME", "STARSTRUCKOS");
-    draw_fact(renderer, x, row + 22, "VERSION", "DEVELOPER PREVIEW");
+    draw_heading(renderer, x, y, "System", "Nothing about this PC is sent anywhere.");
+    draw_fact(renderer, x, row + 4, "Name", "StarstruckOS");
+    draw_fact(renderer, x, row + 22, "Version", "Developer preview");
 
     length = 0U;
     text[0] = '\0';
     if (info != 0) {
         length = starstruck_settings_format_mib(info->memory_used_kib, text, sizeof(text));
-        length = append_text(text, sizeof(text), length, " OF ");
+        length = append_text(text, sizeof(text), length, " of ");
         length += starstruck_settings_format_mib(info->memory_total_kib,
             text + length, (uint32_t)sizeof(text) - length);
-        (void)append_text(text, sizeof(text), length, " IN USE");
+        (void)append_text(text, sizeof(text), length, " in use");
     }
-    draw_fact(renderer, x, row + 44, "MEMORY", text);
+    draw_fact(renderer, x, row + 44, "Memory", text);
     /* A thin glass bar showing how much memory is in use. */
     bar_width = width > 92U ? width - 92U : 0U;
     starstruck_renderer2d_round_rect(renderer, x + 72, row + 56,
@@ -191,15 +191,15 @@ static void draw_system(struct starstruck_renderer2d *renderer,
     text[0] = '\0';
     if (info != 0) {
         length = append_number(text, sizeof(text), 0U, info->screen_width, 1U);
-        length = append_text(text, sizeof(text), length, " X ");
+        length = append_text(text, sizeof(text), length, " x ");
         (void)append_number(text, sizeof(text), length, info->screen_height, 1U);
     }
-    draw_fact(renderer, x, row + 78, "SCREEN", text);
+    draw_fact(renderer, x, row + 78, "Screen", text);
 
     text[0] = '\0';
     if (info != 0)
         (void)starstruck_settings_format_uptime(info->uptime_seconds, text, sizeof(text));
-    draw_fact(renderer, x, row + 96, "UP FOR", text);
+    draw_fact(renderer, x, row + 96, "Up for", text);
 }
 
 static void draw_privacy(struct starstruck_renderer2d *renderer,
@@ -209,12 +209,12 @@ static void draw_privacy(struct starstruck_renderer2d *renderer,
     uint32_t i;
     int32_t body_left = x - STARSTRUCK_SETTINGS_CONTENT_X;
 
-    draw_heading(renderer, x, y, "PRIVACY",
-        "NOTHING LEAVES THIS PC UNLESS YOU TURN IT ON.");
+    draw_heading(renderer, x, y, "Privacy",
+        "Nothing leaves this PC unless you turn it on.");
     starstruck_renderer2d_text(renderer, x, y + STARSTRUCK_SETTINGS_ROW_Y + 6,
-        "TELEMETRY", SETTINGS_INK, 1U);
+        "Telemetry", SETTINGS_INK, 1U);
     starstruck_renderer2d_text(renderer, x, y + STARSTRUCK_SETTINGS_ROW_Y + 18,
-        "NONE. STARSTRUCKOS DOES NOT HAVE ANY.", SETTINGS_MUTED, 1U);
+        "None. StarstruckOS does not have any.", SETTINGS_MUTED, 1U);
 
     for (i = 0U; i < STARSTRUCK_SETTINGS_PRIVACY_COUNT; ++i) {
         int32_t sx, sy;
@@ -231,7 +231,7 @@ static void draw_privacy(struct starstruck_renderer2d *renderer,
         if (i == STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL) {
             length = append_number(note, sizeof(note), length,
                 state->diagnostic_history_days, 1U);
-            (void)append_text(note, sizeof(note), length, " DAYS");
+            (void)append_text(note, sizeof(note), length, " days");
         }
         starstruck_renderer2d_text(renderer, x, y + sy + 14, note, SETTINGS_MUTED, 1U);
         draw_switch(renderer, body_left + sx, y + sy, state->privacy[i]);
@@ -256,7 +256,7 @@ void starstruck_settings_draw(
     /* Left: the page list on a soft blue pane, as in Explorer. */
     starstruck_renderer2d_round_rect(renderer, x + STARSTRUCK_SETTINGS_SIDEBAR_X,
         y + 8, STARSTRUCK_SETTINGS_SIDEBAR_WIDTH, height - 16U, 6U, SETTINGS_PANE, 220U);
-    starstruck_renderer2d_text(renderer, x + 18, y + 16, "SETTINGS", SETTINGS_ACCENT, 1U);
+    starstruck_renderer2d_text(renderer, x + 18, y + 16, "Settings", SETTINGS_ACCENT, 1U);
     for (i = 0U; i < STARSTRUCK_SETTINGS_PAGE_COUNT; ++i) {
         int32_t row_y = y + STARSTRUCK_SETTINGS_NAV_Y + (int32_t)i * STARSTRUCK_SETTINGS_NAV_STEP;
         if ((uint32_t)(row_y - y) + STARSTRUCK_SETTINGS_NAV_HEIGHT > height)
@@ -290,7 +290,7 @@ void starstruck_settings_draw(
         if (state->page < STARSTRUCK_SETTINGS_PAGE_COUNT) {
             draw_heading(renderer, content_x, y, page_names[state->page], 0);
             starstruck_renderer2d_text(renderer, content_x, y + STARSTRUCK_SETTINGS_ROW_Y + 6,
-                "THIS PAGE IS ON THE WAY. IT WILL HOLD", SETTINGS_INK, 1U);
+                "This page is on the way. It will hold", SETTINGS_INK, 1U);
             starstruck_renderer2d_text(renderer, content_x, y + STARSTRUCK_SETTINGS_ROW_Y + 20,
                 page_plans[state->page], SETTINGS_MUTED, 1U);
         }
@@ -299,7 +299,7 @@ void starstruck_settings_draw(
 
     if (state->changed != 0U)
         starstruck_renderer2d_text(renderer, content_x, y + (int32_t)height - 20,
-            "CHANGES LAST UNTIL RESTART FOR NOW.", SETTINGS_MUTED, 1U);
+            "Changes last until restart for now.", SETTINGS_MUTED, 1U);
 }
 
 int starstruck_settings_show_page(struct starstruck_settings_state *state,

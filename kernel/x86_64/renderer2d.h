@@ -76,9 +76,31 @@ void starstruck_renderer2d_reflect(
 void starstruck_renderer2d_gradient(
     struct starstruck_renderer2d *renderer,
     uint32_t top_rgb, uint32_t bottom_rgb);
+/*
+ * Text in Arimo (Arial's letter widths; docs/architecture/desktop-fonts.md).
+ * Scale 1 is the 12 px UI size, 2 the 20 px heading size. (x, y) is the
+ * top-left of the capital letters; tails of g, p, y hang below. Text is
+ * UTF-8; ASCII and Latin-1 (U+00A0-U+00FF) have glyphs, anything else
+ * draws as '?'.
+ */
 void starstruck_renderer2d_text(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, const char *text, uint32_t rgb, uint32_t scale);
+/* The same, but a line wider than max_width ends in "..." instead. */
+void starstruck_renderer2d_text_fit(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, const char *text, uint32_t rgb, uint32_t scale,
+    uint32_t max_width);
+/* Width in pixels of the widest line of `text` at `scale`. */
+uint32_t starstruck_renderer2d_text_width(const char *text, uint32_t scale);
+/*
+ * Fixed-width text (Cousine 12 px) for the terminal: every character is
+ * STARSTRUCK_RENDERER2D_MONO_ADVANCE pixels wide.
+ */
+#define STARSTRUCK_RENDERER2D_MONO_ADVANCE 7U
+void starstruck_renderer2d_text_mono(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, const char *text, uint32_t rgb);
 /*
  * Back buffer support (docs/architecture/desktop-glass.md 3.3): draw a frame
  * into a renderer backed by ordinary RAM, then copy the finished rows to the
