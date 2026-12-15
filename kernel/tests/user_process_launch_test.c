@@ -127,7 +127,8 @@ int starstruck_address_space_allocate_user_page(
         return 0;
     owned_page_mask |= 1U << index;
     *physical_address_out = 0x100000U + (uint64_t)index * STARSTRUCK_VMM_PAGE_SIZE;
-    space->mappings[index].virtual_address = virtual_address;
+    space->mappings[index].virtual_page =
+        starstruck_address_space_user_page_index(virtual_address);
     space->mappings[index].physical_address = *physical_address_out;
     space->mappings[index].kernel_mapped = 1U;
     space->mappings[index].user_mapped = 1U;

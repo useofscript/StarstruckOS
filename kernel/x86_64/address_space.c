@@ -25,6 +25,12 @@ static int valid_user_page_address(uint64_t address)
         (address & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) == 0U;
 }
 
+static uint64_t mapping_va(
+    const struct starstruck_address_space_mapping *mapping)
+{
+    return starstruck_address_space_mapping_virtual_address(mapping);
+}
+
 static int valid_user_access(uint32_t access)
 {
     return (access & ~(STARSTRUCK_VMM_USER_ACCESS_READ |
@@ -97,7 +103,7 @@ static int address_space_mapping_valid(
     const struct starstruck_address_space *space,
     const struct starstruck_address_space_mapping *mapping)
 {
-    if (!valid_user_page_address(mapping->virtual_address) ||
+    if (!valid_user_page_address(mapping_va(mapping)) ||
         mapping->physical_address == 0U ||
         mapping->physical_address >= STARSTRUCK_ADDRESS_SPACE_USER_BASE ||
         (mapping->physical_address & (STARSTRUCK_VMM_PAGE_SIZE - 1U)) != 0U ||
@@ -172,8 +178,8 @@ int starstruck_address_space_validate(
         if (!address_space_mapping_valid(space, &space->mappings[i]))
             return 0;
         for (j = i + 1U; j < space->mapping_count; ++j) {
-            if (space->mappings[i].virtual_address ==
-                space->mappings[j].virtual_address)
+            if (mapping_va(&space->mappings[i]) ==
+                mapping_va(&space->mappings[j]))
                 return 0;
         }
     }
@@ -217,7 +223,7 @@ static int cleanup_mapping(
                 &space->vmm,
                 space->pmm,
                 mapping->physical_address,
-                mapping->virtual_address))
+                mapping_va(mapping)))
             return 0;
         mapping->user_mapped = 0U;
     }
@@ -431,7 +437,7 @@ int starstruck_address_space_allocate_user_page(
         return 0;
 
     for (index = 0U; index < space->mapping_count; ++index) {
-        if (space->mappings[index].virtual_address == virtual_address)
+        if (mapping_va(&space->mappings[index]) == virtual_address)
             return 0;
     }
 
@@ -463,14 +469,15 @@ int starstruck_address_space_allocate_user_page(
     }
 
     index = space->mapping_count++;
-    space->mappings[index].virtual_address = virtual_address;
+    space->mappings[index].virtual_page =
+        starstruck_address_space_user_page_index(virtual_address);
     space->mappings[index].physical_address = physical;
     space->mappings[index].kernel_mapped = 1U;
     space->mappings[index].user_mapped = 0U;
-    space->mappings[index].user_access =
-        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE;
-    space->mappings[index].kernel_access =
-        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE;
+    space->mappings[index].user_access = (uint8_t)(
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE);
+    space->mappings[index].kernel_access = (uint8_t)(
+        STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_WRITE);
 
     zero_bytes((volatile uint8_t *)(uintptr_t)physical,
         (size_t)STARSTRUCK_VMM_PAGE_SIZE);
@@ -498,7 +505,7 @@ int starstruck_address_space_unmap_user_page(
         return 0;
 
     for (i = 0U; i < space->mapping_count; ++i) {
-        if (space->mappings[i].virtual_address == virtual_address)
+        if (mapping_va(&space->mappings[i]) == virtual_address)
             return cleanup_mapping(space, i);
     }
     return 0;
@@ -537,7 +544,7 @@ int starstruck_address_space_unmap_user_pages(
         for (mapping_index = 0U;
              mapping_index < space->mapping_count;
              ++mapping_index) {
-            if (space->mappings[mapping_index].virtual_address ==
+            if (mapping_va(&space->mappings[mapping_index]) ==
                 virtual_addresses[i]) {
                 mapping = &space->mappings[mapping_index];
                 break;
@@ -566,7 +573,7 @@ int starstruck_address_space_unmap_user_pages(
         for (mapping_index = 0U;
              mapping_index < space->mapping_count;
              ++mapping_index) {
-            if (space->mappings[mapping_index].virtual_address ==
+            if (mapping_va(&space->mappings[mapping_index]) ==
                 virtual_addresses[i - 1U])
                 break;
         }
@@ -599,7 +606,7 @@ int starstruck_address_space_seal_user_page(
         return 0;
 
     for (i = 0U; i < space->mapping_count; ++i) {
-        if (space->mappings[i].virtual_address != virtual_address)
+        if (mapping_va(&space->mappings[i]) != virtual_address)
             continue;
 
         mapping = &space->mappings[i];
@@ -616,7 +623,7 @@ int starstruck_address_space_seal_user_page(
                 &space->vmm, space->pmm,
                 mapping->physical_address, virtual_address, read_only))
             return 0;
-        mapping->user_access = read_only;
+        mapping->user_access = (uint8_t)read_only;
 
         /* Then remove the supervisor writable alias before enabling execution. */
         if (!starstruck_vmm_protect_page(
@@ -625,17 +632,17 @@ int starstruck_address_space_seal_user_page(
             if (starstruck_vmm_protect_user_page(
                     &space->vmm, space->pmm,
                     mapping->physical_address, virtual_address, read_write))
-                mapping->user_access = read_write;
+                mapping->user_access = (uint8_t)read_write;
             return 0;
         }
-        mapping->kernel_access = read_only;
+        mapping->kernel_access = (uint8_t)read_only;
 
         if (access == read_execute) {
             if (!starstruck_vmm_protect_user_page(
                     &space->vmm, space->pmm,
                     mapping->physical_address, virtual_address, read_execute))
                 return 0;
-            mapping->user_access = read_execute;
+            mapping->user_access = (uint8_t)read_execute;
         }
         return 1;
     }
@@ -672,7 +679,7 @@ static int mapping_record_matches(
     for (i = 0U; i < space->mapping_count; ++i) {
         const struct starstruck_address_space_mapping *mapping =
             &space->mappings[i];
-        if (mapping->virtual_address == virtual_address &&
+        if (mapping_va(mapping) == virtual_address &&
             mapping->physical_address == physical_address &&
             mapping->kernel_mapped != 0U &&
             mapping->user_mapped != 0U &&
@@ -693,7 +700,7 @@ static const struct starstruck_address_space_mapping *find_user_mapping(
     for (i = 0U; i < space->mapping_count; ++i) {
         const struct starstruck_address_space_mapping *mapping =
             &space->mappings[i];
-        if (mapping->virtual_address == virtual_address &&
+        if (mapping_va(mapping) == virtual_address &&
             mapping->kernel_mapped != 0U && mapping->user_mapped != 0U)
             return mapping;
     }

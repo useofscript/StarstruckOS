@@ -10,14 +10,43 @@
 #define STARSTRUCK_ADDRESS_SPACE_USER_LIMIT 0x0000800000000000ULL
 #define STARSTRUCK_ADDRESS_SPACE_MAX_MAPPINGS 256U
 
+/*
+ * One record per mapped user page, kept at 16 bytes (it was 32). The user
+ * window is exactly 2^32 pages, so the virtual page is stored as a 32-bit
+ * index from STARSTRUCK_ADDRESS_SPACE_USER_BASE, and both access sets fit in
+ * a byte. Read the address back with
+ * starstruck_address_space_mapping_virtual_address().
+ */
 struct starstruck_address_space_mapping {
-    uint64_t virtual_address;
     uint64_t physical_address;
+    uint32_t virtual_page;
     uint8_t kernel_mapped;
     uint8_t user_mapped;
-    uint32_t user_access;
-    uint32_t kernel_access;
+    uint8_t user_access;
+    uint8_t kernel_access;
 };
+
+_Static_assert(sizeof(struct starstruck_address_space_mapping) == 16U,
+    "address-space mapping records must stay 16 bytes");
+_Static_assert((STARSTRUCK_ADDRESS_SPACE_USER_LIMIT -
+                STARSTRUCK_ADDRESS_SPACE_USER_BASE) / STARSTRUCK_VMM_PAGE_SIZE -
+                   1U <= UINT32_MAX,
+    "every user-window page index must fit in 32 bits");
+
+/* Page index of a page-aligned address inside the user window. */
+static inline uint32_t starstruck_address_space_user_page_index(
+    uint64_t virtual_address)
+{
+    return (uint32_t)((virtual_address - STARSTRUCK_ADDRESS_SPACE_USER_BASE) /
+        STARSTRUCK_VMM_PAGE_SIZE);
+}
+
+static inline uint64_t starstruck_address_space_mapping_virtual_address(
+    const struct starstruck_address_space_mapping *mapping)
+{
+    return STARSTRUCK_ADDRESS_SPACE_USER_BASE +
+        (uint64_t)mapping->virtual_page * STARSTRUCK_VMM_PAGE_SIZE;
+}
 
 struct starstruck_address_space {
     struct starstruck_vmm vmm;

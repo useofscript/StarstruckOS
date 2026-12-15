@@ -361,7 +361,8 @@ int starstruck_x64_user_process_destroy(
                     const struct starstruck_address_space_mapping *mapping =
                         &address_space->mappings[j];
                     uint32_t references, pins;
-                    if (mapping->virtual_address != address)
+                    if (starstruck_address_space_mapping_virtual_address(
+                            mapping) != address)
                         continue;
                     if (!starstruck_pmm_frame_metadata_get(
                             address_space->pmm, mapping->physical_address,
