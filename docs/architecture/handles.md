@@ -83,9 +83,12 @@ that is ready but has never run. Its stack is inactive too, and the old code
 released the task's address-space reference before the runtime refused to
 reap it, leaving a scheduled task without that reference.
 
+Programs launched from an ELF file get their table at launch:
+`starstruck_x64_user_process_launch_elf` takes an optional table, sets it up
+empty and attaches it before the process is scheduled. If that fails, the
+process is destroyed and the image unloaded, so nothing half-made is left.
+
 ## Next steps
 
-1. Give processes launched from programs (`starstruck_x64_user_process_launch_elf`)
-   a table as part of launch.
-2. Add `close` and `duplicate` syscalls that go through the table.
-3. Use handles for the first IPC object (a bounded message channel).
+1. Add `close` and `duplicate` syscalls that go through the table.
+2. Use handles for the first IPC object (a bounded message channel).
