@@ -231,41 +231,15 @@ uint32_t starstruck_rust_virtio_blk_file_write(
     uint64_t *capacity_out,
     uint32_t *detail_out);
 
-/* virtio-gpu test picture: memory the CPU draws into and the device reads,
- * one physically contiguous, page-aligned run. */
+/* virtio-gpu frame: memory the CPU draws into and the device reads, one
+ * physically contiguous, page-aligned run. */
 struct starstruck_virtio_gpu_backing {
     uint64_t virt;
     uint64_t phys;
     uint64_t len;
 };
 
-struct starstruck_virtio_gpu_test_result {
-    uint32_t width;
-    uint32_t height;
-    uint32_t flushes;
-    uint32_t detail;
-};
-
 _Static_assert(sizeof(struct starstruck_virtio_gpu_backing) == 24, "virtio-gpu backing ABI");
-_Static_assert(sizeof(struct starstruck_virtio_gpu_test_result) == 16,
-               "virtio-gpu test result ABI");
-
-#define STARSTRUCK_VIRTIO_GPU_TEST_OK 0U
-#define STARSTRUCK_VIRTIO_GPU_TEST_BAD_ARGUMENT 1U
-#define STARSTRUCK_VIRTIO_GPU_TEST_INIT_FAILED 2U
-#define STARSTRUCK_VIRTIO_GPU_TEST_START_FAILED 3U
-#define STARSTRUCK_VIRTIO_GPU_TEST_DRAW_FAILED 4U
-/* The device did not finish its reset: keep every page handed over. */
-#define STARSTRUCK_VIRTIO_GPU_TEST_RESET_FAILED 5U
-
-/* Draw the test picture on scanout 0 and reset the device. Rust side:
- * rust/kernel/src/virtio/ffi.rs. */
-uint32_t starstruck_rust_virtio_gpu_test_picture(
-    const struct starstruck_virtio_blk_mmio *mmio,
-    const struct starstruck_virtio_dma_page *queue_page,
-    const struct starstruck_virtio_dma_page *command_page,
-    const struct starstruck_virtio_gpu_backing *backing,
-    struct starstruck_virtio_gpu_test_result *result_out);
 
 /* The desktop's screen on virtio-gpu (rust/kernel/src/virtio/ffi.rs). Open
  * shows `backing` (width x height, BGRX, rows width * 4 bytes apart) and
