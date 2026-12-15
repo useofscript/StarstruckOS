@@ -164,6 +164,8 @@ The previous slot is never overwritten until the new one has passed step 4. Sent
 
 Security updates explain what they change and whether a restart is needed. The owner chooses when non-emergency updates install. Automatic updates are opt-in.
 
+The rules behind Settings › Updates (automatic checks off by default with a 30-day local reminder, when to install, pause, roll back, history) are in `rust/kernel/src/update_settings.rs`, with what the page shows in [UPDATE_SETTINGS.md](UPDATE_SETTINGS.md). Done Dec 15, 2026.
+
 ## 6. Recovery (Fyxa Sentinel) security
 
 [fyxa-sentinel.md](../architecture/fyxa-sentinel.md) defines the recovery flow. These are the security rules that apply to it.
