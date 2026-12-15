@@ -20,6 +20,7 @@ int starstruck_desktop_manager_init(
         return 0;
 
     manager->active_app = STARSTRUCK_DESKTOP_APP_NONE;
+    manager->open_apps = 0U;
     manager->window = layout->window;
     manager->restore_window = layout->window;
     manager->drag_offset_x = 0;
@@ -43,6 +44,7 @@ int starstruck_desktop_manager_launch_app(
     if (!set_window(manager, layout, manager->restore_window))
         return 0;
     manager->active_app = app;
+    manager->open_apps |= 1U << ((uint32_t)app - 1U);
     manager->window_visible = 1U;
     manager->minimized = 0U;
     manager->maximized = 0U;
@@ -166,6 +168,9 @@ int starstruck_desktop_manager_handle_pointer(
 
     switch (hit) {
     case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:
+        if (manager->active_app >= STARSTRUCK_DESKTOP_APP_FILE_EXPLORER &&
+            manager->active_app <= STARSTRUCK_DESKTOP_APP_LAST)
+            manager->open_apps &= ~(1U << ((uint32_t)manager->active_app - 1U));
         manager->window_visible = 0U;
         manager->minimized = 0U;
         manager->active_app = STARSTRUCK_DESKTOP_APP_NONE;
@@ -205,23 +210,55 @@ int starstruck_desktop_manager_handle_pointer(
     }
 }
 
+int starstruck_desktop_manager_end_app(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout,
+    enum starstruck_desktop_app app)
+{
+    uint32_t bit;
+    if (manager == 0 || layout == 0 ||
+        app < STARSTRUCK_DESKTOP_APP_FILE_EXPLORER ||
+        app > STARSTRUCK_DESKTOP_APP_LAST)
+        return 0;
+    bit = 1U << ((uint32_t)app - 1U);
+    if ((manager->open_apps & bit) == 0U)
+        return 0;
+    manager->open_apps &= ~bit;
+    if (manager->active_app == app) {
+        manager->window_visible = 0U;
+        manager->minimized = 0U;
+        manager->active_app = STARSTRUCK_DESKTOP_APP_NONE;
+        manager->maximized = 0U;
+        manager->dragging = 0U;
+        starstruck_desktop_layout_hide_window(layout);
+    }
+    return 1;
+}
+
+uint32_t starstruck_desktop_manager_open_apps(
+    const struct starstruck_desktop_manager *manager)
+{
+    return manager != 0 ? manager->open_apps : 0U;
+}
+
 uint32_t starstruck_desktop_manager_running_mask(
     const struct starstruck_desktop_manager *manager)
 {
-    if (manager == 0 ||
-        manager->active_app < STARSTRUCK_DESKTOP_APP_FILE_EXPLORER ||
-        manager->active_app > STARSTRUCK_DESKTOP_APP_LAST)
+    if (manager == 0)
         return 0U;
-    if (manager->window_visible == 0U && manager->minimized == 0U)
-        return 0U;
-    return 1U << ((uint32_t)manager->active_app - 1U);
+    return manager->open_apps & ((1U << STARSTRUCK_DESKTOP_DOCK_SLOTS) - 1U);
 }
 
 uint32_t starstruck_desktop_manager_focused_slot(
     const struct starstruck_desktop_manager *manager)
 {
-    if (starstruck_desktop_manager_running_mask(manager) == 0U ||
-        manager->window_visible == 0U)
+    uint32_t slot;
+    if (manager == 0 || manager->window_visible == 0U ||
+        manager->active_app < STARSTRUCK_DESKTOP_APP_FILE_EXPLORER)
         return STARSTRUCK_DESKTOP_DOCK_SLOTS;
-    return (uint32_t)manager->active_app - 1U;
+    slot = (uint32_t)manager->active_app - 1U;
+    if (slot >= STARSTRUCK_DESKTOP_DOCK_SLOTS ||
+        (starstruck_desktop_manager_running_mask(manager) & (1U << slot)) == 0U)
+        return STARSTRUCK_DESKTOP_DOCK_SLOTS;
+    return slot;
 }

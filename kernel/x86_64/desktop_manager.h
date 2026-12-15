@@ -20,6 +20,12 @@ enum starstruck_desktop_app {
 
 struct starstruck_desktop_manager {
     enum starstruck_desktop_app active_app;
+    /*
+     * Every app that is open, shown or not: bit N is app N + 1. Apps keep
+     * their place on the taskbar until they are closed or ended; only the
+     * active app's window is on screen.
+     */
+    uint32_t open_apps;
     struct starstruck_desktop_rect window;
     struct starstruck_desktop_rect restore_window;
     int32_t drag_offset_x;
@@ -46,9 +52,23 @@ int starstruck_desktop_manager_handle_pointer(
     const struct starstruck_pointer_state *pointer);
 
 /*
+ * End an open app, as Task Manager's "End task" does: it leaves the
+ * taskbar, and if its window is on screen the window closes. Returns 1
+ * when the app was open, else 0.
+ */
+int starstruck_desktop_manager_end_app(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout,
+    enum starstruck_desktop_app app);
+
+/* Bit N set when app N + 1 is open (see open_apps above). */
+uint32_t starstruck_desktop_manager_open_apps(
+    const struct starstruck_desktop_manager *manager);
+
+/*
  * Taskbar state for the renderer. Dock slot N holds app N + 1 (the same
- * mapping as clicks). The running mask has the open app's bit set, whether
- * its window is shown or minimized; the focused slot is the app whose
+ * mapping as clicks). The running mask has a bit set for every open app
+ * with a taskbar slot, shown or not; the focused slot is the app whose
  * window is on screen, or STARSTRUCK_DESKTOP_DOCK_SLOTS for none.
  */
 uint32_t starstruck_desktop_manager_running_mask(
