@@ -1,6 +1,7 @@
 #include "syscall.h"
 
 #include "address_space.h"
+#include "channel.h"
 #include "handle_table.h"
 #include "syscall_args.h"
 #include "user_fault.h"
@@ -11,7 +12,31 @@
 #define STARSTRUCK_SYSCALL_ENOMEM 12LL
 #define STARSTRUCK_SYSCALL_EFAULT 14LL
 #define STARSTRUCK_SYSCALL_EINVAL 22LL
+#define STARSTRUCK_SYSCALL_EMFILE 24LL
 #define STARSTRUCK_SYSCALL_ENOSYS 38LL
+#define STARSTRUCK_SYSCALL_EMSGSIZE 90LL
+
+_Static_assert(STARSTRUCK_X64_CHANNEL_RIGHTS <= 0xFFU,
+    "channel rights must fit in a handle's 8-bit rights mask");
+
+int starstruck_x64_kernel_object_retain(
+    void *context, uint32_t kind, uint32_t object)
+{
+    if (context == NULL || kind != STARSTRUCK_X64_OBJECT_KIND_CHANNEL)
+        return 0;
+    return starstruck_rust_channel_retain(
+        (struct starstruck_channel_pool *)context, object) ==
+        STARSTRUCK_CHANNEL_OK;
+}
+
+void starstruck_x64_kernel_object_release(
+    void *context, uint32_t kind, uint32_t object)
+{
+    if (context == NULL || kind != STARSTRUCK_X64_OBJECT_KIND_CHANNEL)
+        return;
+    (void)starstruck_rust_channel_release(
+        (struct starstruck_channel_pool *)context, object);
+}
 
 static int syscall_current_process_valid(
     const struct starstruck_x64_syscall_context *context,
@@ -178,6 +203,171 @@ static int64_t syscall_duplicate(
     return (int64_t)new_handle;
 }
 
+static int syscall_channels_ready(
+    const struct starstruck_x64_syscall_context *context)
+{
+    return syscall_object_ops_ready(context) && context->channels != NULL &&
+        context->object_context == (void *)context->channels;
+}
+
+static int64_t syscall_channel_create(
+    struct starstruck_x64_syscall_context *context,
+    struct starstruck_x64_user_process *process,
+    uint64_t pair_out)
+{
+    struct starstruck_address_space *space;
+    struct starstruck_handle_table *table;
+    uint32_t endpoints[2] = {0U, 0U};
+    uint32_t handles[2] = {0U, 0U};
+    uint32_t unused_kind = 0U;
+    uint32_t unused_object = 0U;
+    int64_t checked;
+    int32_t live;
+    int32_t result;
+
+    if (!syscall_channels_ready(context))
+        return -STARSTRUCK_SYSCALL_ENOSYS;
+    checked = starstruck_rust_syscall_channel_pair_check(pair_out);
+    if (checked != 0)
+        return checked;
+    space = starstruck_x64_user_process_address_space(process);
+    if (!starstruck_address_space_user_range_accessible(
+            space, pair_out, sizeof(handles), STARSTRUCK_VMM_USER_ACCESS_WRITE))
+        return -STARSTRUCK_SYSCALL_EFAULT;
+    table = starstruck_x64_user_process_handles(process);
+    if (table == NULL)
+        return -STARSTRUCK_SYSCALL_EMFILE;
+    /* Fail before making a channel when both handles cannot fit. */
+    live = starstruck_rust_handle_table_validate(table);
+    if (live < 0)
+        return -STARSTRUCK_SYSCALL_EINVAL;
+    if (live > (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS - 2)
+        return -STARSTRUCK_SYSCALL_EMFILE;
+
+    /* Each endpoint starts with one reference: the handle made for it. */
+    result = starstruck_rust_channel_create(
+        context->channels, &endpoints[0], &endpoints[1]);
+    if (result != STARSTRUCK_CHANNEL_OK)
+        return result;
+    result = starstruck_rust_handle_insert(table,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHTS,
+        endpoints[0], &handles[0]);
+    if (result == STARSTRUCK_HANDLE_OK) {
+        result = starstruck_rust_handle_insert(table,
+            STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHTS,
+            endpoints[1], &handles[1]);
+        if (result != STARSTRUCK_HANDLE_OK)
+            (void)starstruck_rust_handle_close(
+                table, handles[0], &unused_kind, &unused_object);
+    }
+    if (result == STARSTRUCK_HANDLE_OK &&
+        !starstruck_address_space_copy_to_user(
+            space, pair_out, handles, sizeof(handles))) {
+        (void)starstruck_rust_handle_close(
+            table, handles[0], &unused_kind, &unused_object);
+        (void)starstruck_rust_handle_close(
+            table, handles[1], &unused_kind, &unused_object);
+        result = -(int32_t)STARSTRUCK_SYSCALL_EFAULT;
+    }
+    if (result != STARSTRUCK_HANDLE_OK) {
+        /* No handle survived, so drop both starting references. */
+        (void)starstruck_rust_channel_release(context->channels, endpoints[0]);
+        (void)starstruck_rust_channel_release(context->channels, endpoints[1]);
+        return result;
+    }
+    return 0;
+}
+
+static int64_t syscall_channel_send(
+    struct starstruck_x64_syscall_context *context,
+    struct starstruck_x64_user_process *process,
+    uint64_t raw_handle,
+    uint64_t buffer,
+    uint64_t length)
+{
+    uint8_t message[STARSTRUCK_CHANNEL_MESSAGE_MAX];
+    struct starstruck_handle_table *table;
+    uint32_t endpoint = 0U;
+    int64_t handle;
+    int32_t result;
+
+    if (!syscall_channels_ready(context))
+        return -STARSTRUCK_SYSCALL_ENOSYS;
+    /* Handle, size and user-window checks live in Rust. */
+    handle = starstruck_rust_syscall_channel_send_check(raw_handle, buffer, length);
+    if (handle <= 0)
+        return handle;
+    /* Never trust the boundary with the size of the bounce buffer. */
+    if (length > sizeof(message))
+        return -STARSTRUCK_SYSCALL_EMSGSIZE;
+    table = starstruck_x64_user_process_handles(process);
+    if (table == NULL)
+        return -STARSTRUCK_SYSCALL_EBADF;
+    result = starstruck_rust_handle_lookup(table, (uint32_t)handle,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHT_SEND,
+        &endpoint);
+    if (result != STARSTRUCK_HANDLE_OK)
+        return result;
+    if (length != 0U &&
+        !starstruck_address_space_copy_from_user(
+            starstruck_x64_user_process_address_space(process),
+            message, buffer, (size_t)length))
+        return -STARSTRUCK_SYSCALL_EFAULT;
+    return starstruck_rust_channel_send(
+        context->channels, endpoint, message, (size_t)length);
+}
+
+static int64_t syscall_channel_receive(
+    struct starstruck_x64_syscall_context *context,
+    struct starstruck_x64_user_process *process,
+    uint64_t raw_handle,
+    uint64_t buffer,
+    uint64_t capacity)
+{
+    uint8_t message[STARSTRUCK_CHANNEL_MESSAGE_MAX];
+    struct starstruck_address_space *space;
+    struct starstruck_handle_table *table;
+    uint64_t window = 0U;
+    uint32_t endpoint = 0U;
+    uint32_t received = 0U;
+    int64_t handle;
+    int32_t result;
+
+    if (!syscall_channels_ready(context))
+        return -STARSTRUCK_SYSCALL_ENOSYS;
+    /* Handle and user-window checks live in Rust; window is at most 64. */
+    handle = starstruck_rust_syscall_channel_receive_check(
+        raw_handle, buffer, capacity, &window);
+    if (handle <= 0)
+        return handle;
+    if (window > sizeof(message))
+        return -STARSTRUCK_SYSCALL_EINVAL;
+    space = starstruck_x64_user_process_address_space(process);
+    /* Check the buffer before taking a message, so a bad buffer loses none. */
+    if (window != 0U &&
+        !starstruck_address_space_user_range_accessible(
+            space, buffer, (size_t)window, STARSTRUCK_VMM_USER_ACCESS_WRITE))
+        return -STARSTRUCK_SYSCALL_EFAULT;
+    table = starstruck_x64_user_process_handles(process);
+    if (table == NULL)
+        return -STARSTRUCK_SYSCALL_EBADF;
+    result = starstruck_rust_handle_lookup(table, (uint32_t)handle,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHT_RECEIVE,
+        &endpoint);
+    if (result != STARSTRUCK_HANDLE_OK)
+        return result;
+    result = starstruck_rust_channel_receive(
+        context->channels, endpoint, message, (size_t)window, &received);
+    if (result != STARSTRUCK_CHANNEL_OK)
+        return result;
+    if ((uint64_t)received > window)
+        return -STARSTRUCK_SYSCALL_EINVAL;
+    if (received != 0U &&
+        !starstruck_address_space_copy_to_user(space, buffer, message, received))
+        return -STARSTRUCK_SYSCALL_EFAULT;
+    return (int64_t)received;
+}
+
 int starstruck_x64_syscall_dispatch(
     struct starstruck_x64_syscall_context *context,
     struct starstruck_x64_interrupt_frame *frame)
@@ -208,6 +398,17 @@ int starstruck_x64_syscall_dispatch(
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_DUPLICATE:
         result = syscall_duplicate(context, process, frame->rdi, frame->rsi);
+        break;
+    case STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_CREATE:
+        result = syscall_channel_create(context, process, frame->rdi);
+        break;
+    case STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_SEND:
+        result = syscall_channel_send(context, process,
+            frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_RECEIVE:
+        result = syscall_channel_receive(context, process,
+            frame->rdi, frame->rsi, frame->rdx);
         break;
     default:
         result = -STARSTRUCK_SYSCALL_ENOSYS;

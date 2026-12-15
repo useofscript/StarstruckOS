@@ -688,7 +688,7 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h | $(BUILD)
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-compositor: | $(BUILD)
@@ -881,7 +881,7 @@ $(BUILD)/kernel64-syscall-entry.o: kernel/x86_64/syscall_entry.c kernel/x86_64/s
 $(BUILD)/kernel64-syscall-entry-asm.o: kernel/x86_64/syscall_entry.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64-syscall.o: kernel/x86_64/syscall.c kernel/x86_64/syscall.h kernel/x86_64/syscall_args.h kernel/x86_64/handle_table.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_fault.h kernel/x86_64/address_space.h | $(BUILD)
+$(BUILD)/kernel64-syscall.o: kernel/x86_64/syscall.c kernel/x86_64/syscall.h kernel/x86_64/syscall_args.h kernel/x86_64/channel.h kernel/x86_64/handle_table.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_fault.h kernel/x86_64/address_space.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
 

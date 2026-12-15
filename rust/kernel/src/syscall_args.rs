@@ -20,6 +20,14 @@ pub const SYSCALL_CLOSE: u64 = 3;
 /// `duplicate(handle, rights)`: make a second handle to the same object with
 /// the same or fewer rights; returns the new handle.
 pub const SYSCALL_DUPLICATE: u64 = 4;
+/// `channel_create(pair_out)`: make a channel; store its two endpoint
+/// handles (two u32s) at `pair_out`.
+pub const SYSCALL_CHANNEL_CREATE: u64 = 5;
+/// `channel_send(handle, buffer, length)`: queue one message.
+pub const SYSCALL_CHANNEL_SEND: u64 = 6;
+/// `channel_receive(handle, buffer, capacity)`: take the oldest message and
+/// return its length.
+pub const SYSCALL_CHANNEL_RECEIVE: u64 = 7;
 
 /// Largest byte count one `write` call may copy.
 pub const MAX_WRITE: u64 = 4096;
@@ -37,6 +45,12 @@ pub const EBADF: i64 = 9;
 pub const EFAULT: i64 = 14;
 pub const EINVAL: i64 = 22;
 pub const ENOSYS: i64 = 38;
+pub const EMSGSIZE: i64 = 90;
+
+/// Largest channel message. Matches `CHANNEL_MESSAGE_MAX` in `channel.rs`.
+pub const MAX_MESSAGE: u64 = crate::channel::CHANNEL_MESSAGE_MAX as u64;
+/// Bytes `channel_create` writes: two u32 handles.
+pub const CHANNEL_PAIR_BYTES: u64 = 8;
 
 /// Largest value a handle can have; handles are 32-bit.
 pub const MAX_HANDLE: u64 = u32::MAX as u64;
@@ -59,6 +73,9 @@ pub enum SyscallKind {
     Yield = 2,
     Close = 3,
     Duplicate = 4,
+    ChannelCreate = 5,
+    ChannelSend = 6,
+    ChannelReceive = 7,
     Unknown = u32::MAX,
 }
 
@@ -71,6 +88,9 @@ pub const fn decode(number: u64) -> SyscallKind {
         SYSCALL_YIELD => SyscallKind::Yield,
         SYSCALL_CLOSE => SyscallKind::Close,
         SYSCALL_DUPLICATE => SyscallKind::Duplicate,
+        SYSCALL_CHANNEL_CREATE => SyscallKind::ChannelCreate,
+        SYSCALL_CHANNEL_SEND => SyscallKind::ChannelSend,
+        SYSCALL_CHANNEL_RECEIVE => SyscallKind::ChannelReceive,
         _ => SyscallKind::Unknown,
     }
 }
@@ -139,8 +159,68 @@ pub const fn check_rights(raw: u64) -> Result<u8, i64> {
     Ok(raw as u8)
 }
 
+/// Check that `[address, address + length)` lies inside the user window,
+/// else `EFAULT`. A zero length touches nothing and always passes. The end
+/// is checked by subtraction, so no addition can overflow. Only a numeric
+/// check: the dispatcher must still check the pages.
+pub const fn check_user_range(address: u64, length: u64) -> Result<(), i64> {
+    if length == 0 {
+        return Ok(());
+    }
+    if address < USER_BASE || address >= USER_LIMIT || length > USER_LIMIT - address {
+        return Err(EFAULT);
+    }
+    Ok(())
+}
+
+/// Check `channel_send(handle, buffer, length)` in a fixed order: handle
+/// (`EBADF`), then length (`EMSGSIZE` above `MAX_MESSAGE`), then buffer
+/// (`EFAULT`). Returns the handle.
+pub const fn check_channel_send(handle: u64, buffer: u64, length: u64) -> Result<u32, i64> {
+    let handle = match check_handle(handle) {
+        Ok(handle) => handle,
+        Err(errno) => return Err(errno),
+    };
+    if length > MAX_MESSAGE {
+        return Err(EMSGSIZE);
+    }
+    match check_user_range(buffer, length) {
+        Ok(()) => Ok(handle),
+        Err(errno) => Err(errno),
+    }
+}
+
+/// Bytes `channel_receive` may write: the capacity, capped at `MAX_MESSAGE`
+/// because no message is longer.
+pub const fn receive_window(capacity: u64) -> u64 {
+    if capacity > MAX_MESSAGE {
+        MAX_MESSAGE
+    } else {
+        capacity
+    }
+}
+
+/// Check `channel_receive(handle, buffer, capacity)`: handle (`EBADF`), then
+/// the buffer's usable window (`EFAULT`). Returns the handle and the window.
+pub const fn check_channel_receive(
+    handle: u64,
+    buffer: u64,
+    capacity: u64,
+) -> Result<(u32, u64), i64> {
+    let handle = match check_handle(handle) {
+        Ok(handle) => handle,
+        Err(errno) => return Err(errno),
+    };
+    let window = receive_window(capacity);
+    match check_user_range(buffer, window) {
+        Ok(()) => Ok((handle, window)),
+        Err(errno) => Err(errno),
+    }
+}
+
 /// C ABI: decode a syscall number. Returns 0 (exit), 1 (write), 2 (yield),
-/// 3 (close), 4 (duplicate), or `0xFFFF_FFFF` for an unknown number.
+/// 3 (close), 4 (duplicate), 5 (channel_create), 6 (channel_send),
+/// 7 (channel_receive), or `0xFFFF_FFFF` for an unknown number.
 #[unsafe(no_mangle)]
 pub extern "C" fn starstruck_rust_syscall_decode(number: u64) -> u32 {
     decode(number) as u32
@@ -186,6 +266,57 @@ pub extern "C" fn starstruck_rust_syscall_rights_check(raw: u64) -> i64 {
     }
 }
 
+/// C ABI: check a `channel_create` output pointer. Returns 0 or `-EFAULT`.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_syscall_channel_pair_check(pair_out: u64) -> i64 {
+    match check_user_range(pair_out, CHANNEL_PAIR_BYTES) {
+        Ok(()) => 0,
+        Err(errno) => -errno,
+    }
+}
+
+/// C ABI: check `channel_send` arguments. Returns the handle (positive) or a
+/// negative errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_syscall_channel_send_check(
+    handle: u64,
+    buffer: u64,
+    length: u64,
+) -> i64 {
+    match check_channel_send(handle, buffer, length) {
+        Ok(handle) => i64::from(handle),
+        Err(errno) => -errno,
+    }
+}
+
+/// C ABI: check `channel_receive` arguments. Returns the handle (positive)
+/// and stores the writable window (0..=`MAX_MESSAGE` bytes) in
+/// `window_out`, or returns a negative errno and stores 0.
+///
+/// # Safety
+/// `window_out` must be null or a writable, aligned u64.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_syscall_channel_receive_check(
+    handle: u64,
+    buffer: u64,
+    capacity: u64,
+    window_out: *mut u64,
+) -> i64 {
+    if window_out.is_null() {
+        return -EINVAL;
+    }
+    // SAFETY: Checked non-null above; the caller guarantees it is writable.
+    unsafe { window_out.write(0) };
+    match check_channel_receive(handle, buffer, capacity) {
+        Ok((handle, window)) => {
+            // SAFETY: As above.
+            unsafe { window_out.write(window) };
+            i64::from(handle)
+        }
+        Err(errno) => -errno,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,8 +330,12 @@ mod tests {
         assert_eq!(decode(2), SyscallKind::Yield);
         assert_eq!(decode(3), SyscallKind::Close);
         assert_eq!(decode(4), SyscallKind::Duplicate);
+        assert_eq!(decode(5), SyscallKind::ChannelCreate);
+        assert_eq!(decode(6), SyscallKind::ChannelSend);
+        assert_eq!(decode(7), SyscallKind::ChannelReceive);
         for number in [
-            5,
+            8,
+            (1 << 32) | 5,
             0x80,
             (1 << 32) | 3,
             (1 << 32) | 4,
@@ -220,7 +355,75 @@ mod tests {
         assert_eq!(starstruck_rust_syscall_decode(2), 2);
         assert_eq!(starstruck_rust_syscall_decode(3), 3);
         assert_eq!(starstruck_rust_syscall_decode(4), 4);
-        assert_eq!(starstruck_rust_syscall_decode(5), u32::MAX);
+        assert_eq!(starstruck_rust_syscall_decode(5), 5);
+        assert_eq!(starstruck_rust_syscall_decode(6), 6);
+        assert_eq!(starstruck_rust_syscall_decode(7), 7);
+        assert_eq!(starstruck_rust_syscall_decode(8), u32::MAX);
+    }
+
+    #[test]
+    fn user_range_stays_inside_the_window() {
+        assert_eq!(check_user_range(0, 0), Ok(()));
+        assert_eq!(check_user_range(u64::MAX, 0), Ok(()));
+        assert_eq!(check_user_range(USER_BASE, 8), Ok(()));
+        assert_eq!(check_user_range(USER_LIMIT - 8, 8), Ok(()));
+        assert_eq!(check_user_range(USER_LIMIT - 7, 8), Err(EFAULT));
+        assert_eq!(check_user_range(USER_BASE - 1, 1), Err(EFAULT));
+        assert_eq!(check_user_range(u64::MAX, 8), Err(EFAULT));
+        assert_eq!(starstruck_rust_syscall_channel_pair_check(BUFFER), 0);
+        assert_eq!(
+            starstruck_rust_syscall_channel_pair_check(USER_LIMIT - 4),
+            -EFAULT
+        );
+        assert_eq!(starstruck_rust_syscall_channel_pair_check(0), -EFAULT);
+    }
+
+    #[test]
+    fn channel_send_checks_run_in_order() {
+        assert_eq!(check_channel_send(5, BUFFER, 4), Ok(5));
+        assert_eq!(check_channel_send(5, 0, 0), Ok(5));
+        assert_eq!(check_channel_send(5, BUFFER, MAX_MESSAGE), Ok(5));
+        assert_eq!(
+            check_channel_send(5, BUFFER, MAX_MESSAGE + 1),
+            Err(EMSGSIZE)
+        );
+        assert_eq!(check_channel_send(5, 0, 1), Err(EFAULT));
+        // Bad handle wins over everything, then size, then the buffer.
+        assert_eq!(check_channel_send(0, 0, u64::MAX), Err(EBADF));
+        assert_eq!(check_channel_send(5, 0, u64::MAX), Err(EMSGSIZE));
+        assert_eq!(starstruck_rust_syscall_channel_send_check(5, BUFFER, 4), 5);
+        assert_eq!(
+            starstruck_rust_syscall_channel_send_check(5, BUFFER, 65),
+            -EMSGSIZE
+        );
+    }
+
+    #[test]
+    fn channel_receive_window_is_capped() {
+        assert_eq!(check_channel_receive(5, BUFFER, 4), Ok((5, 4)));
+        assert_eq!(
+            check_channel_receive(5, BUFFER, 1 << 20),
+            Ok((5, MAX_MESSAGE))
+        );
+        assert_eq!(check_channel_receive(5, 0, 0), Ok((5, 0)));
+        // Only the capped window must be inside user space.
+        assert_eq!(
+            check_channel_receive(5, USER_LIMIT - MAX_MESSAGE, u64::MAX),
+            Ok((5, MAX_MESSAGE))
+        );
+        assert_eq!(check_channel_receive(5, USER_LIMIT - 1, 2), Err(EFAULT));
+        assert_eq!(check_channel_receive(0, 0, 8), Err(EBADF));
+
+        let mut window = 7u64;
+        let result =
+            unsafe { starstruck_rust_syscall_channel_receive_check(5, BUFFER, 100, &mut window) };
+        assert_eq!((result, window), (5, MAX_MESSAGE));
+        let result = unsafe { starstruck_rust_syscall_channel_receive_check(5, 0, 8, &mut window) };
+        assert_eq!((result, window), (-EFAULT, 0));
+        let result = unsafe {
+            starstruck_rust_syscall_channel_receive_check(5, BUFFER, 8, core::ptr::null_mut())
+        };
+        assert_eq!(result, -EINVAL);
     }
 
     #[test]

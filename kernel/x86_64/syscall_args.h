@@ -17,6 +17,9 @@
 #define STARSTRUCK_X64_SYSCALL_KIND_YIELD 2U
 #define STARSTRUCK_X64_SYSCALL_KIND_CLOSE 3U
 #define STARSTRUCK_X64_SYSCALL_KIND_DUPLICATE 4U
+#define STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_CREATE 5U
+#define STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_SEND 6U
+#define STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_RECEIVE 7U
 #define STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN 0xFFFFFFFFU
 
 /* Map a raw RAX value to one of the STARSTRUCK_X64_SYSCALL_KIND_* values. */
@@ -39,5 +42,23 @@ int64_t starstruck_rust_syscall_handle_check(uint64_t raw);
 
 /* A rights argument: the mask (1..255) or -EINVAL. */
 int64_t starstruck_rust_syscall_rights_check(uint64_t raw);
+
+/* channel_create's output: 0, or -EFAULT unless 8 bytes fit in user space. */
+int64_t starstruck_rust_syscall_channel_pair_check(uint64_t pair_out);
+
+/*
+ * channel_send(handle, buffer, length): the handle, or -EBADF, -EMSGSIZE
+ * (length over 64) or -EFAULT, checked in that order.
+ */
+int64_t starstruck_rust_syscall_channel_send_check(
+    uint64_t handle, uint64_t buffer, uint64_t length);
+
+/*
+ * channel_receive(handle, buffer, capacity): the handle, with the bytes that
+ * may be written (capacity capped at 64) in window_out; or -EBADF, -EFAULT
+ * or -EINVAL (window_out NULL), with window_out set to 0.
+ */
+int64_t starstruck_rust_syscall_channel_receive_check(
+    uint64_t handle, uint64_t buffer, uint64_t capacity, uint64_t *window_out);
 
 #endif

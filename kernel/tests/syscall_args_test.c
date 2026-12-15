@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "address_space.h"
+#include "channel.h"
 #include "syscall.h"
 #include "syscall_args.h"
 
@@ -26,7 +27,13 @@ static void test_decode_matches_syscall_numbers(void)
         STARSTRUCK_X64_SYSCALL_KIND_CLOSE);
     assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_DUPLICATE) ==
         STARSTRUCK_X64_SYSCALL_KIND_DUPLICATE);
-    assert(starstruck_rust_syscall_decode(5U) ==
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE) ==
+        STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_CREATE);
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_CHANNEL_SEND) ==
+        STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_SEND);
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE) ==
+        STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_RECEIVE);
+    assert(starstruck_rust_syscall_decode(8U) ==
         STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
     assert(starstruck_rust_syscall_handle_check(0U) == -9);
     assert(starstruck_rust_syscall_handle_check(UINT32_MAX) == (int64_t)UINT32_MAX);
@@ -75,9 +82,28 @@ static void test_write_error_order(void)
     assert(starstruck_rust_syscall_write_check(1U, 0U, 1U, 1U) == -14);
 }
 
+static void test_channel_checks_match_headers(void)
+{
+    uint64_t window = 99U;
+    const uint64_t max = STARSTRUCK_CHANNEL_MESSAGE_MAX;
+
+    assert(starstruck_rust_syscall_channel_pair_check(BASE) == 0);
+    assert(starstruck_rust_syscall_channel_pair_check(LIMIT - 8U) == 0);
+    assert(starstruck_rust_syscall_channel_pair_check(LIMIT - 7U) == -14);
+    assert(starstruck_rust_syscall_channel_send_check(7U, BASE, max) == 7);
+    assert(starstruck_rust_syscall_channel_send_check(7U, BASE, max + 1U) == -90);
+    assert(starstruck_rust_syscall_channel_send_check(7U, LIMIT - max, max) == 7);
+    assert(starstruck_rust_syscall_channel_send_check(7U, LIMIT - max + 1U, max) == -14);
+    assert(starstruck_rust_syscall_channel_receive_check(
+        7U, LIMIT - max, UINT64_MAX, &window) == 7 && window == max);
+    assert(starstruck_rust_syscall_channel_receive_check(
+        0U, BASE, 8U, &window) == -9 && window == 0U);
+}
+
 int main(void)
 {
     test_decode_matches_syscall_numbers();
+    test_channel_checks_match_headers();
     test_write_length_matches_header_limit();
     test_write_window_matches_address_space();
     test_write_error_order();

@@ -109,14 +109,15 @@ so one function serves `close`, and process teardown and reap.
 
 Rights only shrink: a copy made with fewer rights can never be duplicated
 back up. Closed numbers stay dead because the slot's generation changes.
-Until the first real object kind exists the callbacks are not set outside
-the boot smoke, and both calls return `-ENOSYS`. The ring-3 boot smoke
-duplicates its handle, closes the copy, checks that closing it again fails
-with `-EBADF`, and checks the reference counts at the end.
+The first real object kind is the message channel (kind 1, see
+`ipc-channels.md`); the kernel's callbacks pass channel references to the
+channel pool, and refuse unknown kinds. The ring-3 boot smoke creates a
+channel, duplicates one end with fewer rights, closes the copy, checks that
+closing it again fails with `-EBADF`, and checks after teardown that the
+channel was freed.
 
 ## Next steps
 
-1. Use handles for the first IPC object, a bounded message channel. The
-   channel object itself now exists (`docs/architecture/ipc-channels.md`);
-   next it needs system calls and real `retain_object`/`release_object`
-   callbacks.
+1. Let a program start another program and hand it a handle, so two
+   programs can share a channel.
+2. More object kinds (shared memory regions, files) as they are built.
