@@ -4,9 +4,11 @@
 //! callers use, so a port changes where the code lives without changing how
 //! it is called. `display` is new: the interface every display driver (GOP
 //! framebuffer now, virtio-gpu next) implements; see
-//! `docs/architecture/display-driver.md`.
+//! `docs/architecture/display-driver.md`. `hda` finds Intel High
+//! Definition Audio controllers (`docs/architecture/audio.md`).
 
 pub mod display;
+pub mod hda;
 pub mod pic_pit;
 pub mod pointer;
 pub mod ps2_controller;

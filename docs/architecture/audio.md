@@ -221,7 +221,7 @@ and come with signed updates.
 | Step | What | Status |
 | --- | --- | --- |
 | 1 | This page, the audio engine behind the menu's interface, roadmap items | Done (Dec 15, 2026) |
-| 2 | Find HD Audio controllers in the PCI scan; QEMU test adds one | Planned |
+| 2 | Find HD Audio controllers in the PCI scan; QEMU test adds one | Done (Dec 15, 2026) |
 | 3 | Reset the controller, read the codecs, list outputs and inputs | Planned |
 | 4 | Play a test tone in QEMU, checked from a recorded WAV file | Planned |
 | 5 | Apply volume and mute to playback | Planned |
