@@ -147,6 +147,12 @@ static uint8_t starstruck_renderer_ready;
 static uint8_t starstruck_desktop_layout_ready;
 static uint8_t starstruck_desktop_manager_ready;
 static uint8_t starstruck_desktop_redraw_pending;
+/*
+ * Screen area to redraw on the next pass when no full redraw is queued
+ * (where a dragged window was and now is), grown as more moves come in.
+ */
+static uint8_t starstruck_desktop_damage_pending;
+static struct starstruck_desktop_rect starstruck_desktop_damage;
 /* Dock slot under the pointer (DOCK_SLOTS for none), and whether the back
  * buffer holds a whole frame, so a taskbar-only redraw can build on it. */
 /* What the pointer rests on, for hover highlights (HIT_NONE for nothing). */
@@ -1729,6 +1735,8 @@ static void desktop_redraw(void)
         return;
 
     starstruck_cursor_drawn = 0U;
+    /* A full redraw covers any area that was waiting to be redrawn. */
+    starstruck_desktop_damage_pending = 0U;
     if (starstruck_desktop_manager_state.active_app ==
         STARSTRUCK_DESKTOP_APP_FILE_EXPLORER) {
         refresh_explorer_listing();
@@ -1798,6 +1806,92 @@ static void desktop_redraw_hover_area(enum starstruck_desktop_hit target)
     cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
 }
 
+/* Add an area to the next partial redraw (the smallest box around both). */
+static void desktop_add_damage(const struct starstruck_desktop_rect *area)
+{
+    int64_t left, top, right, bottom;
+    if (area->width == 0U || area->height == 0U)
+        return;
+    if (starstruck_desktop_damage_pending == 0U) {
+        starstruck_desktop_damage = *area;
+        starstruck_desktop_damage_pending = 1U;
+        return;
+    }
+    left = starstruck_desktop_damage.x < area->x ?
+        starstruck_desktop_damage.x : area->x;
+    top = starstruck_desktop_damage.y < area->y ?
+        starstruck_desktop_damage.y : area->y;
+    right = (int64_t)starstruck_desktop_damage.x +
+        starstruck_desktop_damage.width;
+    bottom = (int64_t)starstruck_desktop_damage.y +
+        starstruck_desktop_damage.height;
+    if ((int64_t)area->x + area->width > right)
+        right = (int64_t)area->x + area->width;
+    if ((int64_t)area->y + area->height > bottom)
+        bottom = (int64_t)area->y + area->height;
+    starstruck_desktop_damage.x = (int32_t)left;
+    starstruck_desktop_damage.y = (int32_t)top;
+    starstruck_desktop_damage.width = (uint32_t)(right - left);
+    starstruck_desktop_damage.height = (uint32_t)(bottom - top);
+}
+
+/* Window shadows and button glows reach this far past the window. */
+#define STARSTRUCK_DESKTOP_WINDOW_REACH 16
+
+/* Queue the area a window covered before and after a drag step. */
+static void desktop_add_window_move_damage(
+    const struct starstruck_desktop_rect *before,
+    const struct starstruck_desktop_rect *after)
+{
+    const struct starstruck_desktop_rect *both[2];
+    uint32_t i;
+    both[0] = before;
+    both[1] = after;
+    for (i = 0U; i < 2U; ++i) {
+        struct starstruck_desktop_rect area = *both[i];
+        area.x -= STARSTRUCK_DESKTOP_WINDOW_REACH;
+        area.y -= STARSTRUCK_DESKTOP_WINDOW_REACH;
+        area.width += 2U * STARSTRUCK_DESKTOP_WINDOW_REACH;
+        area.height += 2U * STARSTRUCK_DESKTOP_WINDOW_REACH;
+        desktop_add_damage(&area);
+    }
+}
+
+/*
+ * Redraw only the queued area, under the renderer's clip, and copy just
+ * those rows to the screen. The area is first grown to take in any glass
+ * surface it touches, so the result matches a full redraw. Without a back
+ * buffer holding a finished frame, do a full redraw instead.
+ */
+static void desktop_redraw_damage(void)
+{
+    struct starstruck_renderer2d *back = &starstruck_desktop_back_renderer;
+    struct starstruck_desktop_rect damage = starstruck_desktop_damage;
+
+    if (starstruck_desktop_damage_pending == 0U ||
+        starstruck_renderer_ready == 0U ||
+        starstruck_desktop_manager_ready == 0U)
+        return;
+    starstruck_desktop_damage_pending = 0U;
+    if (starstruck_desktop_back_ready == 0U ||
+        starstruck_desktop_back_painted == 0U ||
+        starstruck_desktop_layout_ready == 0U ||
+        !starstruck_desktop_expand_damage(
+            &starstruck_desktop_layout_state, &damage)) {
+        desktop_redraw();
+        return;
+    }
+    starstruck_renderer2d_set_clip(back, damage.x, damage.y,
+        damage.width, damage.height);
+    desktop_draw_scene(back);
+    starstruck_renderer2d_clear_clip(back);
+    cursor_restore_background();
+    if (!starstruck_renderer2d_present_rows(&starstruck_desktop_renderer,
+            back, (uint32_t)damage.y, damage.height))
+        kernel_panic("unable to show the window move");
+    cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
+}
+
 /* Track what the pointer rests on; redraw the old and new spots on change. */
 static void desktop_update_hover(const struct starstruck_pointer_state *state)
 {
@@ -1853,11 +1947,16 @@ static void desktop_pointer_event(
     const struct starstruck_pointer_state *state)
 {
     enum starstruck_desktop_app previous_app;
+    struct starstruck_desktop_rect window_before;
+    uint8_t was_dragging, was_visible;
     int changed = 0;
     (void)context;
 
     if (starstruck_desktop_manager_ready != 0U) {
         previous_app = starstruck_desktop_manager_state.active_app;
+        window_before = starstruck_desktop_manager_state.window;
+        was_dragging = starstruck_desktop_manager_state.dragging;
+        was_visible = starstruck_desktop_manager_state.window_visible;
         changed = starstruck_desktop_manager_handle_pointer(
             &starstruck_desktop_manager_state,
             &starstruck_desktop_layout_state,
@@ -1868,6 +1967,31 @@ static void desktop_pointer_event(
             (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
             (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U)
             changed = desktop_store_click(state);
+        /*
+         * A drag step that only moved the window: redraw just where it was
+         * and where it is now (a full redraw costs far more on slow
+         * machines). Ending the drag still does a full redraw.
+         */
+        if (changed != 0 && was_dragging != 0U && was_visible != 0U &&
+            starstruck_desktop_manager_state.dragging != 0U &&
+            starstruck_desktop_manager_state.window_visible != 0U &&
+            previous_app == starstruck_desktop_manager_state.active_app &&
+            window_before.width ==
+                starstruck_desktop_manager_state.window.width &&
+            window_before.height ==
+                starstruck_desktop_manager_state.window.height) {
+            enum starstruck_desktop_hit hover = starstruck_desktop_hover_target(
+                &starstruck_desktop_layout_state, state->x, state->y);
+            desktop_add_window_move_damage(&window_before,
+                &starstruck_desktop_manager_state.window);
+            /* The pointer moves with the title bar, so the hover rarely
+             * changes; if it does, the old spot may be elsewhere. */
+            if (hover != starstruck_desktop_hover) {
+                starstruck_desktop_hover = hover;
+                starstruck_desktop_redraw_pending = 1U;
+            }
+            return;
+        }
         if (changed != 0) {
             starstruck_desktop_redraw_pending = 1U;
             /* The full redraw that is now queued draws the new hover too. */
@@ -2442,9 +2566,12 @@ static uint64_t desktop_event_task(void *context)
                 STARSTRUCK_DESKTOP_APP_TERMINAL)) {
             desktop_redraw();
             starstruck_desktop_redraw_pending = 0U;
+        } else if (starstruck_desktop_damage_pending != 0U) {
+            desktop_redraw_damage();
         }
 
-        if (processed == 0U && starstruck_desktop_redraw_pending == 0U) {
+        if (processed == 0U && starstruck_desktop_redraw_pending == 0U &&
+            starstruck_desktop_damage_pending == 0U) {
             /* Close the queue-check/block race with the IRQ producers. */
             __asm__ __volatile__("cli" : : : "memory");
             if (desktop_input_pending()) {
