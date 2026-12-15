@@ -1106,10 +1106,14 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 		-device virtio-blk-pci,drive=vblk0,disable-legacy=on \
 		-drive if=none,id=vblk1,format=raw,file=$(BUILD)/virtio-blk-refusal-plain.img \
 		-device virtio-blk-pci,drive=vblk1,disable-legacy=on \
+		-device virtio-gpu-pci \
 		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-refusal-debug.log \
 		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-refusal-debug.log; echo "QEMU virtio-blk refusal run exited unexpectedly: $$result"; exit 1; fi
-	@grep -q "STARSTRUCKOS: read-only PCI scan complete; functions: [0-9]*; virtio: 2; virtio-blk: 2; rejected: 0" $(BUILD)/uefi-refusal-debug.log || { echo "Unexpected PCI scan summary in refusal run"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: read-only PCI scan complete; functions: [0-9]*; virtio: 3; virtio-blk: 2; rejected: 0" $(BUILD)/uefi-refusal-debug.log || { echo "Unexpected PCI scan summary in refusal run"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-gpu modern device discovered at" $(BUILD)/uefi-refusal-debug.log || { echo "Missing kernel marker: virtio-gpu discovered"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-gpu devices: 1; display stays on the GOP framebuffer" $(BUILD)/uefi-refusal-debug.log || { echo "Missing kernel marker: virtio-gpu count"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: GOP framebuffer handoff validated" $(BUILD)/uefi-refusal-debug.log || { echo "GOP framebuffer handoff failed with a virtio-gpu device attached"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk scratch write failed; status 3; detail 14" $(BUILD)/uefi-refusal-debug.log || { echo "Signed read-only disk was not refused as read-only"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk FAT write failed; status 3; detail 14" $(BUILD)/uefi-refusal-debug.log || { echo "File write on the signed read-only disk was not refused as read-only"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 2048; not a scratch disk; left untouched; device reset" $(BUILD)/uefi-refusal-debug.log || { echo "Unsigned disk was not left untouched"; cat $(BUILD)/uefi-refusal-debug.log; exit 1; }

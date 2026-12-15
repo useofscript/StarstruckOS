@@ -1259,6 +1259,15 @@ mod tests {
     }
 
     #[test]
+    fn reports_virtio_gpu_as_kind_16() {
+        // The C scan matches STARSTRUCK_VIRTIO_KIND_GPU (16) against this.
+        let (status, out) = probe(0x1AF4, 0x1050, &mut Space::modern_block());
+        assert_eq!(status, PROBE_OK);
+        assert_eq!(out.kind, 16);
+        assert_eq!(out.has_device_config, 1);
+    }
+
+    #[test]
     fn ignores_non_virtio_functions_without_reading() {
         let mut space = Space::modern_block();
         space.fail = true;

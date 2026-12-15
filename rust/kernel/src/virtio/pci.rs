@@ -412,6 +412,8 @@ mod tests {
             classify_device(0x1AF4, 0x1052),
             Some(VirtioDeviceKind::Input)
         );
+        // QEMU's virtio-gpu-pci is modern-only.
+        assert_eq!(classify_device(0x1AF4, 0x1050), Some(VirtioDeviceKind::Gpu));
         assert_eq!(
             classify_device(0x1AF4, 0x107F),
             Some(VirtioDeviceKind::Other(0x3F))

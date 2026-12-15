@@ -3658,6 +3658,7 @@ struct virtio_probe_summary {
     uint32_t pci_functions;
     uint32_t virtio_functions;
     uint32_t virtio_block_devices;
+    uint32_t virtio_gpu_devices;
     uint32_t rejected_layouts;
     /* The first virtio-blk functions found, for the read/write smoke tests. */
     struct virtio_probe_function block_functions[VIRTIO_BLK_MAX_DEVICES];
@@ -3725,6 +3726,20 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
         debug_write("; common config BAR ");
         debug_write_u64(result.common.bar);
         debug_write(" (read-only probe)\r\n");
+    }
+    if (result.kind == STARSTRUCK_VIRTIO_KIND_GPU && result.has_device_config != 0U) {
+        /* Discovery only: nothing is written to the device, and the display
+         * stays on the GOP framebuffer until a virtio-gpu driver exists. */
+        summary->virtio_gpu_devices += 1U;
+        debug_write("STARSTRUCKOS: virtio-gpu modern device discovered at ");
+        debug_write_hex_byte(found->bus);
+        debug_write(":");
+        debug_write_hex_byte(found->device);
+        debug_write(".");
+        debug_write_hex_byte(found->function);
+        debug_write("; common config BAR ");
+        debug_write_u64(result.common.bar);
+        debug_write(" (read-only probe; not driven yet)\r\n");
     }
     return 1;
 }
@@ -4364,6 +4379,11 @@ static void probe_virtio_devices(void)
     debug_write("; rejected: ");
     debug_write_u64(summary.rejected_layouts);
     debug_write("\r\n");
+    if (summary.virtio_gpu_devices != 0U) {
+        debug_write("STARSTRUCKOS: virtio-gpu devices: ");
+        debug_write_u64(summary.virtio_gpu_devices);
+        debug_write("; display stays on the GOP framebuffer\r\n");
+    }
     exercise_virtio_blk_devices(&summary);
 }
 
