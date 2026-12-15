@@ -67,7 +67,7 @@ Code:
 | The menu's interface (Desktop work) | `kernel/x86_64/audio_source.h`, plan in `builtin-apps.md` 3.3 |
 | Audio engine: the real backend behind that interface | `rust/kernel/src/audio/engine.rs`, C header `kernel/x86_64/audio_engine.h` |
 | Virtual surround | `rust/kernel/src/audio/surround.rs`, table made by `scripts/surround-coefficients.py` |
-| Intel HD Audio driver | `rust/kernel/src/drivers/hda.rs` (planned) |
+| Intel HD Audio driver | `rust/kernel/src/drivers/hda.rs` (finding it), `hda_controller.rs` (starting it), `hda_codec.rs` (reading its jacks); C header `kernel/x86_64/hda_probe.h` |
 | Whole-system device list | `rust/kernel/src/drivers/device_list.rs` (planned) |
 
 ## 4. Drivers
@@ -94,6 +94,22 @@ Steps, each its own small change:
 
 Interrupts are not needed at first: the driver checks the stream position
 when the mixer asks for more samples.
+
+How start-up works today (steps 2 and 3, Dec 15, 2026): after the PCI scan,
+the kernel maps the first controller's 16 KiB register window and lends it
+one 4 KiB page for the two command rings (commands at offset 0, answers at
+offset 1 KiB). Rust takes the controller out of reset, asks each codec that
+answered for its jacks using only "get" commands, then stops the rings and
+puts the controller back into reset; the kernel turns bus mastering off and
+takes the page back. Every wait has a fixed polling budget, so a broken
+controller costs at most a fraction of a second of boot and only means no
+sound. If the rings refuse to stop, the page is kept out of use for good.
+The jack list is at most 8 entries (28 bytes each); nothing stays in memory
+once start-up is done. Two habits of QEMU's controller shape the code: it
+only raises the "answer ready" flag when the answer ring's response-flag bit
+is on, and it sends the next answer only after that flag is cleared. So the
+driver turns the bit on (no CPU interrupt follows, since the controller's
+global interrupt enable stays off) and clears the flag after every answer.
 
 ### 4.2 virtio-sound (later)
 
@@ -222,7 +238,7 @@ and come with signed updates.
 | --- | --- | --- |
 | 1 | This page, the audio engine behind the menu's interface, roadmap items | Done (Dec 15, 2026) |
 | 2 | Find HD Audio controllers in the PCI scan; QEMU test adds one | Done (Dec 15, 2026) |
-| 3 | Reset the controller, read the codecs, list outputs and inputs | Planned |
+| 3 | Reset the controller, read the codecs, list outputs and inputs | Done (Dec 15, 2026) |
 | 4 | Play a test tone in QEMU, checked from a recorded WAV file | Planned |
 | 5 | Apply volume and mute to playback | Planned |
 | 6 | Virtual surround engine with host tests | Done (Dec 15, 2026) |
@@ -236,5 +252,6 @@ and come with signed updates.
 - Once the menu's interface is on `main`, a C test that attaches the engine
   to a `struct starstruck_audio_backend` and drives it through the
   `audio_source.h` wrappers.
-- QEMU boot test (`make test-uefi`): with an HD Audio device, the log shows
-  it found and started; without one, boot finishes the same as before.
+- QEMU boot test (`make test-uefi`): with an HD Audio controller and a
+  `hda-duplex` codec, the log shows it found, started, and its line out and
+  line in listed; without one, boot finishes the same as before.

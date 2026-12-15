@@ -3941,8 +3941,12 @@ struct virtio_probe_summary {
     uint32_t virtio_block_devices;
     uint32_t virtio_gpu_devices;
     uint32_t rejected_layouts;
-    /* HD Audio controllers found (docs/architecture/audio.md); not started. */
+    /* HD Audio controllers found (docs/architecture/audio.md). */
     uint32_t hda_controllers;
+    /* The first usable one, started after the scan. */
+    uint32_t hda_have_first;
+    struct virtio_probe_function hda_function;
+    uint64_t hda_register_base;
     /* The first virtio-blk functions found, for the read/write smoke tests. */
     struct virtio_probe_function block_functions[VIRTIO_BLK_MAX_DEVICES];
     struct starstruck_virtio_probe_result block_layouts[VIRTIO_BLK_MAX_DEVICES];
@@ -3980,8 +3984,9 @@ static void debug_write_pci_location(const struct starstruck_pci_device *found)
 
 /*
  * HD Audio discovery (docs/architecture/audio.md, step 2). Read-only: the
- * controller is named and its register window found, nothing is started. A
- * missing or unusable controller only means no sound; boot carries on.
+ * controller is named and its register window found; the first usable one is
+ * started after the scan. A missing or unusable controller only means no
+ * sound; boot carries on.
  */
 static void probe_hda_controller(struct virtio_probe_summary *summary,
                                  struct virtio_probe_function *function,
@@ -4004,13 +4009,18 @@ static void probe_hda_controller(struct virtio_probe_summary *summary,
         return;
     }
     summary->hda_controllers += 1U;
+    if (!summary->hda_have_first) {
+        summary->hda_have_first = 1U;
+        summary->hda_function = *function;
+        summary->hda_register_base = result.register_base;
+    }
     debug_write("STARSTRUCKOS: HD Audio controller discovered at ");
     debug_write_pci_location(found);
     debug_write(": ");
     debug_write(result.name);
     debug_write("; registers at ");
     debug_write_hex_u64(result.register_base);
-    debug_write(" (read-only probe; not started yet)\r\n");
+    debug_write("\r\n");
 }
 
 static int visit_pci_function_for_virtio(void *context, const struct starstruck_pci_device *found)
@@ -4681,6 +4691,155 @@ static void exercise_virtio_blk_devices(const struct virtio_probe_summary *summa
 }
 
 /*
+ * HD Audio start-up (docs/architecture/audio.md, step 3). Maps the register
+ * window, lends the controller one DMA page for its command rings, lets Rust
+ * list the jacks, and gives everything back. Only "get" commands are sent:
+ * no codec setting changes and nothing plays. Any failure means no sound.
+ */
+#define HDA_MMIO_SLOT 8U
+#define HDA_REGISTER_PAGES 4U
+#define HDA_DMA_PAGE (VIRTIO_BLK_DMA_WINDOW + 8U * STARSTRUCK_VMM_PAGE_SIZE)
+
+static void debug_write_hex_u32(uint32_t value)
+{
+    debug_write("0x");
+    debug_write_hex_byte((uint8_t)(value >> 24U));
+    debug_write_hex_byte((uint8_t)(value >> 16U));
+    debug_write_hex_byte((uint8_t)(value >> 8U));
+    debug_write_hex_byte((uint8_t)value);
+}
+
+static void report_hda_jacks(const struct starstruck_hda_report *report)
+{
+    uint32_t i;
+    uint32_t outputs = 0U;
+    uint32_t inputs = 0U;
+    uint32_t count = report->endpoint_count;
+
+    if (count > STARSTRUCK_HDA_MAX_ENDPOINTS)
+        count = STARSTRUCK_HDA_MAX_ENDPOINTS;
+    for (i = 0U; i < report->codecs_read && i < 4U; ++i) {
+        debug_write("STARSTRUCKOS: HD Audio codec ");
+        debug_write_u64(i);
+        debug_write(": vendor ");
+        debug_write_hex_u32(report->codec_vendor[i]);
+        debug_write("\r\n");
+    }
+    for (i = 0U; i < count; ++i) {
+        const struct starstruck_hda_endpoint *jack = &report->endpoints[i];
+        char name[STARSTRUCK_HDA_ENDPOINT_NAME_MAX];
+        uint32_t j;
+
+        for (j = 0U; j < STARSTRUCK_HDA_ENDPOINT_NAME_MAX; ++j)
+            name[j] = jack->name[j];
+        name[STARSTRUCK_HDA_ENDPOINT_NAME_MAX - 1U] = '\0';
+        if (jack->direction == STARSTRUCK_HDA_OUTPUT) {
+            outputs += 1U;
+            debug_write("STARSTRUCKOS: HD Audio output: ");
+        } else {
+            inputs += 1U;
+            debug_write("STARSTRUCKOS: HD Audio input: ");
+        }
+        debug_write(name);
+        debug_write(" (codec ");
+        debug_write_u64(jack->codec);
+        debug_write(", pin ");
+        debug_write_u64(jack->node);
+        debug_write(")\r\n");
+    }
+    debug_write("STARSTRUCKOS: HD Audio started; codecs: ");
+    debug_write_u64(report->codecs_read);
+    debug_write("; outputs: ");
+    debug_write_u64(outputs);
+    debug_write("; inputs: ");
+    debug_write_u64(inputs);
+    if (report->codecs_failed != 0U) {
+        debug_write("; codecs that stopped answering: ");
+        debug_write_u64(report->codecs_failed);
+    }
+    if (report->endpoints_dropped != 0U) {
+        debug_write("; jacks not listed: ");
+        debug_write_u64(report->endpoints_dropped);
+    }
+    debug_write("; back in reset\r\n");
+}
+
+static void start_hda_controller(const struct virtio_probe_summary *summary)
+{
+    const struct virtio_probe_function *function = &summary->hda_function;
+    struct virtio_mmio_mapping registers;
+    struct starstruck_hda_mmio mmio;
+    struct starstruck_hda_report report;
+    uint32_t command_status;
+    uint32_t original_command;
+    uint32_t status;
+    uint32_t i;
+
+    if (!summary->hda_have_first)
+        return;
+    registers.physical_page = summary->hda_register_base;
+    registers.virtual_base = STARSTRUCK_VMM_MMIO_WINDOW_BASE +
+        (uint64_t)HDA_MMIO_SLOT * VIRTIO_BLK_MMIO_SLOT_SIZE;
+    registers.pages = 0U;
+    for (i = 0U; i < HDA_REGISTER_PAGES; ++i) {
+        if (!starstruck_vmm_map_mmio_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+                registers.physical_page + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE,
+                registers.virtual_base + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE)) {
+            unmap_virtio_region(&registers);
+            debug_write("STARSTRUCKOS: HD Audio registers could not be mapped; sound stays off\r\n");
+            return;
+        }
+        registers.pages = i + 1U;
+    }
+
+    mmio.registers = registers.virtual_base;
+    mmio.dma_virtual = HDA_DMA_PAGE;
+    if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+            &starstruck_physical_memory, mmio.dma_virtual, &mmio.dma_physical)) {
+        unmap_virtio_region(&registers);
+        debug_write("STARSTRUCKOS: HD Audio has no DMA page; sound stays off\r\n");
+        return;
+    }
+
+    if (!starstruck_pci_read(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, &command_status))
+        kernel_panic("unable to read HD Audio PCI command register");
+    original_command = command_status & 0xFFFFU;
+    /* The upper half is the status register (write-1-to-clear): write zeros. */
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET,
+            original_command | PCI_COMMAND_MEMORY_SPACE | PCI_COMMAND_BUS_MASTER |
+                PCI_COMMAND_INTX_DISABLE))
+        kernel_panic("unable to enable HD Audio bus mastering");
+
+    for (i = 0U; i < sizeof(report); ++i)
+        ((uint8_t *)&report)[i] = 0U;
+    status = starstruck_rust_hda_start_and_list(&mmio, &report);
+
+    /* Bus mastering off again, whatever happened: the controller can no longer DMA. */
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, original_command))
+        kernel_panic("unable to restore HD Audio PCI command register");
+
+    if (status == STARSTRUCK_HDA_START_STOP_FAILED) {
+        /* The rings ignored stop; keep the page out of circulation. */
+        debug_write("STARSTRUCKOS: HD Audio rings did not stop; DMA page withheld; sound stays off\r\n");
+    } else if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory,
+                   &starstruck_physical_memory, mmio.dma_physical, mmio.dma_virtual)) {
+        kernel_panic("unable to release HD Audio DMA page");
+    }
+    unmap_virtio_region(&registers);
+
+    if (status == STARSTRUCK_HDA_START_OK) {
+        report_hda_jacks(&report);
+    } else if (status != STARSTRUCK_HDA_START_STOP_FAILED) {
+        debug_write("STARSTRUCKOS: HD Audio start-up stopped (error ");
+        debug_write_u64(status);
+        debug_write("); sound stays off\r\n");
+    }
+}
+
+/*
  * Read-only PCI scan. It reads vendor, class and capability registers only:
  * no command-register writes, no BAR sizing, no bus mastering and no device
  * initialization. After the scan, the virtio-blk smoke tests run on at most
@@ -4711,6 +4870,7 @@ static void probe_virtio_devices(void)
         debug_write("STARSTRUCKOS: HD Audio controllers: ");
         debug_write_u64(summary.hda_controllers);
         debug_write("\r\n");
+        start_hda_controller(&summary);
     } else {
         debug_write("STARSTRUCKOS: no HD Audio controller found; sound stays off\r\n");
     }
