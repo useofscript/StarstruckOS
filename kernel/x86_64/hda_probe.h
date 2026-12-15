@@ -57,8 +57,25 @@ uint32_t starstruck_rust_hda_pci_probe(
 #define STARSTRUCK_HDA_START_RESET_STUCK 2U
 #define STARSTRUCK_HDA_START_RINGS_UNSUPPORTED 3U
 #define STARSTRUCK_HDA_START_RINGS_STUCK 4U
-/* The command rings did not stop: the DMA page must stay out of use. */
+/* The command rings or the stream did not stop: both pages must stay out of use. */
 #define STARSTRUCK_HDA_START_STOP_FAILED 5U
+
+/* struct starstruck_hda_mmio.options: play the test tone (QEMU's virtual codec only). */
+#define STARSTRUCK_HDA_OPTION_TEST_TONE 1U
+
+/* What happened to the test tone (struct starstruck_hda_report.tone_status). */
+#define STARSTRUCK_HDA_TONE_NOT_ASKED 0U
+#define STARSTRUCK_HDA_TONE_PLAYED 1U
+/* No virtual codec: real sound cards stay silent at start-up. */
+#define STARSTRUCK_HDA_TONE_SKIPPED_REAL_HARDWARE 2U
+#define STARSTRUCK_HDA_TONE_NO_OUTPUT 3U
+#define STARSTRUCK_HDA_TONE_NO_STREAM 4U
+#define STARSTRUCK_HDA_TONE_CODEC_FAILED 5U
+#define STARSTRUCK_HDA_TONE_STREAM_STUCK 6U
+#define STARSTRUCK_HDA_TONE_TOO_SLOW 7U
+#define STARSTRUCK_HDA_TONE_NO_SAMPLE_PAGE 8U
+#define STARSTRUCK_HDA_TONE_NO_CLOCK 9U
+#define STARSTRUCK_HDA_TONE_HZ 750U
 
 /* Jack direction, as the audio engine counts them. */
 #define STARSTRUCK_HDA_OUTPUT 0U
@@ -100,23 +117,39 @@ struct starstruck_hda_report {
     /* Jacks seen after the list was full. */
     uint32_t endpoints_dropped;
     struct starstruck_hda_endpoint endpoints[STARSTRUCK_HDA_MAX_ENDPOINTS];
+    /* One of the STARSTRUCK_HDA_TONE_* values. */
+    uint32_t tone_status;
+    /* Bytes the stream sent, and how long it took. */
+    uint32_t tone_bytes;
+    uint32_t tone_ms;
+    /* The jack and the converter the tone went through. */
+    uint8_t tone_pin;
+    uint8_t tone_converter;
+    uint8_t tone_reserved[2];
 };
 
-_Static_assert(sizeof(struct starstruck_hda_report) == 264, "HD Audio report ABI");
+_Static_assert(sizeof(struct starstruck_hda_report) == 280, "HD Audio report ABI");
 
 struct starstruck_hda_mmio {
     /* Virtual address of the 16 KiB register window, mapped uncached. */
     uint64_t registers;
-    /* One zeroed page for the command rings. */
+    /* One zeroed page for the command rings and the stream's BDL. */
     uint64_t dma_virtual;
     uint64_t dma_physical;
+    /* One zeroed page for samples; both 0 when none was lent (no test tone). */
+    uint64_t sample_virtual;
+    uint64_t sample_physical;
+    /* STARSTRUCK_HDA_OPTION_* bits. */
+    uint32_t options;
+    uint32_t reserved;
 };
 
-_Static_assert(sizeof(struct starstruck_hda_mmio) == 24, "HD Audio MMIO ABI");
+_Static_assert(sizeof(struct starstruck_hda_mmio) == 48, "HD Audio MMIO ABI");
 
 /*
- * Starts the controller, lists its jacks into `report` and puts it back in
- * reset. Memory space and bus mastering must be enabled. Returns the status.
+ * Starts the controller, lists its jacks into `report`, plays the test tone
+ * when asked (QEMU only) and puts it back in reset. Memory space and bus
+ * mastering must be enabled. Returns the status.
  */
 uint32_t starstruck_rust_hda_start_and_list(
     const struct starstruck_hda_mmio *mmio, struct starstruck_hda_report *report);

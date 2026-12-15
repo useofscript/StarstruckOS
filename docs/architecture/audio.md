@@ -67,7 +67,7 @@ Code:
 | The menu's interface (Desktop work) | `kernel/x86_64/audio_source.h`, plan in `builtin-apps.md` 3.3 |
 | Audio engine: the real backend behind that interface | `rust/kernel/src/audio/engine.rs`, C header `kernel/x86_64/audio_engine.h` |
 | Virtual surround | `rust/kernel/src/audio/surround.rs`, table made by `scripts/surround-coefficients.py` |
-| Intel HD Audio driver | `rust/kernel/src/drivers/hda.rs` (finding it), `hda_controller.rs` (starting it), `hda_codec.rs` (reading its jacks); C header `kernel/x86_64/hda_probe.h` |
+| Intel HD Audio driver | `rust/kernel/src/drivers/hda.rs` (finding it), `hda_controller.rs` (starting it), `hda_codec.rs` (reading its jacks, routing a converter to a jack), `hda_stream.rs` (playing a stream); PIT clock in `pic_pit.rs`; C header `kernel/x86_64/hda_probe.h` |
 | Whole-system device list | `rust/kernel/src/drivers/device_list.rs` (planned) |
 
 ## 4. Drivers
@@ -110,6 +110,22 @@ only raises the "answer ready" flag when the answer ring's response-flag bit
 is on, and it sends the next answer only after that flag is cleared. So the
 driver turns the bit on (no CPU interrupt follows, since the controller's
 global interrupt enable stays off) and clears the flag after every answer.
+
+Test tone (step 4, Dec 15, 2026): when the codec is QEMU's virtual one
+(vendor 0x1AF4), the kernel also lends a 4 KiB sample page and Rust plays a
+quiet 750 Hz tone (peak about -18 dB below full scale) for a quarter of a
+second before stopping the rings. The page holds exactly 16 cycles, so it
+loops without a click; the buffer list (two 2 KiB halves) sits at offset
+3 KiB of the ring page. The codec route is found by following the jack's
+connection list to a converter (straight, or through one mixer or
+selector); the converter is given stream tag 1 and the format, amps go to
+0 dB (no boost), and the jack is switched on. Progress is the controller's
+own position counter; time comes from reading the PIT's counter, so no
+interrupt is needed. The wait stops after 1 second even if the stream does
+not move, and stops at once if the PIT clock stops. Afterwards the jack is
+switched off, the converter muted and detached, and the stream reset. A
+real sound card never plays the tone (no beep at start-up); if a stream
+refuses to stop, both pages are kept out of use for good.
 
 ### 4.2 virtio-sound (later)
 
@@ -239,7 +255,7 @@ and come with signed updates.
 | 1 | This page, the audio engine behind the menu's interface, roadmap items | Done (Dec 15, 2026) |
 | 2 | Find HD Audio controllers in the PCI scan; QEMU test adds one | Done (Dec 15, 2026) |
 | 3 | Reset the controller, read the codecs, list outputs and inputs | Done (Dec 15, 2026) |
-| 4 | Play a test tone in QEMU, checked from a recorded WAV file | Planned |
+| 4 | Play a test tone in QEMU, checked from a recorded WAV file | Done (Dec 15, 2026) |
 | 5 | Apply volume and mute to playback | Planned |
 | 6 | Virtual surround engine with host tests | Done (Dec 15, 2026) |
 | 7 | Whole-system device list, if the Desktop work wants that page | Planned |
@@ -254,4 +270,6 @@ and come with signed updates.
   `audio_source.h` wrappers.
 - QEMU boot test (`make test-uefi`): with an HD Audio controller and a
   `hda-duplex` codec, the log shows it found, started, and its line out and
-  line in listed; without one, boot finishes the same as before.
+  line in listed, and the test tone played; QEMU records the line out to
+  `build/hda-tone.wav` and the test checks that the recording is not
+  silent. Without a sound card, boot finishes the same as before.

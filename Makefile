@@ -1063,7 +1063,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 		-device virtio-blk-pci,drive=vblk0,disable-legacy=on \
 		-drive if=none,id=vblk1,format=raw,file=$(BUILD)/virtio-blk-writable.img \
 		-device virtio-blk-pci,drive=vblk1,disable-legacy=on \
-		-device ich9-intel-hda -device hda-duplex,audiodev=snd0 -audiodev none,id=snd0 \
+		-device ich9-intel-hda -device hda-duplex,audiodev=snd0 -audiodev wav,id=snd0,path=$(BUILD)/hda-tone.wav \
 		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-debug.log \
 		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-debug.log; echo "QEMU UEFI run exited unexpectedly: $$result"; exit 1; fi
@@ -1089,6 +1089,9 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: HD Audio output: LINE OUT (codec 0, pin [0-9]*)" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio line out"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: HD Audio input: LINE IN (codec 0, pin [0-9]*)" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio line in"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: HD Audio started; codecs: 1; outputs: 1; inputs: 1; back in reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio start-up"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: HD Audio test tone played: 750 Hz, [0-9]* bytes from converter [0-9]* to pin [0-9]* in [0-9]* ms" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio test tone"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@test -s $(BUILD)/hda-tone.wav || { echo "QEMU recorded no sound file"; exit 1; }
+	@test "$$(tail -c +45 $(BUILD)/hda-tone.wav | tr -d '\000' | wc -c)" -gt 10000 || { echo "the test tone recording is silent"; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 10240; scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk partition table: GPT; partitions: 5; first: LBA 34, sectors 1000; partition marker verified; backup GPT verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk partition scan"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk FAT12 volume on partition 2; read /STARSTRUCK/HELLO.TXT: 64 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk FAT read"; cat $(BUILD)/uefi-debug.log; exit 1; }
