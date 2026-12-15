@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "address_space.h"
+#include "channel.h"
 #include "handle_table.h"
 #include "scheduler.h"
 #include "syscall.h"
@@ -12,6 +13,8 @@
 #define TEST_USER_CODE (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x1000ULL)
 #define TEST_USER_STACK (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x3000ULL)
 #define TEST_USER_BUFFER (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x2000ULL)
+/* A writable user region for results (channel_create pairs, received bytes). */
+#define TEST_USER_OUT (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x5000ULL)
 #define TEST_TASK_ID 17U
 #define TEST_CR3 0x12345000ULL
 
@@ -35,6 +38,10 @@ static uint32_t last_kind;
 static uint32_t last_object;
 static int retain_should_fail;
 static int object_context_tag;
+static uint8_t test_out_bytes[128];
+static int copy_out_should_fail;
+static unsigned int copy_out_calls;
+static struct starstruck_channel_pool test_channels;
 
 struct starstruck_handle_table *starstruck_x64_user_process_handles(
     const struct starstruck_x64_user_process *process)
@@ -85,7 +92,28 @@ int starstruck_address_space_user_range_accessible(
         length <= sizeof(test_user_bytes) -
             (size_t)(address - TEST_USER_BUFFER))
         return access == STARSTRUCK_VMM_USER_ACCESS_READ;
+    if (address >= TEST_USER_OUT &&
+        address - TEST_USER_OUT <= sizeof(test_out_bytes) &&
+        length <= sizeof(test_out_bytes) - (size_t)(address - TEST_USER_OUT))
+        return access == STARSTRUCK_VMM_USER_ACCESS_WRITE;
     return 0;
+}
+
+int starstruck_address_space_copy_to_user(
+    struct starstruck_address_space *space,
+    uint64_t destination,
+    const void *source,
+    size_t length)
+{
+    ++copy_out_calls;
+    if (copy_out_should_fail || space != &test_space || source == NULL ||
+        destination < TEST_USER_OUT ||
+        destination - TEST_USER_OUT > sizeof(test_out_bytes) ||
+        length > sizeof(test_out_bytes) - (size_t)(destination - TEST_USER_OUT))
+        return 0;
+    for (size_t i = 0U; i < length; ++i)
+        test_out_bytes[destination - TEST_USER_OUT + i] = ((const uint8_t *)source)[i];
+    return 1;
 }
 
 int starstruck_address_space_copy_from_user(
@@ -204,6 +232,11 @@ static void reset_fixture(void)
     last_kind = 0U;
     last_object = 0U;
     retain_should_fail = 0;
+    for (size_t i = 0U; i < sizeof(test_out_bytes); ++i)
+        test_out_bytes[i] = 0xEEU;
+    copy_out_should_fail = 0;
+    copy_out_calls = 0U;
+    assert(starstruck_rust_channel_pool_init(&test_channels) == STARSTRUCK_CHANNEL_OK);
 }
 
 static int64_t dispatch_write(
@@ -225,7 +258,7 @@ static int64_t dispatch_write(
 static void test_successful_stdout_and_stderr(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -242,7 +275,7 @@ static void test_successful_stdout_and_stderr(void)
 static void test_rejects_invalid_descriptor_and_length(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -257,7 +290,7 @@ static void test_rejects_invalid_descriptor_and_length(void)
 static void test_rejects_bad_user_memory_and_copy_failure(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -274,7 +307,7 @@ static void test_rejects_bad_user_memory_and_copy_failure(void)
 static void test_reports_output_failure_and_zero_length(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -291,7 +324,7 @@ static void test_reports_output_failure_and_zero_length(void)
 static void test_rejects_kernel_origin_frame_without_mutation(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -309,7 +342,7 @@ static void test_rejects_kernel_origin_frame_without_mutation(void)
 static void test_yield_success_and_scheduler_failure(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -331,7 +364,7 @@ static void test_yield_success_and_scheduler_failure(void)
 static void test_unknown_syscall_returns_enosys(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -352,7 +385,7 @@ static struct starstruck_x64_syscall_context handle_context(void)
 {
     return (struct starstruck_x64_syscall_context){
         &test_scheduler, capture_write, &captured_length,
-        count_retain, count_release, &object_context_tag
+        count_retain, count_release, &object_context_tag, NULL
     };
 }
 
@@ -449,7 +482,7 @@ static void test_handle_arguments_are_checked_first(void)
 static void test_handle_calls_need_object_ops_and_a_table(void)
 {
     struct starstruck_x64_syscall_context bare = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_syscall_context half = handle_context();
     struct starstruck_x64_syscall_context context = handle_context();
@@ -504,6 +537,238 @@ static void test_duplicate_failures_leave_no_reference_behind(void)
     assert(retain_calls == 1U && release_calls == 1U);
 }
 
+static struct starstruck_x64_syscall_context channel_context(void)
+{
+    return (struct starstruck_x64_syscall_context){
+        &test_scheduler, capture_write, &captured_length,
+        starstruck_x64_kernel_object_retain, starstruck_x64_kernel_object_release,
+        &test_channels, &test_channels
+    };
+}
+
+static int64_t dispatch_three(
+    struct starstruck_x64_syscall_context *context,
+    uint64_t number,
+    uint64_t first,
+    uint64_t second,
+    uint64_t third)
+{
+    struct starstruck_x64_interrupt_frame frame;
+    reset_frame(&frame);
+    frame.rax = number;
+    frame.rdi = first;
+    frame.rsi = second;
+    frame.rdx = third;
+    assert(starstruck_x64_syscall_dispatch(context, &frame));
+    return (int64_t)frame.rax;
+}
+
+static uint32_t out_word(size_t index)
+{
+    uint32_t value = 0U;
+    for (size_t i = 0U; i < 4U; ++i)
+        value |= (uint32_t)test_out_bytes[index * 4U + i] << (8U * i);
+    return value;
+}
+
+/* Make a channel; returns its two handles through the writable region. */
+static void create_channel(
+    struct starstruck_x64_syscall_context *context,
+    uint32_t *first,
+    uint32_t *second)
+{
+    assert(dispatch_three(context, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
+        TEST_USER_OUT, 0U, 0U) == 0);
+    *first = out_word(0U);
+    *second = out_word(1U);
+    assert(*first != 0U && *second != 0U && *first != *second);
+}
+
+static void test_channel_round_trip(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    uint32_t kind = 0U, rights = 0U, object = 0U;
+    uint32_t a, b;
+    reset_fixture();
+
+    create_channel(&context, &a, &b);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 2);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 1);
+    assert(starstruck_rust_handle_describe(&test_handles, a, &kind, &rights,
+        &object) == STARSTRUCK_HANDLE_OK);
+    assert(kind == STARSTRUCK_X64_OBJECT_KIND_CHANNEL &&
+        rights == STARSTRUCK_X64_CHANNEL_RIGHTS);
+
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        a, TEST_USER_BUFFER, 5U) == 0);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT + 8U, 64U) == 5);
+    for (size_t i = 0U; i < 5U; ++i)
+        assert(test_out_bytes[8U + i] == test_user_bytes[i]);
+    assert(test_out_bytes[13U] == 0xEEU);
+    /* Messages go one way only: A's own inbox is still empty. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        a, TEST_USER_OUT + 8U, 64U) == -11);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT + 8U, 64U) == -11);
+
+    /* An empty message needs no buffer at either end. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        b, 0U, 0U) == 0);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        a, 0U, 0U) == 0);
+
+    /* Closing A drops its reference; B then sees the other end gone. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CLOSE, a, 0U, 0U) == 0);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 1);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT + 8U, 64U) == -32);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        b, TEST_USER_BUFFER, 1U) == -32);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CLOSE, b, 0U, 0U) == 0);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 0);
+}
+
+static void test_channel_rights_kinds_and_arguments(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    uint32_t a, b, other;
+    int64_t send_only;
+    reset_fixture();
+    create_channel(&context, &a, &b);
+
+    /* A duplicate keeps the channel alive and can lose a right. */
+    send_only = dispatch_three(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        a, STARSTRUCK_X64_CHANNEL_RIGHT_SEND, 0U);
+    assert(send_only > 0);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        (uint64_t)send_only, TEST_USER_OUT, 64U) == -13);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CLOSE, a, 0U, 0U) == 0);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        (uint64_t)send_only, TEST_USER_BUFFER, 3U) == 0);
+
+    /* Bad arguments, in order: handle, then size, then the buffer. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        0U, 0U, 1000U) == -9);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        (uint64_t)send_only, TEST_USER_BUFFER, 65U) == -90);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        (uint64_t)send_only, STARSTRUCK_ADDRESS_SPACE_USER_BASE - 1U, 1U) == -14);
+    copy_should_fail = 1;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        (uint64_t)send_only, TEST_USER_BUFFER, 1U) == -14);
+    copy_should_fail = 0;
+
+    /* A handle to something that is not a channel is refused. */
+    other = insert_test_handle(TEST_READ | TEST_WRITE);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        other, TEST_USER_BUFFER, 1U) == -22);
+
+    /* A bad or too-small buffer keeps the message queued. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_BUFFER, 64U) == -14);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT, 2U) == -90);
+    assert(copy_out_calls == 1U);
+    /* A huge capacity is capped at 64 bytes, which fit. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT + 64U, UINT64_MAX) == 3);
+    for (size_t i = 0U; i < 3U; ++i)
+        assert(test_out_bytes[64U + i] == test_user_bytes[i]);
+
+    /* A full inbox pushes back. */
+    for (unsigned int i = 0U; i < STARSTRUCK_CHANNEL_QUEUE_DEPTH; ++i)
+        assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+            (uint64_t)send_only, TEST_USER_BUFFER, 1U) == 0);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        (uint64_t)send_only, TEST_USER_BUFFER, 1U) == -11);
+
+    /* Closing B wipes the four waiting messages; the copy then gets EPIPE. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CLOSE, b, 0U, 0U) == 0);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        (uint64_t)send_only, TEST_USER_BUFFER, 1U) == -32);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CLOSE,
+        (uint64_t)send_only, 0U, 0U) == 0);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
+}
+
+static void test_channel_create_failures_leave_nothing_behind(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    struct starstruck_x64_syscall_context mismatched = channel_context();
+    struct starstruck_x64_syscall_context bare = {
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL,
+        &test_channels
+    };
+    uint32_t filler = 0U, a, b;
+    reset_fixture();
+    mismatched.object_context = &object_context_tag;
+
+    assert(dispatch_three(&bare, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
+        TEST_USER_OUT, 0U, 0U) == -38);
+    assert(dispatch_three(&mismatched, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        1U, 0U, 0U) == -38);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
+        STARSTRUCK_ADDRESS_SPACE_USER_BASE - 1U, 0U, 0U) == -14);
+    /* Readable but not writable. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
+        TEST_USER_BUFFER, 0U, 0U) == -14);
+    copy_out_should_fail = 1;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
+        TEST_USER_OUT, 0U, 0U) == -14);
+    copy_out_should_fail = 0;
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 0);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
+
+    process_has_handles = 0;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
+        TEST_USER_OUT, 0U, 0U) == -24);
+    process_has_handles = 1;
+
+    /* Room for one more handle is not room for a channel. */
+    while (starstruck_rust_handle_table_validate(&test_handles) <
+           (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS - 1)
+        assert(starstruck_rust_handle_insert(&test_handles, TEST_KIND,
+            TEST_READ, TEST_OBJECT, &filler) == STARSTRUCK_HANDLE_OK);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
+        TEST_USER_OUT, 0U, 0U) == -24);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
+
+    /* When the pool is full, create says so and adds no handle. */
+    assert(starstruck_rust_handle_table_init(&test_handles) == STARSTRUCK_HANDLE_OK);
+    for (unsigned int i = 0U; i < STARSTRUCK_CHANNEL_SLOTS; ++i)
+        create_channel(&context, &a, &b);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
+        TEST_USER_OUT, 0U, 0U) == -23);
+    assert(starstruck_rust_handle_table_validate(&test_handles) ==
+        (int32_t)(2U * STARSTRUCK_CHANNEL_SLOTS));
+}
+
+static void test_kernel_object_callbacks(void)
+{
+    uint32_t a = 0U, b = 0U;
+    reset_fixture();
+    assert(starstruck_rust_channel_create(&test_channels, &a, &b) ==
+        STARSTRUCK_CHANNEL_OK);
+    assert(!starstruck_x64_kernel_object_retain(NULL,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a));
+    assert(!starstruck_x64_kernel_object_retain(&test_channels, 2U, a));
+    assert(!starstruck_x64_kernel_object_retain(&test_channels,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a ^ 0x10000U));
+    assert(starstruck_x64_kernel_object_retain(&test_channels,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a));
+    /* Unknown kinds and a NULL pool are ignored. */
+    starstruck_x64_kernel_object_release(&test_channels, 2U, a);
+    starstruck_x64_kernel_object_release(NULL, STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a);
+    for (unsigned int i = 0U; i < 2U; ++i)
+        starstruck_x64_kernel_object_release(&test_channels,
+            STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a);
+    starstruck_x64_kernel_object_release(&test_channels,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, b);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
+}
+
 int main(void)
 {
     test_successful_stdout_and_stderr();
@@ -517,5 +782,9 @@ int main(void)
     test_handle_arguments_are_checked_first();
     test_handle_calls_need_object_ops_and_a_table();
     test_duplicate_failures_leave_no_reference_behind();
+    test_channel_round_trip();
+    test_channel_rights_kinds_and_arguments();
+    test_channel_create_failures_leave_nothing_behind();
+    test_kernel_object_callbacks();
     return 0;
 }

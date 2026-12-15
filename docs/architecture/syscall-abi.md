@@ -25,10 +25,13 @@ Initial calls:
 | 2 | `yield` | none | 0 on resume |
 | 3 | `close` | handle in RDI | 0 or negative errno |
 | 4 | `duplicate` | handle in RDI, rights in RSI | New handle or negative errno |
+| 5 | `channel_create` | address of two u32s in RDI | 0 (both handles stored) or negative errno |
+| 6 | `channel_send` | handle in RDI, user buffer in RSI, length (0..64) in RDX | 0 or negative errno |
+| 7 | `channel_receive` | handle in RDI, user buffer in RSI, capacity in RDX | Message length or negative errno |
 
 `close` and `duplicate` work on the caller's handle table; see
 `handles.md` for their errors and how each handle holds one object
-reference.
+reference. The channel calls are described in `ipc-channels.md`.
 
 The initial `exit` implementation records the supplied status in the scheduler task
 until the bootstrap context reaps it; parent wait/notification semantics are not

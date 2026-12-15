@@ -11,14 +11,44 @@ starstruck_user_smoke_start:
     movl $(.Luser_message_end - .Luser_message), %edx
     int $0x80
 
-    /* duplicate(0x10001, 1): a second handle to the kernel's smoke object */
+    /* 0(%rsp): the two channel handles; 16(%rsp): a 64-byte message buffer */
+    subq $80, %rsp
+
+    /* channel_create(&pair): ends A (r12) and B (r13) */
+    movl $5, %eax
+    movq %rsp, %rdi
+    int $0x80
+    testq %rax, %rax
+    jne .Luser_failed
+    movl 0(%rsp), %r12d
+    movl 4(%rsp), %r13d
+
+    /* duplicate(A, send): a copy of end A that can only send */
     movl $4, %eax
-    movl $0x10001, %edi
+    movq %r12, %rdi
     movl $1, %esi
     int $0x80
     testq %rax, %rax
     jle .Luser_failed
     movq %rax, %rbx
+
+    /* The copy has no receive right (EACCES). */
+    movl $7, %eax
+    movq %rbx, %rdi
+    leaq 16(%rsp), %rsi
+    movl $64, %edx
+    int $0x80
+    cmpq $-13, %rax
+    jne .Luser_failed
+
+    /* channel_send(copy, "ping", 4) */
+    movl $6, %eax
+    movq %rbx, %rdi
+    leaq .Luser_ping(%rip), %rsi
+    movl $4, %edx
+    int $0x80
+    testq %rax, %rax
+    jne .Luser_failed
 
     /* close(copy) succeeds once ... */
     movl $3, %eax
@@ -34,6 +64,42 @@ starstruck_user_smoke_start:
     cmpq $-9, %rax
     jne .Luser_failed
 
+    /* channel_receive(B, buffer, 64) gets the 4 bytes "ping" ... */
+    movl $7, %eax
+    movq %r13, %rdi
+    leaq 16(%rsp), %rsi
+    movl $64, %edx
+    int $0x80
+    cmpq $4, %rax
+    jne .Luser_failed
+    cmpl $0x676E6970, 16(%rsp)
+    jne .Luser_failed
+
+    /* ... and then the inbox is empty while A is open (EAGAIN). */
+    movl $7, %eax
+    movq %r13, %rdi
+    leaq 16(%rsp), %rsi
+    movl $64, %edx
+    int $0x80
+    cmpq $-11, %rax
+    jne .Luser_failed
+
+    /* close(A): B now hears that the other end is gone (EPIPE). */
+    movl $3, %eax
+    movq %r12, %rdi
+    int $0x80
+    testq %rax, %rax
+    jne .Luser_failed
+    movl $7, %eax
+    movq %r13, %rdi
+    leaq 16(%rsp), %rsi
+    movl $64, %edx
+    int $0x80
+    cmpq $-32, %rax
+    jne .Luser_failed
+
+    /* B stays open: the kernel closes it when the program ends. */
+
     /* yield() */
     movl $2, %eax
     int $0x80
@@ -45,12 +111,14 @@ starstruck_user_smoke_start:
     ud2
 
 .Luser_failed:
-    /* exit(0xE1): a handle syscall returned the wrong result */
+    /* exit(0xE1): a handle or channel syscall returned the wrong result */
     movl $0, %eax
     movl $0xE1, %edi
     int $0x80
     ud2
 
+.Luser_ping:
+    .ascii "ping"
 .Luser_message:
     .ascii "STARSTRUCKOS: ring3 syscall smoke passed\r\n"
 .Luser_message_end:

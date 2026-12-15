@@ -1,8 +1,8 @@
 # IPC message channels
 
-Status: the channel object exists in Rust and is tested on the host. It is
-not yet reachable from programs; system calls that create channels and
-send/receive through handles come next.
+Status: programs can create channels and send and receive through handles
+(system calls 5 to 7). The channel object is in Rust; the ring-3 boot smoke
+runs a real round trip.
 
 ## What a channel is
 
@@ -48,12 +48,36 @@ kernel use more memory.
   `ENFILE` (all 8 channels in use), `ENOMEM` (reference count at its limit),
   `EINVAL` (bad pointer or damaged pool).
 
+## System calls
+
+| Number | Call | Result |
+|---:|---|---|
+| 5 | `channel_create(pair_out)` | 0 after storing two u32 handles at `pair_out`, or `-EFAULT` (not 8 writable user bytes), `-EMFILE` (fewer than two free handle slots), `-ENFILE` (all 8 channels in use) |
+| 6 | `channel_send(handle, buffer, length)` | 0, or `-EBADF`, `-EINVAL` (handle is not a channel), `-EACCES` (no send right), `-EMSGSIZE` (over 64 bytes), `-EFAULT`, `-EAGAIN` (other end's inbox full), `-EPIPE` (other end closed) |
+| 7 | `channel_receive(handle, buffer, capacity)` | the message length, or `-EBADF`, `-EINVAL`, `-EACCES` (no receive right), `-EFAULT`, `-EAGAIN` (empty, other end open), `-EPIPE` (empty, other end closed), `-EMSGSIZE` (capacity too small) |
+
+- **Handles and rights:** each new handle has kind 1 (channel) and two
+  rights, send (1) and receive (2). `duplicate` can make a copy with fewer
+  rights, for example a send-only handle to give to another program later.
+- **References:** each handle holds one reference on its endpoint. The
+  kernel's `retain_object`/`release_object` callbacks
+  (`starstruck_x64_kernel_object_retain`/`_release`, with the channel pool as
+  their context) let `close`, `duplicate` and process teardown manage them.
+  When the last handle to an end closes, that end's waiting messages are
+  wiped, and the channel is freed once both ends are closed.
+- **Copies:** messages go through a 64-byte buffer on the kernel stack and
+  the address-space copy helpers; the kernel never touches a user address
+  directly. Arguments are checked in Rust first (handle, then size, then the
+  user window). `channel_receive` checks that the buffer is writable before
+  it takes a message, so a bad buffer or a too-small capacity loses nothing.
+- **All or nothing:** `channel_create` checks the output address and that
+  two handle slots are free before it makes a channel. If anything still
+  fails, both handles and both endpoints are removed again.
+- **Cost:** the kernel's pool is 4,488 bytes of `.bss`; the calls add about
+  1.4 KB of code. Each call does a fixed amount of work.
+
 ## Next steps
 
-1. System calls: `channel_create` (two new handles), `channel_send` and
-   `channel_receive` (bounded copies to and from user memory through the
-   address-space helpers), with handle rights for send and receive.
-2. Wire the pool into the kernel's `retain_object`/`release_object`
-   callbacks so `close`, `duplicate` and process teardown manage channel
-   references.
-3. A blocking receive once the scheduler can put a task to sleep.
+1. Pass a channel handle to another program, so two programs can talk (this
+   needs a way to start a program with a handle from its parent).
+2. A blocking receive once the scheduler can put a task to sleep.

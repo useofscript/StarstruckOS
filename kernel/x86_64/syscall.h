@@ -13,7 +13,19 @@
 #define STARSTRUCK_X64_SYSCALL_YIELD 2U
 #define STARSTRUCK_X64_SYSCALL_CLOSE 3U
 #define STARSTRUCK_X64_SYSCALL_DUPLICATE 4U
+#define STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE 5U
+#define STARSTRUCK_X64_SYSCALL_CHANNEL_SEND 6U
+#define STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE 7U
 #define STARSTRUCK_X64_SYSCALL_MAX_WRITE 4096U
+
+/* Kernel object kinds held in handles, and the rights of a channel handle. */
+#define STARSTRUCK_X64_OBJECT_KIND_CHANNEL 1U
+#define STARSTRUCK_X64_CHANNEL_RIGHT_SEND 0x1U
+#define STARSTRUCK_X64_CHANNEL_RIGHT_RECEIVE 0x2U
+#define STARSTRUCK_X64_CHANNEL_RIGHTS \
+    (STARSTRUCK_X64_CHANNEL_RIGHT_SEND | STARSTRUCK_X64_CHANNEL_RIGHT_RECEIVE)
+
+struct starstruck_channel_pool;
 
 typedef int (*starstruck_x64_syscall_write_fn)(
     void *context, const char *bytes, size_t length);
@@ -38,7 +50,25 @@ struct starstruck_x64_syscall_context {
     starstruck_x64_syscall_retain_fn retain_object;
     starstruck_x64_syscall_release_fn release_object;
     void *object_context;
+    /*
+     * The channel pool. The channel calls work only when it is set, the
+     * object callbacks are set, and object_context is this same pool (so a
+     * close drops the reference in the pool the handle came from);
+     * otherwise they return -ENOSYS.
+     */
+    struct starstruck_channel_pool *channels;
 };
+
+/*
+ * The kernel's object callbacks: context is the channel pool. retain returns
+ * non-zero on success; unknown kinds are refused. Use these as
+ * retain_object/release_object, and release also as the process-teardown
+ * callback.
+ */
+int starstruck_x64_kernel_object_retain(
+    void *context, uint32_t kind, uint32_t object);
+void starstruck_x64_kernel_object_release(
+    void *context, uint32_t kind, uint32_t object);
 
 /*
  * Dispatch a normalized vector-0x80 frame. Returns zero without changing the
@@ -52,6 +82,19 @@ struct starstruck_x64_syscall_context {
  * handle), -EINVAL (rights not a non-zero 8-bit mask), -EACCES (rights the
  * source lacks), -EMFILE (table full) or -ENOMEM (object refused a new
  * reference).
+ *
+ * channel_create(pair_out): 0, after storing two u32 handles (one per end,
+ * each with send and receive rights) at pair_out; or -EFAULT (pair_out not
+ * 8 writable user bytes), -EMFILE (fewer than two free handle slots),
+ * -ENFILE (no free channel) or -ENOMEM.
+ * Both channel I/O calls return -EINVAL for a handle that is not a channel.
+ * channel_send(handle, buffer, length): 0, or -EBADF, -EACCES (no send
+ * right), -EMSGSIZE (length over 64), -EFAULT, -EAGAIN (the other end's
+ * inbox is full) or -EPIPE (the other end is closed).
+ * channel_receive(handle, buffer, capacity): the message length, or -EBADF,
+ * -EACCES (no receive right), -EFAULT, -EAGAIN (empty, other end open),
+ * -EPIPE (empty, other end closed) or -EMSGSIZE (capacity too small; the
+ * message stays queued).
  */
 int starstruck_x64_syscall_dispatch(
     struct starstruck_x64_syscall_context *context,
