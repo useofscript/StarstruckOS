@@ -63,8 +63,8 @@ One window, a list of pages on the left, the chosen page on the right.
 | Accounts | Your local account name, password required, recovery code | Screen only until credentials exist (P3) |
 | Time and language | Time zone (UTC default), network time (off), keyboard layout | Shows the defaults |
 
-Opened from the start menu's right column ("SETTINGS") and later from a
-gear on the taskbar tray.
+Opened from the fifth taskbar icon (the grey one) and, once it has links,
+the start menu's right column.
 
 ### 2.2 Task Manager
 
@@ -160,8 +160,8 @@ What is still missing, to pass to Kernel core:
 ## 4. Order of work
 
 1. Done: this plan and the roadmap entry.
-2. Settings window with the System, Personalization and Privacy pages,
-   opened from the start menu.
+2. Settings window with the System and Privacy pages, opened from the
+   fifth taskbar icon; the other pages say what they will hold.
 3. Task Manager with both tabs, using today's kernel data; Ctrl+Shift+Esc.
 4. Updates and Security pages, on clearly marked placeholder data.
 5. Accounts, Fyxa, Time and language pages.
