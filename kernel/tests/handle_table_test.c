@@ -32,7 +32,8 @@ static void test_lifecycle_through_c_abi(void)
 
     assert(starstruck_rust_handle_insert(&table, KIND_CHANNEL,
         RIGHT_READ | RIGHT_WRITE, 500U, &handle) == STARSTRUCK_HANDLE_OK);
-    assert(handle != 0U);
+    /* A fresh table's first handle is the documented startup handle. */
+    assert(handle == STARSTRUCK_HANDLE_FIRST);
     /* The Rust side wrote fields the C struct can read directly. */
     assert(table.live == 1U);
     assert(table.entries[(handle & 0xFFFFU) - 1U].object == 500U);

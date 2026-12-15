@@ -116,8 +116,13 @@ channel, duplicates one end with fewer rights, closes the copy, checks that
 closing it again fails with `-EBADF`, and checks after teardown that the
 channel was freed.
 
+A fresh table always hands out `STARSTRUCK_HANDLE_FIRST` (`0x10001`, slot 0,
+generation 1) first. The kernel uses that as a startup handle: when it
+connects two programs with a channel before they run, each finds its end
+there.
+
 ## Next steps
 
-1. Let a program start another program and hand it a handle, so two
-   programs can share a channel.
+1. Let a program start another program and hand it a handle, so programs
+   can connect to each other without the kernel doing it for them.
 2. More object kinds (shared memory regions, files) as they are built.

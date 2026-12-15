@@ -40,6 +40,12 @@ _Static_assert(sizeof(struct starstruck_handle_table) == 264U,
 _Static_assert(_Alignof(struct starstruck_handle_table) == 4U,
     "handle tables must match the Rust alignment");
 
+/*
+ * The first handle a fresh table hands out (slot 0, generation 1). A program
+ * the kernel starts with one handle finds it here, like a startup handle.
+ */
+#define STARSTRUCK_HANDLE_FIRST 0x10001U
+
 int32_t starstruck_rust_handle_table_init(struct starstruck_handle_table *table);
 
 /* kind, rights and object must be non-zero; kind and rights fit in 8 bits. */

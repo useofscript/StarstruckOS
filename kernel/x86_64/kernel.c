@@ -97,6 +97,10 @@ extern const uint8_t starstruck_user_xstate_a_start[];
 extern const uint8_t starstruck_user_xstate_a_end[];
 extern const uint8_t starstruck_user_xstate_b_start[];
 extern const uint8_t starstruck_user_xstate_b_end[];
+extern const uint8_t starstruck_user_channel_ping_start[];
+extern const uint8_t starstruck_user_channel_ping_end[];
+extern const uint8_t starstruck_user_channel_pong_start[];
+extern const uint8_t starstruck_user_channel_pong_end[];
 extern const uint8_t starstruck_user_irq_smoke_exit[];
 
 static struct starstruck_pmm starstruck_physical_memory;
@@ -150,6 +154,8 @@ static struct starstruck_address_space starstruck_smoke_space;
 static struct starstruck_address_space starstruck_smoke_second_space;
 static struct starstruck_x64_user_process starstruck_user_smoke_process;
 static struct starstruck_handle_table starstruck_user_smoke_handles;
+/* The second program's table in the two-program channel smoke. */
+static struct starstruck_handle_table starstruck_user_smoke_peer_handles;
 static struct starstruck_x64_user_process starstruck_user_fault_process;
 static struct starstruck_x64_user_process starstruck_user_irq_process;
 static uint64_t starstruck_user_irq_task_id;
@@ -3054,6 +3060,140 @@ static void run_user_mode_smoke(void)
     debug_write("STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed\r\n");
 }
 
+/*
+ * Two programs talk through one channel. The kernel connects them before
+ * they run (each gets one end as its first handle), the ping program sends
+ * "ping", the pong program answers "pong", and both exit. Reaping each one
+ * closes its end; after both, the channel must be gone. The smoke reuses the
+ * AVX smoke's process objects, which run later and start from zero again
+ * after destroy.
+ */
+static void run_user_channel_smoke(void)
+{
+    struct starstruck_x64_user_process *ping = &starstruck_user_xstate_a_process;
+    struct starstruck_x64_user_process *pong = &starstruck_user_xstate_b_process;
+    uint64_t code_physical[2] = {0U, 0U};
+    uint64_t stack_physical[2] = {0U, 0U};
+    uint64_t ping_status = UINT64_MAX;
+    uint64_t pong_status = UINT64_MAX;
+    uint32_t ping_handle = 0U;
+    uint32_t pong_handle = 0U;
+    int ping_status_valid = 0;
+    int pong_status_valid = 0;
+    unsigned int runs = 0U;
+    size_t ping_size = (size_t)(
+        (uintptr_t)starstruck_user_channel_ping_end -
+        (uintptr_t)starstruck_user_channel_ping_start);
+    size_t pong_size = (size_t)(
+        (uintptr_t)starstruck_user_channel_pong_end -
+        (uintptr_t)starstruck_user_channel_pong_start);
+
+    if (ping_size == 0U || ping_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        pong_size == 0U || pong_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        !starstruck_address_space_create(
+            &starstruck_smoke_space,
+            &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
+        !starstruck_address_space_create(
+            &starstruck_smoke_second_space,
+            &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE, &code_physical[0]) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_SMOKE_STACK_PAGE, &stack_physical[0]) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_second_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE, &code_physical[1]) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_second_space,
+            STARSTRUCK_USER_SMOKE_STACK_PAGE, &stack_physical[1]) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            starstruck_user_channel_ping_start, ping_size) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_smoke_second_space, STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            starstruck_user_channel_pong_start, pong_size) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_smoke_second_space, STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_x64_user_process_prepare(
+            ping, &starstruck_smoke_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE, STARSTRUCK_USER_SMOKE_STACK_TOP, 0x202U) ||
+        !starstruck_x64_user_process_prepare(
+            pong, &starstruck_smoke_second_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE, STARSTRUCK_USER_SMOKE_STACK_TOP, 0x202U) ||
+        starstruck_rust_handle_table_init(&starstruck_user_smoke_handles) !=
+            STARSTRUCK_HANDLE_OK ||
+        starstruck_rust_handle_table_init(&starstruck_user_smoke_peer_handles) !=
+            STARSTRUCK_HANDLE_OK ||
+        !starstruck_x64_user_process_attach_handles(
+            ping, &starstruck_user_smoke_handles) ||
+        !starstruck_x64_user_process_attach_handles(
+            pong, &starstruck_user_smoke_peer_handles) ||
+        starstruck_x64_channel_connect(&starstruck_channel_pool_state,
+            &starstruck_user_smoke_handles, &starstruck_user_smoke_peer_handles,
+            &ping_handle, &pong_handle) != 0 ||
+        ping_handle != STARSTRUCK_HANDLE_FIRST ||
+        pong_handle != STARSTRUCK_HANDLE_FIRST ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state, ping, user_smoke_entry, ping,
+            &starstruck_user_xstate_a_task_id) ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state, pong, user_smoke_entry, pong,
+            &starstruck_user_xstate_b_task_id))
+        kernel_panic("unable to prepare the two-program channel smoke");
+    if (code_physical[0] == 0U || stack_physical[0] == 0U ||
+        code_physical[1] == 0U || stack_physical[1] == 0U)
+        kernel_panic("channel smoke pages lack physical backing");
+
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
+    __asm__ __volatile__("cli" : : : "memory");
+    /* Each yield may come back here; run again until both have exited. */
+    while (!starstruck_x64_scheduler_get_exit_status(
+               &starstruck_scheduler_state, starstruck_user_xstate_a_task_id,
+               &ping_status) ||
+           !starstruck_x64_scheduler_get_exit_status(
+               &starstruck_scheduler_state, starstruck_user_xstate_b_task_id,
+               &pong_status)) {
+        if (++runs > 160U ||
+            !starstruck_x64_scheduler_run(&starstruck_scheduler_state))
+            kernel_panic("two-program channel smoke did not finish");
+    }
+
+    if (starstruck_x64_user_process_reap(
+            &starstruck_scheduler_state, ping, starstruck_user_xstate_a_task_id,
+            starstruck_x64_kernel_object_release, &starstruck_channel_pool_state,
+            &ping_status, &ping_status_valid) !=
+            STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
+        /* One end is still open in the pong program. */
+        starstruck_rust_channel_pool_validate(&starstruck_channel_pool_state) != 1 ||
+        starstruck_x64_user_process_reap(
+            &starstruck_scheduler_state, pong, starstruck_user_xstate_b_task_id,
+            starstruck_x64_kernel_object_release, &starstruck_channel_pool_state,
+            &pong_status, &pong_status_valid) !=
+            STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
+        ping_status_valid != 1 || ping_status != 0x50U ||
+        pong_status_valid != 1 || pong_status != 0x51U ||
+        starstruck_rust_channel_pool_validate(&starstruck_channel_pool_state) != 0 ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_second_space, STARSTRUCK_USER_SMOKE_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_second_space, STARSTRUCK_USER_SMOKE_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_space) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_second_space))
+        kernel_panic("two-program channel exchange or cleanup failed");
+
+    debug_write("STARSTRUCKOS: two-program channel smoke passed\r\n");
+}
+
 #define STARSTRUCK_USER_FAULT_CODE_PAGE \
     (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x4000ULL)
 #define STARSTRUCK_USER_FAULT_STACK_PAGE \
@@ -3569,6 +3709,7 @@ static __attribute__((noreturn)) void start_desktop_session(
 
     debug_write("STARSTRUCKOS: scheduler CR3 and TSS smoke test passed\r\n");
     run_user_mode_smoke();
+    run_user_channel_smoke();
     run_user_fault_smoke();
     run_user_irq_return_smoke();
     run_user_xstate_smoke();
