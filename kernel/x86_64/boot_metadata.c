@@ -94,8 +94,10 @@ int starstruck_boot_metadata_validate(
         info->frame_metadata_size == 0U ||
         (info->frame_metadata_size & (BOOT_METADATA_PAGE_SIZE - 1U)) != 0U ||
         info->frame_metadata_capacity == 0U ||
-        info->frame_metadata_capacity > UINT64_MAX / 8U ||
-        info->frame_metadata_capacity * 8U > info->frame_metadata_size ||
+        info->frame_metadata_capacity >
+            UINT64_MAX / STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE ||
+        info->frame_metadata_capacity *
+            STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE > info->frame_metadata_size ||
         !checked_range(info->frame_metadata_physical_base,
             info->frame_metadata_size, &metadata_end))
         return 0;

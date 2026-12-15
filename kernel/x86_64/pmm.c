@@ -456,7 +456,8 @@ static int pmm_init_internal(
         size_t metadata_bytes;
         uintptr_t metadata_end, pmm_end, candidate_end;
 
-        if ((metadata_start & 7U) != 0U ||
+        if ((metadata_start &
+                (_Alignof(struct starstruck_pmm_frame_metadata) - 1U)) != 0U ||
             frame_metadata_capacity < candidate.managed_pages ||
             frame_metadata_capacity > SIZE_MAX /
                 sizeof(struct starstruck_pmm_frame_metadata))
@@ -605,7 +606,8 @@ int starstruck_pmm_validate(const struct starstruck_pmm *pmm)
     if (pmm == NULL ||
         (pmm->frame_metadata == NULL && pmm->frame_metadata_capacity != 0U) ||
         (pmm->frame_metadata != NULL &&
-            (((uintptr_t)pmm->frame_metadata & 7U) != 0U ||
+            (((uintptr_t)pmm->frame_metadata &
+                (_Alignof(struct starstruck_pmm_frame_metadata) - 1U)) != 0U ||
              pmm->frame_metadata_capacity < pmm->managed_pages ||
              pmm->frame_metadata_capacity > SIZE_MAX /
                 sizeof(struct starstruck_pmm_frame_metadata))) ||
@@ -698,7 +700,8 @@ static int update_frame_counter(
     record = &pmm->frame_metadata[index];
     if (mapping_reference) {
         if (increment) {
-            if (record->mapping_references == UINT32_MAX) return 0;
+            if (record->mapping_references ==
+                    STARSTRUCK_PMM_FRAME_COUNTER_MAX) return 0;
             ++record->mapping_references;
         } else {
             if (record->mapping_references == 0U) return 0;
@@ -706,7 +709,8 @@ static int update_frame_counter(
         }
     } else {
         if (increment) {
-            if (record->transient_pins == UINT32_MAX) return 0;
+            if (record->transient_pins ==
+                    STARSTRUCK_PMM_FRAME_COUNTER_MAX) return 0;
             ++record->transient_pins;
         } else {
             if (record->transient_pins == 0U) return 0;

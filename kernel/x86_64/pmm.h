@@ -23,10 +23,21 @@ struct starstruck_pmm_reservation {
     uint64_t byte_size;
 };
 
+/*
+ * One record per managed frame. 16-bit counters keep the table at
+ * 4 bytes per 4 KiB frame (about 0.1% of RAM). Acquire and pin refuse
+ * to go past STARSTRUCK_PMM_FRAME_COUNTER_MAX rather than wrap.
+ */
+#define STARSTRUCK_PMM_FRAME_COUNTER_MAX UINT16_MAX
+
 struct starstruck_pmm_frame_metadata {
-    uint32_t mapping_references;
-    uint32_t transient_pins;
+    uint16_t mapping_references;
+    uint16_t transient_pins;
 };
+
+_Static_assert(sizeof(struct starstruck_pmm_frame_metadata) ==
+                   STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE,
+               "frame metadata record must match the boot-info ABI");
 
 /*
  * Fixed-capacity early physical-page allocator.

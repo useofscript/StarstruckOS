@@ -12,8 +12,10 @@ The initial UEFI reservation and handoff are implemented in boot-info ABI v3: th
 
 Use one compact metadata record for each managed 4 KiB physical frame, in the same order as the PMM's normalized managed ranges:
 
-- A 32-bit mapping-reference count.
-- A 32-bit transient pin count.
+- A 16-bit mapping-reference count.
+- A 16-bit transient pin count.
+
+Each record is 4 bytes (boot-info v5; v3 and v4 used two 32-bit counters, 8 bytes). The table is the largest single part of the kernel's RAM, about 0.1% of installed memory, so its size matters on low-end machines: at 2 GiB the 16-bit counters save about 2 MiB. A frame can therefore have at most 65,535 live mappings and 65,535 transient pins at once. Acquire and pin refuse to go past that limit, so the caller sees a clean failure instead of a wrapped counter. If a future feature needs more mappings of one frame (for example a shared zero page counted like any other frame), it should either not count that frame or move to a wider record in a new ABI version.
 
 The PMM's allocated/free range sets remain the source of allocation ownership. The metadata counts answer separate lifetime questions: how many live page-table mappings refer to a frame, and how many in-flight kernel operations temporarily pin it.
 
@@ -23,9 +25,9 @@ Do not conflate a mapping reference with a pin. Unmapping removes a mapping refe
 
 ## Capacity and sizing
 
-The metadata capacity is a count of frame records, not a guessed maximum physical address. Each record is 8 bytes, so required storage is:
+The metadata capacity is a count of frame records, not a guessed maximum physical address. Each record is `STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE` (4) bytes, so required storage is:
 
-`metadata_bytes = capacity_frames * 8`
+`metadata_bytes = capacity_frames * 4`
 
 All multiplication, rounding to 4 KiB pages, and address-end calculations must be overflow-checked.
 
@@ -37,7 +39,7 @@ The loader uses a preallocated raw memory-map buffer for both snapshots. If firm
 
 ## Boot handoff requirements
 
-The version 3 boot-info ABI requires a frame-metadata physical base, allocated byte size, and frame-record capacity. Do not reinterpret reserved fields in an already published version.
+The version 3 and later boot-info ABI requires a frame-metadata physical base, allocated byte size, and frame-record capacity. Do not reinterpret reserved fields in an already published version.
 
 Before handoff, the UEFI loader must:
 

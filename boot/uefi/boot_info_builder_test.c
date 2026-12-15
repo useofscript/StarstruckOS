@@ -64,8 +64,12 @@ static void test_rejects_invalid_metadata(void)
         0x200000, 0x800000, 1, 0x900001U, 0x1000U, 512U, 0xA00000ULL, 0x10000ULL) ==
         STARSTRUCK_BOOT_INFO_BUILD_RANGE);
     assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000,
-        0x200000, 0x800000, 1, 0x900000U, 0x1000U, 513U, 0xA00000ULL, 0x10000ULL) ==
+        0x200000, 0x800000, 1, 0x900000U, 0x1000U, 1025U, 0xA00000ULL, 0x10000ULL) ==
         STARSTRUCK_BOOT_INFO_BUILD_RANGE);
+    /* A full page holds exactly 4096 / 4 = 1024 records. */
+    assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000,
+        0x200000, 0x800000, 1, 0x900000U, 0x1000U, 1024U, 0xA00000ULL, 0x10000ULL) ==
+        STARSTRUCK_BOOT_INFO_BUILD_OK);
     assert(starstruck_boot_info_build_uefi(&info, 0x200000, 0x1000,
         0x200000, 0x800000, 1, UINT64_MAX - 0xFFFU, 0x2000U, 512U, 0xA00000ULL, 0x10000ULL) ==
         STARSTRUCK_BOOT_INFO_BUILD_RANGE);
