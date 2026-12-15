@@ -25,6 +25,7 @@
 #include "event_loop.h"
 #include "desktop_layout.h"
 #include "desktop_manager.h"
+#include "settings_app.h"
 #include "shell.h"
 #include "vfs.h"
 #include "explorer_paging.h"
@@ -113,6 +114,8 @@ static struct starstruck_tty starstruck_terminal;
 static struct starstruck_event_loop starstruck_event_loop_state;
 static struct starstruck_desktop_layout starstruck_desktop_layout_state;
 static struct starstruck_desktop_manager starstruck_desktop_manager_state;
+/* Settings app state (docs/architecture/builtin-apps.md 2.1). */
+static struct starstruck_settings_state starstruck_settings_app;
 static struct starstruck_renderer2d starstruck_desktop_renderer;
 /* RAM copy of the screen the desktop draws into before showing a frame. */
 static struct starstruck_renderer2d starstruck_desktop_back_renderer;
@@ -1686,6 +1689,36 @@ static uint32_t desktop_hover_control(enum starstruck_desktop_hit target)
     }
 }
 
+/* The window body, where apps draw, for the window that is on screen. */
+static void desktop_window_body(struct starstruck_desktop_rect *body)
+{
+    const struct starstruck_desktop_rect *window =
+        &starstruck_desktop_manager_state.window;
+    body->x = window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X;
+    body->y = window->y + STARSTRUCK_DESKTOP_WINDOW_BODY_Y;
+    body->width = window->width > STARSTRUCK_DESKTOP_WINDOW_FRAME * 2U ?
+        window->width - STARSTRUCK_DESKTOP_WINDOW_FRAME * 2U : 0U;
+    body->height = window->height > STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT +
+        STARSTRUCK_DESKTOP_WINDOW_FRAME ? window->height -
+        STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT - STARSTRUCK_DESKTOP_WINDOW_FRAME : 0U;
+}
+
+/* Settings: fill in the facts its System page shows, then draw it. */
+static void desktop_draw_settings(struct starstruck_renderer2d *target)
+{
+    struct starstruck_settings_info info;
+    struct starstruck_desktop_rect body;
+    desktop_window_body(&body);
+    info.memory_total_kib = starstruck_physical_memory.managed_pages * 4U;
+    info.memory_used_kib = starstruck_physical_memory.allocated_pages * 4U;
+    info.screen_width = target->info->width;
+    info.screen_height = target->info->height;
+    /* The PIT runs at 100 Hz (pit_start above). */
+    info.uptime_seconds = starstruck_timer_ticks / 100U;
+    starstruck_settings_draw(target, body.x, body.y, body.width, body.height,
+        &starstruck_settings_app, &info);
+}
+
 /* Draw the whole desktop scene (wallpaper, taskbar, window, start menu). */
 static void desktop_draw_scene(struct starstruck_renderer2d *target)
 {
@@ -1725,6 +1758,9 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
             starstruck_browser_content,
             starstruck_browser_content_length,
             starstruck_browser_address_focus);
+        if (starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_SETTINGS)
+            desktop_draw_settings(target);
     }
     starstruck_renderer2d_start_menu(target,
         &starstruck_desktop_layout_state);
@@ -1973,6 +2009,18 @@ static void desktop_pointer_event(
             (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
             (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U)
             changed = desktop_store_click(state);
+        if (changed == 0 &&
+            starstruck_desktop_manager_state.window_visible != 0U &&
+            starstruck_desktop_manager_state.active_app ==
+                STARSTRUCK_DESKTOP_APP_SETTINGS &&
+            (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+            (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U) {
+            struct starstruck_desktop_rect body;
+            desktop_window_body(&body);
+            changed = starstruck_settings_click(&starstruck_settings_app,
+                body.width, body.height,
+                state->x - body.x, state->y - body.y);
+        }
         /*
          * A drag step that only moved the window: redraw just where it was
          * and where it is now (a full redraw costs far more on slow
@@ -3150,6 +3198,7 @@ static __attribute__((noreturn)) void start_desktop_session(
                     &starstruck_desktop_layout_state);
         if (starstruck_desktop_manager_ready != 0U)
             desktop_back_buffer_init();
+        starstruck_settings_init(&starstruck_settings_app);
         starstruck_desktop_redraw_pending = 1U;
     } else {
         if (!starstruck_pointer_state_init(&starstruck_pointer, 640U, 400U))

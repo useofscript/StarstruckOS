@@ -38,7 +38,7 @@ int starstruck_desktop_manager_launch_app(
 {
     if (manager == 0 || layout == 0 ||
         app < STARSTRUCK_DESKTOP_APP_FILE_EXPLORER ||
-        app > STARSTRUCK_DESKTOP_APP_STORE)
+        app > STARSTRUCK_DESKTOP_APP_LAST)
         return 0;
     if (!set_window(manager, layout, manager->restore_window))
         return 0;
@@ -61,6 +61,8 @@ static enum starstruck_desktop_app app_for_hit(enum starstruck_desktop_hit hit)
         return STARSTRUCK_DESKTOP_APP_TERMINAL;
     case STARSTRUCK_DESKTOP_HIT_DOCK_3:
         return STARSTRUCK_DESKTOP_APP_STORE;
+    case STARSTRUCK_DESKTOP_HIT_DOCK_4:
+        return STARSTRUCK_DESKTOP_APP_SETTINGS;
     /* The start menu lists the same four apps, in the same order. */
     case STARSTRUCK_DESKTOP_HIT_START_ITEM_0:
         return STARSTRUCK_DESKTOP_APP_FILE_EXPLORER;
@@ -208,7 +210,7 @@ uint32_t starstruck_desktop_manager_running_mask(
 {
     if (manager == 0 ||
         manager->active_app < STARSTRUCK_DESKTOP_APP_FILE_EXPLORER ||
-        manager->active_app > STARSTRUCK_DESKTOP_APP_STORE)
+        manager->active_app > STARSTRUCK_DESKTOP_APP_LAST)
         return 0U;
     if (manager->window_visible == 0U && manager->minimized == 0U)
         return 0U;

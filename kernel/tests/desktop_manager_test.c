@@ -52,6 +52,15 @@ int main(void)
     assert(starstruck_desktop_manager_launch_app(
         &manager, &layout, STARSTRUCK_DESKTOP_APP_STORE));
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_STORE);
+    /* The fifth taskbar slot opens Settings and marks that slot. */
+    press_at(&manager, &layout, layout.dock[4].x + 4, layout.dock[4].y + 4);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
+    assert(manager.window_visible == 1U);
+    assert(starstruck_desktop_manager_running_mask(&manager) == 1U << 4);
+    assert(starstruck_desktop_manager_focused_slot(&manager) == 4U);
+    assert(!starstruck_desktop_manager_launch_app(&manager, &layout,
+        (enum starstruck_desktop_app)(STARSTRUCK_DESKTOP_APP_LAST + 1)));
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
     assert(starstruck_desktop_manager_launch_app(
         &manager, &layout, STARSTRUCK_DESKTOP_APP_FILE_EXPLORER));
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_FILE_EXPLORER);

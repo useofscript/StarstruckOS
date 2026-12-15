@@ -10,8 +10,13 @@ enum starstruck_desktop_app {
     STARSTRUCK_DESKTOP_APP_FILE_EXPLORER,
     STARSTRUCK_DESKTOP_APP_BROWSER,
     STARSTRUCK_DESKTOP_APP_TERMINAL,
-    STARSTRUCK_DESKTOP_APP_STORE
+    STARSTRUCK_DESKTOP_APP_STORE,
+    /* Settings, the control panel; it lives in the fifth taskbar slot. */
+    STARSTRUCK_DESKTOP_APP_SETTINGS
 };
+
+/* The last app with a taskbar slot (slot N holds app N + 1). */
+#define STARSTRUCK_DESKTOP_APP_LAST STARSTRUCK_DESKTOP_APP_SETTINGS
 
 struct starstruck_desktop_manager {
     enum starstruck_desktop_app active_app;
