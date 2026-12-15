@@ -154,4 +154,17 @@ _Static_assert(sizeof(struct starstruck_hda_mmio) == 48, "HD Audio MMIO ABI");
 uint32_t starstruck_rust_hda_start_and_list(
     const struct starstruck_hda_mmio *mmio, struct starstruck_hda_report *report);
 
+struct starstruck_audio_engine;
+
+/*
+ * Puts the jacks of a successful start-up into the audio engine
+ * (audio_engine.h), so the sound menu lists them. vendor_id and device_id
+ * are the controller's PCI ids, shown in the menu's driver details. Returns
+ * how many jacks were added (the engine keeps 4 per direction); 0 for a
+ * failed start-up or a null pointer.
+ */
+uint32_t starstruck_rust_hda_add_to_engine(
+    struct starstruck_audio_engine *engine, const struct starstruck_hda_report *report,
+    uint16_t vendor_id, uint16_t device_id);
+
 #endif

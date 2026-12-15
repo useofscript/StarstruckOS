@@ -164,6 +164,14 @@ uses. After the attach call every menu call goes to the engine. Until a
 driver finds hardware the device lists are empty and `sample_data` is 0, so
 the menu shows "no sound devices" rather than sample ones.
 
+`kernel.c` does this (Dec 15, 2026): it sets the engine up before the PCI
+scan, the HD Audio driver adds the jacks it found
+(`starstruck_rust_hda_add_to_engine` in `hda_probe.h`), and the desktop
+attaches the engine where it used to install the placeholder. In QEMU the
+menu lists LINE OUT and LINE IN; with no sound card it shows "no sound
+devices". The placeholder stays in `audio_source.c` for the screens' host
+tests.
+
 ### 5.2 How the engine answers each call
 
 All calls return 1 for done and 0 for refused, as `audio_source.h` says.
@@ -256,7 +264,8 @@ and come with signed updates.
 | 2 | Find HD Audio controllers in the PCI scan; QEMU test adds one | Done (Dec 15, 2026) |
 | 3 | Reset the controller, read the codecs, list outputs and inputs | Done (Dec 15, 2026) |
 | 4 | Play a test tone in QEMU, checked from a recorded WAV file | Done (Dec 15, 2026) |
-| 5 | Apply volume and mute to playback | Planned |
+| 5a | The sound menu lists the jacks the HD Audio driver found | Done (Dec 15, 2026) |
+| 5b | Apply volume and mute to the sound card | Planned |
 | 6 | Virtual surround engine with host tests | Done (Dec 15, 2026) |
 | 7 | Whole-system device list, if the Desktop work wants that page | Planned |
 | 8 | Microphone input, virtio-sound | Later |
