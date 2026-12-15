@@ -36,6 +36,9 @@
 //! entry as the commit point; [`Ext2FileSystem::replace_file`] and
 //! [`Ext2FileSystem::delete_file`] commit with one small write to the entry
 //! too, and free the old blocks only after that.
+//! [`Ext2FileSystem::create_dir`] and [`Ext2FileSystem::delete_dir`] do the
+//! same for empty folders, keeping the parent's link count from ever being
+//! too low.
 
 use super::block::BlockDevice;
 use super::fs::{
@@ -114,6 +117,14 @@ const MODE_PERMISSIONS: u16 = 0x0FFF;
 const NEW_FILE_PERMISSIONS: u16 = 0o644;
 /// Directory entry type byte of a regular file.
 const ENTRY_TYPE_FILE: u8 = 1;
+/// Directory entry type byte of a directory.
+const ENTRY_TYPE_DIR: u8 = 2;
+/// Permissions of a new directory: everything for the owner, read and
+/// enter for the rest (`rwxr-xr-x`).
+const NEW_DIR_PERMISSIONS: u16 = 0o755;
+/// Most links an inode may have. A directory has two plus one per
+/// subdirectory, so this caps subdirectories, as Linux's ext2 does.
+const MAX_LINKS: u16 = 32_000;
 
 // Inode field offsets.
 const INODE_SIZE: u64 = 4;
@@ -255,14 +266,19 @@ struct EntryAt {
     number: u32,
 }
 
-/// A regular file about to lose a name, checked before anything changes.
+/// A regular file or empty directory about to lose a name, checked
+/// before anything changes.
 struct Doomed {
     number: u32,
     inode: Inode,
     raw: [u8; INODE_READ_LEN],
+    /// Names left before this one goes; 1 when it is the last (always, for
+    /// a directory).
     links: u16,
     /// Blocks in its map (data and indirect), when this is its last name.
     blocks: u64,
+    /// A directory: its group's directory count drops when it goes.
+    directory: bool,
 }
 
 /// What a new file of a given size needs.
@@ -1206,7 +1222,16 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         self.guarded(|fs| {
             let mut pool = BlockPool::new(blocks);
             let number = fs.build_file(data, &plan, &mut pool, &new_file_fields())?;
-            fs.add_entry(dir_number, &dir, slot, name, number, &mut pool, dir_blocks)?;
+            fs.add_entry(
+                dir_number,
+                &dir,
+                slot,
+                name,
+                number,
+                ENTRY_TYPE_FILE,
+                &mut pool,
+                dir_blocks,
+            )?;
             if pool.remaining() != 0 {
                 return Err(FsError::Corrupt);
             }
@@ -1281,6 +1306,153 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         let (entry, doomed) = self.find_file(path)?;
         self.guarded(|fs| {
             fs.remove_entry(entry)?;
+            fs.drop_link(&doomed)
+        })
+    }
+
+    /// Create a new, empty directory at `path`.
+    ///
+    /// Names follow the same rules as [`Self::create_file`]. The directory
+    /// gets mode `rwxr-xr-x`, owner root, times of 0, and one block holding
+    /// its `.` and `..` entries.
+    ///
+    /// Every check happens before the first write, as for a file. Then:
+    /// the new block is marked and written (zeroed past the two entries)
+    /// and the inode allocated, raising its group's directory count,
+    /// flushed; the inode is written in full and the parent's link count
+    /// rises by one for the new `..`, flushed; and the directory entry is
+    /// the commit point, flushed. A crash leaves the directory absent or
+    /// complete and empty; the only other damage is a leaked block or
+    /// inode, a directory count or parent link count one too high, or an
+    /// empty extra block in the parent, all of which `e2fsck` repairs. A
+    /// parent already holding 31,998 directories (the ext2 link limit) is
+    /// full: `NoSpace`.
+    pub fn create_dir(&mut self, path: &[u8]) -> Result<(), FsError> {
+        self.require_writable()?;
+        let (parent, name) = split_path(path)?;
+        if name.contains(&0) {
+            return Err(FsError::InvalidPath);
+        }
+        let dir_node = self.lookup(parent)?;
+        let dir = self.directory_inode(&dir_node)?;
+        let dir_number = u32::try_from(dir_node.id).map_err(|_| FsError::Corrupt)?;
+        let dir_at = self.inode_offset(dir_number)?;
+        let parent_links = self.read_u16(dir_at + INODE_LINKS as u64)?;
+        if parent_links < 2 {
+            return Err(FsError::Corrupt);
+        }
+        if parent_links >= MAX_LINKS {
+            return Err(FsError::NoSpace);
+        }
+
+        let slot = self.find_slot(&dir, name)?;
+        let dir_blocks = if slot == Slot::Append {
+            if dir.size + self.block_size > u64::from(u32::MAX) {
+                return Err(FsError::NoSpace);
+            }
+            1 + self.missing_indirect(&dir.blocks, dir.size / self.block_size)?
+        } else {
+            0
+        };
+        let blocks = 1 + dir_blocks;
+        self.check_room(Bitmap::Blocks, blocks)?;
+        self.check_room(Bitmap::Inodes, 1)?;
+
+        self.guarded(|fs| {
+            let mut pool = BlockPool::new(blocks);
+            let mut number = [0u32; 1];
+            fs.allocate(Bitmap::Inodes, &mut number)?;
+            let number = number[0];
+            fs.adjust_used_dirs(number, true)?;
+            let block = pool.take(fs)?;
+            let bs = fs.block_size;
+            let start = fs.block_offset(u64::from(block))?;
+            fs.write_entry(start, number, 12, b".", ENTRY_TYPE_DIR)?;
+            // `bs` is at most 4096, so the rest fits a record length.
+            fs.write_entry(
+                start + 12,
+                dir_number,
+                (bs - 12) as u16,
+                b"..",
+                ENTRY_TYPE_DIR,
+            )?;
+            fs.zero_bytes(start + 24, bs - 24)?;
+            // The block, bitmaps and counts are durable before the inode
+            // points at them.
+            fs.sync()?;
+            let mut pointers = [0u32; 15];
+            pointers[0] = block;
+            let mode = MODE_DIRECTORY | NEW_DIR_PERMISSIONS;
+            let sectors = bs / SECTOR_SIZE as u64;
+            fs.write_new_inode(
+                number,
+                &[0; INODE_READ_LEN],
+                mode,
+                2,
+                bs,
+                sectors,
+                &pointers,
+            )?;
+            // The parent's link for the new `..` comes before the entry: a
+            // crash leaves its count one too high, never too low.
+            fs.write_u16(dir_at + INODE_LINKS as u64, parent_links + 1)?;
+            fs.sync()?;
+            fs.add_entry(
+                dir_number,
+                &dir,
+                slot,
+                name,
+                number,
+                ENTRY_TYPE_DIR,
+                &mut pool,
+                dir_blocks,
+            )?;
+            if pool.remaining() != 0 {
+                return Err(FsError::Corrupt);
+            }
+            Ok(())
+        })
+    }
+
+    /// Delete the empty directory at `path`.
+    ///
+    /// Uses the same ordering as [`Self::delete_file`]: removing the entry
+    /// from the parent is the commit point (flushed), and the name is
+    /// wiped. Then the parent's link count drops by one for the lost `..`,
+    /// the directory's inode is erased (flushed), and its blocks and inode
+    /// are freed and its group's directory count lowered (flushed). A crash
+    /// leaves the directory there or gone; the only other damage is a
+    /// leaked block or inode, or a parent link count or directory count one
+    /// too high, which `e2fsck` repairs.
+    ///
+    /// Before anything is written, the directory is checked: every entry
+    /// but `.` (naming itself) and `..` (naming the parent) must be unused,
+    /// or it is refused with `NotEmpty`; it must have exactly two links;
+    /// and its whole block map is walked as for a file. Files are refused
+    /// with `NotADirectory`; immutable or append-only directories, and
+    /// directories with an extended attribute block, with `Unsupported`.
+    pub fn delete_dir(&mut self, path: &[u8]) -> Result<(), FsError> {
+        self.require_writable()?;
+        let (parent, name) = split_path(path)?;
+        if name.contains(&0) {
+            return Err(FsError::InvalidPath);
+        }
+        let dir_node = self.lookup(parent)?;
+        let dir = self.directory_inode(&dir_node)?;
+        let dir_number = u32::try_from(dir_node.id).map_err(|_| FsError::Corrupt)?;
+        let entry = self.find_entry(&dir, name)?.ok_or(FsError::NotFound)?;
+        let doomed = self.doomed_dir(entry.number, dir_number)?;
+        let dir_at = self.inode_offset(dir_number)?;
+        let parent_links = self.read_u16(dir_at + INODE_LINKS as u64)?;
+        // The parent keeps its own two links after losing this `..`.
+        if parent_links < 3 {
+            return Err(FsError::Corrupt);
+        }
+        self.guarded(|fs| {
+            fs.remove_entry(entry)?;
+            // After the commit: a crash leaves the count one too high,
+            // never too low.
+            fs.write_u16(dir_at + INODE_LINKS as u64, parent_links - 1)?;
             fs.drop_link(&doomed)
         })
     }
@@ -1496,31 +1668,104 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         if links == 0 {
             return Err(FsError::Corrupt);
         }
-        let mut blocks = 0;
-        if links == 1 {
-            let sectors_per_block = self.block_size / SECTOR_SIZE as u64;
-            let sectors = u64::from(le_u32(&raw, INODE_SECTORS as usize));
-            if !sectors.is_multiple_of(sectors_per_block) {
-                return Err(FsError::Corrupt);
-            }
-            blocks = sectors / sectors_per_block;
-            let walked = self.walk_map(&inode.blocks, blocks, &mut |fs, block| {
-                if !fs.is_marked(Bitmap::Blocks, block)? || fs.in_system_zone(block)? {
-                    return Err(FsError::Corrupt);
-                }
-                Ok(())
-            })?;
-            if walked != blocks {
-                return Err(FsError::Corrupt);
-            }
-        }
+        let blocks = if links == 1 {
+            self.owned_blocks(&inode, &raw)?
+        } else {
+            0
+        };
         Ok(Doomed {
             number,
             inode,
             raw,
             links,
             blocks,
+            directory: false,
         })
+    }
+
+    /// Check that inode `number`, named in directory `parent`, is an empty
+    /// directory this driver can remove, and that its whole block map can
+    /// be freed. Reads only.
+    fn doomed_dir(&mut self, number: u32, parent: u32) -> Result<Doomed, FsError> {
+        let inode = self.read_inode(number)?;
+        if inode.kind != InodeKind::Directory {
+            return Err(FsError::NotADirectory);
+        }
+        // Only `.` and `..` may name the root.
+        if number == ROOT_INODE {
+            return Err(FsError::Corrupt);
+        }
+        self.check_dir(&inode)?;
+        if inode.flags & (INODE_FLAG_IMMUTABLE | INODE_FLAG_APPEND_ONLY) != 0 {
+            return Err(FsError::Unsupported);
+        }
+        let mut raw = [0u8; INODE_READ_LEN];
+        let at = self.inode_offset(number)?;
+        self.read_bytes(at, &mut raw)?;
+        if le_u32(&raw, INODE_FILE_ACL) != 0 {
+            return Err(FsError::Unsupported);
+        }
+        if !self.is_marked(Bitmap::Inodes, number)? {
+            return Err(FsError::Corrupt);
+        }
+        // Empty: only `.` and `..` in use, each naming the right directory.
+        let (mut dot, mut dot_dot) = (false, false);
+        let mut position = 0;
+        while position < inode.size {
+            let entry = self.dir_entry(&inode, position)?;
+            position += entry.record;
+            if entry.number == 0 {
+                continue;
+            }
+            if !dot && self.entry_named(&entry, b".")? {
+                if entry.number != number {
+                    return Err(FsError::Corrupt);
+                }
+                dot = true;
+            } else if !dot_dot && self.entry_named(&entry, b"..")? {
+                if entry.number != parent {
+                    return Err(FsError::Corrupt);
+                }
+                dot_dot = true;
+            } else {
+                return Err(FsError::NotEmpty);
+            }
+        }
+        // Its two links are its entry in the parent and its own `.`.
+        if !dot || !dot_dot || le_u16(&raw, INODE_LINKS) != 2 {
+            return Err(FsError::Corrupt);
+        }
+        let blocks = self.owned_blocks(&inode, &raw)?;
+        Ok(Doomed {
+            number,
+            inode,
+            raw,
+            links: 1,
+            blocks,
+            directory: true,
+        })
+    }
+
+    /// Check that every block in the map of `inode` (whose first fields are
+    /// `raw`) is in use and outside the system zone, and that there are as
+    /// many as its sector count says. Returns that count. Reads only.
+    fn owned_blocks(&mut self, inode: &Inode, raw: &[u8; INODE_READ_LEN]) -> Result<u64, FsError> {
+        let sectors_per_block = self.block_size / SECTOR_SIZE as u64;
+        let sectors = u64::from(le_u32(raw, INODE_SECTORS as usize));
+        if !sectors.is_multiple_of(sectors_per_block) {
+            return Err(FsError::Corrupt);
+        }
+        let blocks = sectors / sectors_per_block;
+        let walked = self.walk_map(&inode.blocks, blocks, &mut |fs, block| {
+            if !fs.is_marked(Bitmap::Blocks, block)? || fs.in_system_zone(block)? {
+                return Err(FsError::Corrupt);
+            }
+            Ok(())
+        })?;
+        if walked != blocks {
+            return Err(FsError::Corrupt);
+        }
+        Ok(blocks)
     }
 
     /// Call `visit` on every block of the map `pointers` (data and
@@ -1630,7 +1875,8 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
 
     /// Take one name away from `doomed`, whose entry is already gone. The
     /// last name erases the inode (flushed) and then frees its blocks and
-    /// the inode itself (flushed).
+    /// the inode itself, lowering the directory count for a directory
+    /// (flushed).
     fn drop_link(&mut self, doomed: &Doomed) -> Result<(), FsError> {
         let at = self.inode_offset(doomed.number)?;
         if doomed.links > 1 {
@@ -1665,6 +1911,9 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
             self.add_total_free(Bitmap::Blocks, freed)?;
         }
         self.release(Bitmap::Inodes, doomed.number)?;
+        if doomed.directory {
+            self.adjust_used_dirs(doomed.number, false)?;
+        }
         self.sync()
     }
 
@@ -1745,18 +1994,35 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         pointers: &[u32; 15],
         fields: &[u8; INODE_READ_LEN],
     ) -> Result<(), FsError> {
+        let mode = MODE_REGULAR | (le_u16(fields, 0) & MODE_PERMISSIONS);
+        self.write_new_inode(number, fields, mode, 1, plan.size, plan.sectors, pointers)
+    }
+
+    /// Write inode `number` in full: `fields` (owner, times, flags) with
+    /// the given mode, link count, size, sector count and block map.
+    #[allow(clippy::too_many_arguments)]
+    fn write_new_inode(
+        &mut self,
+        number: u32,
+        fields: &[u8; INODE_READ_LEN],
+        mode: u16,
+        links: u16,
+        size: u64,
+        sectors: u64,
+        pointers: &[u32; 15],
+    ) -> Result<(), FsError> {
         let at = self.inode_offset(number)?;
         let mut raw = *fields;
-        let mode = MODE_REGULAR | (le_u16(fields, 0) & MODE_PERMISSIONS);
         raw[0..2].copy_from_slice(&mode.to_le_bytes());
-        raw[INODE_SIZE as usize..][..4].copy_from_slice(&(plan.size as u32).to_le_bytes());
-        raw[INODE_LINKS..][..2].copy_from_slice(&1u16.to_le_bytes());
-        raw[INODE_SECTORS as usize..][..4].copy_from_slice(&(plan.sectors as u32).to_le_bytes());
+        raw[INODE_SIZE as usize..][..4].copy_from_slice(&(size as u32).to_le_bytes());
+        raw[INODE_LINKS..][..2].copy_from_slice(&links.to_le_bytes());
+        raw[INODE_SECTORS as usize..][..4].copy_from_slice(&(sectors as u32).to_le_bytes());
         for (i, pointer) in pointers.iter().enumerate() {
             raw[INODE_BLOCKS as usize + i * 4..][..4].copy_from_slice(&pointer.to_le_bytes());
         }
-        if self.large_sizes {
-            raw[INODE_SIZE_HIGH..][..4].copy_from_slice(&((plan.size >> 32) as u32).to_le_bytes());
+        // For a directory this field is `i_dir_acl`, which stays 0.
+        if self.large_sizes && mode & MODE_TYPE_MASK == MODE_REGULAR {
+            raw[INODE_SIZE_HIGH..][..4].copy_from_slice(&((size >> 32) as u32).to_le_bytes());
         }
         self.write_bytes(at, &raw)?;
         // Larger inodes: no extra fields (`i_extra_isize` 0), as ext2 does.
@@ -1766,13 +2032,15 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         )
     }
 
-    /// Write a directory entry for `name` at byte offset `at`.
+    /// Write a directory entry for `name` at byte offset `at`, with type
+    /// byte `kind` where entries carry one.
     fn write_entry(
         &mut self,
         at: u64,
         number: u32,
         record: u16,
         name: &[u8],
+        kind: u8,
     ) -> Result<(), FsError> {
         let mut entry = [0u8; entry_len(MAX_NAME_LEN) as usize];
         let len = entry_len(name.len()) as usize;
@@ -1780,7 +2048,7 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         entry[4..6].copy_from_slice(&record.to_le_bytes());
         if self.typed_entries {
             entry[6] = name.len() as u8;
-            entry[7] = ENTRY_TYPE_FILE;
+            entry[7] = kind;
         } else {
             entry[6..8].copy_from_slice(&(name.len() as u16).to_le_bytes());
         }
@@ -1797,8 +2065,9 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         self.sync()
     }
 
-    /// Add the entry naming inode `number` to directory `dir_number` at
-    /// `slot`, as the commit point of a creation, and flush.
+    /// Add the entry naming inode `number` (entry type `kind`) to directory
+    /// `dir_number` at `slot`, as the commit point of a creation, and
+    /// flush.
     #[allow(clippy::too_many_arguments)]
     fn add_entry(
         &mut self,
@@ -1807,6 +2076,7 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
         slot: Slot,
         name: &[u8],
         number: u32,
+        kind: u8,
         pool: &mut BlockPool,
         dir_blocks: u64,
     ) -> Result<(), FsError> {
@@ -1815,7 +2085,7 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
             Slot::Unused { at } => {
                 self.clear_index(dir_at, dir.flags)?;
                 let record = self.read_u16(at + 4)?;
-                self.write_entry(at, 0, record, name)?;
+                self.write_entry(at, 0, record, name, kind)?;
                 self.sync()?;
                 // Commit: the entry names the inode.
                 self.write_u32(at, number)?;
@@ -1823,7 +2093,7 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
             Slot::Split { at, used, record } => {
                 self.clear_index(dir_at, dir.flags)?;
                 // Hidden in the spare room until the record shrinks.
-                self.write_entry(at + u64::from(used), number, record - used, name)?;
+                self.write_entry(at + u64::from(used), number, record - used, name, kind)?;
                 self.sync()?;
                 // Commit: the previous entry gives up its spare room.
                 self.write_u16(at + 4, used)?;
@@ -1835,7 +2105,7 @@ impl<D: BlockDevice> Ext2FileSystem<D> {
                 let start = self.block_offset(u64::from(block))?;
                 let len = entry_len(name.len());
                 // `bs` is at most 4096, so it fits a record length.
-                self.write_entry(start, 0, bs as u16, name)?;
+                self.write_entry(start, 0, bs as u16, name, kind)?;
                 self.zero_bytes(start + len, bs - len)?;
                 self.sync()?;
                 // The directory takes the block, which holds only an unused
@@ -3656,5 +3926,296 @@ pub(crate) mod tests {
         check_change_crashes(&base, &old, Some(b""), |fs| {
             fs.replace_file(b"/target.bin", b"").unwrap();
         });
+    }
+
+    // ---- Folders ----
+
+    fn links_of(fs: &mut Ext2FileSystem<Disk>, number: u32) -> u16 {
+        let at = fs.inode_offset(number).unwrap();
+        fs.read_u16(at + INODE_LINKS as u64).unwrap()
+    }
+
+    fn kind_of(fs: &mut Ext2FileSystem<Disk>, path: &[u8]) -> Result<NodeKind, FsError> {
+        fs.lookup(path).map(|node| node.kind)
+    }
+
+    #[test]
+    fn creates_and_deletes_folders() {
+        let mut image = Image::new(1024, 2048);
+        image.add_file(ROOT_INODE, b"a.txt", &pattern(3000));
+        let docs = image.add_dir(ROOT_INODE, b"docs");
+        let original = image.finish();
+        let dirs_before = descriptor(&original, 0, GD_USED_DIRS);
+
+        let mut fs = writable(original.clone());
+        fs.create_dir(b"/new").unwrap();
+        fs.create_dir(b"/new/inner").unwrap();
+        fs.create_file(b"/new/inner/x.txt", &pattern(5000)).unwrap();
+        fs.create_dir(b"/docs/sub").unwrap();
+        fs.end_writes().unwrap();
+        let bytes = fs.into_device().image().to_vec();
+        assert_eq!(state(&bytes), STATE_VALID);
+        assert!(counts_match(&bytes));
+        assert_eq!(descriptor(&bytes, 0, GD_USED_DIRS), dirs_before + 3);
+
+        let mut fs = reopen(&bytes);
+        assert_eq!(kind_of(&mut fs, b"/new"), Ok(NodeKind::Directory));
+        assert_eq!(names(&mut fs, b"/new"), [b"inner".to_vec()]);
+        assert_eq!(read_all(&mut fs, b"/new/inner/x.txt"), pattern(5000));
+        assert_eq!(names(&mut fs, b"/docs"), [b"sub".to_vec()]);
+        assert!(names(&mut fs, b"/docs/sub").is_empty());
+        let new = fs.lookup(b"/new").unwrap().id as u32;
+        let inner = fs.lookup(b"/new/inner").unwrap().id as u32;
+        let sub = fs.lookup(b"/docs/sub").unwrap().id as u32;
+        // Root: ".", "..", docs and new; new: its entry, "." and inner's "..".
+        assert_eq!(links_of(&mut fs, ROOT_INODE), 4);
+        assert_eq!(links_of(&mut fs, new), 3);
+        assert_eq!(links_of(&mut fs, inner), 2);
+        assert_eq!(links_of(&mut fs, docs), 3);
+        assert_eq!(inode_field(&bytes, sub, 0) & 0xFFFF, 0x41ED);
+        assert_eq!(inode_field(&bytes, sub, 4), 1024);
+        assert_eq!(inode_field(&bytes, sub, 28), 2);
+        // One block: "." naming itself, ".." naming the parent and taking
+        // the rest of the block, both typed as directories.
+        let block = dir_block(&bytes, sub, 0);
+        assert_eq!(le_u32(block, 0), sub);
+        assert_eq!(le_u16(block, 4), 12);
+        assert_eq!(&block[6..9], &[1, FT_DIR, b'.']);
+        assert_eq!(le_u32(block, 12), docs);
+        assert_eq!(le_u16(block, 16), 1012);
+        assert_eq!(&block[18..22], &[2, FT_DIR, b'.', b'.']);
+        assert!(block[24..].iter().all(|&b| b == 0));
+        // The parent's entry for the folder is typed as a directory too.
+        let root = dir_block(&bytes, ROOT_INODE, 0);
+        let at = root.windows(3).position(|w| w == b"new").unwrap() - 8;
+        assert_eq!(root[at + 7], FT_DIR);
+
+        let mut fs = writable(bytes);
+        assert_eq!(fs.delete_dir(b"/new"), Err(FsError::NotEmpty));
+        assert_eq!(fs.delete_dir(b"/new/inner"), Err(FsError::NotEmpty));
+        fs.delete_file(b"/new/inner/x.txt").unwrap();
+        fs.delete_dir(b"/new/inner").unwrap();
+        fs.delete_dir(b"/new").unwrap();
+        fs.delete_dir(b"/docs/sub").unwrap();
+        fs.end_writes().unwrap();
+        let bytes = fs.into_device().image().to_vec();
+        assert!(counts_match(&bytes));
+        assert_eq!(free_totals(&bytes), free_totals(&original));
+        assert_eq!(descriptor(&bytes, 0, GD_USED_DIRS), dirs_before);
+        let mut fs = reopen(&bytes);
+        assert_eq!(names(&mut fs, b"/"), [b"a.txt".to_vec(), b"docs".to_vec()]);
+        assert!(names(&mut fs, b"/docs").is_empty());
+        assert_eq!(links_of(&mut fs, ROOT_INODE), 3);
+        assert_eq!(links_of(&mut fs, docs), 2);
+        assert_eq!(fs.lookup(b"/new"), Err(FsError::NotFound));
+        // The erased inodes are all zero.
+        assert_eq!(inode_field(&bytes, new, 0), 0);
+        assert_eq!(inode_field(&bytes, inner, 40), 0);
+
+        // An emptied folder can go too, and a folder can be made again.
+        let mut fs = writable(bytes);
+        fs.delete_dir(b"/docs").unwrap();
+        fs.create_dir(b"/docs").unwrap();
+        fs.end_writes().unwrap();
+        let bytes = fs.into_device().image().to_vec();
+        assert!(counts_match(&bytes));
+        let mut fs = reopen(&bytes);
+        assert_eq!(kind_of(&mut fs, b"/docs"), Ok(NodeKind::Directory));
+        assert_eq!(links_of(&mut fs, ROOT_INODE), 3);
+    }
+
+    #[test]
+    fn untyped_volumes_get_untyped_folder_entries() {
+        let original = Image::with(1024, 512, 256, false).finish();
+        let mut fs = writable(original);
+        fs.create_dir(b"/plain").unwrap();
+        fs.create_file(b"/plain/f", b"hi").unwrap();
+        fs.end_writes().unwrap();
+        let bytes = fs.into_device().image().to_vec();
+        assert!(counts_match(&bytes));
+        let mut fs = reopen(&bytes);
+        assert_eq!(read_all(&mut fs, b"/plain/f"), b"hi");
+        let plain = fs.lookup(b"/plain").unwrap().id as u32;
+        let at = fs.inode_offset(plain).unwrap();
+        let first = u64::from(fs.read_u32(at + INODE_BLOCKS).unwrap());
+        let start = fs.block_offset(first).unwrap();
+        // Untyped entries keep a 16-bit name length.
+        assert_eq!(fs.read_u16(start + 6).unwrap(), 1);
+        assert_eq!(fs.read_u16(start + 18).unwrap(), 2);
+        // 256-byte inodes: the part past the first 128 bytes is zeroed.
+        let mut tail = [0xAAu8; 128];
+        fs.read_bytes(at + 128, &mut tail).unwrap();
+        assert!(tail.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn refuses_bad_folder_changes_without_writing() {
+        let mut image = Image::new(1024, 512);
+        image.add_file(ROOT_INODE, b"a.txt", &pattern(3000));
+        image.add_symlink(ROOT_INODE, b"link");
+        let full = image.add_dir(ROOT_INODE, b"full");
+        image.add_file(full, b"inside", b"data");
+        let flagged = |image: &mut Image, name: &[u8], field: usize, value: u32| {
+            let number = image.add_dir(ROOT_INODE, name);
+            put_u32(image.inode_bytes(number), field, value);
+        };
+        flagged(&mut image, b"frozen", 32, INODE_FLAG_IMMUTABLE);
+        flagged(&mut image, b"append", 32, INODE_FLAG_APPEND_ONLY);
+        flagged(&mut image, b"xattr", INODE_FILE_ACL, 300);
+        let wrong_parent = image.add_dir(ROOT_INODE, b"wrongparent");
+        let no_dot = image.add_dir(ROOT_INODE, b"nodot");
+        let extra_link = image.add_dir(ROOT_INODE, b"extralink");
+        image.link(ROOT_INODE, ROOT_INODE, b"loop", FT_DIR);
+        let mut original = image.finish();
+        let block = |bytes: &[u8], dir: u32| inode_field(bytes, dir, 40) as usize * 1024;
+        let at = block(&original, wrong_parent);
+        put_u32(&mut original, at + 12, 11);
+        let at = block(&original, no_dot);
+        put_u32(&mut original, at, 0);
+        let at = (2 * 1024 + 8) as usize;
+        let table = le_u32(&original, at) as usize * 1024;
+        put_u16(
+            &mut original,
+            table + (extra_link as usize - 1) * 128 + 26,
+            3,
+        );
+
+        let mut fs = recording(original.clone());
+        assert_eq!(fs.create_dir(b"/x"), Err(FsError::ReadOnly));
+        assert_eq!(fs.delete_dir(b"/full"), Err(FsError::ReadOnly));
+        fs.begin_writes().unwrap();
+        let before = writes(fs.device.ops());
+        let creations: [(&[u8], FsError); 8] = [
+            (b"/a.txt", FsError::AlreadyExists),
+            (b"/full", FsError::AlreadyExists),
+            (b"/full/inside", FsError::AlreadyExists),
+            (b"/missing/x", FsError::NotFound),
+            (b"/a.txt/x", FsError::NotADirectory),
+            (b"/bad\0name", FsError::InvalidPath),
+            (b"/", FsError::InvalidPath),
+            (b"/full/..", FsError::InvalidPath),
+        ];
+        for (path, error) in creations {
+            assert_eq!(fs.create_dir(path), Err(error), "create {path:?}");
+            assert!(fs.is_writable());
+        }
+        let deletions: [(&[u8], FsError); 14] = [
+            (b"/a.txt", FsError::NotADirectory),
+            (b"/link", FsError::NotADirectory),
+            (b"/missing", FsError::NotFound),
+            (b"/a.txt/x", FsError::NotADirectory),
+            (b"/bad\0name", FsError::InvalidPath),
+            (b"/", FsError::InvalidPath),
+            (b"/full/..", FsError::InvalidPath),
+            (b"/full", FsError::NotEmpty),
+            (b"/frozen", FsError::Unsupported),
+            (b"/append", FsError::Unsupported),
+            (b"/xattr", FsError::Unsupported),
+            (b"/wrongparent", FsError::Corrupt),
+            (b"/nodot", FsError::Corrupt),
+            (b"/extralink", FsError::Corrupt),
+        ];
+        for (path, error) in deletions {
+            assert_eq!(fs.delete_dir(path), Err(error), "delete {path:?}");
+            assert!(fs.is_writable());
+        }
+        // An entry other than "." and ".." naming the root.
+        assert_eq!(fs.delete_dir(b"/loop"), Err(FsError::Corrupt));
+        assert_eq!(fs.delete_file(b"/full"), Err(FsError::NotAFile));
+        assert_eq!(writes(fs.device.ops()), before);
+        fs.end_writes().unwrap();
+
+        // A parent at the link limit is full.
+        let mut limited = Image::new(1024, 512).finish();
+        let at = (2 * 1024 + 8) as usize;
+        let table = le_u32(&limited, at) as usize * 1024;
+        put_u16(&mut limited, table + 128 + 26, MAX_LINKS);
+        let mut fs = writable(limited);
+        let before = writes(fs.device.ops());
+        assert_eq!(fs.create_dir(b"/x"), Err(FsError::NoSpace));
+        assert_eq!(writes(fs.device.ops()), before);
+        assert!(fs.is_writable());
+        // Files do not count against it.
+        fs.create_file(b"/x", b"").unwrap();
+    }
+
+    /// Run `change` on `base` and check every crash state: `/target` is a
+    /// folder holding nothing or is absent, both happen, the other files
+    /// are untouched, and the root's link count is never below what its
+    /// folders need.
+    fn check_folder_crashes(
+        base: &[u8],
+        change: impl FnOnce(&mut Ext2FileSystem<RecordingDevice>),
+    ) {
+        let mut fs = writable(base.to_vec());
+        change(&mut fs);
+        fs.end_writes().unwrap();
+        let device = fs.into_device();
+        assert!(counts_match(device.image()));
+        let (mut there, mut gone) = (0, 0);
+        let checked = for_each_crash_state(base, device.ops(), 1 << 12, |_, image| {
+            assert_eq!(state(image) & STATE_ERROR, 0);
+            if state(image) & STATE_VALID != 0 {
+                assert!(counts_match(image));
+            }
+            let mut fs = reopen(image);
+            assert_eq!(read_all(&mut fs, b"/a.txt"), pattern(3000));
+            assert_eq!(read_all(&mut fs, b"/docs/b.bin"), pattern(20_000));
+            match kind_of(&mut fs, b"/target") {
+                Ok(NodeKind::Directory) => {
+                    assert!(names(&mut fs, b"/target").is_empty());
+                    there += 1;
+                }
+                Err(FsError::NotFound) => gone += 1,
+                other => panic!("{other:?}"),
+            }
+            let folders = list(&mut fs, b"/")
+                .iter()
+                .filter(|entry| entry.1 == NodeKind::Directory)
+                .count();
+            assert!(usize::from(links_of(&mut fs, ROOT_INODE)) >= 2 + folders);
+        });
+        assert!(checked > 0 && there > 0 && gone > 0);
+    }
+
+    #[test]
+    fn a_crash_while_creating_a_folder_leaves_it_absent_or_empty() {
+        // Room in the root's block.
+        let original = two_groups();
+        check_folder_crashes(&original, |fs| fs.create_dir(b"/target").unwrap());
+
+        // A full root block: the root grows by a block first.
+        let mut fs = writable(original);
+        // Long names fill the spare room with few inodes, the last one
+        // exactly.
+        for filler in b'a'.. {
+            let root = fs.read_inode(ROOT_INODE).unwrap();
+            if fs.find_slot(&root, b"target").unwrap() == Slot::Append {
+                break;
+            }
+            let mut spare = 0;
+            let mut position = 0;
+            while position < root.size {
+                let entry = fs.dir_entry(&root, position).unwrap();
+                spare = spare.max(entry.record - entry_len(entry.name_len));
+                position += entry.record;
+            }
+            let mut path = vec![b'/'];
+            path.resize(1 + (spare as usize - 8).min(248), filler);
+            fs.create_file(&path, b"").unwrap();
+        }
+        fs.end_writes().unwrap();
+        let full = fs.into_device().image().to_vec();
+        assert_eq!(inode_field(&full, ROOT_INODE, 4), 1024);
+        check_folder_crashes(&full, |fs| fs.create_dir(b"/target").unwrap());
+    }
+
+    #[test]
+    fn a_crash_while_deleting_a_folder_leaves_it_there_or_gone() {
+        let mut fs = writable(two_groups());
+        fs.create_dir(b"/target").unwrap();
+        fs.end_writes().unwrap();
+        let base = fs.into_device().image().to_vec();
+        check_folder_crashes(&base, |fs| fs.delete_dir(b"/target").unwrap());
     }
 }
