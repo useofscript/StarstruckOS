@@ -161,7 +161,7 @@ Fyxa may **suggest** "run a quick scan" or "quarantine this file". Each suggesti
 | Launch check, outside file of 8 MiB | under 50 ms, then cached |
 | Scanner memory | one 64 KiB buffer, a 63-byte overlap, fixed tables; no heap growth with file size |
 | Scan priority | lowest CPU and disk priority; scheduled scans only when idle and on mains power |
-| Pattern matching | one pass per byte, a 256-bit first-byte filter, and a jump table of 257 entries into the sorted pattern table |
+| Pattern matching | one pass per byte, an 8 KiB filter of every pattern's first two bytes, and a jump table of 257 entries into the sorted pattern table. Measured (Dec 15, development container, one core): 81 MiB/s on random data against 4,096 random patterns, 448 MiB/s on all-zero data |
 
 No background process wakes up when nothing is happening: no polling, no timers except the weekly scan.
 
@@ -207,7 +207,7 @@ Each step is a small PR with host tests; steps 1 to 4 need nothing from other ar
 
 1. This document. **Done.**
 2. `rust/wraith`: definitions format and checker, and the hash-list lookup (`make test-wraith`). **Done** (`rust/wraith/src/definitions.rs`).
-3. Streaming pattern matcher with the chunk overlap, fuzz-style tests with random and crafted input.
+3. Streaming pattern matcher with the chunk overlap, fuzz-style tests with random and crafted input. **Done** (`rust/wraith/src/matcher.rs`).
 4. Launch decision (pure logic over origin, signature, hash and pattern results, allow-list, mode) and the quarantine record format.
 5. SHA-256 library decision added to CRYPTO_DECISION.md; whole-file scan function (hash + patterns in one pass) over a caller's reader.
 6. Definitions-only update bundle kind.
