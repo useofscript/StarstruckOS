@@ -124,6 +124,45 @@ int main(void)
     starstruck_renderer2d_pointer_cursor(&renderer, -4, -5);
     starstruck_renderer2d_pointer_cursor(&renderer, INT32_MAX, INT32_MAX);
 
+    {
+        /*
+         * Fill, blend and rounded rectangles write rows directly. On a
+         * screen whose rows are padded (pitch 40, width 32) they must never
+         * touch the padding, must stay inside the clip, and a rounded
+         * rectangle must leave its corners alone.
+         */
+        uint32_t padded[1024U]; /* one page: the mapping is page-rounded */
+        struct starstruck_framebuffer_info pfb = {
+            0xE0000000ULL, 40ULL * 8ULL * 4ULL,
+            32U, 8U, 40U, STARSTRUCK_PIXEL_FORMAT_BGRX8, 0U, 0U, 0U, 0U
+        };
+        struct starstruck_renderer2d pr;
+        uint32_t x, y;
+        for (x = 0U; x < 1024U; ++x) padded[x] = 0xAAAAAAAAU;
+        assert(starstruck_renderer2d_init(&pr, padded, sizeof(padded), &pfb));
+        starstruck_renderer2d_fill(&pr, -5, -5, 100U, 100U, 0x000000U);
+        starstruck_renderer2d_blend(&pr, -5, -5, 100U, 100U, 0xFFFFFFU, 255U);
+        starstruck_renderer2d_round_rect(&pr, 20, 0, 40U, 8U, 4U,
+            0x0000FFU, 128U);
+        for (y = 0U; y < 8U; ++y) {
+            for (x = 0U; x < 40U; ++x) {
+                if (x >= 32U) assert(padded[y * 40U + x] == 0xAAAAAAAAU);
+                else if (x < 20U) assert(padded[y * 40U + x] == 0x00FFFFFFU);
+            }
+        }
+        assert(padded[0U * 40U + 20U] == 0x00FFFFFFU);
+        assert(padded[4U * 40U + 20U] == 0x007F7FFFU);
+        starstruck_renderer2d_set_clip(&pr, 2, 2, 3U, 3U);
+        starstruck_renderer2d_fill(&pr, 0, 0, 32U, 8U, 0x112233U);
+        starstruck_renderer2d_blend(&pr, 0, 0, 32U, 8U, 0x000000U, 0U);
+        starstruck_renderer2d_clear_clip(&pr);
+        for (y = 0U; y < 8U; ++y)
+            for (x = 0U; x < 20U; ++x)
+                assert(padded[y * 40U + x] ==
+                    (x >= 2U && x < 5U && y >= 2U && y < 5U
+                        ? 0x00112233U : 0x00FFFFFFU));
+    }
+
     fb = info(STARSTRUCK_PIXEL_FORMAT_RGBX8);
     assert(starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), &fb));
     starstruck_renderer2d_pixel(&renderer, 0, 0, 0x123456U);
