@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "handle_table.h"
 #include "user_process.h"
 #include "user_process_state.h"
 
@@ -377,6 +378,119 @@ static void test_destroy_releases_final_reference(void)
     assert(starstruck_x64_user_process_state(&process)->initialized == 0U);
 }
 
+struct release_log {
+    uint32_t calls;
+    uint32_t kinds[STARSTRUCK_HANDLE_TABLE_SLOTS];
+    uint32_t objects[STARSTRUCK_HANDLE_TABLE_SLOTS];
+};
+
+static void record_release(void *context, uint32_t kind, uint32_t object)
+{
+    struct release_log *log = context;
+    assert(log->calls < STARSTRUCK_HANDLE_TABLE_SLOTS);
+    log->kinds[log->calls] = kind;
+    log->objects[log->calls] = object;
+    ++log->calls;
+}
+
+static void test_handles_attach_close_and_destroy(void)
+{
+    struct starstruck_x64_user_process process = {0};
+    struct starstruck_handle_table table;
+    struct starstruck_handle_table other;
+    struct release_log log = {0};
+    struct starstruck_x64_scheduler *fake_scheduler =
+        (struct starstruck_x64_scheduler *)(uintptr_t)0x1000U;
+    uint32_t first = 0U, second = 0U;
+
+    /* A not-yet-prepared process cannot take a table. */
+    assert(starstruck_rust_handle_table_init(&table) == STARSTRUCK_HANDLE_OK);
+    assert(!starstruck_x64_user_process_attach_handles(&process, &table));
+    assert(starstruck_x64_user_process_handles(&process) == NULL);
+
+    reset_space();
+    assert(starstruck_x64_user_process_prepare(
+        &process, &fake_space, TEST_ENTRY, TEST_STACK, 0x202U));
+    assert(starstruck_x64_user_process_handles(&process) == NULL);
+    /* No table: teardown has nothing to close and still succeeds. */
+    assert(starstruck_x64_user_process_close_handles(&process, record_release, &log));
+    assert(log.calls == 0U);
+
+    /* Only an empty, valid table is accepted. */
+    assert(!starstruck_x64_user_process_attach_handles(&process, NULL));
+    assert(starstruck_rust_handle_table_init(&other) == STARSTRUCK_HANDLE_OK);
+    assert(starstruck_rust_handle_insert(&other, 1U, 1U, 7U, &first) == STARSTRUCK_HANDLE_OK);
+    assert(!starstruck_x64_user_process_attach_handles(&process, &other));
+    other.live = 5U; /* corrupt */
+    assert(!starstruck_x64_user_process_attach_handles(&process, &other));
+
+    /* A bound process cannot get a table: attach before scheduling. */
+    assert(starstruck_x64_user_process_bind_task(&process, fake_scheduler, 42U));
+    assert(!starstruck_x64_user_process_attach_handles(&process, &table));
+    assert(starstruck_x64_user_process_unbind_task(&process, fake_scheduler, 42U));
+
+    assert(starstruck_x64_user_process_attach_handles(&process, &table));
+    assert(starstruck_x64_user_process_handles(&process) == &table);
+    /* At most one table, and it cannot be swapped. */
+    assert(starstruck_rust_handle_table_init(&other) == STARSTRUCK_HANDLE_OK);
+    assert(!starstruck_x64_user_process_attach_handles(&process, &other));
+    assert(starstruck_x64_user_process_handles(&process) == &table);
+
+    /* The table pointer is part of the scheduler's snapshot check. */
+    {
+        struct starstruck_x64_user_process snapshot = process;
+        assert(starstruck_x64_user_process_matches_snapshot(&process, &snapshot));
+        starstruck_x64_user_process_state(&snapshot)->handles = &other;
+        assert(!starstruck_x64_user_process_matches_snapshot(&process, &snapshot));
+    }
+
+    assert(starstruck_rust_handle_insert(&table, 2U, 3U, 11U, &first) == STARSTRUCK_HANDLE_OK);
+    assert(starstruck_rust_handle_insert(&table, 4U, 1U, 22U, &second) == STARSTRUCK_HANDLE_OK);
+
+    /* Open handles hold object references: destroy refuses until closed. */
+    assert(!starstruck_x64_user_process_destroy(&process));
+    assert(starstruck_x64_user_process_is_prepared(&process));
+    assert(fake_space.reference_count == 2U);
+
+    /* Teardown waits until the process has left the scheduler. */
+    assert(starstruck_x64_user_process_bind_task(&process, fake_scheduler, 42U));
+    assert(!starstruck_x64_user_process_close_handles(&process, record_release, &log));
+    assert(log.calls == 0U);
+    assert(starstruck_x64_user_process_unbind_task(&process, fake_scheduler, 42U));
+
+    /* Teardown needs a release callback. */
+    assert(!starstruck_x64_user_process_close_handles(&process, NULL, NULL));
+    assert(starstruck_rust_handle_table_validate(&table) == 2);
+
+    /* A corrupted table is not walked and still blocks destroy. */
+    table.live = 9U;
+    assert(!starstruck_x64_user_process_close_handles(&process, record_release, &log));
+    assert(log.calls == 0U);
+    assert(!starstruck_x64_user_process_destroy(&process));
+    table.live = 2U;
+
+    assert(starstruck_x64_user_process_close_handles(&process, record_release, &log));
+    assert(log.calls == 2U);
+    assert((log.kinds[0] == 2U && log.objects[0] == 11U &&
+            log.kinds[1] == 4U && log.objects[1] == 22U) ||
+        (log.kinds[0] == 4U && log.objects[0] == 22U &&
+            log.kinds[1] == 2U && log.objects[1] == 11U));
+    assert(starstruck_rust_handle_table_validate(&table) == 0);
+    /* Old numbers stay dead after teardown. */
+    {
+        uint32_t object = 0U;
+        assert(starstruck_rust_handle_lookup(&table, first, 2U, 0U, &object) ==
+            STARSTRUCK_HANDLE_EBADF);
+    }
+    /* Closing again is a no-op. */
+    assert(starstruck_x64_user_process_close_handles(&process, record_release, &log));
+    assert(log.calls == 2U);
+
+    assert(starstruck_x64_user_process_destroy(&process));
+    assert(starstruck_x64_user_process_handles(&process) == NULL);
+    assert(fake_space.reference_count == 1U);
+}
+
 int main(void)
 {
     test_prepare_and_destroy();
@@ -384,5 +498,6 @@ int main(void)
     test_reject_invalid_entry_and_stack();
     test_revalidation_detects_mapping_loss();
     test_destroy_releases_final_reference();
+    test_handles_attach_close_and_destroy();
     return 0;
 }

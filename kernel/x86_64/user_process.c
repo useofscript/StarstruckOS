@@ -1,5 +1,6 @@
 #include "user_process.h"
 #include "user_process_state.h"
+#include "handle_table.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -65,6 +66,7 @@ int starstruck_x64_user_process_prepare(
         return 0;
 
     STATE(process)->address_space = address_space;
+    STATE(process)->handles = NULL;
     STATE(process)->initial_frame = frame;
     STATE(process)->entry = entry;
     STATE(process)->stack_pointer = stack_pointer;
@@ -85,6 +87,7 @@ int starstruck_x64_user_process_matches_snapshot(
 {
     if (process == NULL || snapshot == NULL ||
         CSTATE(process)->address_space != CSTATE(snapshot)->address_space ||
+        CSTATE(process)->handles != CSTATE(snapshot)->handles ||
         CSTATE(process)->entry != CSTATE(snapshot)->entry ||
         CSTATE(process)->stack_pointer != CSTATE(snapshot)->stack_pointer ||
         CSTATE(process)->owned_stack_base != CSTATE(snapshot)->owned_stack_base ||
@@ -329,10 +332,66 @@ int starstruck_x64_user_process_unbind_task(
     return 1;
 }
 
+int starstruck_x64_user_process_attach_handles(
+    struct starstruck_x64_user_process *process,
+    struct starstruck_handle_table *table)
+{
+    if (process == NULL || table == NULL ||
+        !starstruck_x64_user_process_validate(process) ||
+        STATE(process)->task_bound != 0U ||
+        STATE(process)->handles != NULL ||
+        starstruck_rust_handle_table_validate(table) != 0)
+        return 0;
+    STATE(process)->handles = table;
+    return 1;
+}
+
+struct starstruck_handle_table *starstruck_x64_user_process_handles(
+    const struct starstruck_x64_user_process *process)
+{
+    if (process == NULL || CSTATE(process)->initialized != 1U)
+        return NULL;
+    return CSTATE(process)->handles;
+}
+
+int starstruck_x64_user_process_close_handles(
+    struct starstruck_x64_user_process *process,
+    void (*release)(void *context, uint32_t kind, uint32_t object),
+    void *context)
+{
+    struct starstruck_handle_table *table;
+
+    /* Only after the process left the scheduler: nothing can use a handle. */
+    if (process == NULL || release == NULL ||
+        STATE(process)->initialized != 1U || STATE(process)->task_bound != 0U)
+        return 0;
+    table = STATE(process)->handles;
+    if (table == NULL)
+        return 1;
+    if (starstruck_rust_handle_table_validate(table) < 0)
+        return 0;
+    for (;;) {
+        uint32_t kind = 0U, object = 0U;
+        int32_t result =
+            starstruck_rust_handle_take_next(table, &kind, &object);
+        if (result == 0)
+            return 1;
+        if (result != 1)
+            return 0;
+        release(context, kind, object);
+    }
+}
+
 int starstruck_x64_user_process_destroy(
     struct starstruck_x64_user_process *process)
 {
     struct starstruck_address_space *address_space;
+
+    /* Open handles hold object references: they must be closed first. */
+    if (process != NULL && STATE(process)->initialized == 1U &&
+        STATE(process)->handles != NULL &&
+        starstruck_rust_handle_table_validate(STATE(process)->handles) != 0)
+        return 0;
 
     if (process == NULL || STATE(process)->initialized != 1U ||
         STATE(process)->task_bound != 0U || STATE(process)->scheduler != NULL ||

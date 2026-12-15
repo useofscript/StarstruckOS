@@ -45,9 +45,30 @@ handle: closed, stale or malformed), `EINVAL` (bad argument or wrong kind),
 - Lookup and close are O(1): the slot comes straight from the handle value.
   Insert scans at most 32 small entries.
 
+## Owned by a process
+
+A user process can own one handle table
+(`starstruck_x64_user_process_attach_handles` in `kernel/x86_64/user_process.h`).
+
+- The process keeps a pointer to the table, not the table itself. The
+  scheduler stores a copy of each running process's descriptor in every task
+  slot, so embedding 264 bytes would cost that much again per slot. The
+  pointer costs 8 bytes per process and per task slot (256 bytes of kernel
+  RAM for the 32 slots).
+- Attach only before the process is scheduled, only an empty and valid table,
+  and only once. The table cannot be swapped later.
+- Teardown calls `starstruck_x64_user_process_close_handles` with a release
+  callback, after the process has left the scheduler. It closes every open handle and calls the callback once per handle
+  with its kind and object, so the owner can drop the object's reference.
+- `starstruck_x64_user_process_destroy` refuses while the table still has open
+  handles, or fails validation, so a reference can never leak when a process
+  goes away.
+- The hot syscall check (`starstruck_x64_user_process_validate`) does not walk
+  the table, so system calls pay nothing for this.
+
 ## Next steps
 
-1. Embed a handle table in the user-process descriptor; close every handle
-   (and drop the object references) during reaping.
+1. Allocate the table together with each launched process and run the close
+   step from the reaping path once processes can exit.
 2. Add `close` and `duplicate` syscalls that go through the table.
 3. Use handles for the first IPC object (a bounded message channel).

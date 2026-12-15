@@ -17,6 +17,7 @@
 #include "user_process.h"
 
 struct starstruck_x64_scheduler;
+struct starstruck_handle_table;
 
 /*
  * may_alias: the public type is an opaque byte array, and this view is the
@@ -24,6 +25,9 @@ struct starstruck_x64_scheduler;
  */
 struct __attribute__((may_alias)) starstruck_x64_user_process_state {
     struct starstruck_address_space *address_space;
+    /* Caller-owned; NULL until attach_handles. Kept out of the descriptor
+     * itself so scheduler snapshots stay small. */
+    struct starstruck_handle_table *handles;
     struct starstruck_x64_user_iret_frame initial_frame;
     uint64_t entry;
     uint64_t stack_pointer;
