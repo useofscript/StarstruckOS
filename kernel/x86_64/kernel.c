@@ -28,6 +28,7 @@
 #include "settings_app.h"
 #include "task_manager_app.h"
 #include "calculator_app.h"
+#include "notepad_app.h"
 #include "audio_menu.h"
 #include "sound_page.h"
 #include "update_source.h"
@@ -132,6 +133,7 @@ static struct starstruck_desktop_manager starstruck_desktop_manager_state;
 static struct starstruck_settings_state starstruck_settings_app;
 static struct starstruck_taskmgr_state starstruck_task_manager_app;
 static struct starstruck_calc_state starstruck_calculator_app;
+static struct starstruck_notepad_state starstruck_notepad_app;
 /*
  * The sound menu. Until the Drivers work gives the desktop a real sound
  * driver, it shows clearly marked sample devices (audio_source.c).
@@ -1870,6 +1872,64 @@ static void desktop_draw_calculator(struct starstruck_renderer2d *target)
         &starstruck_calculator_app);
 }
 
+static int desktop_notepad_visible(void)
+{
+    return starstruck_desktop_manager_ready != 0U &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_NOTEPAD;
+}
+
+static void desktop_draw_notepad(struct starstruck_renderer2d *target)
+{
+    struct starstruck_desktop_rect body;
+    desktop_window_body(&body);
+    starstruck_notepad_draw(target, body.x, body.y, body.width, body.height,
+        &starstruck_notepad_app);
+}
+
+/*
+ * Save the note: to its file when it has one, else to the first free
+ * /noteN.txt. The file system is in memory, so notes last until restart.
+ */
+static void desktop_notepad_save(void)
+{
+    struct starstruck_notepad_state *pad = &starstruck_notepad_app;
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    char name[16];
+    uint32_t i, n, number;
+    int ok = 0;
+
+    path[0] = '\0';
+    if (pad->path[0] != '\0') {
+        for (i = 0U; pad->path[i] != '\0' && i + 1U < sizeof(path); ++i)
+            path[i] = pad->path[i];
+        path[i] = '\0';
+        ok = starstruck_vfs_write_file(&starstruck_vfs_state, path,
+            pad->text, pad->length);
+    } else {
+        for (number = 1U; number < 100U && ok == 0; ++number) {
+            n = 0U;
+            name[n++] = 'n'; name[n++] = 'o'; name[n++] = 't'; name[n++] = 'e';
+            if (number >= 10U)
+                name[n++] = (char)('0' + number / 10U);
+            name[n++] = (char)('0' + number % 10U);
+            name[n++] = '.'; name[n++] = 't'; name[n++] = 'x'; name[n++] = 't';
+            name[n] = '\0';
+            if (!starstruck_vfs_create_file(&starstruck_vfs_state, "/", name))
+                continue;
+            path[0] = '/';
+            for (i = 0U; i <= n; ++i)
+                path[i + 1U] = name[i];
+            ok = starstruck_vfs_write_file(&starstruck_vfs_state, path,
+                pad->text, pad->length);
+            break;
+        }
+    }
+    starstruck_notepad_saved(pad, path, ok);
+    refresh_explorer_listing();
+}
+
 /* The speaker button at the right end of the taskbar. */
 static void desktop_draw_tray(struct starstruck_renderer2d *target)
 {
@@ -1936,6 +1996,9 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
         else if (starstruck_desktop_manager_state.active_app ==
                  STARSTRUCK_DESKTOP_APP_CALCULATOR)
             desktop_draw_calculator(target);
+        else if (starstruck_desktop_manager_state.active_app ==
+                 STARSTRUCK_DESKTOP_APP_NOTEPAD)
+            desktop_draw_notepad(target);
     }
     starstruck_renderer2d_start_menu(target,
         &starstruck_desktop_layout_state);
@@ -2348,6 +2411,18 @@ static void desktop_pointer_event(
             changed = starstruck_calc_click(&starstruck_calculator_app,
                 body.width, body.height, state->x - body.x, state->y - body.y);
         }
+        if (changed == 0 && desktop_notepad_visible() &&
+            (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+            (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U) {
+            struct starstruck_desktop_rect body;
+            uint32_t action;
+            desktop_window_body(&body);
+            action = starstruck_notepad_click(&starstruck_notepad_app,
+                body.width, body.height, state->x - body.x, state->y - body.y);
+            if (action == STARSTRUCK_NOTEPAD_ACTION_SAVE)
+                desktop_notepad_save();
+            changed = action != STARSTRUCK_NOTEPAD_ACTION_NONE;
+        }
         /*
          * A drag step that only moved the window: redraw just where it was
          * and where it is now (a full redraw costs far more on slow
@@ -2624,6 +2699,46 @@ static void desktop_keyboard_event(
         else
             used = starstruck_calc_type(&starstruck_calculator_app, event->ascii);
         if (used)
+            starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+
+    /*
+     * Notepad: typing, arrows, Home/End (Ctrl for the whole note), Delete,
+     * Ctrl+S to save and Ctrl+N for a new note.
+     */
+    if (desktop_notepad_visible()) {
+        struct starstruck_desktop_rect body;
+        struct starstruck_notepad_state *pad = &starstruck_notepad_app;
+        uint32_t action = STARSTRUCK_NOTEPAD_ACTION_NONE, move = 0U;
+        int ctrl = (event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) != 0U;
+        desktop_window_body(&body);
+        if (event->extended != 0U || event->ascii == 0U) {
+            switch (event->scancode) {
+            case 0x4BU: move = STARSTRUCK_NOTEPAD_MOVE_LEFT; break;
+            case 0x4DU: move = STARSTRUCK_NOTEPAD_MOVE_RIGHT; break;
+            case 0x48U: move = STARSTRUCK_NOTEPAD_MOVE_UP; break;
+            case 0x50U: move = STARSTRUCK_NOTEPAD_MOVE_DOWN; break;
+            case 0x47U: move = ctrl ? STARSTRUCK_NOTEPAD_MOVE_DOC_START :
+                                      STARSTRUCK_NOTEPAD_MOVE_HOME; break;
+            case 0x4FU: move = ctrl ? STARSTRUCK_NOTEPAD_MOVE_DOC_END :
+                                      STARSTRUCK_NOTEPAD_MOVE_END; break;
+            case 0x53U: move = STARSTRUCK_NOTEPAD_DELETE_FORWARD; break;
+            default: break;
+            }
+        }
+        if (move != 0U)
+            action = starstruck_notepad_move(pad, body.width, body.height, move);
+        else if (ctrl && event->scancode == 0x1FU)
+            action = STARSTRUCK_NOTEPAD_ACTION_SAVE;
+        else if (ctrl && event->scancode == 0x31U)
+            action = starstruck_notepad_new(pad);
+        else if (!ctrl && event->ascii != 0U)
+            action = starstruck_notepad_type(pad, body.width, body.height,
+                (char)event->ascii);
+        if (action == STARSTRUCK_NOTEPAD_ACTION_SAVE)
+            desktop_notepad_save();
+        if (action != STARSTRUCK_NOTEPAD_ACTION_NONE)
             starstruck_desktop_redraw_pending = 1U;
         return;
     }
@@ -3734,6 +3849,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         starstruck_settings_init(&starstruck_settings_app);
         starstruck_taskmgr_init(&starstruck_task_manager_app);
         starstruck_calc_init(&starstruck_calculator_app);
+        starstruck_notepad_init(&starstruck_notepad_app);
         starstruck_audio_placeholder_init(&starstruck_audio_sample,
             &starstruck_audio_backend_state);
         starstruck_audio_menu_init(&starstruck_audio_menu_state);

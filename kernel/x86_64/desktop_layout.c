@@ -199,8 +199,11 @@ int starstruck_desktop_layout_init(
         for (i = 0U; i < STARSTRUCK_DESKTOP_START_LINKS; ++i) {
             int32_t link_y = STARSTRUCK_DESKTOP_START_LINK_Y +
                 (int32_t)i * STARSTRUCK_DESKTOP_START_LINK_STEP;
-            /* A short screen shrinks the menu; drop links that no longer fit. */
-            if ((uint32_t)link_y + STARSTRUCK_DESKTOP_START_LINK_HEIGHT + 40U >
+            /*
+             * A short screen shrinks the menu; drop links that no longer fit
+             * above the StarstruckOS name at the bottom of the column.
+             */
+            if ((uint32_t)link_y + STARSTRUCK_DESKTOP_START_LINK_HEIGHT + 30U >
                 menu_height) {
                 layout->start_links[i] = (struct starstruck_desktop_rect){0};
                 continue;

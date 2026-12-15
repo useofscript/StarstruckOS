@@ -50,12 +50,12 @@
 #define STARSTRUCK_DESKTOP_START_ITEM_HEIGHT 34U
 /* Start menu links in the right column, under the account picture:
  * Settings, then Task Manager (like Control Panel on Windows 7). */
-#define STARSTRUCK_DESKTOP_START_LINKS 3U
+#define STARSTRUCK_DESKTOP_START_LINKS 4U
 #define STARSTRUCK_DESKTOP_START_LINK_X 238
 #define STARSTRUCK_DESKTOP_START_LINK_Y 130
-#define STARSTRUCK_DESKTOP_START_LINK_STEP 24
+#define STARSTRUCK_DESKTOP_START_LINK_STEP 20
 #define STARSTRUCK_DESKTOP_START_LINK_WIDTH 102U
-#define STARSTRUCK_DESKTOP_START_LINK_HEIGHT 20U
+#define STARSTRUCK_DESKTOP_START_LINK_HEIGHT 18U
 
 /*
  * The tray: a strip added to the right end of the shelf (only when the orb
@@ -88,10 +88,11 @@ enum starstruck_desktop_hit {
     STARSTRUCK_DESKTOP_HIT_START_ITEM_3,
     /* Anywhere else on an open start menu. */
     STARSTRUCK_DESKTOP_HIT_START_MENU,
-    /* Right-column links: Settings, Task Manager, Calculator. */
+    /* Right-column links: Settings, Task Manager, Calculator, Notepad. */
     STARSTRUCK_DESKTOP_HIT_START_LINK_0,
     STARSTRUCK_DESKTOP_HIT_START_LINK_1,
     STARSTRUCK_DESKTOP_HIT_START_LINK_2,
+    STARSTRUCK_DESKTOP_HIT_START_LINK_3,
     /* The speaker button in the tray, and anywhere on the open audio menu. */
     STARSTRUCK_DESKTOP_HIT_VOLUME,
     STARSTRUCK_DESKTOP_HIT_AUDIO_MENU

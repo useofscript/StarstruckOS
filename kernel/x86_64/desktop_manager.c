@@ -80,6 +80,8 @@ static enum starstruck_desktop_app app_for_hit(enum starstruck_desktop_hit hit)
         return STARSTRUCK_DESKTOP_APP_TASK_MANAGER;
     case STARSTRUCK_DESKTOP_HIT_START_LINK_2:
         return STARSTRUCK_DESKTOP_APP_CALCULATOR;
+    case STARSTRUCK_DESKTOP_HIT_START_LINK_3:
+        return STARSTRUCK_DESKTOP_APP_NOTEPAD;
     default:
         return STARSTRUCK_DESKTOP_APP_NONE;
     }
@@ -179,7 +181,7 @@ int starstruck_desktop_manager_handle_pointer(
         if ((hit >= STARSTRUCK_DESKTOP_HIT_START_ITEM_0 &&
              hit <= STARSTRUCK_DESKTOP_HIT_START_ITEM_3) ||
             (hit >= STARSTRUCK_DESKTOP_HIT_START_LINK_0 &&
-             hit <= STARSTRUCK_DESKTOP_HIT_START_LINK_2))
+             hit <= STARSTRUCK_DESKTOP_HIT_START_LINK_3))
             (void)starstruck_desktop_manager_launch_app(manager, layout, app);
         return 1;
     }
