@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "renderer2d.h"
+#include "mascot.h"
 #include "explorer_paging.h"
 #include "framebuffer.h"
 #include "font_atlas.h"
@@ -827,6 +828,40 @@ static void draw_window_chrome(
     }
 }
 
+/*
+ * The welcome window with Fyxa, the mascot (docs/brand/FYXA.md): she waves
+ * from the right and the words sit on the left. Her sprite is const data
+ * drawn straight into the frame, so this costs no RAM.
+ */
+static void welcome_fyxa(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height)
+{
+    const struct starstruck_sprite *fyxa = &starstruck_mascot_welcome;
+    /* She waves from the right side, cropped at the waist and fading out
+     * there (Script's pick), over a small gap and her fading reflection. */
+    const uint32_t gap = 4U, reflect_rows = 26U;
+    int32_t fx = x + (int32_t)width - (int32_t)fyxa->width - 26;
+    int32_t fy = y + (int32_t)height - (int32_t)fyxa->height -
+        (int32_t)(gap + reflect_rows) - 6;
+
+    starstruck_renderer2d_text(renderer, x + 20, y + 76,
+        "Hi, I'm Fyxa, the StarstruckOS mascot.", 0x477B96U, 1U);
+    starstruck_renderer2d_round_rect(renderer, x + 20, y + 98,
+        258U, 36U, 8U, 0xC4E8F6U, 105U);
+    starstruck_renderer2d_text(renderer, x + 32, y + 112,
+        "File Explorer  Browser  Terminal  Store", 0x376E8BU, 1U);
+    starstruck_renderer2d_text(renderer, x + 20, y + 152,
+        "Everything stays on this PC. Nothing", 0x376E8BU, 1U);
+    starstruck_renderer2d_text(renderer, x + 20, y + 164,
+        "is sent anywhere unless you say so.", 0x376E8BU, 1U);
+    starstruck_renderer2d_text(renderer, x + 20, y + 190,
+        "Open the start orb to begin.", 0x2F7FC8U, 1U);
+
+    (void)starstruck_sprite_draw_hovering(renderer, fyxa, fx, fy,
+        gap, reflect_rows, 110U);
+}
+
 void starstruck_renderer2d_aero_window(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height,
@@ -844,12 +879,17 @@ void starstruck_renderer2d_aero_window(
             STARSTRUCK_DESKTOP_WINDOW_FRAME, 6U, 0xF8FDFFU, 235U);
     starstruck_renderer2d_text(renderer, x + 20, y + 48,
         "Welcome to StarstruckOS", 0x28658BU, 2U);
-    starstruck_renderer2d_text(renderer, x + 20, y + 76,
-        "Aero glass desktop preview", 0x477B96U, 1U);
-    starstruck_renderer2d_round_rect(renderer, x + 20, y + 100,
-        width - 40U, 36U, 8U, 0xC4E8F6U, 105U);
-    starstruck_renderer2d_text(renderer, x + 32, y + 114,
-        "File Explorer  Browser  Terminal  Store", 0x376E8BU, 1U);
+    if (width < 420U || height < 200U) {
+        /* Too small for Fyxa: the plain welcome, as before. */
+        starstruck_renderer2d_text(renderer, x + 20, y + 76,
+            "Aero glass desktop preview", 0x477B96U, 1U);
+        starstruck_renderer2d_round_rect(renderer, x + 20, y + 100,
+            width - 40U, 36U, 8U, 0xC4E8F6U, 105U);
+        starstruck_renderer2d_text(renderer, x + 32, y + 114,
+            "File Explorer  Browser  Terminal  Store", 0x376E8BU, 1U);
+        return;
+    }
+    welcome_fyxa(renderer, x, y, width, height);
 }
 
 static uint32_t triangle_wave(uint32_t x, uint32_t period, uint32_t amplitude)

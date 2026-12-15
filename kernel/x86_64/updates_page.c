@@ -1,4 +1,5 @@
 #include "updates_page.h"
+#include "mascot.h"
 
 #define UPDATES_INK 0x1B3A52U
 #define UPDATES_MUTED 0x6A8399U
@@ -70,6 +71,28 @@ static uint32_t append_number(char *out, uint32_t capacity, uint32_t length,
 }
 
 /* Draw text cut to at most `room` pixels wide. */
+/*
+ * Fyxa with her wrench (Script's pick) peeking up from the bottom right
+ * corner, below the roll back row. Her picture is cropped below her hand on
+ * her hip and fades out there, so she needs no reflection. Drawn only when
+ * there is room; returns how much width she takes from the footer line.
+ */
+static uint32_t draw_fyxa(struct starstruck_renderer2d *renderer,
+                          int32_t x, int32_t y, uint32_t width, uint32_t height)
+{
+    const struct starstruck_sprite *fyxa = &starstruck_mascot_wrench;
+    const uint32_t top = (uint32_t)STARSTRUCK_UPDATES_PAGE_ROLLBACK_Y +
+        STARSTRUCK_UPDATES_PAGE_BUTTON_HEIGHT + 4U;
+    const uint32_t bottom_margin = 2U;
+
+    if (height < top + fyxa->height + bottom_margin || width < 240U + fyxa->width)
+        return 0U;
+    (void)starstruck_sprite_draw(renderer, fyxa,
+        x + (int32_t)(width - fyxa->width) - 8,
+        y + (int32_t)(height - fyxa->height - bottom_margin));
+    return fyxa->width + 16U;
+}
+
 static void draw_fit(struct starstruck_renderer2d *renderer, int32_t x, int32_t y,
                      const char *text, uint32_t room, uint32_t color)
 {
@@ -322,12 +345,13 @@ void starstruck_updates_page_draw(struct starstruck_renderer2d *renderer,
     const char *note;
     uint32_t note_color, i, n;
     int32_t bx, by;
-    uint32_t bw, text_room;
+    uint32_t bw, text_room, fyxa_room;
     const struct starstruck_update_view *view;
 
     if (renderer == 0 || page == 0 || !area_ok(width, height))
         return;
     view = &page->view;
+    fyxa_room = draw_fyxa(renderer, x, y, width, height);
     starstruck_renderer2d_text(renderer, x, y + 8, "Updates", UPDATES_INK, 2U);
 
     if (page->rollback_armed != 0U) {
@@ -414,7 +438,7 @@ void starstruck_updates_page_draw(struct starstruck_renderer2d *renderer,
         draw_fit(renderer, x, y + STARSTRUCK_UPDATES_PAGE_FOOTER_Y,
             view->auto_check != 0U ? "Checks run about once a day." :
                 "Checks are off: nothing is sent until you check.",
-            width, UPDATES_MUTED);
+            width - fyxa_room, UPDATES_MUTED);
 }
 
 static int inside(int32_t px, int32_t py, int32_t x, int32_t y,

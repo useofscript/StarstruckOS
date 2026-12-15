@@ -513,7 +513,7 @@ test-x64-keyboard: $(BUILD)/rust-kernel-host.a | $(BUILD)
 
 test-x64-display: $(BUILD)/rust-kernel-host.a | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/renderer2d.c kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c boot/uefi/framebuffer.c kernel/tests/display_test.c \
+		kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c boot/uefi/framebuffer.c kernel/tests/display_test.c \
 		$(BUILD)/rust-kernel-host.a $(RUST_HOST_GC_LDFLAGS) -o $(BUILD)/x64_display_test
 	$(BUILD)/x64_display_test
 
@@ -699,18 +699,18 @@ $(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_
 
 test-x64-compositor: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/renderer2d.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
+		kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
 		kernel/x86_64/compositor.c boot/uefi/framebuffer.c \
 		kernel/tests/compositor_test.c \
 		-o $(BUILD)/x64_compositor_test
 	$(BUILD)/x64_compositor_test
 
-$(BUILD)/kernel64-renderer2d.o: kernel/x86_64/renderer2d.c kernel/x86_64/renderer2d.h kernel/x86_64/font.h kernel/x86_64/font_atlas.h kernel/x86_64/desktop_layout.h kernel/x86_64/terminal_output.h kernel/x86_64/vfs.h kernel/x86_64/explorer_paging.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
+$(BUILD)/kernel64-renderer2d.o: kernel/x86_64/renderer2d.c kernel/x86_64/renderer2d.h kernel/x86_64/font.h kernel/x86_64/font_atlas.h kernel/x86_64/mascot.h kernel/x86_64/desktop_layout.h kernel/x86_64/terminal_output.h kernel/x86_64/vfs.h kernel/x86_64/explorer_paging.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-renderer2d: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/renderer2d.c kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c boot/uefi/framebuffer.c kernel/tests/renderer2d_test.c \
+		kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c boot/uefi/framebuffer.c kernel/tests/renderer2d_test.c \
 		-o $(BUILD)/x64_renderer2d_test
 	$(BUILD)/x64_renderer2d_test
 
@@ -768,7 +768,7 @@ $(BUILD)/kernel64-explorer-paging.o: kernel/x86_64/explorer_paging.c kernel/x86_
 $(BUILD)/kernel64-desktop-manager.o: kernel/x86_64/desktop_manager.c kernel/x86_64/desktop_manager.h kernel/x86_64/desktop_layout.h kernel/x86_64/pointer.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/kernel64-settings-app.o: kernel/x86_64/settings_app.c kernel/x86_64/settings_app.h kernel/x86_64/renderer2d.h kernel/x86_64/desktop_layout.h boot/include/boot_info.h | $(BUILD)
+$(BUILD)/kernel64-settings-app.o: kernel/x86_64/settings_app.c kernel/x86_64/settings_app.h kernel/x86_64/mascot.h kernel/x86_64/renderer2d.h kernel/x86_64/desktop_layout.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 # Settings app (docs/architecture/builtin-apps.md): host tests. Added to
@@ -777,7 +777,7 @@ $(BUILD)/kernel64-settings-app.o: kernel/x86_64/settings_app.c kernel/x86_64/set
 test: test-x64-settings-app
 test-x64-settings-app: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/settings_app.c kernel/x86_64/renderer2d.c kernel/x86_64/desktop_layout.c \
+		kernel/x86_64/settings_app.c kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c kernel/x86_64/desktop_layout.c \
 		kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c boot/uefi/framebuffer.c \
 		kernel/tests/settings_app_test.c -o $(BUILD)/x64_settings_app_test
 	$(BUILD)/x64_settings_app_test
@@ -791,7 +791,7 @@ $(BUILD)/kernel64-task-manager-app.o: kernel/x86_64/task_manager_app.c kernel/x8
 test: test-x64-task-manager-app
 test-x64-task-manager-app: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/task_manager_app.c kernel/x86_64/settings_app.c kernel/x86_64/renderer2d.c \
+		kernel/x86_64/task_manager_app.c kernel/x86_64/settings_app.c kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c \
 		kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
 		boot/uefi/framebuffer.c kernel/tests/task_manager_app_test.c -o $(BUILD)/x64_task_manager_app_test
 	$(BUILD)/x64_task_manager_app_test
@@ -808,7 +808,7 @@ $(BUILD)/kernel64-audio-menu.o: kernel/x86_64/audio_menu.c kernel/x86_64/audio_m
 test: test-x64-audio-menu
 test-x64-audio-menu: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/audio_menu.c kernel/x86_64/audio_source.c kernel/x86_64/renderer2d.c \
+		kernel/x86_64/audio_menu.c kernel/x86_64/audio_source.c kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c \
 		kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
 		boot/uefi/framebuffer.c kernel/tests/audio_menu_test.c -o $(BUILD)/x64_audio_menu_test
 	$(BUILD)/x64_audio_menu_test
@@ -830,7 +830,7 @@ $(BUILD)/kernel64-sound-page.o: kernel/x86_64/sound_page.c kernel/x86_64/sound_p
 test: test-x64-sound-page
 test-x64-sound-page: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/sound_page.c kernel/x86_64/audio_source.c kernel/x86_64/renderer2d.c \
+		kernel/x86_64/sound_page.c kernel/x86_64/audio_source.c kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c \
 		kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
 		boot/uefi/framebuffer.c kernel/tests/sound_page_test.c -o $(BUILD)/x64_sound_page_test
 	$(BUILD)/x64_sound_page_test
@@ -838,14 +838,14 @@ test-x64-sound-page: | $(BUILD)
 $(BUILD)/kernel64-update-source.o: kernel/x86_64/update_source.c kernel/x86_64/update_source.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/kernel64-updates-page.o: kernel/x86_64/updates_page.c kernel/x86_64/updates_page.h kernel/x86_64/update_source.h kernel/x86_64/renderer2d.h boot/include/boot_info.h | $(BUILD)
+$(BUILD)/kernel64-updates-page.o: kernel/x86_64/updates_page.c kernel/x86_64/updates_page.h kernel/x86_64/mascot.h kernel/x86_64/update_source.h kernel/x86_64/renderer2d.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 .PHONY: test-x64-updates-page
 test: test-x64-updates-page
 test-x64-updates-page: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/updates_page.c kernel/x86_64/update_source.c kernel/x86_64/renderer2d.c \
+		kernel/x86_64/updates_page.c kernel/x86_64/update_source.c kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c \
 		kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
 		boot/uefi/framebuffer.c kernel/tests/updates_page_test.c -o $(BUILD)/x64_updates_page_test
 	$(BUILD)/x64_updates_page_test
@@ -861,7 +861,7 @@ test: test-x64-security-page
 test-x64-security-page: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
 		kernel/x86_64/security_page.c kernel/x86_64/security_source.c \
-		kernel/x86_64/updates_page.c kernel/x86_64/update_source.c kernel/x86_64/renderer2d.c \
+		kernel/x86_64/updates_page.c kernel/x86_64/update_source.c kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c \
 		kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
 		boot/uefi/framebuffer.c kernel/tests/security_page_test.c -o $(BUILD)/x64_security_page_test
 	$(BUILD)/x64_security_page_test
@@ -873,7 +873,7 @@ $(BUILD)/kernel64-calculator-app.o: kernel/x86_64/calculator_app.c kernel/x86_64
 test: test-x64-calculator-app
 test-x64-calculator-app: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/calculator_app.c kernel/x86_64/renderer2d.c \
+		kernel/x86_64/calculator_app.c kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c \
 		kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
 		boot/uefi/framebuffer.c kernel/tests/calculator_app_test.c -o $(BUILD)/x64_calculator_app_test
 	$(BUILD)/x64_calculator_app_test
@@ -971,8 +971,8 @@ $(BUILD)/kernel64-task-runtime.o: kernel/x86_64/task_runtime.c kernel/x86_64/tas
 $(BUILD)/kernel64-scheduler.o: kernel/x86_64/scheduler.c kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/task_runtime.h kernel/x86_64/tss.h kernel/x86_64/address_space.h kernel/x86_64/vmm.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_SCHEDULER_FREESTANDING -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/rust-xstate.a kernel/x86_64/linker.ld
-	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/rust-xstate.a
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/rust-xstate.a kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/rust-xstate.a
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -1234,3 +1234,21 @@ test-pci: | $(BUILD)
 		kernel/x86_64/pci.c kernel/x86_64/pci_native.c \
 		kernel/tests/pci_native_test.c -o $(BUILD)/pci_native_test
 	$(BUILD)/pci_native_test
+
+# Fyxa, the mascot (docs/brand/FYXA.md): sprite drawing and its art tables,
+# plus host tests, added to `test` with their own rule line.
+$(BUILD)/kernel64-mascot.o: kernel/x86_64/mascot.c kernel/x86_64/mascot.h kernel/x86_64/renderer2d.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
+
+$(BUILD)/kernel64-mascot-art.o: kernel/x86_64/mascot_art.c kernel/x86_64/mascot.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
+
+.PHONY: test-x64-mascot
+test: test-x64-mascot
+test-x64-mascot: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-Ikernel/x86_64 -Iboot/include -Iboot/uefi \
+		kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c kernel/x86_64/renderer2d.c \
+		kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
+		boot/uefi/framebuffer.c kernel/tests/mascot_test.c -o $(BUILD)/x64_mascot_test
+	$(BUILD)/x64_mascot_test
