@@ -4,6 +4,7 @@ pub mod account_names;
 pub mod drivers;
 pub mod ffi;
 pub mod fyxa_grants;
+pub mod handle_table;
 pub mod kernel_stack;
 pub mod kernel_stack_backing;
 pub mod setup_flow;
