@@ -62,7 +62,9 @@ Then:
 - **Exact hash match** on a definition marked high confidence → **block** and **move to quarantine**, notify the owner.
 - **Pattern match**, or a hash match not marked high confidence → **block** and ask the owner: quarantine (default button) or leave it.
 - **From outside, no match** → ask: *Don't run* (default) / *Run once* / *Always allow this file*. "Always allow" stores the file's SHA-256 in the allow-list, so a changed file loses its allowance. It needs the owner's password.
-- **On the allow-list** → run, **unless** the hash list matches it, so a later definition update still catches a file the owner once allowed.
+- **On the allow-list** → run, **unless** a detection matches it, so a later definition update still catches a file the owner once allowed. The one exception is a file the owner restored or allowed *despite* a named detection, with the password: that one detection no longer blocks it, but any other detection still does.
+- **Protection paused or off** → detections are not applied, but the first-run question for files from outside still is, because it is a consent step, not a detection.
+- **A check the file's origin needs did not run** (for example the file could not be read) → not started, except base-system programs, which were checked at boot.
 - **WRAITH service not running or not answering within 2 s** → base system and signed packages run; anything else is not started, with the message "Fyxa WRAITH isn't running, so this app was not started."
 
 Verdicts for files that are not from outside are cached by file identity and Storage's change counter, so a program is hashed once, not at every start.
@@ -123,7 +125,7 @@ At first the project writes its own definitions. Importing entries from public m
 ## 6. Quarantine and restore
 
 - **Quarantine** moves a file into a WRAITH-owned area that apps cannot read and nothing can execute. The file is stored with a record: original location, size, SHA-256, detection name, definitions version, time, and which user owned it. The bytes are XOR-masked with a fixed key so other scanners and indexers do not trip over them; this is not encryption and does not claim to be.
-- **Restore** puts the file back where it was (or, if that name is taken, next to it with a new name) and needs the owner's confirmation. Restoring a file that matched an exact high-confidence hash also needs the password and adds the file to the allow-list, so it is not quarantined again at the next scan.
+- **Restore** puts the file back where it was (or, if that name is taken, next to it with a new name) and needs the owner's confirmation. Restoring a file that matched an exact high-confidence hash also needs the password and adds the file to the allow-list *despite that detection*, so that detection does not quarantine it again. A different detection still would.
 - **Delete** removes a quarantined file for good. Only the owner does this, after a confirmation.
 - **Never automatic:** WRAITH never deletes a file on its own and never empties the quarantine by age. If the quarantine area is full, WRAITH still blocks the program from starting and tells the owner, but leaves the file where it is.
 - Every quarantine, restore, delete, allow-list change and pause goes into the audit log (SECURITY_DESIGN §6.4): what, which file name, which detection, when, who. Never file contents.
@@ -208,7 +210,8 @@ Each step is a small PR with host tests; steps 1 to 4 need nothing from other ar
 1. This document. **Done.**
 2. `rust/wraith`: definitions format and checker, and the hash-list lookup (`make test-wraith`). **Done** (`rust/wraith/src/definitions.rs`).
 3. Streaming pattern matcher with the chunk overlap, fuzz-style tests with random and crafted input. **Done** (`rust/wraith/src/matcher.rs`).
-4. Launch decision (pure logic over origin, signature, hash and pattern results, allow-list, mode) and the quarantine record format.
+4. Launch decision (pure logic over origin, signature, hash and pattern results, allow-list, mode). **Done** (`rust/wraith/src/launch.rs`).
+4a. Quarantine record format.
 5. SHA-256 library decision added to CRYPTO_DECISION.md; whole-file scan function (hash + patterns in one pass) over a caller's reader.
 6. Definitions-only update bundle kind.
 7. The WRAITH service and scanner worker, once processes, IPC, the broker and Storage exist.
