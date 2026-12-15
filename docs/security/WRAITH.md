@@ -171,6 +171,8 @@ No background process wakes up when nothing is happening: no polling, no timers 
 
 Desktop builds this in its glass style. Content and behaviour only:
 
+- **App icon:** `fyxa-wraith` in `usr/share/icons/hicolor/` (SVG plus 16, 32, 48, 256 and 512 px PNGs); sources and notes in `usr/share/icons/src/fyxa-wraith/`.
+
 - **Status card:** one of *You're protected*, *Needs attention* (with the reason, such as old definitions or a detection waiting for a decision), or *Protection is paused/off* (with a *Turn back on* button). Below it: definitions date and version, last scan time and result.
 - **Scan:** *Quick scan*, *Full scan*, *Scan a folder or drive*. While a scan runs: progress, files checked, *Cancel*. Scans keep running if the window is closed.
 - **Quarantine:** list of items with file name, detection name, date. Each has *Restore* and *Delete*; restoring an exact match warns clearly first.
