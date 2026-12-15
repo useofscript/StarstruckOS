@@ -106,8 +106,10 @@ controller costs at most a fraction of a second of boot and only means no
 sound. If the rings refuse to stop, the page is kept out of use for good.
 The jack list is at most 8 entries (28 bytes each); nothing stays in memory
 once start-up is done. Two habits of QEMU's controller shape the code: it
-only sends the next answer after the "answer ready" flag is cleared, and its
-command read pointer never shows its reset bit as set.
+only raises the "answer ready" flag when the answer ring's response-flag bit
+is on, and it sends the next answer only after that flag is cleared. So the
+driver turns the bit on (no CPU interrupt follows, since the controller's
+global interrupt enable stays off) and clears the flag after every answer.
 
 ### 4.2 virtio-sound (later)
 

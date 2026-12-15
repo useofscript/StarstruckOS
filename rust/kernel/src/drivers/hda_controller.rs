@@ -35,6 +35,11 @@ pub const REG_RIRBSIZE: u16 = 0x5E;
 const GCTL_CRST: u32 = 1 << 0;
 const STATESTS_MASK: u16 = 0x7FFF;
 const RING_RUN: u8 = 1 << 1;
+/// RIRBCTL: raise the "answer ready" flag. QEMU sets the flag only with this
+/// on, and holds back further commands until the flag is cleared. No CPU
+/// interrupt follows: the controller's global interrupt enable stays off and
+/// the kernel masks the PCI interrupt line.
+const RIRB_RESPONSE_FLAG: u8 = 1 << 0;
 const CORBRP_RESET: u16 = 1 << 15;
 const RIRBWP_RESET: u16 = 1 << 15;
 /// Size register: capability bit for 256 entries, and the value selecting it.
@@ -178,8 +183,9 @@ pub fn start_rings(hw: &mut impl HdaHardware) -> Result<Rings, StartError> {
     hw.write32(REG_RIRBUBASE, (rirb >> 32) as u32);
 
     hw.write16(REG_CORBWP, 0);
-    // Reset the read pointer. Some controllers (QEMU's among them) never
-    // show the reset bit as set, so only its clearing is required.
+    // Reset the read pointer. The specification has the controller show the
+    // reset bit as set before software clears it, but some controllers clear
+    // it at once, so only its clearing is required.
     hw.write16(REG_CORBRP, CORBRP_RESET);
     for _ in 0..1_000 {
         if hw.read16(REG_CORBRP) & CORBRP_RESET != 0 {
@@ -205,7 +211,7 @@ pub fn start_rings(hw: &mut impl HdaHardware) -> Result<Rings, StartError> {
     // answer. QEMU sends nothing more until it is.
     hw.write16(REG_RINTCNT, 1);
     hw.write8(REG_RIRBSTS, RIRBSTS_CLEAR);
-    hw.write8(REG_RIRBCTL, RING_RUN);
+    hw.write8(REG_RIRBCTL, RING_RUN | RIRB_RESPONSE_FLAG);
     hw.write8(REG_CORBCTL, RING_RUN);
     Ok(Rings {
         corb_wp: (hw.read16(REG_CORBWP) & 0xFF) as u8,
@@ -469,8 +475,9 @@ mod tests {
     use crate::drivers::hda_codec::fake::{DUPLEX, FakeCodec};
 
     /// A pretend controller that follows the specification, with QEMU's
-    /// habits: the CORB read-pointer reset bit never reads back as set, and
-    /// no command is handled while the "answer ready" flag is up.
+    /// habits: no command is handled while the "answer ready" flag is up,
+    /// and that flag is only raised when RIRBCTL's response flag bit is on
+    /// (without it, QEMU answers once and then goes quiet).
     struct FakeHda {
         gctl: u32,
         statests: u16,
@@ -530,7 +537,9 @@ mod tests {
             self.rirbwp = (self.rirbwp + 1) & 0xFF;
             self.rirb[self.rirbwp as usize] = (answer, extended);
             self.rirb_count += 1;
-            if self.rirb_count == self.rintcnt {
+            let flag_wanted =
+                self.rirb_count == self.rintcnt || (self.corbrp & 0xFF) == self.corbwp;
+            if flag_wanted && self.rirbctl & RIRB_RESPONSE_FLAG != 0 {
                 self.rirbsts |= 1;
             }
         }
@@ -623,9 +632,12 @@ mod tests {
                     self.corb_run();
                 }
                 REG_CORBRP => {
-                    if value & CORBRP_RESET != 0 {
-                        self.corbrp = 0;
-                    }
+                    // As QEMU: the reset bit is stored and reads back set.
+                    self.corbrp = if value & CORBRP_RESET != 0 {
+                        CORBRP_RESET
+                    } else {
+                        self.corbrp & 0xFF
+                    };
                 }
                 REG_RIRBWP => {
                     if value & RIRBWP_RESET != 0 {
@@ -708,6 +720,18 @@ mod tests {
         assert_eq!(hw.rirbctl & RING_RUN, 0);
         assert_eq!(hw.gctl & GCTL_CRST, 0);
         assert_eq!(hw.writes_after_stop, 0);
+    }
+
+    #[test]
+    fn asks_for_the_answer_flag() {
+        let mut hw = FakeHda::new();
+        leave_reset(&mut hw).unwrap();
+        let mut rings = start_rings(&mut hw).unwrap();
+        assert_ne!(hw.rirbctl & RIRB_RESPONSE_FLAG, 0);
+        // Without the flag QEMU answers the first command only.
+        hw.rirbctl &= !RIRB_RESPONSE_FLAG;
+        assert_eq!(rings.send(&mut hw, 0x000F_0000), Some(0x1AF4_0022));
+        assert_eq!(rings.send(&mut hw, 0x000F_0000), None);
     }
 
     #[test]
