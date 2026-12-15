@@ -40,7 +40,8 @@ enum starstruck_boot_info_build_result starstruck_boot_info_build_uefi(
         frame_metadata_size == 0U ||
         (frame_metadata_size % STARSTRUCK_BOOT_INFO_PAGE_SIZE) != 0U ||
         frame_metadata_capacity == 0U ||
-        frame_metadata_capacity > UINT64_MAX / 8U ||
+        frame_metadata_capacity >
+            UINT64_MAX / STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE ||
         kernel_physical_base > UINT64_MAX - kernel_size ||
         kernel_stack_physical_base < STARSTRUCK_BOOT_INFO_PAGE_SIZE ||
         (kernel_stack_physical_base % STARSTRUCK_BOOT_INFO_PAGE_SIZE) != 0U ||
@@ -50,7 +51,8 @@ enum starstruck_boot_info_build_result starstruck_boot_info_build_uefi(
         return STARSTRUCK_BOOT_INFO_BUILD_RANGE;
     }
 
-    metadata_required_bytes = frame_metadata_capacity * 8U;
+    metadata_required_bytes = frame_metadata_capacity *
+        STARSTRUCK_BOOT_FRAME_METADATA_RECORD_SIZE;
     if (metadata_required_bytes > frame_metadata_size ||
         frame_metadata_size > UINT64_MAX - frame_metadata_physical_base)
         return STARSTRUCK_BOOT_INFO_BUILD_RANGE;
