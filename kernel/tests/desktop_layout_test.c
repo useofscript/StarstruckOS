@@ -73,6 +73,16 @@ int main(void)
            STARSTRUCK_DESKTOP_HIT_START_MENU);
     assert(starstruck_desktop_hit_test(&layout, 800, 600) ==
            STARSTRUCK_DESKTOP_HIT_START_MENU);
+    /* Right-column links under the picture: Settings, then Task Manager. */
+    assert(layout.start_links[0].x == 747 && layout.start_links[0].y == 622);
+    assert(layout.start_links[1].y == 648);
+    assert(starstruck_desktop_hit_test(&layout, 760, 630) ==
+           STARSTRUCK_DESKTOP_HIT_START_LINK_0);
+    assert(starstruck_desktop_hit_test(&layout, 760, 655) ==
+           STARSTRUCK_DESKTOP_HIT_START_LINK_1);
+    /* The gap between the two links is menu body. */
+    assert(starstruck_desktop_hit_test(&layout, 760, 645) ==
+           STARSTRUCK_DESKTOP_HIT_START_MENU);
     /* The orb and the dock still answer while the menu is open. */
     assert(starstruck_desktop_hit_test(&layout, 530, 760) ==
            STARSTRUCK_DESKTOP_HIT_START_ORB);

@@ -159,6 +159,21 @@ int starstruck_desktop_layout_init(
             layout->start_items[i].width = STARSTRUCK_DESKTOP_START_ITEM_WIDTH;
             layout->start_items[i].height = STARSTRUCK_DESKTOP_START_ITEM_HEIGHT;
         }
+        for (i = 0U; i < STARSTRUCK_DESKTOP_START_LINKS; ++i) {
+            int32_t link_y = STARSTRUCK_DESKTOP_START_LINK_Y +
+                (int32_t)i * STARSTRUCK_DESKTOP_START_LINK_STEP;
+            /* A short screen shrinks the menu; drop links that no longer fit. */
+            if ((uint32_t)link_y + STARSTRUCK_DESKTOP_START_LINK_HEIGHT + 40U >
+                menu_height) {
+                layout->start_links[i] = (struct starstruck_desktop_rect){0};
+                continue;
+            }
+            layout->start_links[i].x =
+                layout->start_menu.x + STARSTRUCK_DESKTOP_START_LINK_X;
+            layout->start_links[i].y = layout->start_menu.y + link_y;
+            layout->start_links[i].width = STARSTRUCK_DESKTOP_START_LINK_WIDTH;
+            layout->start_links[i].height = STARSTRUCK_DESKTOP_START_LINK_HEIGHT;
+        }
         layout->has_start_menu = 1U;
     }
 
@@ -193,6 +208,11 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
             if (contains(&layout->start_items[i], x, y))
                 return (enum starstruck_desktop_hit)
                     (STARSTRUCK_DESKTOP_HIT_START_ITEM_0 + i);
+        }
+        for (i = 0U; i < STARSTRUCK_DESKTOP_START_LINKS; ++i) {
+            if (contains(&layout->start_links[i], x, y))
+                return (enum starstruck_desktop_hit)
+                    (STARSTRUCK_DESKTOP_HIT_START_LINK_0 + i);
         }
         if (contains(&layout->start_menu, x, y))
             return STARSTRUCK_DESKTOP_HIT_START_MENU;

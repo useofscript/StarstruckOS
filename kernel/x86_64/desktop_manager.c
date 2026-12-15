@@ -74,6 +74,10 @@ static enum starstruck_desktop_app app_for_hit(enum starstruck_desktop_hit hit)
         return STARSTRUCK_DESKTOP_APP_TERMINAL;
     case STARSTRUCK_DESKTOP_HIT_START_ITEM_3:
         return STARSTRUCK_DESKTOP_APP_STORE;
+    case STARSTRUCK_DESKTOP_HIT_START_LINK_0:
+        return STARSTRUCK_DESKTOP_APP_SETTINGS;
+    case STARSTRUCK_DESKTOP_HIT_START_LINK_1:
+        return STARSTRUCK_DESKTOP_APP_TASK_MANAGER;
     default:
         return STARSTRUCK_DESKTOP_APP_NONE;
     }
@@ -154,8 +158,10 @@ int starstruck_desktop_manager_handle_pointer(
         if (hit == STARSTRUCK_DESKTOP_HIT_START_MENU)
             return 1;
         starstruck_desktop_layout_set_start_menu_open(layout, 0U);
-        if (hit >= STARSTRUCK_DESKTOP_HIT_START_ITEM_0 &&
-            hit <= STARSTRUCK_DESKTOP_HIT_START_ITEM_3)
+        if ((hit >= STARSTRUCK_DESKTOP_HIT_START_ITEM_0 &&
+             hit <= STARSTRUCK_DESKTOP_HIT_START_ITEM_3) ||
+            hit == STARSTRUCK_DESKTOP_HIT_START_LINK_0 ||
+            hit == STARSTRUCK_DESKTOP_HIT_START_LINK_1)
             (void)starstruck_desktop_manager_launch_app(manager, layout, app);
         return 1;
     }
