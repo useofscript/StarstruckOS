@@ -454,3 +454,25 @@ void starstruck_audio_menu_draw(struct starstruck_renderer2d *renderer,
         menu->list <= STARSTRUCK_AUDIO_DIRECTIONS)
         draw_list(renderer, x, y, s, (uint32_t)menu->list - 1U);
 }
+
+void starstruck_audio_draw_tray_button(struct starstruck_renderer2d *renderer,
+                                       int32_t x, int32_t y, uint32_t size,
+                                       uint32_t hover, uint32_t open,
+                                       uint32_t volume, uint32_t muted)
+{
+    if (renderer == 0 || size < 20U)
+        return;
+    /* Divider: a dark line with a light one beside it, like etched glass. */
+    starstruck_renderer2d_blend(renderer, x - 7, y + 4, 1U, size - 8U,
+        0x0A2440U, 60U);
+    starstruck_renderer2d_blend(renderer, x - 6, y + 4, 1U, size - 8U,
+        0xFFFFFFU, 70U);
+    if (open != 0U)
+        starstruck_renderer2d_round_rect(renderer, x - 2, y - 2, size + 4U,
+            size + 4U, 8U, 0xFFFFFFU, 70U);
+    else if (hover != 0U)
+        starstruck_renderer2d_round_rect(renderer, x - 2, y - 2, size + 4U,
+            size + 4U, 8U, 0xFFFFFFU, 46U);
+    starstruck_audio_draw_speaker(renderer, x + (int32_t)(size - 20U) / 2,
+        y + (int32_t)(size - 16U) / 2, 0xFFFFFFU, volume, muted);
+}

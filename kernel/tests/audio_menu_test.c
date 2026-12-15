@@ -204,6 +204,20 @@ int main(void)
         assert(painted > 1000U);
         starstruck_audio_draw_speaker(&renderer, 0, 0, 0xFFFFFFU, 50U, 0U);
         starstruck_audio_draw_speaker(&renderer, 0, 20, 0xFFFFFFU, 50U, 1U);
+        /* The taskbar button draws only around its own square. */
+        for (y = 0U; y < SCREEN_H * SCREEN_W; ++y)
+            pixels[y] = 0U;
+        starstruck_audio_draw_tray_button(&renderer, 300, 300, 28U, 1U, 1U, 60U, 0U);
+        painted = 0U;
+        for (y = 0U; y < SCREEN_H; ++y)
+            for (x = 0U; x < SCREEN_W; ++x)
+                if (pixels[y * SCREEN_W + x] != 0U) {
+                    assert(x >= 293U && x < 330U && y >= 298U && y < 330U);
+                    ++painted;
+                }
+        assert(painted > 100U);
+        starstruck_audio_draw_tray_button(0, 0, 0, 28U, 0U, 0U, 0U, 0U);
+        starstruck_audio_draw_tray_button(&renderer, 0, 0, 10U, 0U, 0U, 0U, 0U);
         starstruck_audio_menu_draw(0, 0, 0, &menu);
         starstruck_audio_menu_draw(&renderer, 0, 0, 0);
         free(pixels);

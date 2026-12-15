@@ -27,6 +27,7 @@
 #include "desktop_manager.h"
 #include "settings_app.h"
 #include "task_manager_app.h"
+#include "audio_menu.h"
 #include "shell.h"
 #include "vfs.h"
 #include "explorer_paging.h"
@@ -119,6 +120,13 @@ static struct starstruck_desktop_manager starstruck_desktop_manager_state;
 /* Settings app state (docs/architecture/builtin-apps.md 2.1). */
 static struct starstruck_settings_state starstruck_settings_app;
 static struct starstruck_taskmgr_state starstruck_task_manager_app;
+/*
+ * The sound menu. Until the Drivers work gives the desktop a real sound
+ * driver, it shows clearly marked sample devices (audio_source.c).
+ */
+static struct starstruck_audio_placeholder starstruck_audio_sample;
+static struct starstruck_audio_backend starstruck_audio_backend_state;
+static struct starstruck_audio_menu starstruck_audio_menu_state;
 static struct starstruck_renderer2d starstruck_desktop_renderer;
 /* RAM copy of the screen the desktop draws into before showing a frame. */
 static struct starstruck_renderer2d starstruck_desktop_back_renderer;
@@ -1769,6 +1777,23 @@ static void desktop_draw_task_manager(struct starstruck_renderer2d *target)
         &starstruck_task_manager_app, &info);
 }
 
+/* The speaker button at the right end of the taskbar. */
+static void desktop_draw_tray(struct starstruck_renderer2d *target)
+{
+    const struct starstruck_desktop_layout *layout =
+        &starstruck_desktop_layout_state;
+    const struct starstruck_audio_snapshot *sound =
+        &starstruck_audio_menu_state.snapshot;
+    if (layout->has_volume == 0U)
+        return;
+    starstruck_audio_draw_tray_button(target, layout->volume_button.x,
+        layout->volume_button.y, layout->volume_button.width,
+        starstruck_desktop_hover == STARSTRUCK_DESKTOP_HIT_VOLUME,
+        layout->audio_menu_open,
+        sound->volume[STARSTRUCK_AUDIO_OUTPUT],
+        sound->muted[STARSTRUCK_AUDIO_OUTPUT]);
+}
+
 /* Draw the whole desktop scene (wallpaper, taskbar, window, start menu). */
 static void desktop_draw_scene(struct starstruck_renderer2d *target)
 {
@@ -1781,6 +1806,7 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
         starstruck_desktop_manager_focused_slot(
             &starstruck_desktop_manager_state),
         desktop_hover_dock_slot(starstruck_desktop_hover));
+    desktop_draw_tray(target);
     if (starstruck_desktop_manager_state.window_visible != 0U) {
         starstruck_renderer2d_app_window(
             target,
@@ -1817,6 +1843,11 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
     }
     starstruck_renderer2d_start_menu(target,
         &starstruck_desktop_layout_state);
+    if (starstruck_desktop_layout_state.audio_menu_open != 0U)
+        starstruck_audio_menu_draw(target,
+            starstruck_desktop_layout_state.audio_menu.x,
+            starstruck_desktop_layout_state.audio_menu.y,
+            &starstruck_audio_menu_state);
 }
 
 static void desktop_redraw(void)
@@ -2036,6 +2067,70 @@ static int desktop_store_click(
         &starstruck_desktop_layout_state, app);
 }
 
+/*
+ * Presses, drags and releases that belong to the open sound menu. Returns 1
+ * when the event was the menu's. Changes inside the menu redraw only the
+ * menu and the taskbar (the speaker shows the volume); Advanced opens
+ * Settings.
+ */
+static int desktop_audio_menu_pointer(
+    const struct starstruck_mouse_event *event,
+    const struct starstruck_pointer_state *state)
+{
+    struct starstruck_desktop_layout *layout = &starstruck_desktop_layout_state;
+    struct starstruck_audio_menu *menu = &starstruck_audio_menu_state;
+    const int32_t rx = state->x - layout->audio_menu.x;
+    const int32_t ry = state->y - layout->audio_menu.y;
+    const int left_down = (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U;
+    const int left_changed =
+        (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U;
+    int inside, result = STARSTRUCK_AUDIO_MENU_NOTHING;
+
+    if (layout->audio_menu_open == 0U) {
+        menu->dragging = 0U;
+        return 0;
+    }
+    inside = starstruck_desktop_hit_test(layout, state->x, state->y) ==
+        STARSTRUCK_DESKTOP_HIT_AUDIO_MENU;
+    if (menu->dragging != 0U) {
+        /* A slider drag follows the pointer even outside the menu. */
+        if (left_changed && !left_down)
+            starstruck_audio_menu_release(menu);
+        else if (event->delta_x != 0 || event->delta_y != 0)
+            result = starstruck_audio_menu_drag(menu,
+                &starstruck_audio_backend_state, rx, ry);
+    } else if (inside && left_changed && left_down) {
+        result = starstruck_audio_menu_press(menu,
+            &starstruck_audio_backend_state, rx, ry);
+    } else {
+        return 0;
+    }
+    if (result == STARSTRUCK_AUDIO_MENU_ADVANCED) {
+        (void)starstruck_desktop_layout_set_audio_menu_open(layout, 0U);
+        menu->dragging = 0U;
+        (void)starstruck_desktop_manager_launch_app(
+            &starstruck_desktop_manager_state, layout,
+            STARSTRUCK_DESKTOP_APP_SETTINGS);
+        starstruck_browser_address_focus = 0U;
+        (void)starstruck_event_loop_set_terminal_focus(
+            &starstruck_event_loop_state, 0);
+        starstruck_desktop_redraw_pending = 1U;
+    } else if (result == STARSTRUCK_AUDIO_MENU_REDRAW) {
+        struct starstruck_desktop_rect area = layout->audio_menu;
+        struct starstruck_desktop_rect taskbar;
+        /* The menu's shadow reaches past its edge. */
+        area.x -= STARSTRUCK_DESKTOP_WINDOW_REACH;
+        area.y -= STARSTRUCK_DESKTOP_WINDOW_REACH;
+        area.width += 2U * STARSTRUCK_DESKTOP_WINDOW_REACH;
+        area.height += 2U * STARSTRUCK_DESKTOP_WINDOW_REACH;
+        desktop_add_damage(&area);
+        if (starstruck_desktop_taskbar_damage(layout, &taskbar))
+            desktop_add_damage(&taskbar);
+    }
+    cursor_draw_at(state->x, state->y);
+    return 1;
+}
+
 static void desktop_pointer_event(
     void *context,
     const struct starstruck_mouse_event *event,
@@ -2048,7 +2143,12 @@ static void desktop_pointer_event(
     int changed = 0;
     (void)context;
 
+    if (starstruck_desktop_manager_ready != 0U &&
+        desktop_audio_menu_pointer(event, state))
+        return;
+
     if (starstruck_desktop_manager_ready != 0U) {
+        uint8_t audio_was_open = starstruck_desktop_layout_state.audio_menu_open;
         previous_app = starstruck_desktop_manager_state.active_app;
         window_before = starstruck_desktop_manager_state.window;
         was_dragging = starstruck_desktop_manager_state.dragging;
@@ -2059,6 +2159,11 @@ static void desktop_pointer_event(
             &starstruck_desktop_manager_state,
             &starstruck_desktop_layout_state,
             event, state);
+        /* Read the sound devices each time the menu opens; no polling. */
+        if (audio_was_open == 0U &&
+            starstruck_desktop_layout_state.audio_menu_open != 0U)
+            starstruck_audio_menu_open(&starstruck_audio_menu_state,
+                &starstruck_audio_backend_state);
         if (changed == 0 &&
             starstruck_desktop_manager_state.active_app ==
                 STARSTRUCK_DESKTOP_APP_STORE &&
@@ -2319,11 +2424,27 @@ static void desktop_keyboard_event(
                 STARSTRUCK_DESKTOP_APP_TASK_MANAGER)) {
             (void)starstruck_desktop_layout_set_start_menu_open(
                 &starstruck_desktop_layout_state, 0U);
+            (void)starstruck_desktop_layout_set_audio_menu_open(
+                &starstruck_desktop_layout_state, 0U);
+            starstruck_audio_menu_state.dragging = 0U;
             starstruck_browser_address_focus = 0U;
             (void)starstruck_event_loop_set_terminal_focus(
                 &starstruck_event_loop_state, 0);
             starstruck_desktop_redraw_pending = 1U;
         }
+        return;
+    }
+
+    /* Esc closes an open start menu or sound menu before anything else. */
+    if (event->scancode == 0x01U && event->extended == 0U &&
+        (starstruck_desktop_layout_state.audio_menu_open != 0U ||
+         starstruck_desktop_layout_state.start_menu_open != 0U)) {
+        (void)starstruck_desktop_layout_set_audio_menu_open(
+            &starstruck_desktop_layout_state, 0U);
+        (void)starstruck_desktop_layout_set_start_menu_open(
+            &starstruck_desktop_layout_state, 0U);
+        starstruck_audio_menu_state.dragging = 0U;
+        starstruck_desktop_redraw_pending = 1U;
         return;
     }
 
@@ -3298,6 +3419,12 @@ static __attribute__((noreturn)) void start_desktop_session(
             desktop_back_buffer_init();
         starstruck_settings_init(&starstruck_settings_app);
         starstruck_taskmgr_init(&starstruck_task_manager_app);
+        starstruck_audio_placeholder_init(&starstruck_audio_sample,
+            &starstruck_audio_backend_state);
+        starstruck_audio_menu_init(&starstruck_audio_menu_state);
+        /* Read once so the taskbar speaker shows the volume from the start. */
+        (void)starstruck_audio_menu_refresh(&starstruck_audio_menu_state,
+            &starstruck_audio_backend_state);
         starstruck_desktop_redraw_pending = 1U;
     } else {
         if (!starstruck_pointer_state_init(&starstruck_pointer, 640U, 400U))

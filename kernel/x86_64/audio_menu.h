@@ -104,4 +104,14 @@ void starstruck_audio_draw_speaker(struct starstruck_renderer2d *renderer,
                                    int32_t x, int32_t y, uint32_t rgb,
                                    uint32_t volume, uint32_t muted);
 
+/*
+ * The speaker button at the right end of the taskbar (size x size pixels at
+ * x, y): a thin divider to its left, a soft plate while the pointer rests on
+ * it or its menu is open, and the speaker picture in white.
+ */
+void starstruck_audio_draw_tray_button(struct starstruck_renderer2d *renderer,
+                                       int32_t x, int32_t y, uint32_t size,
+                                       uint32_t hover, uint32_t open,
+                                       uint32_t volume, uint32_t muted);
+
 #endif

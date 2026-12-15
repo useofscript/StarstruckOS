@@ -87,6 +87,13 @@ int starstruck_desktop_layout_init(
     layout->start_menu = (struct starstruck_desktop_rect){0};
     for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i)
         layout->start_items[i] = (struct starstruck_desktop_rect){0};
+    for (i = 0U; i < STARSTRUCK_DESKTOP_START_LINKS; ++i)
+        layout->start_links[i] = (struct starstruck_desktop_rect){0};
+    layout->has_volume = 0U;
+    layout->has_audio_menu = 0U;
+    layout->audio_menu_open = 0U;
+    layout->volume_button = (struct starstruck_desktop_rect){0};
+    layout->audio_menu = (struct starstruck_desktop_rect){0};
 
     if (width >= 320U && height >= 160U) {
         /*
@@ -105,6 +112,18 @@ int starstruck_desktop_layout_init(
         layout->shelf.width = shelf_width;
         layout->shelf.height = STARSTRUCK_DESKTOP_SHELF_HEIGHT;
         layout->has_shelf = 1U;
+        /* renderer2d.c's draw_aero_background makes the same choice. */
+        if (width >= STARSTRUCK_DESKTOP_ORB_MIN_WIDTH &&
+            (uint32_t)layout->shelf.x + shelf_width +
+                STARSTRUCK_DESKTOP_TRAY_WIDTH + 12U <= width) {
+            layout->volume_button.x = layout->shelf.x + (int32_t)shelf_width;
+            layout->volume_button.y =
+                layout->shelf.y + STARSTRUCK_DESKTOP_VOLUME_TOP;
+            layout->volume_button.width = STARSTRUCK_DESKTOP_VOLUME_SIZE;
+            layout->volume_button.height = STARSTRUCK_DESKTOP_VOLUME_SIZE;
+            layout->shelf.width += STARSTRUCK_DESKTOP_TRAY_WIDTH;
+            layout->has_volume = 1U;
+        }
 
         group_start = (width - group_total) / 2U;
         dock_start = group_start;
@@ -124,6 +143,24 @@ int starstruck_desktop_layout_init(
             layout->dock[i].width = dock_width;
             layout->dock[i].height = dock_width;
         }
+    }
+
+    /* The audio menu opens above the speaker, lined up with the shelf's
+     * right end, like the start menu above the orb. */
+    if (layout->has_volume != 0U && width >= 640U && height >= 400U &&
+        (uint32_t)layout->shelf.y >= STARSTRUCK_DESKTOP_AUDIO_MENU_HEIGHT + 16U) {
+        int64_t menu_x = (int64_t)layout->shelf.x + layout->shelf.width -
+            STARSTRUCK_DESKTOP_AUDIO_MENU_WIDTH;
+        if (menu_x + STARSTRUCK_DESKTOP_AUDIO_MENU_WIDTH + 8 > (int64_t)width)
+            menu_x = (int64_t)width - STARSTRUCK_DESKTOP_AUDIO_MENU_WIDTH - 8;
+        if (menu_x < 8)
+            menu_x = 8;
+        layout->audio_menu.x = (int32_t)menu_x;
+        layout->audio_menu.y = layout->shelf.y - 8 -
+            (int32_t)STARSTRUCK_DESKTOP_AUDIO_MENU_HEIGHT;
+        layout->audio_menu.width = STARSTRUCK_DESKTOP_AUDIO_MENU_WIDTH;
+        layout->audio_menu.height = STARSTRUCK_DESKTOP_AUDIO_MENU_HEIGHT;
+        layout->has_audio_menu = 1U;
     }
 
     if (width >= 640U && height >= 400U) {
@@ -192,6 +229,18 @@ int starstruck_desktop_layout_set_start_menu_open(
     return 1;
 }
 
+int starstruck_desktop_layout_set_audio_menu_open(
+    struct starstruck_desktop_layout *layout,
+    uint8_t open)
+{
+    if (layout == 0)
+        return 0;
+    if (open != 0U && layout->has_audio_menu == 0U)
+        return 0;
+    layout->audio_menu_open = open != 0U ? 1U : 0U;
+    return 1;
+}
+
 enum starstruck_desktop_hit starstruck_desktop_hit_test(
     const struct starstruck_desktop_layout *layout,
     int32_t x,
@@ -202,7 +251,10 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
     if (layout == 0)
         return STARSTRUCK_DESKTOP_HIT_NONE;
 
-    /* An open start menu sits above everything, the window included. */
+    /* An open menu sits above everything, the window included. */
+    if (layout->audio_menu_open != 0U && layout->has_audio_menu != 0U &&
+        contains(&layout->audio_menu, x, y))
+        return STARSTRUCK_DESKTOP_HIT_AUDIO_MENU;
     if (layout->start_menu_open != 0U && layout->has_start_menu != 0U) {
         for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i) {
             if (contains(&layout->start_items[i], x, y))
@@ -239,6 +291,8 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
                 return (enum starstruck_desktop_hit)
                     (STARSTRUCK_DESKTOP_HIT_DOCK_0 + i);
         }
+        if (layout->has_volume != 0U && contains(&layout->volume_button, x, y))
+            return STARSTRUCK_DESKTOP_HIT_VOLUME;
     }
 
     return STARSTRUCK_DESKTOP_HIT_NONE;
@@ -298,6 +352,7 @@ enum starstruck_desktop_hit starstruck_desktop_hover_target(
     case STARSTRUCK_DESKTOP_HIT_DOCK_3:
     case STARSTRUCK_DESKTOP_HIT_DOCK_4:
     case STARSTRUCK_DESKTOP_HIT_START_ORB:
+    case STARSTRUCK_DESKTOP_HIT_VOLUME:
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE:
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE:
     case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:
@@ -356,6 +411,9 @@ int starstruck_desktop_taskbar_redraw_alone(
     if (layout->start_menu_open != 0U && layout->has_start_menu != 0U &&
         reaches(&layout->start_menu, &damage))
         return 0;
+    if (layout->audio_menu_open != 0U && layout->has_audio_menu != 0U &&
+        reaches(&layout->audio_menu, &damage))
+        return 0;
     return 1;
 }
 
@@ -383,6 +441,9 @@ int starstruck_desktop_caption_redraw_alone(
         return 0;
     if (layout->start_menu_open != 0U && layout->has_start_menu != 0U &&
         reaches(&layout->start_menu, &caption))
+        return 0;
+    if (layout->audio_menu_open != 0U && layout->has_audio_menu != 0U &&
+        reaches(&layout->audio_menu, &caption))
         return 0;
     return 1;
 }
@@ -447,7 +508,7 @@ int starstruck_desktop_expand_damage(
     const struct starstruck_desktop_layout *layout,
     struct starstruck_desktop_rect *damage)
 {
-    struct starstruck_desktop_rect surfaces[3];
+    struct starstruck_desktop_rect surfaces[4];
     uint32_t count = 0U, round, i;
     if (layout == 0 || damage == 0 || !keep_on_screen(layout, damage))
         return 0;
@@ -456,6 +517,11 @@ int starstruck_desktop_expand_damage(
         ++count;
     if (layout->start_menu_open != 0U && layout->has_start_menu != 0U) {
         surfaces[count] = layout->start_menu;
+        if (keep_on_screen(layout, &surfaces[count]))
+            ++count;
+    }
+    if (layout->audio_menu_open != 0U && layout->has_audio_menu != 0U) {
+        surfaces[count] = layout->audio_menu;
         if (keep_on_screen(layout, &surfaces[count]))
             ++count;
     }
