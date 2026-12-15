@@ -221,11 +221,6 @@ static size_t starstruck_explorer_page;
 static size_t starstruck_explorer_selected_row;
 static uint8_t starstruck_explorer_new_item_id;
 static char starstruck_explorer_status[64];
-static char starstruck_explorer_editor_path[STARSTRUCK_VFS_PATH_CAPACITY];
-static char starstruck_explorer_editor_buffer[STARSTRUCK_VFS_CONTENT_CAPACITY];
-static size_t starstruck_explorer_editor_length;
-static uint8_t starstruck_explorer_editor_open;
-static uint8_t starstruck_explorer_editor_dirty;
 static uint8_t starstruck_explorer_rename_active;
 static char starstruck_explorer_rename_buffer[STARSTRUCK_VFS_NAME_CAPACITY];
 static size_t starstruck_explorer_rename_length;
@@ -1132,6 +1127,48 @@ static void refresh_explorer_listing(void)
     }
 }
 
+static void explorer_set_status(const char *value, size_t length);
+
+/*
+ * Open a text file from File Explorer in Notepad. If Notepad already holds
+ * unsaved text from another note, nothing is thrown away: Explorer says to
+ * save it first. Returns 1 when something changed on screen.
+ */
+static int desktop_explorer_open_in_notepad(const char *path,
+                                            size_t path_length)
+{
+    static char buffer[STARSTRUCK_VFS_CONTENT_CAPACITY];
+    struct starstruck_notepad_state *pad = &starstruck_notepad_app;
+    size_t content_length = 0U;
+    size_t i;
+    int same_file = 1;
+
+    for (i = 0U; i <= path_length; ++i) {
+        if (pad->path[i] != path[i]) {
+            same_file = 0;
+            break;
+        }
+    }
+    if (pad->dirty != 0U && same_file == 0) {
+        explorer_set_status("Notepad has unsaved text. Save it first.", 40U);
+        return 1;
+    }
+    if (same_file == 0 || pad->dirty == 0U) {
+        if (!starstruck_vfs_read_file(&starstruck_vfs_state, path, buffer,
+                sizeof(buffer), &content_length) ||
+            !starstruck_notepad_load(pad, path, buffer,
+                (uint32_t)content_length)) {
+            explorer_set_status("Could not open that file.", 25U);
+            return 1;
+        }
+    }
+    (void)starstruck_desktop_manager_launch_app(
+        &starstruck_desktop_manager_state,
+        &starstruck_desktop_layout_state,
+        STARSTRUCK_DESKTOP_APP_NOTEPAD);
+    return 1;
+}
+
 static int desktop_explorer_click(
     const struct starstruck_pointer_state *pointer)
 {
@@ -1140,8 +1177,7 @@ static int desktop_explorer_click(
     struct starstruck_desktop_rect *window =
         &starstruck_desktop_manager_state.window;
 
-    if (starstruck_explorer_editor_open != 0U ||
-        starstruck_explorer_rename_active != 0U ||
+    if (starstruck_explorer_rename_active != 0U ||
         starstruck_explorer_delete_pending != 0U)
         return 0;
     if (pointer->x < window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 132 ||
@@ -1266,7 +1302,6 @@ static int desktop_explorer_click(
         } else {
             char path[STARSTRUCK_VFS_PATH_CAPACITY];
             size_t path_length = 0U;
-            size_t content_length = 0U;
             size_t i;
             while (path_length < sizeof(path) &&
                    starstruck_explorer_current_path[path_length] != '\0') {
@@ -1287,23 +1322,7 @@ static int desktop_explorer_click(
                     path[path_length++] = entry->name[i];
                 path[path_length] = '\0';
             }
-            if (!starstruck_vfs_read_file(
-                    &starstruck_vfs_state, path,
-                    starstruck_explorer_editor_buffer,
-                    sizeof(starstruck_explorer_editor_buffer),
-                    &content_length)) {
-                set_terminal_status("Read failed", 11U);
-                return 0;
-            }
-            for (i = 0U; i < path_length; ++i)
-                starstruck_explorer_editor_path[i] = path[i];
-            starstruck_explorer_editor_path[path_length] = '\0';
-            starstruck_explorer_editor_length = content_length;
-            starstruck_explorer_editor_open = 1U;
-            starstruck_explorer_editor_dirty = 0U;
-            set_terminal_status("File opened", 11U);
-            starstruck_desktop_redraw_pending = 1U;
-            return 1;
+            return desktop_explorer_open_in_notepad(path, path_length);
         }
     }
 }
@@ -1973,11 +1992,7 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
             starstruck_explorer_entry_count,
             starstruck_explorer_page,
             starstruck_explorer_selected_row,
-            starstruck_explorer_editor_open,
-            starstruck_explorer_editor_path,
-            starstruck_explorer_editor_buffer,
-            starstruck_explorer_editor_length,
-            starstruck_explorer_editor_dirty,
+            0U, "", "", 0U, 0U, /* text files open in Notepad now */
             starstruck_explorer_status,
             starstruck_terminal.line,
             &starstruck_terminal_output_state,
@@ -2790,8 +2805,7 @@ static void desktop_keyboard_event(
     }
 
     if (starstruck_desktop_manager_state.active_app ==
-            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER &&
-        starstruck_explorer_editor_open == 0U) {
+            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER) {
         size_t page_start = starstruck_explorer_page *
             STARSTRUCK_EXPLORER_PAGE_SIZE;
         size_t visible = page_start < starstruck_explorer_entry_count ?
@@ -2944,79 +2958,6 @@ static void desktop_keyboard_event(
         return;
     }
 
-    if (event->extended != 0U ||
-        starstruck_explorer_editor_open == 0U ||
-        starstruck_desktop_manager_state.active_app !=
-            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER)
-        return;
-
-    if ((event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) != 0U &&
-        (event->ascii == 's' || event->ascii == 'S')) {
-        if (starstruck_vfs_write_file(
-                &starstruck_vfs_state,
-                starstruck_explorer_editor_path,
-                starstruck_explorer_editor_buffer,
-                starstruck_explorer_editor_length)) {
-            starstruck_explorer_editor_dirty = 0U;
-            set_terminal_status("File saved", 10U);
-        } else {
-            set_terminal_status("Save failed", 11U);
-        }
-        starstruck_desktop_redraw_pending = 1U;
-        return;
-    }
-
-    if (event->scancode == 0x01U) {
-        if (starstruck_explorer_editor_dirty != 0U) {
-            set_terminal_status("Save first: Ctrl+S", 18U);
-        } else {
-            starstruck_explorer_editor_open = 0U;
-            starstruck_explorer_editor_path[0] = '\0';
-            refresh_explorer_listing();
-            set_terminal_status("Editor closed", 13U);
-        }
-        starstruck_desktop_redraw_pending = 1U;
-        return;
-    }
-
-    if (event->ascii == '\b') {
-        if (starstruck_explorer_editor_length != 0U) {
-            --starstruck_explorer_editor_length;
-            starstruck_explorer_editor_buffer[
-                starstruck_explorer_editor_length] = '\0';
-            starstruck_explorer_editor_dirty = 1U;
-            starstruck_desktop_redraw_pending = 1U;
-        }
-        return;
-    }
-
-    if (event->ascii == '\n') {
-        if (starstruck_explorer_editor_length <
-            sizeof(starstruck_explorer_editor_buffer)) {
-            starstruck_explorer_editor_buffer[
-                starstruck_explorer_editor_length++] = '\n';
-            if (starstruck_explorer_editor_length <
-                sizeof(starstruck_explorer_editor_buffer))
-                starstruck_explorer_editor_buffer[
-                    starstruck_explorer_editor_length] = '\0';
-            starstruck_explorer_editor_dirty = 1U;
-            starstruck_desktop_redraw_pending = 1U;
-        }
-        return;
-    }
-
-    if (event->ascii >= 0x20U && event->ascii <= 0x7EU &&
-        starstruck_explorer_editor_length <
-            sizeof(starstruck_explorer_editor_buffer)) {
-        starstruck_explorer_editor_buffer[
-            starstruck_explorer_editor_length++] = (char)event->ascii;
-        if (starstruck_explorer_editor_length <
-            sizeof(starstruck_explorer_editor_buffer))
-            starstruck_explorer_editor_buffer[
-                starstruck_explorer_editor_length] = '\0';
-        starstruck_explorer_editor_dirty = 1U;
-        starstruck_desktop_redraw_pending = 1U;
-    }
 }
 
 static void set_terminal_status(

@@ -82,8 +82,11 @@ Opened with Ctrl+Shift+Esc and from the start menu's right column.
 
 ### 2.3 File Explorer improvements
 
-The current Explorer lists folders, opens a small text editor and makes
-files and folders. Next, in small steps: a left pane of places (Home,
+The current Explorer lists folders and makes files and folders. Opening a
+text file (click it, or select it and press Enter) now opens it in Notepad,
+which saves back to the same file; Explorer's old built-in editor is gone.
+If Notepad holds unsaved text from another note, Explorer says to save it
+first instead of throwing it away. Next, in small steps: a left pane of places (Home,
 Documents, Downloads, Pictures), size and type columns, Back and Forward,
 breadcrumb path, and a status bar with the item count. Search waits for
 storage indexing to exist.
