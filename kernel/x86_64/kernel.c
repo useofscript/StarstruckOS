@@ -2771,9 +2771,11 @@ static void run_user_mode_smoke(void)
     starstruck_syscall_context.scheduler = &starstruck_scheduler_state;
     starstruck_syscall_context.write = syscall_terminal_write;
     starstruck_syscall_context.write_context = &starstruck_terminal_output_state;
-    starstruck_syscall_context.retain_object = user_smoke_retain_handle;
-    starstruck_syscall_context.release_object = user_smoke_release_handle;
-    starstruck_syscall_context.object_context = &starstruck_user_smoke_references;
+    /* The entry path keeps its own copy of the context; update that one. */
+    if (!starstruck_x64_syscall_entry_set_object_ops(
+            user_smoke_retain_handle, user_smoke_release_handle,
+            &starstruck_user_smoke_references))
+        kernel_panic("unable to set ring-3 smoke handle callbacks");
     if (!starstruck_x64_scheduler_create_user_process(
             &starstruck_scheduler_state,
             &starstruck_user_smoke_process,
@@ -2816,9 +2818,8 @@ static void run_user_mode_smoke(void)
         kernel_panic("ring-3 syscall, terminal output, yield, exit, or cleanup smoke failed");
 
     /* No real kernel object kinds exist yet: close/duplicate return ENOSYS. */
-    starstruck_syscall_context.retain_object = NULL;
-    starstruck_syscall_context.release_object = NULL;
-    starstruck_syscall_context.object_context = NULL;
+    if (!starstruck_x64_syscall_entry_set_object_ops(NULL, NULL, NULL))
+        kernel_panic("unable to clear ring-3 smoke handle callbacks");
 
     debug_write("STARSTRUCKOS: ring3 syscall smoke passed\r\n");
     debug_write("STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed\r\n");
