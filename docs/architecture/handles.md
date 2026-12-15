@@ -116,5 +116,7 @@ with `-EBADF`, and checks the reference counts at the end.
 
 ## Next steps
 
-1. Use handles for the first IPC object (a bounded message channel), with
-   real `retain_object`/`release_object` callbacks.
+1. Use handles for the first IPC object, a bounded message channel. The
+   channel object itself now exists (`docs/architecture/ipc-channels.md`);
+   next it needs system calls and real `retain_object`/`release_object`
+   callbacks.
