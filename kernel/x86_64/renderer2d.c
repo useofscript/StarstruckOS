@@ -75,6 +75,25 @@ static uint8_t blend_channel(uint8_t foreground, uint8_t background, uint8_t alp
         (uint32_t)background * (255U - alpha) + 127U) / 255U);
 }
 
+/*
+ * Blends one pixel at an offset the caller has already checked. Alpha 0
+ * and 255 give the background and the colour exactly, so callers need no
+ * special cases.
+ */
+static void blend_offset(
+    struct starstruck_renderer2d *renderer, uint64_t offset,
+    uint32_t rgb, uint8_t alpha)
+{
+    uint32_t old_rgb = decode_rgb(renderer->info, renderer->pixels[offset]);
+    uint8_t red = blend_channel((uint8_t)(rgb >> 16),
+        (uint8_t)(old_rgb >> 16), alpha);
+    uint8_t green = blend_channel((uint8_t)(rgb >> 8),
+        (uint8_t)(old_rgb >> 8), alpha);
+    uint8_t blue = blend_channel((uint8_t)rgb, (uint8_t)old_rgb, alpha);
+    renderer->pixels[offset] = encode_rgb(renderer->info,
+        ((uint32_t)red << 16) | ((uint32_t)green << 8) | blue);
+}
+
 int starstruck_renderer2d_init(
     struct starstruck_renderer2d *renderer,
     volatile void *pixels,
@@ -150,6 +169,22 @@ static int inside_clip(
     return renderer->clip_active == 0U ||
         (x >= renderer->clip_left && x < renderer->clip_right &&
          y >= renderer->clip_top && y < renderer->clip_bottom);
+}
+
+/*
+ * Same result as a 1 x 1 starstruck_renderer2d_blend, without the rectangle
+ * clipping work: the wallpaper blends hundreds of thousands of single
+ * pixels per redraw, so that work was most of its cost.
+ */
+static void blend_at(
+    struct starstruck_renderer2d *renderer, int32_t x, int32_t y,
+    uint32_t rgb, uint8_t alpha)
+{
+    if (x < 0 || y < 0 || (uint32_t)x >= renderer->info->width ||
+        (uint32_t)y >= renderer->info->height || !inside_clip(renderer, x, y))
+        return;
+    blend_offset(renderer, (uint64_t)(uint32_t)y *
+        renderer->info->pixels_per_scanline + (uint32_t)x, rgb, alpha);
 }
 
 int starstruck_renderer2d_present_rows(
@@ -236,13 +271,23 @@ void starstruck_renderer2d_fill(
     int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t rgb)
 {
     int32_t left, top, right, bottom, row, column;
+    uint32_t pixel;
     if (renderer == NULL || renderer->pixels == NULL ||
         !clip_rectangle(renderer, x, y, width, height,
             &left, &top, &right, &bottom))
         return;
-    for (row = top; row < bottom; ++row)
+    /*
+     * clip_rectangle keeps the rectangle on screen and inside the clip, and
+     * init checked that the mapping covers every on-screen pixel, so the
+     * rows can be written directly with the colour encoded once.
+     */
+    pixel = encode_rgb(renderer->info, rgb);
+    for (row = top; row < bottom; ++row) {
+        volatile uint32_t *line = renderer->pixels +
+            (uint64_t)(uint32_t)row * renderer->info->pixels_per_scanline;
         for (column = left; column < right; ++column)
-            starstruck_renderer2d_pixel(renderer, column, row, rgb);
+            line[column] = pixel;
+    }
 }
 
 void starstruck_renderer2d_blend(
@@ -261,18 +306,10 @@ void starstruck_renderer2d_blend(
     }
     if (alpha == 0U) return;
     for (row = top; row < bottom; ++row) {
-        for (column = left; column < right; ++column) {
-            uint64_t offset = (uint64_t)(uint32_t)row *
-                renderer->info->pixels_per_scanline + (uint32_t)column;
-            uint32_t old_rgb = decode_rgb(renderer->info, renderer->pixels[offset]);
-            uint8_t red = blend_channel((uint8_t)(rgb >> 16),
-                (uint8_t)(old_rgb >> 16), alpha);
-            uint8_t green = blend_channel((uint8_t)(rgb >> 8),
-                (uint8_t)(old_rgb >> 8), alpha);
-            uint8_t blue = blend_channel((uint8_t)rgb, (uint8_t)old_rgb, alpha);
-            renderer->pixels[offset] = encode_rgb(renderer->info,
-                ((uint32_t)red << 16) | ((uint32_t)green << 8) | blue);
-        }
+        for (column = left; column < right; ++column)
+            blend_offset(renderer, (uint64_t)(uint32_t)row *
+                renderer->info->pixels_per_scanline + (uint32_t)column,
+                rgb, alpha);
     }
 }
 
@@ -301,8 +338,11 @@ void starstruck_renderer2d_round_rect(
                 dy = (int64_t)radius - local_y - 1;
             else if ((uint64_t)local_y >= (uint64_t)height - radius)
                 dy = local_y - ((int64_t)height - radius);
+            /* (column, row) is inside the clipped rectangle, so on screen. */
             if ((uint64_t)(dx * dx + dy * dy) <= (uint64_t)radius * radius)
-                starstruck_renderer2d_blend(renderer, column, row, 1U, 1U, rgb, alpha);
+                blend_offset(renderer, (uint64_t)(uint32_t)row *
+                    renderer->info->pixels_per_scanline + (uint32_t)column,
+                    rgb, alpha);
         }
     }
 }
@@ -520,14 +560,13 @@ static void circle(
     int32_t cx, int32_t cy, uint32_t radius, uint32_t rgb, uint8_t alpha)
 {
     int32_t dy;
+    /* One blended span per row: the same pixels as testing each one. */
     for (dy = -(int32_t)radius; dy <= (int32_t)radius; ++dy) {
-        int32_t dx;
-        for (dx = -(int32_t)radius; dx <= (int32_t)radius; ++dx) {
-            if ((int64_t)dx * dx + (int64_t)dy * dy <=
-                (int64_t)radius * radius)
-                starstruck_renderer2d_blend(renderer, cx + dx, cy + dy,
-                    1U, 1U, rgb, alpha);
-        }
+        int32_t half = 0;
+        int64_t room = (int64_t)radius * radius - (int64_t)dy * dy;
+        while ((int64_t)(half + 1) * (half + 1) <= room) ++half;
+        starstruck_renderer2d_blend(renderer, cx - half, cy + dy,
+            (uint32_t)(half * 2 + 1), 1U, rgb, alpha);
     }
 }
 
@@ -744,12 +783,12 @@ static void draw_night_wallpaper(
         for (r = 0U; r < ray && r <= base; ++r) {
             uint32_t alpha = peak * (ray - r) / ray;
             uint32_t rgb = r * 3U < ray * 2U ? 0x46F0A8U : 0x8A5CE6U;
-            starstruck_renderer2d_blend(renderer, (int32_t)x, (int32_t)(base - r),
-                1U, 1U, rgb, (uint8_t)alpha);
+            blend_at(renderer, (int32_t)x, (int32_t)(base - r),
+                rgb, (uint8_t)alpha);
         }
         for (r = 1U; r < 10U && base + r < horizon; ++r)
-            starstruck_renderer2d_blend(renderer, (int32_t)x, (int32_t)(base + r),
-                1U, 1U, 0x46F0A8U, (uint8_t)(peak * (10U - r) / 20U));
+            blend_at(renderer, (int32_t)x, (int32_t)(base + r),
+                0x46F0A8U, (uint8_t)(peak * (10U - r) / 20U));
     }
 
     /* Stars, from a fixed seed so every redraw matches. */
@@ -759,7 +798,7 @@ static void draw_night_wallpaper(
         seed = seed * 1664525U + 1013904223U; sx = (seed >> 8) % width;
         seed = seed * 1664525U + 1013904223U; sy = (seed >> 8) % (horizon - horizon / 8U);
         seed = seed * 1664525U + 1013904223U; bright = 90U + ((seed >> 8) & 127U);
-        starstruck_renderer2d_blend(renderer, (int32_t)sx, (int32_t)sy, 1U, 1U,
+        blend_at(renderer, (int32_t)sx, (int32_t)sy,
             0xEAF2FFU, (uint8_t)bright);
         if ((seed >> 20) % 14U == 0U) {
             starstruck_renderer2d_blend(renderer, (int32_t)sx - 1, (int32_t)sy, 3U, 1U, 0xEAF2FFU, 90U);
@@ -794,8 +833,8 @@ static void draw_night_wallpaper(
                 starstruck_renderer2d_blend(renderer, (int32_t)x, (int32_t)(horizon - h),
                     1U, 4U, 0xC8DCF0U, 150U);
             for (r = 0U; r < h * 3U / 4U && horizon + r < height; ++r)
-                starstruck_renderer2d_blend(renderer, (int32_t)x, (int32_t)(horizon + r),
-                    1U, 1U, rock, (uint8_t)(r % 4U == 3U ? 60U : 120U));
+                blend_at(renderer, (int32_t)x, (int32_t)(horizon + r),
+                    rock, (uint8_t)(r % 4U == 3U ? 60U : 120U));
         }
     }
 

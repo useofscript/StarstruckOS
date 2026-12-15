@@ -191,11 +191,21 @@ order:
    mapped, the kernel logs that it was skipped and draws straight to the
    screen as before. Today every redraw copies the whole frame; damage
    tracking (step 3) will copy only the rows that changed.
-2. **Cached wallpaper blur.** The wallpaper only changes when the user picks a
-   new one or the screen size changes. Blur it once at quarter resolution
-   (one pixel per 2 x 2 block), keep that copy, and let glass surfaces sample
-   it. Most glass sits over the wallpaper most of the time, so this removes
-   nearly all per-frame blur work.
+2. **Cheaper wallpaper and primitives (done).** Host timing at 1280 x 800
+   showed the blur is a small part of a redraw: about 0.2 ms for the taskbar
+   or a title bar and 1.1 ms for the open start menu, against 9 ms for the
+   wallpaper and taskbar. Most of the cost was call overhead: the wallpaper
+   blended several hundred thousand single pixels per redraw, each one
+   clipping a rectangle first, and fills and rounded rectangles went
+   through a per-pixel call too. Fills now write whole rows with the colour
+   encoded once, rounded rectangles and the wallpaper blend each pixel
+   directly, and circles blend one span per row. The pixels are exactly the
+   same as before. Wallpaper and taskbar went from 8.9 ms to 4.5 ms, and
+   the full scene (wallpaper, taskbar, a window, the open start menu) from
+   18.0 ms to 9.6 ms. Caching the drawn wallpaper would make it a single
+   copy, but costs one more screen of RAM (4 MiB at 1280 x 800), so it is
+   left for a tier that has the memory. A cached blur of the wallpaper
+   alone would save under 1.5 ms, so it is not worth its RAM yet.
 3. **Damage tracking.** Only redraw rectangles that changed (cursor, a window
    that moved, the clock). The compositor (`compositor.c`) already keeps
    bounded surfaces; give each a dirty rectangle.
@@ -221,7 +231,7 @@ Layout, sizes and hit-testing never change between tiers.
 | Tier | When | Glass | Reflections |
 | --- | --- | --- | --- |
 | Full glass | A GPU driver with blending is present (future) | Live blur of everything behind | Yes |
-| Normal | Software rendering, the default today | Cached wallpaper blur; live blur only over other windows | Yes |
+| Normal | Software rendering, the default today | Live blur, redrawn only where something changed; a cached wallpaper where RAM allows | Yes |
 | Low power | Very small RAM, battery saver, or a frame takes too long | Flat tint, no blur | Yes (they cost almost nothing) |
 
 If a frame takes longer than its budget several times in a row, the shell
@@ -236,7 +246,8 @@ Each item is one small pull request with host tests, in this order:
    then the drawn night wallpaper and the taskbar's sheen and rim light.
 2. Done: back buffer for the desktop renderer, with row-level copies to the
    screen.
-3. Cached quarter-resolution wallpaper blur and sampling from it.
+3. Done: cheaper wallpaper and primitives (section 3.3, step 2). A cached
+   wallpaper or wallpaper blur waits for a tier with spare RAM.
 4. Done (first pass): glass window frames. A slim 28 px blurred title bar,
    a 4 px glass frame, and Windows-style caption buttons in the usual order
    (minimize, maximize, then a wider red close with a faint glow). Only the
@@ -270,10 +281,11 @@ Each item is one small pull request with host tests, in this order:
 - The frost and reflections read from the RAM back buffer, not the
   framebuffer, except on the fallback path when the back buffer could not be
   set up.
-- Performance numbers above are pixel counts, not measured timings. Measure
-  on real hardware before quoting frame times.
+- Timings above are host timings on a desktop CPU, useful for comparing
+  before and after. Measure on real low-end hardware before quoting frame
+  times.
 - The drawn wallpaper blends very roughly half of the screen's pixels (the
   aurora and the lake reflection) on every full redraw. The large blended
   circles it replaced blended more than the whole screen, so it is cheaper,
-  but it is still work the back buffer and a cached wallpaper (steps 2 and 3)
-  should remove.
+  and since the faster primitives it costs about half what it did. A cached
+  wallpaper would remove the rest at the price of a screen of RAM.
