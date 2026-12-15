@@ -96,9 +96,12 @@ int main(void)
            STARSTRUCK_DESKTOP_HIT_START_MENU);
     assert(starstruck_desktop_hit_test(&layout, 800, 600) ==
            STARSTRUCK_DESKTOP_HIT_START_MENU);
-    /* Right-column links under the picture: Settings, then Task Manager. */
+    /* Right-column links under the picture: Settings, Task Manager, Calculator. */
     assert(layout.start_links[0].x == 747 && layout.start_links[0].y == 622);
-    assert(layout.start_links[1].y == 648);
+    assert(layout.start_links[1].y == 646);
+    assert(layout.start_links[2].y == 670 && layout.start_links[2].height == 20U);
+    assert(starstruck_desktop_hit_test(&layout, 760, 680) ==
+           STARSTRUCK_DESKTOP_HIT_START_LINK_2);
     assert(starstruck_desktop_hit_test(&layout, 760, 630) ==
            STARSTRUCK_DESKTOP_HIT_START_LINK_0);
     assert(starstruck_desktop_hit_test(&layout, 760, 655) ==

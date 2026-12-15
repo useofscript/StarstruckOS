@@ -27,6 +27,7 @@
 #include "desktop_manager.h"
 #include "settings_app.h"
 #include "task_manager_app.h"
+#include "calculator_app.h"
 #include "audio_menu.h"
 #include "sound_page.h"
 #include "update_source.h"
@@ -130,6 +131,7 @@ static struct starstruck_desktop_manager starstruck_desktop_manager_state;
 /* Settings app state (docs/architecture/builtin-apps.md 2.1). */
 static struct starstruck_settings_state starstruck_settings_app;
 static struct starstruck_taskmgr_state starstruck_task_manager_app;
+static struct starstruck_calc_state starstruck_calculator_app;
 /*
  * The sound menu. Until the Drivers work gives the desktop a real sound
  * driver, it shows clearly marked sample devices (audio_source.c).
@@ -1852,6 +1854,22 @@ static void desktop_draw_task_manager(struct starstruck_renderer2d *target)
         &starstruck_task_manager_app, &info);
 }
 
+static int desktop_calculator_visible(void)
+{
+    return starstruck_desktop_manager_ready != 0U &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_CALCULATOR;
+}
+
+static void desktop_draw_calculator(struct starstruck_renderer2d *target)
+{
+    struct starstruck_desktop_rect body;
+    desktop_window_body(&body);
+    starstruck_calc_draw(target, body.x, body.y, body.width, body.height,
+        &starstruck_calculator_app);
+}
+
 /* The speaker button at the right end of the taskbar. */
 static void desktop_draw_tray(struct starstruck_renderer2d *target)
 {
@@ -1915,6 +1933,9 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
         else if (starstruck_desktop_manager_state.active_app ==
                  STARSTRUCK_DESKTOP_APP_TASK_MANAGER)
             desktop_draw_task_manager(target);
+        else if (starstruck_desktop_manager_state.active_app ==
+                 STARSTRUCK_DESKTOP_APP_CALCULATOR)
+            desktop_draw_calculator(target);
     }
     starstruck_renderer2d_start_menu(target,
         &starstruck_desktop_layout_state);
@@ -2319,6 +2340,14 @@ static void desktop_pointer_event(
                     (enum starstruck_desktop_app)end_app);
             changed = click != STARSTRUCK_TASKMGR_CLICK_NONE;
         }
+        if (changed == 0 && desktop_calculator_visible() &&
+            (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+            (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U) {
+            struct starstruck_desktop_rect body;
+            desktop_window_body(&body);
+            changed = starstruck_calc_click(&starstruck_calculator_app,
+                body.width, body.height, state->x - body.x, state->y - body.y);
+        }
         /*
          * A drag step that only moved the window: redraw just where it was
          * and where it is now (a full redraw costs far more on slow
@@ -2575,6 +2604,27 @@ static void desktop_keyboard_event(
             &starstruck_desktop_layout_state, 0U);
         starstruck_audio_menu_state.dragging = 0U;
         starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+
+    /*
+     * Calculator: number keys, + - * / = Enter and Backspace work as on its
+     * buttons; Esc starts over and Delete clears the number being typed.
+     */
+    if (desktop_calculator_visible()) {
+        int used;
+        if (event->scancode == 0x01U && event->extended == 0U)
+            used = starstruck_calc_press(&starstruck_calculator_app,
+                STARSTRUCK_CALC_KEY_CLEAR);
+        else if (event->scancode == 0x53U && event->extended != 0U)
+            used = starstruck_calc_press(&starstruck_calculator_app,
+                STARSTRUCK_CALC_KEY_CLEAR_ENTRY);
+        else if ((event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) != 0U)
+            used = 0;
+        else
+            used = starstruck_calc_type(&starstruck_calculator_app, event->ascii);
+        if (used)
+            starstruck_desktop_redraw_pending = 1U;
         return;
     }
 
@@ -3683,6 +3733,7 @@ static __attribute__((noreturn)) void start_desktop_session(
             desktop_back_buffer_init();
         starstruck_settings_init(&starstruck_settings_app);
         starstruck_taskmgr_init(&starstruck_task_manager_app);
+        starstruck_calc_init(&starstruck_calculator_app);
         starstruck_audio_placeholder_init(&starstruck_audio_sample,
             &starstruck_audio_backend_state);
         starstruck_audio_menu_init(&starstruck_audio_menu_state);

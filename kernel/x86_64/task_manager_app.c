@@ -13,7 +13,7 @@
 
 static const char *const app_names[STARSTRUCK_DESKTOP_APP_LAST + 1U] = {
     "", "File Explorer", "Browser", "Terminal", "App Store", "Settings",
-    "Task Manager"
+    "Task Manager", "Calculator"
 };
 
 const char *starstruck_taskmgr_app_name(uint32_t app)
