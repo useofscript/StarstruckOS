@@ -21,7 +21,7 @@ static const char *const page_plans[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
     "GLASS EFFECTS, ACCENT COLOUR AND WALLPAPER.",
     "",
     "WHETHER FYXA RUNS AND WHAT IT MAY DO.",
-    "YOUR VERSION, CHECKING AND INSTALLING UPDATES.",
+    "",
     "SECURE BOOT AND RECOVERY POINTS.",
     "YOUR LOCAL ACCOUNT AND PASSWORD.",
     "TIME ZONE, NETWORK TIME AND KEYBOARD."
@@ -280,7 +280,9 @@ void starstruck_settings_draw(
         draw_privacy(renderer, content_x, y, width, state);
         break;
     case STARSTRUCK_SETTINGS_PAGE_SOUND:
-        /* The kernel draws sound_page.c here, with the sound backend. */
+    case STARSTRUCK_SETTINGS_PAGE_UPDATES:
+        /* The kernel draws sound_page.c or updates_page.c here, with its
+         * backend; those pages say themselves what is not saved. */
         return;
     default:
         if (state->page < STARSTRUCK_SETTINGS_PAGE_COUNT) {

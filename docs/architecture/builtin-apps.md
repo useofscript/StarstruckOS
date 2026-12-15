@@ -95,6 +95,20 @@ the Security and recovery work. They stay thin: they ask that code for its
 state and show it, and they send the person's choice back. They never touch
 update slots, signatures or Sentinel rules themselves.
 
+**Updates (built).** `kernel/x86_64/updates_page.c` draws what
+`docs/security/UPDATE_SETTINGS.md` describes: the top line from
+`page_status` with its one button (Check now, Install now, Restart now or
+Resume; none while an update runs), the version, three switches (check
+automatically, install without asking, recovery point first), and roll
+back, greyed out with the reason unless `rollback_status` says it is safe;
+when it is, the first press asks and the second sends. The page talks only
+to `kernel/x86_64/update_source.h`, a plain C copy of the Rust
+`PageStatus`, `RollbackStatus`, `Command` and `CommandError`. Until the
+update service is connected, a placeholder shows a development build with
+the setup defaults, remembers the switches until restart, answers every
+action with "not connected yet", and the page says "SAMPLE DATA". Pause,
+"Update from a file" and the history list come in later steps.
+
 ### 2.5 Other must-haves that fit the vision
 
 | App | Why | Waits for |
@@ -190,6 +204,10 @@ What is still missing, to pass to Kernel core:
 
 ### 3.2 From Security and recovery (for the Updates and Security pages)
 
+For Updates, the update service fills `struct starstruck_update_view`
+from `page_status`, `rollback_status` and the owner's settings, and passes
+the page's commands to `apply` (`kernel/x86_64/update_source.h`).
+
 1. **Update status:** which slot is running, its release id and version,
    whether a trial boot is pending, whether the other slot holds a valid
    release, and the time of the last check. `boot/state/update_slots.h`
@@ -252,6 +270,7 @@ the real thing in one line of `kernel.c`.
    Ctrl+Shift+Esc opens it from anywhere. CPU use waits for idle ticks
    from Kernel core (3.1). A start menu link follows separately.
 4. Updates and Security pages, on clearly marked placeholder data.
+   Updates first, then Security.
 5. Accounts, Fyxa, Time and language pages.
 6. Notepad and Calculator as their own windows.
 7. File Explorer improvements, one at a time.
