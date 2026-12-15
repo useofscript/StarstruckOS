@@ -144,8 +144,8 @@ panel and Device Manager in one page):
 - For the selected device: its driver's name and version, how it is
   connected (PCI, USB, HDMI, virtio), its sample rate and bit depth, and
   whether the driver is working.
-- Buttons: "SET AS DEFAULT", "DISABLE DEVICE" / "ENABLE DEVICE" and
-  "RESTART DRIVER". Choosing a different driver for a device comes later,
+- Buttons: "MAKE DEFAULT", "TURN OFF" / "TURN ON" and
+  "RESTART" (restarts the driver). Choosing a different driver for a device comes later,
   once signed driver packages exist (Drivers with Security and recovery);
   until then the page says so instead of offering a button that can't work.
 

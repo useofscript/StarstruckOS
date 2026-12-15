@@ -10,12 +10,13 @@
 #define SETTINGS_TRACK 0xD5E6F1U
 
 static const char *const page_names[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
-    "SYSTEM", "PERSONALIZATION", "PRIVACY", "FYXA",
+    "SYSTEM", "SOUND", "PERSONALIZATION", "PRIVACY", "FYXA",
     "UPDATES", "SECURITY", "ACCOUNTS", "TIME AND LANGUAGE"
 };
 
 /* What each page not built yet will hold, so the screen is honest. */
 static const char *const page_plans[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
+    "",
     "",
     "GLASS EFFECTS, ACCENT COLOUR AND WALLPAPER.",
     "",
@@ -267,7 +268,7 @@ void starstruck_settings_draw(
             starstruck_renderer2d_round_rect(renderer, x + 14, row_y + 6,
                 3U, STARSTRUCK_SETTINGS_NAV_HEIGHT - 12U, 1U, SETTINGS_ACCENT, 255U);
         }
-        starstruck_renderer2d_text(renderer, x + 24, row_y + 9, page_names[i],
+        starstruck_renderer2d_text(renderer, x + 24, row_y + 8, page_names[i],
             i == state->page ? SETTINGS_INK : 0x3E6683U, 1U);
     }
 
@@ -278,6 +279,9 @@ void starstruck_settings_draw(
     case STARSTRUCK_SETTINGS_PAGE_PRIVACY:
         draw_privacy(renderer, content_x, y, width, state);
         break;
+    case STARSTRUCK_SETTINGS_PAGE_SOUND:
+        /* The kernel draws sound_page.c here, with the sound backend. */
+        return;
     default:
         if (state->page < STARSTRUCK_SETTINGS_PAGE_COUNT) {
             draw_heading(renderer, content_x, y, page_names[state->page], 0);
@@ -292,6 +296,15 @@ void starstruck_settings_draw(
     if (state->changed != 0U)
         starstruck_renderer2d_text(renderer, content_x, y + (int32_t)height - 20,
             "CHANGES LAST UNTIL RESTART FOR NOW.", SETTINGS_MUTED, 1U);
+}
+
+int starstruck_settings_show_page(struct starstruck_settings_state *state,
+                                  uint32_t page)
+{
+    if (state == 0 || page >= STARSTRUCK_SETTINGS_PAGE_COUNT)
+        return 0;
+    state->page = (uint8_t)page;
+    return 1;
 }
 
 int starstruck_settings_click(
