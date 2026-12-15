@@ -50,6 +50,7 @@
 #include "pci.h"
 #include "pci_native.h"
 #include "virtio_probe.h"
+#include "hda_probe.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
@@ -3845,6 +3846,8 @@ struct virtio_probe_summary {
     uint32_t virtio_block_devices;
     uint32_t virtio_gpu_devices;
     uint32_t rejected_layouts;
+    /* HD Audio controllers found (docs/architecture/audio.md); not started. */
+    uint32_t hda_controllers;
     /* The first virtio-blk functions found, for the read/write smoke tests. */
     struct virtio_probe_function block_functions[VIRTIO_BLK_MAX_DEVICES];
     struct starstruck_virtio_probe_result block_layouts[VIRTIO_BLK_MAX_DEVICES];
@@ -3871,6 +3874,50 @@ static void debug_write_hex_byte(uint8_t value)
     debug_write(text);
 }
 
+static void debug_write_pci_location(const struct starstruck_pci_device *found)
+{
+    debug_write_hex_byte(found->bus);
+    debug_write(":");
+    debug_write_hex_byte(found->device);
+    debug_write(".");
+    debug_write_hex_byte(found->function);
+}
+
+/*
+ * HD Audio discovery (docs/architecture/audio.md, step 2). Read-only: the
+ * controller is named and its register window found, nothing is started. A
+ * missing or unusable controller only means no sound; boot carries on.
+ */
+static void probe_hda_controller(struct virtio_probe_summary *summary,
+                                 struct virtio_probe_function *function,
+                                 const struct starstruck_pci_device *found)
+{
+    struct starstruck_hda_probe_result result;
+    uint32_t status = starstruck_rust_hda_pci_probe(
+        found->class_code, found->subclass, found->vendor_id, found->device_id,
+        virtio_probe_read_config, function, &result);
+
+    if (status == STARSTRUCK_HDA_PROBE_NOT_HDA || status == STARSTRUCK_HDA_PROBE_BAD_ARGUMENT)
+        return;
+    result.name[STARSTRUCK_HDA_NAME_MAX - 1U] = '\0';
+    if (status != STARSTRUCK_HDA_PROBE_OK) {
+        debug_write("STARSTRUCKOS: HD Audio controller at ");
+        debug_write_pci_location(found);
+        debug_write(" has no usable register window (error ");
+        debug_write_u64(result.error);
+        debug_write("); sound stays off\r\n");
+        return;
+    }
+    summary->hda_controllers += 1U;
+    debug_write("STARSTRUCKOS: HD Audio controller discovered at ");
+    debug_write_pci_location(found);
+    debug_write(": ");
+    debug_write(result.name);
+    debug_write("; registers at ");
+    debug_write_hex_u64(result.register_base);
+    debug_write(" (read-only probe; not started yet)\r\n");
+}
+
 static int visit_pci_function_for_virtio(void *context, const struct starstruck_pci_device *found)
 {
     struct virtio_probe_summary *summary = context;
@@ -3883,6 +3930,7 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
     function.bus = found->bus;
     function.device = found->device;
     function.function = found->function;
+    probe_hda_controller(summary, &function, found);
     status = starstruck_rust_virtio_pci_probe(
         found->vendor_id, found->device_id, virtio_probe_read_config, &function, &result);
     if (status == STARSTRUCK_VIRTIO_PROBE_NOT_VIRTIO)
@@ -4564,6 +4612,13 @@ static void probe_virtio_devices(void)
     debug_write("; rejected: ");
     debug_write_u64(summary.rejected_layouts);
     debug_write("\r\n");
+    if (summary.hda_controllers != 0U) {
+        debug_write("STARSTRUCKOS: HD Audio controllers: ");
+        debug_write_u64(summary.hda_controllers);
+        debug_write("\r\n");
+    } else {
+        debug_write("STARSTRUCKOS: no HD Audio controller found; sound stays off\r\n");
+    }
     if (summary.virtio_gpu_devices != 0U) {
         debug_write("STARSTRUCKOS: virtio-gpu devices: ");
         debug_write_u64(summary.virtio_gpu_devices);
