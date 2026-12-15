@@ -46,6 +46,9 @@ pub const QUEUE_SIZE: usize = 8;
 pub const MAX_SCANOUTS: usize = 16;
 /// The one resource this driver creates.
 pub const RESOURCE_ID: u32 = 1;
+/// Largest width or height [`VirtioGpu::start_with_size`] accepts (QEMU's
+/// own limit for a 2D resource).
+pub const MAX_SIDE: u32 = 16384;
 
 /// Command buffer layout: the request at the start, the response after it.
 const REQUEST_OFFSET: usize = 0;
@@ -354,6 +357,48 @@ impl<'t, T: BlkTransport> VirtioGpu<'t, T> {
             Rect::default()
         };
         let (width, height) = choose_mode(preferred, backing.len)?;
+        // SAFETY: forwarded from the caller.
+        unsafe { self.show(backing, width, height) }
+    }
+
+    /// Like [`Self::start`], but in a mode the caller picks (for example the
+    /// size the desktop already draws at) instead of the device's preferred
+    /// one. The device shows the frame at this size; QEMU resizes its window
+    /// to match.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::start`].
+    pub unsafe fn start_with_size(
+        &mut self,
+        backing: DmaRegion,
+        width: u32,
+        height: u32,
+    ) -> Result<DisplayMode, GpuError> {
+        if self.started.is_some() || !region_ok(&backing, 4, 4) {
+            return Err(GpuError::BadRegion);
+        }
+        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+            return Err(GpuError::NoDisplay);
+        }
+        if u64::from(width) * u64::from(height) * 4 > backing.len as u64 {
+            return Err(GpuError::BackingTooSmall);
+        }
+        // SAFETY: forwarded from the caller.
+        unsafe { self.show(backing, width, height) }
+    }
+
+    /// Create the resource, attach `backing` and show it on scanout 0.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::start`]; `width * height * 4` must fit in `backing`.
+    unsafe fn show(
+        &mut self,
+        backing: DmaRegion,
+        width: u32,
+        height: u32,
+    ) -> Result<DisplayMode, GpuError> {
         let mode = DisplayMode::new(width, height, width, PixelFormat::Bgrx8)
             .map_err(|_| GpuError::NoDisplay)?;
         let bytes = mode.byte_len();
@@ -1097,6 +1142,69 @@ mod tests {
         assert_eq!((mode.width(), mode.height()), (64, 20));
         gpu.flush(Rect::new(0, 0, 64, 48)).unwrap(); // clipped to 64x20
         assert_eq!(gpu.transport.flushed, [Rect::new(0, 0, 64, 20)]);
+        gpu.shutdown().unwrap();
+    }
+
+    #[test]
+    fn start_with_size_uses_the_callers_mode() {
+        // The device prefers 64x48; the desktop draws at 40x30.
+        let mut device = FakeGpu::new(64, 48);
+        let (mut qpage, mut cpage) = (page(), page());
+        let mut pixels = vec![0u32; 40 * 30];
+        // SAFETY (test): as in `draws_through_the_display_contract`.
+        let mut gpu =
+            unsafe { VirtioGpu::init(&mut device, region(&mut qpage), region(&mut cpage), 100) }
+                .unwrap();
+        // SAFETY (test): as above.
+        let mode = unsafe { gpu.start_with_size(backing(&mut pixels), 40, 30) }.unwrap();
+        assert_eq!((mode.width(), mode.height(), mode.stride()), (40, 30, 40));
+        // No display query: the size came from the caller.
+        assert_eq!(
+            gpu.transport.log[..3],
+            [
+                CMD_RESOURCE_CREATE_2D,
+                CMD_RESOURCE_ATTACH_BACKING,
+                CMD_SET_SCANOUT
+            ]
+        );
+        pixels[5 * 40 + 7] = 0x00_12_34_56;
+        gpu.flush(Rect::new(7, 5, 1, 1)).unwrap();
+        assert_eq!(gpu.transport.shown(7, 5), 0x00_12_34_56);
+        // A second start is refused.
+        let mut more = vec![0u32; 40 * 30];
+        // SAFETY (test): as above.
+        assert_eq!(
+            unsafe { gpu.start_with_size(backing(&mut more), 40, 30) },
+            Err(GpuError::BadRegion)
+        );
+        gpu.shutdown().unwrap();
+    }
+
+    #[test]
+    fn start_with_size_refuses_sizes_that_do_not_fit() {
+        let mut device = FakeGpu::new(64, 48);
+        let (mut qpage, mut cpage) = (page(), page());
+        let mut pixels = vec![0u32; 40 * 30];
+        // SAFETY (test): as in `draws_through_the_display_contract`.
+        let mut gpu =
+            unsafe { VirtioGpu::init(&mut device, region(&mut qpage), region(&mut cpage), 100) }
+                .unwrap();
+        // SAFETY (test): as above; each call is refused before any command.
+        unsafe {
+            assert_eq!(
+                gpu.start_with_size(backing(&mut pixels), 41, 30),
+                Err(GpuError::BackingTooSmall)
+            );
+            assert_eq!(
+                gpu.start_with_size(backing(&mut pixels), 0, 30),
+                Err(GpuError::NoDisplay)
+            );
+            assert_eq!(
+                gpu.start_with_size(backing(&mut pixels), MAX_SIDE + 1, 1),
+                Err(GpuError::NoDisplay)
+            );
+        }
+        assert!(gpu.transport.log.is_empty());
         gpu.shutdown().unwrap();
     }
 
