@@ -4887,25 +4887,33 @@ static void report_hda_jacks(const struct starstruck_hda_report *report)
         debug_write("; back in reset\r\n");
 }
 
+static void report_hda_check(uint32_t status, const struct starstruck_hda_volume_check *check,
+                             const char *passed, const char *failed)
+{
+    debug_write(status == STARSTRUCK_HDA_CHECK_OK ? passed : failed);
+    if (status != STARSTRUCK_HDA_CHECK_OK) {
+        debug_write_u64(status);
+        debug_write("); full ");
+    }
+    debug_write_u64(check->full);
+    debug_write(", half ");
+    debug_write_u64(check->half);
+    debug_write(", muted ");
+    debug_write_u64(check->muted);
+    debug_write("\r\n");
+}
+
 static void check_hda_volume(void)
 {
     struct starstruck_hda_volume_check check;
     uint32_t status = starstruck_rust_hda_check_volume(&starstruck_audio_engine_state, &check);
 
-    if (status == STARSTRUCK_HDA_CHECK_OK)
-        debug_write("STARSTRUCKOS: sound card volume follows the menu: full ");
-    else
-        debug_write("STARSTRUCKOS: sound card volume check failed (reason ");
-    if (status != STARSTRUCK_HDA_CHECK_OK) {
-        debug_write_u64(status);
-        debug_write("); full ");
-    }
-    debug_write_u64(check.full);
-    debug_write(", half ");
-    debug_write_u64(check.half);
-    debug_write(", muted ");
-    debug_write_u64(check.muted);
-    debug_write("\r\n");
+    report_hda_check(status, &check, "STARSTRUCKOS: sound card volume follows the menu: full ",
+                     "STARSTRUCKOS: sound card volume check failed (reason ");
+    /* The driver page's "Restart driver" button: reset the card, reopen the jack. */
+    status = starstruck_rust_hda_check_restart(&starstruck_audio_engine_state, &check);
+    report_hda_check(status, &check, "STARSTRUCKOS: sound driver restart works: full ",
+                     "STARSTRUCKOS: sound driver restart check failed (reason ");
 }
 
 static void report_hda_tone(const struct starstruck_hda_report *report)

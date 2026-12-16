@@ -199,7 +199,7 @@ All calls return 1 for done and 0 for refused, as `audio_source.h` says.
 | `set_surround` | Turns virtual surround on or off. `surround_supported` is 1 only while the default output is headphones; choosing speakers turns surround off. | Turning on while not supported. |
 | `driver_info` | Fills driver name, version, bus, vendor and device ids, sample rate, bits, status, and the failure reason. | Unknown id. |
 | `set_enabled` | Turns a device off or on. If the default is turned off, the next device that is on becomes the default. | Unknown id; turning on a device whose driver failed. |
-| `restart_driver` | Refused until the HD Audio driver can restart itself (step 5 below). | Always, for now. |
+| `restart_driver` | Starts the device's driver again. For the HD Audio output whose volume follows the menu (QEMU's codec): resets the controller, switches the output back on and puts the menu's volume on it; the device shows as working and turned on. | Devices whose driver cannot restart (inputs, real sound cards for now); a restart that does not work leaves the device off with "Restart did not work". |
 
 Device names are uppercase plain ASCII, as the menu's font needs; the
 engine converts what drivers report.
@@ -280,6 +280,7 @@ and come with signed updates.
 | 4 | Play a test tone in QEMU, checked from a recorded WAV file | Done (Dec 15, 2026) |
 | 5a | The sound menu lists the jacks the HD Audio driver found | Done (Dec 15, 2026) |
 | 5b | Apply volume and mute to the sound card | Done (Dec 15, 2026), QEMU's codec only |
+| 5c | "Restart driver" for the HD Audio output, checked at every QEMU boot | Done (Dec 16, 2026), QEMU's codec only |
 | 6 | Virtual surround engine with host tests | Done (Dec 15, 2026) |
 | 7 | Whole-system device list, if the Desktop work wants that page | Planned |
 | 8 | Microphone input, virtio-sound | Later |
