@@ -21,7 +21,9 @@
 //! timer), and every wait gives up quietly: a controller that misbehaves
 //! means no sound, never a stuck boot.
 
-use crate::audio::engine::{ApplyVolumeFn, AudioEngine, DRIVER_WORKING, NewDevice, OUTPUT};
+use crate::audio::engine::{
+    ApplyVolumeFn, AudioEngine, DRIVER_WORKING, NewDevice, OUTPUT, RestartFn,
+};
 use crate::drivers::hda_codec::{
     self, AMP_GAIN_MUTED, CodecBus, Endpoint, EndpointList, MAX_ENDPOINTS, VolumeAmp,
 };
@@ -876,8 +878,18 @@ pub const DRIVER_BUS: &[u8] = b"PCI";
 pub const DRIVER_SAMPLE_RATE: u32 = 48_000;
 pub const DRIVER_BITS: u8 = 16;
 
-/// The engine's hook for the output kept on: `context` is the register
-/// window's virtual address, `param` the [`VolumeAmp`] packed.
+/// The engine's `param` for the output kept on: the [`VolumeAmp`] packed,
+/// with the jack's pin above it.
+const fn live_param(live: &LiveOutput) -> u64 {
+    live.amp.pack() | (live.pin as u64) << 48
+}
+
+const fn param_pin(param: u64) -> u8 {
+    (param >> 48) as u8
+}
+
+/// The engine's hooks for the output kept on: `context` is the register
+/// window's virtual address, `param` from [`live_param`].
 fn apply_volume(context: u64, param: u64, percent: u8, muted: bool) -> bool {
     if context == 0 {
         return false;
@@ -885,6 +897,32 @@ fn apply_volume(context: u64, param: u64, percent: u8, muted: bool) -> bool {
     let mut hw = Mmio::registers_only(context);
     let mut bus = Immediate { hw: &mut hw };
     hda_codec::set_volume(&mut bus, &VolumeAmp::unpack(param), percent, muted).is_ok()
+}
+
+fn restart_output(context: u64, param: u64) -> bool {
+    if context == 0 {
+        return false;
+    }
+    restart_with(&mut Mmio::registers_only(context), param)
+}
+
+/// "Restart driver" for the output kept on: resets the controller (the
+/// codec forgets everything), waits for the codec to come back, and
+/// switches the output on again, muted, with no stream. The engine then
+/// sets the volume. Immediate commands only: no rings, no DMA.
+fn restart_with(hw: &mut impl HdaHardware, param: u64) -> bool {
+    let amp = VolumeAmp::unpack(param);
+    match leave_reset(hw) {
+        Ok(mask) if mask & (1 << amp.codec) != 0 => {}
+        _ => return false,
+    }
+    let mut bus = Immediate { hw };
+    let Ok(Some(path)) = hda_codec::find_output_path(&mut bus, amp.codec, param_pin(param)) else {
+        return false;
+    };
+    hda_codec::open_output(&mut bus, &path, 0, hda_stream::FORMAT_48K_16BIT_STEREO)
+        .and_then(|()| hda_codec::set_volume(&mut bus, &amp, 0, true))
+        .is_ok()
 }
 
 /// Puts the jacks a successful start-up found into the audio engine, so the
@@ -902,8 +940,20 @@ pub fn add_to_engine(
     device_id: u16,
     registers: u64,
 ) -> u32 {
-    let hook = (registers != 0).then_some((apply_volume as ApplyVolumeFn, registers));
-    add_jacks(engine, report, vendor_id, device_id, hook)
+    let hooks = (registers != 0).then_some(Hooks {
+        apply: apply_volume,
+        restart: restart_output,
+        context: registers,
+    });
+    add_jacks(engine, report, vendor_id, device_id, hooks)
+}
+
+/// What the engine calls for the output kept on.
+#[derive(Clone, Copy)]
+struct Hooks {
+    apply: ApplyVolumeFn,
+    restart: RestartFn,
+    context: u64,
 }
 
 fn add_jacks(
@@ -911,7 +961,7 @@ fn add_jacks(
     report: &HdaReport,
     vendor_id: u16,
     device_id: u16,
-    hook: Option<(ApplyVolumeFn, u64)>,
+    hooks: Option<Hooks>,
 ) -> u32 {
     if report.status != REPORT_OK {
         return 0;
@@ -938,13 +988,19 @@ fn add_jacks(
         };
         added += 1;
         let live = &report.live;
-        if let Some((apply, context)) = hook
+        if let Some(hooks) = hooks
             && live.status == LIVE_ON
             && jack.direction == OUTPUT as u8
             && jack.codec == live.amp.codec
             && jack.node == live.pin
         {
-            let _ = engine.set_output_control(id, apply, context, live.amp.pack());
+            let _ = engine.set_output_control(
+                id,
+                hooks.apply,
+                Some(hooks.restart),
+                hooks.context,
+                live_param(live),
+            );
         }
     }
     added
@@ -1014,6 +1070,29 @@ fn check_volume(
     check
 }
 
+/// Restarts the output's driver the way the driver page's "Restart driver"
+/// button does, then runs [`check_volume`] again. A pass shows the
+/// controller came back from a full reset with the jack open and the
+/// menu's volume on the card.
+fn check_restart(
+    engine: &mut AudioEngine,
+    read: &mut impl FnMut(u64, &VolumeAmp) -> Option<u32>,
+) -> VolumeCheck {
+    let Some(control) = engine.output_control() else {
+        return VolumeCheck {
+            status: CHECK_NO_CONTROL,
+            ..VolumeCheck::default()
+        };
+    };
+    if engine.restart_driver(control.device_id).is_err() {
+        return VolumeCheck {
+            status: CHECK_NO_ANSWER,
+            ..VolumeCheck::default()
+        };
+    }
+    check_volume(engine, read)
+}
+
 /// C entry point: checks that the sound card's volume follows the menu (see
 /// [`check_volume`]). Returns the check's status.
 ///
@@ -1033,6 +1112,32 @@ pub unsafe extern "C" fn starstruck_rust_hda_check_volume(
         return CHECK_NO_CONTROL;
     };
     let check = check_volume(engine, &mut |registers, amp| {
+        let mut hw = Mmio::registers_only(registers);
+        hda_codec::read_volume(&mut Immediate { hw: &mut hw }, amp).ok()
+    });
+    // SAFETY: forwarded caller contract.
+    if let Some(out) = unsafe { out.as_mut() } {
+        *out = check;
+    }
+    check.status
+}
+
+/// C entry point: restarts the output's driver and checks the volume again
+/// (see [`check_restart`]). Returns the check's status.
+///
+/// # Safety
+///
+/// Same as [`starstruck_rust_hda_check_volume`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_hda_check_restart(
+    engine: *mut AudioEngine,
+    out: *mut VolumeCheck,
+) -> u32 {
+    // SAFETY: forwarded caller contract.
+    let Some(engine) = (unsafe { engine.as_mut() }) else {
+        return CHECK_NO_CONTROL;
+    };
+    let check = check_restart(engine, &mut |registers, amp| {
         let mut hw = Mmio::registers_only(registers);
         hda_codec::read_volume(&mut Immediate { hw: &mut hw }, amp).ok()
     });
@@ -1136,6 +1241,8 @@ mod tests {
         clock_stopped: bool,
         /// BDL address, buffer length and format when RUN was last set.
         started: Option<(u64, u32, u16)>,
+        /// Cold resets seen.
+        resets: u32,
         // Immediate command registers.
         icoi: u32,
         irii: u32,
@@ -1186,6 +1293,7 @@ mod tests {
                 now: 0,
                 clock_stopped: false,
                 started: None,
+                resets: 0,
                 icoi: 0,
                 irii: 0,
                 icis: 0,
@@ -1387,6 +1495,9 @@ mod tests {
                             clock_stopped: self.clock_stopped,
                             now: self.now,
                             started: self.started,
+                            resets: self.resets + 1,
+                            immediate_dead: self.immediate_dead,
+                            reset_stuck: self.reset_stuck,
                             // A stuck stream keeps running through a reset.
                             running: self.running && self.stream_stuck,
                             sd_ctl: if self.stream_stuck { self.sd_ctl } else { 0 },
@@ -1533,6 +1644,19 @@ mod tests {
     }
 
     /// The engine's hook in tests: `context` points at a live `FakeHda`.
+    fn fake_restart(context: u64, param: u64) -> bool {
+        // SAFETY: as for `fake_apply`.
+        restart_with(unsafe { &mut *(context as *mut FakeHda) }, param)
+    }
+
+    fn fake_hooks(hw: &mut FakeHda) -> Option<Hooks> {
+        Some(Hooks {
+            apply: fake_apply,
+            restart: fake_restart,
+            context: hw as *mut FakeHda as u64,
+        })
+    }
+
     fn fake_apply(context: u64, param: u64, percent: u8, muted: bool) -> bool {
         // SAFETY: the tests pass a pointer to a `FakeHda` that outlives the
         // engine's use, and hold no other borrow of it during the call.
@@ -1569,16 +1693,9 @@ mod tests {
         assert_eq!(hw.codec.settings[2].stream_id, 0);
         assert_eq!(hw.codec.settings[2].out_amp & 0xFF, AMP_GAIN_MUTED);
 
-        let context = &mut *hw as *mut FakeHda as u64;
         let mut engine = AudioEngine::new();
         assert_eq!(
-            add_jacks(
-                &mut engine,
-                &report,
-                0x8086,
-                0x293E,
-                Some((fake_apply, context))
-            ),
+            add_jacks(&mut engine, &report, 0x8086, 0x293E, fake_hooks(&mut hw)),
             2
         );
         let out = *engine.default_device(OUTPUT).unwrap();
@@ -1614,9 +1731,8 @@ mod tests {
     fn a_card_that_stops_answering_fails_the_check() {
         let mut hw = Box::new(FakeHda::new());
         let report = start_and_list(&mut *hw, OPTION_KEEP_ON);
-        let context = &mut *hw as *mut FakeHda as u64;
         let mut engine = AudioEngine::new();
-        add_jacks(&mut engine, &report, 0, 0, Some((fake_apply, context)));
+        add_jacks(&mut engine, &report, 0, 0, fake_hooks(&mut hw));
         assert_eq!(
             check_volume(&mut AudioEngine::new(), &mut fake_read).status,
             CHECK_NO_CONTROL
@@ -1627,6 +1743,50 @@ mod tests {
         let out = engine.devices(OUTPUT)[0];
         assert_eq!(out.enabled, 0);
         assert_eq!(engine.driver_info(out.id).unwrap().status, DRIVER_FAILED);
+
+        // "Restart driver" while the controller cannot leave reset: still off.
+        hw.reset_stuck = true;
+        assert!(engine.restart_driver(out.id).is_err());
+        assert_eq!(engine.driver_info(out.id).unwrap().status, DRIVER_FAILED);
+
+        // Once the card answers again, a restart brings the jack back.
+        hw.reset_stuck = false;
+        hw.immediate_dead = false;
+        let resets = hw.resets;
+        engine.restart_driver(out.id).unwrap();
+        assert_eq!(hw.resets, resets + 1, "the controller was reset");
+        assert_eq!(hw.gctl & GCTL_CRST, GCTL_CRST);
+        assert_eq!(hw.codec.settings[3].pin_control, PIN_CONTROL_OUT);
+        assert_eq!(hw.codec.settings[2].stream_id, 0);
+        assert_eq!(engine.driver_info(out.id).unwrap().status, DRIVER_WORKING);
+        assert_eq!(engine.device(out.id).unwrap().enabled, 1);
+        // The menu's volume (50%) is back on the card.
+        assert_eq!(hw.codec.settings[2].out_amp & 0xFF, 56);
+        assert_eq!(check_volume(&mut engine, &mut fake_read).status, CHECK_OK);
+
+        // The boot-time check restarts once more and reads the volume back.
+        let check = check_restart(&mut engine, &mut fake_read);
+        assert_eq!(check.status, CHECK_OK);
+        assert_eq!((check.full, check.half, check.muted), (0x4A, 56, 0x80));
+        assert_eq!(hw.resets, resets + 2);
+        assert_eq!(
+            check_restart(&mut AudioEngine::new(), &mut fake_read).status,
+            CHECK_NO_CONTROL
+        );
+        hw.reset_stuck = true;
+        assert_eq!(
+            check_restart(&mut engine, &mut fake_read).status,
+            CHECK_NO_ANSWER
+        );
+    }
+
+    #[test]
+    fn the_engine_param_carries_the_jack() {
+        let mut hw = FakeHda::new();
+        let report = start_and_list(&mut hw, OPTION_KEEP_ON);
+        let param = live_param(&report.live);
+        assert_eq!(param_pin(param), 3);
+        assert_eq!(VolumeAmp::unpack(param), report.live.amp);
     }
 
     #[test]

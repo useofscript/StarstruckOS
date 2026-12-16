@@ -1092,6 +1092,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: HD Audio test tone played: 750 Hz, [0-9]* bytes from converter [0-9]* to pin [0-9]* in [0-9]* ms" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio test tone"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: sound menu lists HD Audio jacks: 2" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: sound menu lists the HD Audio jacks"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: sound card volume follows the menu: full 74, half 56, muted 128" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: sound card volume follows the menu"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: sound driver restart works: full 74, half 56, muted 128" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: sound driver restart works"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@test -s $(BUILD)/hda-tone.wav || { echo "QEMU recorded no sound file"; exit 1; }
 	@test "$$(tail -c +45 $(BUILD)/hda-tone.wav | tr -d '\000' | wc -c)" -gt 10000 || { echo "the test tone recording is silent"; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 10240; scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }

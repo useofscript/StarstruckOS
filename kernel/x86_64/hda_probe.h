@@ -237,4 +237,12 @@ _Static_assert(sizeof(struct starstruck_hda_volume_check) == 16, "HD Audio volum
 uint32_t starstruck_rust_hda_check_volume(
     struct starstruck_audio_engine *engine, struct starstruck_hda_volume_check *out);
 
+/*
+ * Restarts the output's driver like the driver page's "Restart driver"
+ * button (full controller reset, jack reopened), then runs the volume
+ * check again. Returns the status.
+ */
+uint32_t starstruck_rust_hda_check_restart(
+    struct starstruck_audio_engine *engine, struct starstruck_hda_volume_check *out);
+
 #endif
