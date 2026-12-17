@@ -229,6 +229,36 @@ static void test_hovering_leaves_a_gap_then_a_fading_reflection(void)
     free(pixels);
 }
 
+static void test_reflection_only_contains_sprite_pixels(void)
+{
+    static const uint32_t palette[2] = { 0x00000000U, 0xFFFFFFFFU };
+    /* Row 0: ink, clear, clear. Row 1: clear, ink, clear. */
+    static const uint8_t runs[] = { 1, 1, 2, 0,  1, 0, 1, 1, 1, 0 };
+    struct starstruck_sprite sprite = { 3U, 2U, 2U, palette, runs, sizeof(runs) };
+    struct starstruck_framebuffer_info info = screen_info();
+    struct starstruck_renderer2d renderer;
+    uint32_t *pixels = malloc(SCREEN_W * SCREEN_H * sizeof(uint32_t));
+    const uint32_t background = 0x224466U;
+    const int32_t x = 12, y = 12;
+    uint32_t i;
+
+    assert(pixels != 0);
+    for (i = 0U; i < SCREEN_W * SCREEN_H; ++i)
+        pixels[i] = background;
+    assert(starstruck_renderer2d_init(&renderer, pixels, info.byte_size, &info));
+    assert(starstruck_sprite_draw_hovering(&renderer, &sprite, x, y, 0U, 2U, 180U) == 1);
+
+    /* Row 2 mirrors source row 1: only x+1 may change. */
+    assert(pixels[(y + 2) * SCREEN_W + x] == background);
+    assert(pixels[(y + 2) * SCREEN_W + x + 1] != background);
+    assert(pixels[(y + 2) * SCREEN_W + x + 2] == background);
+    /* Row 3 mirrors source row 0: only x may change. */
+    assert(pixels[(y + 3) * SCREEN_W + x] != background);
+    assert(pixels[(y + 3) * SCREEN_W + x + 1] == background);
+    assert(pixels[(y + 3) * SCREEN_W + x + 2] == background);
+    free(pixels);
+}
+
 int main(void)
 {
     test_art_is_well_formed();
@@ -236,6 +266,7 @@ int main(void)
     test_bad_runs_are_refused();
     test_draw_stays_in_its_box_and_clip();
     test_reflection_can_start_right_at_her_feet();
+    test_reflection_only_contains_sprite_pixels();
     test_hovering_leaves_a_gap_then_a_fading_reflection();
     puts("x86-64 mascot (Fyxa) tests passed");
     return 0;
