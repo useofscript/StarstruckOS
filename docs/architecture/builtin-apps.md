@@ -1,7 +1,6 @@
 # Built-in apps: Settings, Task Manager and the other must-haves
 
-Status: plan (Dec 15, 2026). Nothing in this document is built yet unless a
-line says "Done".
+Status (Dec 16, 2026): partially implemented. Settings (including System/Privacy and Updates/Security pages), Task Manager, Notepad, Calculator, and Explorer-to-Notepad text-file opening are present in the current desktop build. Some pages still display placeholder or contract-backed data, and these applications are not yet a complete isolated user-space application ecosystem. Remaining items in this plan are still future work.
 
 StarstruckOS is meant for people coming from Windows or Linux who want an
 easy desktop that costs very little RAM, runs fast and keeps everything on
