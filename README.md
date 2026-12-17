@@ -1,102 +1,73 @@
 # StarstruckOS
 
-**StarstruckOS** is an independent operating-system project built from the boot path upward. The long-term goal is a self-hosted, privacy-first, performance-first desktop OS with its own kernel, system services, application model, and a permissioned native integration for Fyxa AI.
+**StarstruckOS** is an independent x86-64 operating-system project built from the boot path upward. Its direction is Rust-first, UEFI-first, privacy-first and performance-measured, with a native desktop and a permissioned integration for Fyxa AI.
 
-## Core principles
-
-- **Privacy by default:** no mandatory account, telemetry, cloud AI, advertising identifiers, or hidden data collection. Local operation is the baseline.
-- **Maximum sustainable performance:** extract the best measurable performance from supported hardware without compromising correctness, stability, or safety.
-- **User control:** Fyxa can analyze and recommend system or hardware tuning, but firmware changes, XMP/EXPO, clocks, voltage, and power-limit changes require explicit approval and rollback planning.
-- **AI stays out of the kernel:** Fyxa runs in isolated user space or the independent Sentinel recovery environment. It is never a ring-0 dependency.
-- **Process isolation:** user memory, kernel mappings, and privileged operations follow explicit address-space ownership and mapping-lifetime rules. See the [address-space architecture](docs/architecture/address-spaces.md).
-
-See the [cooperative scheduler contract](docs/architecture/cooperative-scheduler.md), which defines the safety requirements for connecting the existing task/context primitives. This is an implementation plan, not a claim that multitasking is active.\n\nSee the [privacy architecture](docs/architecture/privacy.md), [performance engineering policy](docs/architecture/performance.md), and [hardware management and Fyxa optimization policy](docs/architecture/hardware-management.md).\n\nAdministrative access is designed around a default-deny privileged broker and a familiar `sudo` client; package distribution will use a native pacman-style `spm` workflow rather than importing DNF/RPM. See the [privilege management architecture](docs/architecture/privilege-management.md) and [package management architecture](docs/architecture/package-management.md). These are target designs, not yet implemented features.
-
-See the [Rust-first implementation and low-memory performance policy](docs/architecture/rust-first-performance.md) for language boundaries, migration sequencing, RAM targets, and evidence required for performance claims.\n\n## Bootloader and recovery architecture
-
-StarstruckOS is developing a first-party modular bootloader. The target architecture uses a native x86-64 UEFI entry path, a shared boot core, a versioned kernel handoff ABI, validated ELF64 kernel loading, and a separately maintained legacy BIOS compatibility path.
-
-**Fyxa Sentinel** is the planned independent recovery subsystem. It is designed to boot separately from a failed primary kernel, diagnose boot failures and crashes, and perform bounded, verifiable repairs with rollback protection. Its CPU inference path is the baseline; GPU acceleration is optional. A minimal RAM-resident recovery mode and deterministic diagnostics remain available when AI inference cannot run.
-
-See the [bootloader architecture](docs/architecture/bootloader.md), [boot information ABI](boot/include/boot_info.h), [Fyxa Sentinel recovery architecture](docs/architecture/fyxa-sentinel.md), and [Fyxa integration plan](docs/architecture/fyxa.md).
-
-The current BIOS implementation remains an experimental 16-bit/32-bit bootstrap. The first native x86-64 UEFI application is now being developed separately. Neither path is production-ready or suitable for installation on real hardware.
-
-## Current bootstrap targets
-
-### Legacy BIOS
-
-The initial BIOS experiment uses a 512-byte boot sector, a custom second stage, A20/GDT setup, 32-bit protected mode, a freestanding C kernel, VGA text output, and COM1 diagnostics.
-
-Build and run with WSL2/Linux:
-
-    make
-    make run
-    make test
-
-### UEFI
-
-The UEFI foundation builds a native x86-64 EFI application at build/BOOTX64.EFI. It locates its boot volume, reads a bounded configuration file, and emits diagnostics. The automated OVMF test creates a temporary FAT EFI System Partition and boots the removable-media fallback path.
-
-    sudo apt install -y gnu-efi gcc make qemu-system-x86 ovmf dosfstools mtools fdisk e2fsprogs exfatprogs
-    make uefi-app
-    make test-uefi
-
-This is an EFI application smoke test, not yet a kernel loader. ELF64 loading, ExitBootServices, the boot menu, and kernel handoff remain future work.
-
-## Current technical boundaries
-
-- Legacy BIOS remains 32-bit protected mode.
-- UEFI currently enters a minimal x86-64 EFI application; it does not load or execute the kernel.
-- No full filesystem, paging, IDT, exception handlers, hardware drivers, user mode, or multitasking yet.
-- Boot-state and crash/recovery components currently validate data contracts; they do not yet implement persistent storage, a panic handler, or an executable recovery environment.
-- Privacy and hardware-tuning documents define architectural requirements; they are not claims that all controls are implemented.
-- Experimental educational software only. Do not install on physical hardware or use it as a daily-driver OS.
-
-## Roadmap
-
-For the verified implementation status, prioritized milestones, and acceptance criteria, see the [detailed development roadmap](docs/ROADMAP.md).
-
-- [x] Define a from-scratch BIOS boot chain and freestanding kernel scaffold.
-- [x] Add COM1 serial diagnostics and BIOS QEMU boot smoke tests.
-- [x] Define boot ABI, boot-state, crash-record, and recovery-validation contracts.
-- [x] Establish privacy-first, performance-first, and hardware-management principles.
-- [ ] Complete and validate the x86-64 UEFI application foundation under OVMF.
-- [ ] Add a boot menu, bounded configuration parser, and boot selection.
-- [ ] Implement the x86-64 ELF kernel loader and kernel handoff.
-- [ ] Implement ExitBootServices, memory-map handoff, and kernel entry.
-- [ ] Add an IDT, CPU exception handlers, and a panic path.
-- [ ] Discover the firmware memory map and implement physical memory allocation.
-- [ ] Add paging, a kernel heap, timer, and keyboard drivers.
-- [ ] Build a shell and basic user-mode execution.
-- [ ] Design and implement a filesystem, process scheduler, IPC, and networking.
-- [ ] Implement boot-state persistence, boot-attempt tracking, health confirmation, and a known-good boot entry.
-- [ ] Build the independent Fyxa Sentinel recovery image and deterministic diagnostics.
-- [ ] Add crash capture, recovery handoff, transactional repairs, rollback, and protected recovery storage.
-- [ ] Implement local hardware inventory, telemetry, and reproducible benchmarks.
-- [ ] Add Fyxa bottleneck analysis and user-authorized tuning recommendations.
-- [ ] Add validated, hardware-specific performance controls and stability testing.
-- [ ] Integrate Fyxa CPU inference with optional GPU acceleration in recovery user space.
-- [ ] Build the graphical shell and application framework.
-- [ ] Establish reproducible performance baselines for every major subsystem.
+**Repository status reviewed:** December 16, 2026. This is an experimental development OS, not a daily-driver system. Do not install it on physical disks or rely on it for production data.
 
 ## Project principles
 
-- Keep the kernel small and privileged code minimal.
-- Design for measurable performance, not speculative micro-optimization.
-- Preserve a safe portable baseline and gate CPU-specific optimizations by detected features.
-- Keep telemetry and AI local by default; make network transfers explicit and permissioned.
-- Let AI propose typed repair and tuning plans; deterministic policy and repair code authorize and execute them.
-- Make privileged operations explicit, auditable, transactional, and permission-checked.
-- Preserve a verified recovery path and never overwrite the last known-good image during an update.
-- Develop in small milestones that can be tested in an emulator.
-- Never test experimental boot code against the host's physical disk.
+- **Privacy by default:** no mandatory account, telemetry, cloud AI, advertising identifiers or hidden data collection. Local operation is the baseline.
+- **Performance with evidence:** keep memory and boot costs measurable; do not claim to be the fastest OS without reproducible comparisons.
+- **Rust-first, not rewrite-at-all-costs:** new kernel subsystems should prefer no_std Rust. Keep assembly for CPU entry/context switching and narrow C boundaries where migration is not yet justified.
+- **User control:** Fyxa may diagnose and recommend. Hardware tuning, firmware changes, destructive repairs and privileged actions require deterministic policy and explicit authorization.
+- **AI stays out of ring 0:** Fyxa runs in isolated user space or a separately booted Sentinel recovery environment. The OS must function without AI.
+- **Safe development:** QEMU disposable disks only; never test against a host physical disk.
 
-## System audio
+## Current implementation snapshot
 
-StarstruckOS includes an original electric-guitar sound theme for startup, shutdown, USB/device events, errors, warnings, notifications, task completion, battery alerts, screenshots, volume feedback, and the system bell. The five-second startup composition is the default; alternate startup takes and lossless masters are retained. Audio is generated reproducibly from the composition sources in audio/source/ rather than stored as opaque binary blobs in Git.
+This is a summary of tested development foundations, not a claim of production readiness.
 
-Install build dependencies with sudo apt-get install -y python3-numpy python3-scipy ffmpeg. Run make audio-assets to generate the theme, make test-audio to validate it, and make install-audio DESTDIR=/tmp/starstruckos-root to stage it into a target root filesystem. See the audio integration guide at docs/AUDIO.md.
+- **Boot:** x86-64 UEFI loader with configuration parsing, ELF loading/handoff work and OVMF tests. The legacy BIOS path is experimental.
+- **Kernel:** PMM/VMM, address-space and heap foundations, interrupt/exception handling, task/context runtime, a cooperative single-CPU scheduler and ring-3 smoke tests. The kernel remains mixed C/Rust.
+- **Processes and IPC:** per-process handle tables, close/duplicate system calls, bounded message channels and a QEMU smoke test where two user programs exchange messages. No preemptive scheduler or SMP yet.
+- **Storage:** QEMU virtio-blk read/write/flush, MBR/GPT parsing, FAT/ext2/exFAT/NTFS readers and crash-conscious FAT16/32 write operations. A FAT write survives a QEMU reboot. ext2 mutation code has host/crash tests; QEMU write-and-reboot integration remains unfinished. The desktop's general VFS is not yet fully backed by persistent volumes.
+- **Display and desktop:** GOP/software rendering, back buffer and partial redraws, plus a QEMU virtio-gpu 2D path that displays the desktop. The glass-style shell includes a Start menu, taskbar, Settings, Task Manager, File Explorer, Notepad and Calculator.
+- **Drivers and audio:** Rust PS/2 keyboard/mouse and PIC/PIT components; QEMU Intel HD Audio discovery, test playback, volume/mute, virtual surround and output restart. These are not physical-hardware support claims.
+- **Security:** UEFI boot-manifest signature/hash verification, signed update-bundle validation, A/B update-state logic, first-boot policy and Fyxa permission-rule foundations. End-to-end protected update/rollback and Sentinel recovery are not complete.
+- **WRAITH:** Rust library foundations for definitions, hashing, pattern matching, launch decisions and quarantine records. The isolated running service and protected quarantine integration are not complete.
+- **Not implemented:** a complete network stack, production user-space service manager, preemptive/SMP scheduling, physical GPU driver support, full audio service, independent Sentinel recovery image, production installer and Windows .exe compatibility.
 
-The current kernel and UEFI milestones do not yet include an audio driver, sound server, graphical session, or user-session manager. The theme and optional user-session startup service are integrated without adding audio work to the kernel or boot path. Missing audio hardware or playback services never prevent boot.
+## Build and test
 
+Build dependencies and exact commands are maintained in the Makefile and workflow files. Common development checks include:
+
+```sh
+make
+make test
+make test-uefi
+make test-perf-budget
+make test-audio
+```
+
+Run the commands supported by the checked-out revision; inspect make help or the Makefile if a target differs. The current CI includes Rust kernel, build/boot, UEFI, bootloader contract, low-end performance budget and audio validation workflows.
+
+## Roadmap and architecture
+
+- [Complete development roadmap](docs/ROADMAP.md)
+- [Architecture documentation](docs/architecture/)
+- [Security documentation](docs/security/)
+- [Audio integration](docs/AUDIO.md)
+
+The roadmap distinguishes implemented, host-tested, QEMU-tested, physical-hardware-tested and planned work. Emulator success does not establish physical hardware compatibility.
+
+## Current next milestones
+
+1. Finish ext2 write integration and reboot persistence on disposable QEMU media.
+2. Integrate persistent volumes through a safe VFS mount policy.
+3. Complete general process launch, handle transfer, waits and lifecycle management.
+4. Build credentials, authenticated IPC, a default-deny privileged broker and service manager.
+5. Implement networking and a unified input event contract.
+6. Integrate secure update state with protected storage, health confirmation and independent Sentinel recovery.
+7. Turn WRAITH's tested library into a constrained isolated service.
+8. Replace desktop placeholder data with real service-backed state.
+
+See docs/ROADMAP.md for dependencies and acceptance criteria.
+
+## Contribution rules
+
+- Branch from the latest main; do not commit directly to it.
+- Keep PRs focused and independently testable.
+- Run relevant host tests and QEMU/OVMF checks.
+- Merge only after required CI checks pass and conflicts are resolved.
+- Do not claim a feature is complete because its interface or design document exists.
+- Never use a host physical disk, firmware setting, voltage, clock or other irreversible host state in automated tests.
