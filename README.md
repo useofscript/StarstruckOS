@@ -20,71 +20,53 @@ See the [Rust-first implementation and low-memory performance policy](docs/archi
 
 ## Bootloader and recovery architecture
 
-StarstruckOS is developing a first-party modular bootloader. The target architecture uses a native x86-64 UEFI entry path, a shared boot core, a versioned kernel handoff ABI, validated ELF64 kernel loading, and a separately maintained legacy BIOS compatibility path.
+StarstruckOS is developing a first-party modular bootloader with a native x86-64 UEFI path, validated ELF64 loading, a versioned kernel handoff ABI, memory-map handling, and a separately maintained legacy BIOS path.
 
-**Fyxa Sentinel** is the planned independent recovery subsystem. It is designed to boot separately from a failed primary kernel, diagnose boot failures and crashes, and perform bounded, verifiable repairs with rollback protection. Its CPU inference path is the baseline; GPU acceleration is optional. A minimal RAM-resident recovery mode and deterministic diagnostics remain available when AI inference cannot run.
+The UEFI path has progressed beyond an EFI application-only demo: it includes a boot menu, configuration parsing, kernel staging, ExitBootServices handling, and kernel handoff paths exercised under OVMF. This is an emulator-validated foundation, not a claim of broad physical-hardware compatibility.
+
+**Fyxa Sentinel** is the planned independent recovery subsystem. Its architecture and validation contracts are in development; an independently bootable recovery image and autonomous repair engine are not yet available. Recovery must remain deterministic and usable without AI, while any AI-assisted repair stays outside ring 0 and requires explicit authorization.
 
 See the [bootloader architecture](docs/architecture/bootloader.md), [boot information ABI](boot/include/boot_info.h), [Fyxa Sentinel recovery architecture](docs/architecture/fyxa-sentinel.md), and [Fyxa integration plan](docs/architecture/fyxa.md).
-
-The current BIOS implementation remains an experimental 16-bit/32-bit bootstrap. The first native x86-64 UEFI application is now being developed separately. Neither path is production-ready or suitable for installation on real hardware.
 
 ## Current bootstrap targets
 
 ### Legacy BIOS
 
-The initial BIOS experiment uses a 512-byte boot sector, a custom second stage, A20/GDT setup, 32-bit protected mode, a freestanding C kernel, VGA text output, and COM1 diagnostics.
+The legacy path is an experimental 16/32-bit bootstrap with a 512-byte boot sector, second stage, A20/GDT setup, protected-mode entry, a freestanding kernel, VGA output, and COM1 diagnostics. It is retained as a compatibility and development path, not the primary architecture.
 
-Build and run with WSL2/Linux:
-
-    make
-    make run
-    make test
+```sh
+make
+make run
+make test
+```
 
 ### UEFI
 
-The UEFI foundation builds a native x86-64 EFI application at build/BOOTX64.EFI. It locates its boot volume, reads a bounded configuration file, and emits diagnostics. The automated OVMF test creates a temporary FAT EFI System Partition and boots the removable-media fallback path.
+The primary development path is x86-64 UEFI. The current implementation includes the EFI boot application, bounded configuration parsing, boot selection, ELF64 kernel loading/staging, memory-map handling, ExitBootServices, and kernel handoff. The OVMF test suite also exercises disposable QEMU storage devices; it must never touch a host physical disk.
 
-    sudo apt install -y gnu-efi gcc make qemu-system-x86 ovmf dosfstools mtools fdisk e2fsprogs exfatprogs
-    make uefi-app
-    make test-uefi
+```sh
+sudo apt install -y gnu-efi gcc make qemu-system-x86 ovmf dosfstools mtools fdisk e2fsprogs exfatprogs
+make uefi-app
+make test-uefi
+```
 
-This is an EFI application smoke test, not yet a kernel loader. ELF64 loading, ExitBootServices, the boot menu, and kernel handoff remain future work.
+These tests establish behavior in the configured emulator environment only. They do not establish compatibility with every UEFI implementation, motherboard, storage controller, GPU, or physical machine.
 
 ## Current technical boundaries
 
-- Legacy BIOS remains 32-bit protected mode.
-- UEFI currently enters a minimal x86-64 EFI application; it does not load or execute the kernel.
-- No full filesystem, paging, IDT, exception handlers, hardware drivers, user mode, or multitasking yet.
-- Boot-state and crash/recovery components currently validate data contracts; they do not yet implement persistent storage, a panic handler, or an executable recovery environment.
-- Privacy and hardware-tuning documents define architectural requirements; they are not claims that all controls are implemented.
-- Experimental educational software only. Do not install on physical hardware or use it as a daily-driver OS.
+- **Kernel and memory:** x86-64 kernel foundations include physical and virtual memory management, address spaces, heap and stack support, interrupt/exception infrastructure, and frame metadata. These components remain under active hardening and emulator testing.
+- **Execution:** task/context runtime and a cooperative single-CPU scheduler are present. This is not preemptive or SMP multitasking, and the user-process path is not yet a complete general-purpose application runtime.
+- **Storage:** a bounded RAM VFS remains available. Rust storage components and QEMU virtio-blk integration exercise partition parsing and filesystem reads/writes against disposable images; this is not yet a production storage stack or a guarantee of physical-device support.
+- **Desktop:** the software framebuffer renderer, compositor/window-management foundations, and built-in desktop applications are under development. There is no production GPU driver stack.
+- **Networking:** the built-in Browser is an offline shell; a complete network stack and internet-capable browser are not available yet.
+- **Rust migration:** new subsystems are Rust-first, but the kernel remains mixed C, Rust, and assembly. Existing C code is migrated incrementally behind tested interfaces.
+- **Recovery:** boot-state, update-slot, crash-record, and recovery-validation components provide tested foundations. Persistent boot-health policy and an independently bootable Fyxa Sentinel recovery environment remain unfinished.
+- **Audio:** source-based system sound assets and staging tools are available. A complete integrated desktop audio service and production hardware support remain future work.
+- **Hardware support:** OVMF/QEMU results are not physical-hardware certification. Do not install this experimental OS on a physical machine or use it as a daily driver.
 
 ## Roadmap
 
-For the verified implementation status, prioritized milestones, and acceptance criteria, see the [detailed development roadmap](docs/ROADMAP.md).
-
-- [x] Define a from-scratch BIOS boot chain and freestanding kernel scaffold.
-- [x] Add COM1 serial diagnostics and BIOS QEMU boot smoke tests.
-- [x] Define boot ABI, boot-state, crash-record, and recovery-validation contracts.
-- [x] Establish privacy-first, performance-first, and hardware-management principles.
-- [ ] Complete and validate the x86-64 UEFI application foundation under OVMF.
-- [ ] Add a boot menu, bounded configuration parser, and boot selection.
-- [ ] Implement the x86-64 ELF kernel loader and kernel handoff.
-- [ ] Implement ExitBootServices, memory-map handoff, and kernel entry.
-- [ ] Add an IDT, CPU exception handlers, and a panic path.
-- [ ] Discover the firmware memory map and implement physical memory allocation.
-- [ ] Add paging, a kernel heap, timer, and keyboard drivers.
-- [ ] Build a shell and basic user-mode execution.
-- [ ] Design and implement a filesystem, process scheduler, IPC, and networking.
-- [ ] Implement boot-state persistence, boot-attempt tracking, health confirmation, and a known-good boot entry.
-- [ ] Build the independent Fyxa Sentinel recovery image and deterministic diagnostics.
-- [ ] Add crash capture, recovery handoff, transactional repairs, rollback, and protected recovery storage.
-- [ ] Implement local hardware inventory, telemetry, and reproducible benchmarks.
-- [ ] Add Fyxa bottleneck analysis and user-authorized tuning recommendations.
-- [ ] Add validated, hardware-specific performance controls and stability testing.
-- [ ] Integrate Fyxa CPU inference with optional GPU acceleration in recovery user space.
-- [ ] Build the graphical shell and application framework.
-- [ ] Establish reproducible performance baselines for every major subsystem.
+For verified subsystem status, prioritized milestones, implementation progress, and acceptance criteria, see the [detailed development roadmap](docs/ROADMAP.md). The roadmap distinguishes implemented code, emulator-tested behavior, and future design; it is the authoritative status ledger.
 
 ## Project principles
 
