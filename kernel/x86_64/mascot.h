@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "renderer2d.h"
 
+#define STARSTRUCK_MASCOT_MAX_HEIGHT 256U
+
 /*
  * Fyxa, the StarstruckOS mascot (docs/brand/FYXA.md).
  *
@@ -55,9 +57,9 @@ int starstruck_sprite_draw(
 
 /*
  * Draw a sprite so it seems to hover: the sprite at (x, y), then a gap of
- * `gap` pixels, then its mirror image fading out over `reflect_rows` rows,
- * made by the desktop's own glass reflection (starstruck_renderer2d_reflect).
- * Nothing is drawn under her, so the page itself is her floor.
+ * `gap` pixels, then a vertically mirrored copy of the sprite's own non-clear
+ * pixels fading out over `reflect_rows` rows. Transparent parts remain
+ * transparent, so the background and UI behind the sprite are never reflected.
  */
 int starstruck_sprite_draw_hovering(
     struct starstruck_renderer2d *renderer,
