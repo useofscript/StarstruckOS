@@ -1,9 +1,6 @@
 # Audio: drivers, mixer, virtual surround and driver management
 
-Status: design (Dec 15, 2026). Owned by the device-drivers work. The screens
-(the volume flyout, the audio menu, Settings > Sound and the device list) are
-built by the Desktop work; this page defines what sits under them and the calls
-those screens make. Section 5 is written for that work.
+Status (Dec 16, 2026): a QEMU-only Intel HD Audio prototype is implemented. It discovers the controller and codec, lists discovered inputs/outputs, plays a test tone verified from a recording, applies volume and mute to QEMU playback, supports the software virtual-surround engine, and can restart the QEMU output driver. The architecture below still describes the intended full audio subsystem; physical sound cards, microphone capture, virtio-sound and a user-space audio service remain future work. The Desktop screens call this subsystem through the audio engine interface.
 
 ## 1. What we are building
 

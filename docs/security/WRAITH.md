@@ -1,6 +1,6 @@
 # Fyxa WRAITH: built-in malware protection
 
-**Status:** design only, written 2026-12-15 against `main` at `d709e3c`. Nothing in this document is implemented unless it says "done".
+**Status (Dec 16, 2026):** the Rust core library has initial implementations for SHA-256, definitions parsing/validation, streaming pattern matching, whole-file scanning, launch decisions and quarantine-record handling/masking. Host tests cover these components. The isolated WRAITH service, process-loader launch hook, protected quarantine storage, trusted owner prompt path, signed definitions bundle integration and complete Protection UI are not implemented. This document remains the design for those missing integration pieces.
 **Owner area:** security and recovery. The look of every screen belongs to the Desktop area (§9). How often updates are checked belongs to update settings (§5.4).
 **Builds on:** [THREAT_MODEL.md](THREAT_MODEL.md), [SECURITY_DESIGN.md](SECURITY_DESIGN.md), [UPDATE_MANIFEST.md](UPDATE_MANIFEST.md), [FIRST_BOOT_SETUP.md](FIRST_BOOT_SETUP.md) §6, [package-management.md](../architecture/package-management.md), [privacy.md](../architecture/privacy.md), [rust-first-performance.md](../architecture/rust-first-performance.md).
 

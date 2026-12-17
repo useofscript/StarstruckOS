@@ -5,11 +5,7 @@ later an IPC channel, a shared memory region or an open file. Programs never
 see kernel pointers or object ids, only handles in their own table. This is
 the first piece of the P3 goal "handle ownership" in `docs/ROADMAP.md`.
 
-Status (Dec 15, 2026): the table exists in `no_std` Rust
-(`rust/kernel/src/handle_table.rs`) with a C header
-(`kernel/x86_64/handle_table.h`), Rust unit tests and a C ABI test
-(`make test-x64-handle-table`). It is not yet attached to user processes or
-reachable from syscalls; the next steps below do that.
+Status (Dec 16, 2026): the fixed-size, generation-checked table exists in `no_std` Rust (`rust/kernel/src/handle_table.rs`) with a C header, Rust unit tests and a C ABI test. It is attached to user processes; close and duplicate system calls operate on it, object references are tracked, and process teardown closes owned handles. Bounded message channels are also exposed through handles. General parent-to-child handle transfer, broader waitable objects and complete process/service semantics remain future work.
 
 ## Design
 

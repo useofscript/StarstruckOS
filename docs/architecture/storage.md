@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The desktop currently uses a bounded, kernel-owned RAM filesystem. Its contents are lost on reboot. This document defines the next storage milestone without introducing unsafe disk access or pretending persistence already exists.
+The desktop's current VFS namespace is still a bounded, kernel-owned RAM filesystem, so desktop files are not yet generally persistent. Beneath it, the project now has a Rust block-device contract, QEMU virtio-blk read/write/flush, MBR/GPT partition parsing, read-only FAT/ext2/exFAT/NTFS readers, FAT16/32 mutation with crash tests and a QEMU reboot-persistence check, plus host-tested ext2 mutation logic. Persistent-volume mounting and full VFS integration remain unfinished. This document records the storage layering and the remaining safe integration work.
 
 ## Design constraints
 

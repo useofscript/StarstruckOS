@@ -4,7 +4,7 @@
 
 StarstruckOS must support ordinary accounts, administrative elevation, and tightly scoped privileged operations without making the desktop or applications run as root. Privilege separation is a security boundary, not a cosmetic confirmation dialog.
 
-The current kernel does not yet implement user mode, process isolation, persistent accounts, or authenticated IPC. This document defines the target architecture; it does not claim that `sudo` is currently functional.
+The kernel now has ring-3 entry, private address-space/process groundwork, per-process handle tables and bounded channel IPC with a two-program QEMU smoke test. It does not yet implement a complete credentials/UID model, persistent accounts, authenticated IPC, a default-deny privileged broker or a functional `sudo` client. This document defines the target architecture, not a claim that administrative elevation is currently usable.
 
 ## Account and identity model
 

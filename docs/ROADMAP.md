@@ -1,6 +1,6 @@
 # StarstruckOS Roadmap
 
-**Status reviewed:** 2026-12-14  
+**Status reviewed:** 2026-12-16  
 **Default branch:** `main`  
 **Direction:** Rust-first, x86-64, UEFI-first, privacy-first, low-memory, performance-measured.
 
@@ -31,26 +31,42 @@ To keep "light on memory" and "fast" honest, every change is measured on a low-e
 
 Times are virtual time under QEMU `-icount` (one instruction per nanosecond), so they repeat exactly on any host but are not real Celeron timings. A budget may be raised only in the same PR that explains why in the design note.
 
-## 1. Verified baseline
+## 1. Verified baseline — reviewed 2026-12-16
 
-The current repository has advanced beyond the original BIOS bootstrap:
+The repository has advanced substantially since the Dec 14 status snapshot. The following describes what is present in source and what has a host-test or emulator-test path. A QEMU test is not evidence of physical-hardware compatibility.
 
-| Subsystem | Verified repository state | Remaining boundary |
+| Subsystem | Current verified state | Remaining boundary |
 |---|---|---|
-| Legacy BIOS | 16/32-bit experimental boot path and QEMU smoke test | Compatibility/demo path; not the primary architecture |
-| UEFI | x86-64 EFI application, configuration parsing, ELF staging, boot menu, memory-map handling, ExitBootServices and kernel handoff paths | OVMF-tested foundation; hardware and firmware matrix still required |
-| Kernel memory | PMM, VMM, address-space, heap, stack and frame-metadata components with host/runtime tests | Hardening, stress tests, fragmentation and pressure behavior |
-| Interrupts | IDT/ISR, exception diagnostics, TSS and interrupt tests | Complete fault policy, driver IRQ coverage and broader adversarial testing |
-| Execution | Task/context runtime, cooperative single-CPU scheduler, private address-space switching | Not preemptive or SMP; scheduler contract remains cooperative |
-| User execution | User-process preparation, ring-3 entry/IRETQ and syscall smoke-test targets exist | Not a complete general-purpose process, credential, or application runtime |
-| Graphics | GOP framebuffer handoff, software renderer, desktop/window-management components | No GPU acceleration, full display-driver stack or production compositor |
-| Built-in applications | Terminal, Explorer, local Browser shell and App Store catalog/launch actions | Browser has no internet networking; package installation is not implemented |
-| Filesystem | Bounded RAM-only VFS | No persistent block storage; current VFS is deliberately small and volatile |
-| Rust | Pinned toolchain, `no_std` kernel crate, Rust task/runtime/context and extended-state components linked into the kernel build | Kernel remains mixed C/Rust; migration is incremental |
-| Fyxa Sentinel | Recovery architecture and validation contracts | No independently bootable recovery image or autonomous repair engine |
-| Audio | Reproducible source-based system sound assets and staging scripts | No kernel audio driver or integrated sound server/session manager |
+| Boot | x86-64 UEFI loader with bounded configuration parsing, ELF staging/loading path, boot menu, memory-map handoff and kernel entry; OVMF integration tests. Legacy BIOS remains experimental. | Physical firmware matrix, production installer, full recovery fallback integration. |
+| Boot security | Boot manifest parser, SHA-512 image verification and Ed25519 signature verification are integrated into the UEFI boot path. Secure Boot or a build-time flag can require signed images. | Production key lifecycle, protected minimum security version, signed release manifests and fallback integration. |
+| Memory | PMM, VMM, address spaces, heap, guarded kernel stacks, frame metadata; UEFI boot-services memory is reclaimed. | Stress/fragmentation testing, user memory lifecycle hardening and SMP-safe allocators. |
+| Performance | A low-end QEMU performance-budget workflow is required in CI; renderer/back-buffer and metadata reductions have been made. | QEMU instruction-count timings are not physical hardware benchmarks; real hardware measurements remain future work. |
+| Interrupts and platform | IDT/ISR, exception diagnostics, TSS, PCI mechanism-1 access and bounded PCI enumeration. | Broader interrupt routing, APIC/MSI/MSI-X, device lifecycle and real-hardware validation. |
+| Execution | Ring-3 entry and ELF process launch groundwork; cooperative single-CPU scheduler; process-owned handle tables, close/duplicate calls, bounded IPC channels, and a two-program channel smoke test. | No preemptive scheduler, SMP, general parent-to-child launch/handle passing, complete credentials, waits or service manager. |
+| Rust migration | `no_std` Rust kernel crate now includes storage, virtio, display/audio drivers, PS/2/PIC/PIT support, task/context/runtime, handle/IPC, setup/security logic and WRAITH libraries. | Kernel remains mixed C/Rust; C ABI boundaries and many desktop/kernel components remain. |
+| Storage | QEMU virtio-blk read/write/flush path; MBR/GPT parsing; FAT12/16/32, ext2, exFAT and NTFS read-only readers; FAT16/32 create/replace/delete/directory operations with crash tests; FAT16 QEMU write-and-reboot persistence test. ext2 write operations have host/crash tests. | ext2 write integration at QEMU boot remains next; persistent filesystem is not yet mounted as the desktop's general VFS/root; no physical-disk validation. |
+| Input | Rust PS/2 controller, keyboard decoder/queue, mouse probe/decoder and pointer queue; existing desktop pointer interaction. | Shared input-event service, USB HID, hotplug, touchpad and physical-device matrix. |
+| Display | GOP framebuffer and software renderer with back buffer, clipping/partial redraw improvements; Rust display-driver contract and QEMU virtio-gpu 2D driver now drive the desktop in QEMU. | Production compositor/protocol, robust GPU reset/fault handling and real Intel/AMD/NVIDIA drivers. |
+| Desktop/apps | Glass-style windows, Start menu/orb, taskbar running indicators, Settings pages, Task Manager, File Explorer opening text files in Notepad, standalone Notepad and Calculator. Fyxa art integration is proposed in draft PR #287. | Applications are not yet a complete isolated user-space app ecosystem; several settings pages still use placeholder or contract data; mascot PR awaits owner approval. |
+| Audio | Rust audio engine and Intel HD Audio controller/codec path under QEMU; device inputs/outputs listed, test tone verified from a recording, volume/mute applied, virtual surround and driver restart tested. | QEMU codec only; no physical sound-card matrix, microphone capture, virtio-sound or separate user-space audio service. |
+| Security and setup | Boot manifest signing/verification, signed update-bundle verification, A/B slot decision logic, first-boot setup rules/defaults, Fyxa per-step permission checks, account-name validation. | A/B state and setup logic are not yet fully wired to protected persistent storage, health confirmation, credentials or a privileged broker. |
+| WRAITH | Rust library pieces for SHA-256, definitions validation, pattern matching, launch decisions and quarantine record handling; app icon exists. | No running isolated WRAITH service, process-loader hook, protected quarantine store, trusted prompt path or complete Protection UI. |
+| Fyxa Sentinel | Architecture and validation contracts; recovery permissions and repair-policy groundwork. | No independently bootable recovery image/kernel, persistent crash/boot-state integration or functioning repair service. |
+| Networking | No complete network stack or network driver. | Virtio-net, Ethernet, IP, TCP/UDP, DHCP, DNS, TLS, firewall and application network permissions remain. |
+| Windows compatibility | Architecture/design only. | StarstruckOS cannot currently run Windows .exe programs. |
 
-The README's older technical-boundaries and roadmap sections do not fully reflect the current source tree. Keep this document as the detailed status ledger and update the README whenever a milestone changes what users can actually run.
+### Recent development since the previous handoff
+
+The merged work through PR #301 materially changes the plan:
+
+- **Storage:** virtio-blk discovery, transport, queues, DMA reads/writes and flush; partition parsing; FAT, ext2, exFAT and NTFS readers; FAT write operations and a QEMU reboot-persistence test; ext2 mutation logic with host-side crash testing.
+- **Kernel/processes:** per-process handle ownership, lifecycle cleanup, close/duplicate system calls, bounded message channels and a QEMU test in which two separate user programs exchange messages.
+- **Drivers:** Rust ports of PS/2 keyboard/mouse and PIC/PIT logic; a Rust display-driver interface; QEMU virtio-gpu 2D desktop output; Intel HD Audio discovery and playback controls in QEMU.
+- **Desktop:** performance work on frame metadata, back-buffer rendering and partial redraws; glass window/taskbar/start-menu work; Settings, Task Manager, Notepad, Calculator and Explorer-to-Notepad integration.
+- **Security:** boot-manifest signature verification, update-bundle signing/checking, A/B update-state logic, first-boot setup policy and Fyxa permission checks; WRAITH's core scanning/definition/quarantine logic.
+- **CI:** the latest `main` commit `089955f47b04` has six visible workflows completed successfully: Rust kernel foundation, build and boot, UEFI application boot, bootloader contract, low-end performance budget and audio validation.
+
+The single open PR at review time is **#287**, a draft Fyxa mascot integration. Its description explicitly says not to merge until the owner approves the mockups. Keep it open and do not treat it as shipped until that approval is given and its checks pass.
 
 ## 2. Non-negotiable engineering rules
 
@@ -73,9 +89,9 @@ The README's older technical-boundaries and roadmap sections do not fully reflec
 
 **Exit criteria:** a clean PR checkout reproducibly builds the BIOS image, Rust kernel archive, UEFI application/kernel test image, and passes all host and emulator checks.
 
-### P1 — Persistent storage foundation (next subsystem)
+### P1 — Persistent storage and filesystem integration (active; block path and FAT persistence implemented)
 
-The RAM-only VFS is the largest immediate blocker for a usable OS: files disappear at reboot, the node/content limits are tiny, and package installation, user settings, logs and recovery records have nowhere durable to live.
+The RAM VFS remains the desktop's current namespace, but persistent storage is no longer at the block-device or basic filesystem-prototype stage. QEMU virtio-blk reads/writes/flushes, partition parsing, four filesystem readers and crash-conscious FAT mutations now exist. The remaining blocker is completing and validating ext2 writes in QEMU, then mounting persistent volumes through a safe VFS integration without making a damaged data disk boot-critical.
 
 1. Define a Rust-first block-device contract with fixed logical-block size, capacity, checked LBA ranges, bounded buffers, and explicit I/O errors.
 2. Add host tests for range overflow, zero-length requests, unaligned buffers, device-capacity boundaries, and short/error transfers.
@@ -87,7 +103,7 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
    - Design written Dec 14, 2026 (`docs/architecture/storage-write-safety.md`): shadow writes with one directory-entry sector as the commit point, flushes at each ordering point, a dirty bit, and crash-injection tests. FAT first, then ext2. Done so far: block-layer `flush`, virtio-blk flush support, the crash-test device, FAT16/FAT32 cluster allocation with the dirty bit and FSInfo handling, replacing an existing file's contents, creating files (8.3 and long names), deleting files, and creating and deleting empty folders (host-tested, also checked with `fsck.fat`). At boot in QEMU the kernel now writes one file to a FAT16 partition on the disposable writable scratch disk, and the host checks it with `fsck.fat` and `mtools` (QEMU only, not physical hardware). A second QEMU boot on the same disk reads the boot count the first boot wrote and writes it back one higher, so the write is shown to survive a reboot. New files can have long names, like `My Notes.txt`, with a short alias such as `MYNOTE~1.TXT` (checked with `fsck.fat` and `mdir`). ext2 writes have started: the clean/not-clean superblock state, block and inode allocation, creating, replacing and deleting files, and creating and deleting empty folders are host-tested (including crash tests) and cross-checked with `e2fsck` and `debugfs`. Writing to ext2 at boot in QEMU is next.
 6. Keep the existing RAM VFS available as an early-boot and recovery fallback until persistent storage is reliable.
 
-**Exit criteria:** QEMU can create a disposable disk image, boot StarstruckOS, write files, reboot, and read the same files back; corruption and interrupted-write tests fail safely without damaging unrelated sectors.
+**Exit criteria:** FAT16/32 write-and-reboot persistence already passes on disposable QEMU media. P1 is not complete until ext2 writes also pass QEMU reboot and filesystem-check tests, persistent volumes can be mounted through the VFS with read-only-by-default policy, and interrupted writes/corrupt metadata are shown not to damage unrelated data. No physical disk has been validated.
 
 ### P2 — Rust-first kernel migration
 
@@ -96,7 +112,7 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 - Move storage metadata and filesystem validation into Rust before attempting driver or allocator rewrites.
 - Add narrow typed FFI wrappers and document every unsafe invariant.
 - Migrate one kernel subsystem per PR; retain the existing implementation until parity is demonstrated.
-- Progress: task context, task manager, task runtime bookkeeping, guarded kernel stacks and virtual range allocation are in Rust behind the original C headers. Syscall decoding and `write` argument validation moved to `rust/kernel/src/syscall_args.rs` (Dec 14, 2026); the C dispatcher keeps the live-state checks and the user copy, and a C parity test checks the Rust constants against the C headers. The user-process launch fields are now private behind the lifecycle API in `user_process.h`, with a build check that keeps their layout header out of other kernel code (Dec 14, 2026). The frames behind the initial frame's code and stack pages are now pinned while a process is bound to a scheduler task (Dec 14, 2026). Next kernel-core candidate: the live dispatcher checks once the scheduler and process structures have Rust views.
+- Progress: task context, task manager, task runtime bookkeeping, guarded kernel stacks and virtual range allocation are in Rust behind the original C headers. Syscall decoding and `write` argument validation moved to `rust/kernel/src/syscall_args.rs` (Dec 14, 2026); the C dispatcher keeps the live-state checks and the user copy, and a C parity test checks the Rust constants against the C headers. The user-process launch fields are now private behind the lifecycle API in `user_process.h`, with a build check that keeps their layout header out of other kernel code (Dec 14, 2026). The frames behind the initial frame's code and stack pages are now pinned while a process is bound to a scheduler task (Dec 14, 2026). Next kernel-core candidate: the live dispatcher checks once the scheduler and process structures have Rust views. Further Rust ports now include the legacy PIC/PIT setup, PS/2 controller and mouse/keyboard paths, pointer queue, virtio PCI/transport/queue/block/GPU code, display interface, Intel HD Audio driver layers, storage/filesystem parsers and writers, and the WRAITH library. These ports do not mean the full kernel has been migrated; C remains substantial, including much of the desktop and live kernel integration.
 
 **Exit criteria:** each migrated component has parity tests, documented FFI boundaries, no unexplained unsafe blocks, and passes the same QEMU runtime checks.
 
@@ -121,6 +137,8 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 - Add GPU drivers, ending with real Nvidia, AMD and Intel support. Design (Dec 15, 2026): `docs/architecture/gpu-drivers.md`. Order: a Rust display-driver interface with the GOP framebuffer as its first implementation; virtio-gpu 2D in QEMU; a native GPU memory and command interface; one open driver (Intel or AMD) through a Linux kernel interface shim; then Nvidia through its open kernel modules and GSP firmware. Nvidia's Windows kernel driver (WDDM) will not be loaded. The Nvidia app may later open under the Windows layer (P7), with its telemetry blocked by default, but its driver installs cannot work. Nothing here runs on real GPUs yet; QEMU only.
 - Add audio drivers and an audio core under the Desktop's audio menu. Design: `docs/architecture/audio.md`. Steps: the audio engine in Rust (device list, default output and input, volume, mute, surround setting, driver details), the real backend for the Desktop's audio menu interface, behind `kernel/x86_64/audio_engine.h` (Dec 15, 2026); then an Intel HD Audio driver for QEMU (find it and start it, listing its outputs and inputs, and play a test tone in QEMU: done Dec 15, 2026); then volume applied to playback; StarstruckOS virtual surround for headphones, computed on the device with no measured data or licence ties; a driver management list (like Device Manager) with safe turn off/on; later microphone input and virtio-sound. Missing audio hardware never blocks boot.
 
+Current driver status (Dec 16): QEMU virtio-gpu 2D now displays the desktop, and QEMU Intel HD Audio supports device discovery, a recorded test tone, volume/mute, virtual surround and output-driver restart. PS/2 keyboard/mouse and PIC/PIT components have Rust implementations. These are emulator-backed milestones, not physical GPU/audio/input support. Networking remains unimplemented.
+
 **Exit criteria:** network and storage functionality is tested in QEMU with fault injection and does not compromise boot, isolation or low-memory behavior.
 
 ### P5 — Fyxa Sentinel and secure updates
@@ -133,14 +151,17 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 - Add first-boot setup: the screens that run once after installation to create the owner's local, anonymous account and record their choices, with every privacy, network and Fyxa-acting setting off by default and Fyxa's permissions granted by the owner. Design (Dec 14, 2026): `docs/security/FIRST_BOOT_SETUP.md`. Done: the defaults file `etc/starstruckos/setup-defaults.conf`, checked in `make test` so that no privacy, network or Fyxa-acting setting can default to on; and the setup-state record with its dual-slot selection and boot decision (`rust/kernel/src/setup_state.rs`, host-tested, not yet wired to storage); and Fyxa's permission rules with the executor's per-step check (`rust/kernel/src/fyxa_grants.rs`, host-tested); and the setup flow's screen order and Back/Next/Skip/Change/Finish rules (`rust/kernel/src/setup_flow.rs`, host-tested); and the name rules for user, display and computer names (`rust/kernel/src/account_names.rs`, host-tested). The pure-logic pieces are done; the working setup needs persistent storage (P1), credentials and the privileged broker (P3), and the desktop's screens.
 - Add Fyxa WRAITH (Watchful Realtime Analysis and Integrity Threat Hunter), the built-in antivirus: launch checks for programs, local scans for known malware, quarantine and restore, all on the device with no cloud lookups. Definitions arrive inside signed update bundles. Design (Dec 15, 2026): `docs/security/WRAITH.md`. The pure-logic library comes first (`rust/wraith`); the service needs processes and the broker (P3), Storage's "from outside" mark and quarantine area (P1), and the desktop's Protection screen.
 
+Additional status (Dec 16): UEFI boot signature enforcement is integrated; signed update-bundle verification and A/B slot decision logic exist; setup defaults, setup-flow rules, account-name validation and Fyxa permission checks have host tests. WRAITH has a Rust core for definitions, matching, launch decisions and quarantine metadata. These are not yet an end-to-end secure updater, installed first-boot experience, WRAITH service or Sentinel recovery environment. The A/B state is not yet fully wired to durable protected storage and a health checkpoint.
+
 **Exit criteria:** simulated failed boots enter recovery, diagnostics work without a model, and repairs cannot modify protected/user data outside the authorized transaction.
 
 ### P6 — Desktop completion and performance validation
 
 - Complete the native application/service model and persistent user settings.
 - Build the built-in apps people expect from Windows and Linux: Settings (the control panel), Task Manager, File Explorer improvements, Updates and Security pages, then Notepad and Calculator. Each app is small (under 4 KiB of state, no heap), private (nothing leaves the machine; privacy settings start off) and a thin screen over the kernel's and the security work's own interfaces. Plan, app list and the kernel and security interfaces still missing: `docs/architecture/builtin-apps.md`.
-- Add a production compositor/display path, robust text editing, and a network-capable browser only after the network stack is ready.
-- Integrate the existing sound theme through a user-space audio service; missing audio hardware must not block boot. The audio core (mixer and surround) runs inside the kernel until processes and IPC exist (P3), then moves into this service with the same calls (`docs/architecture/audio.md`).
+- Progress (Dec 15–16): the glass shell, Start menu/orb, taskbar app indicators, Settings, Task Manager, Notepad, Calculator and Explorer-to-Notepad text-file opening are merged. The QEMU virtio-gpu path now displays the desktop. Updates/Security pages exist, but their data and actions are still partly placeholders/contracts. Fyxa mascot integration is in draft PR #287 and awaits the owner's approval.
+- Remaining: a production compositor/display protocol, robust text editing, true user-space app lifecycle and a network-capable browser only after the network stack is ready.
+- The QEMU HD Audio driver and Desktop sound controls now have an integrated kernel-side prototype (discovery, test playback, volume/mute, surround and restart). Remaining: move the audio engine to a user-space service after process/IPC foundations mature, add microphone capture and test physical devices; missing audio hardware must not block boot. The audio core (mixer and surround) runs inside the kernel until processes and IPC exist (P3), then moves into this service with the same calls (`docs/architecture/audio.md`).
 - Publish reproducible benchmarks for boot-to-interactive time, idle/loaded RAM, input latency, frame pacing, scheduler latency, syscalls, storage and power.
 - Compare against named systems on equivalent hardware and publish scripts, build IDs, compiler versions, raw data, medians and tail distributions.
 
@@ -160,16 +181,22 @@ Goal: run ordinary Windows `.exe` programs as unprivileged applications next to 
 
 ## 4. Immediate implementation sequence
 
-The next code milestone should be **P1.1: Rust block-device contract and host tests**. It is deliberately narrower than adding a filesystem or driver immediately. It creates a testable boundary for persistent storage without tying the kernel to one device or on-disk format.
+The next milestone is **P1.5: finish ext2 write integration in QEMU**, not the block-device contract. The block contract, QEMU virtio-blk path, partition parser and FAT persistence test already exist.
 
-Suggested PR sequence:
+Recommended sequence:
 
-1. `storage: define checked Rust block-device contract`
-2. `storage: add host tests and fuzzable range validation`
-3. `storage: add QEMU virtual block-device test backend`
-4. `storage: implement and test first persistent filesystem`
+1. **Ext2 QEMU persistence:** attach a disposable writable ext2 image, write a file through the Rust ext2 implementation, flush, reboot the same image, read it back, and verify with `e2fsck`/`debugfs`. Keep unsupported ext2/ext3/ext4 features explicitly refused.
+2. **Storage-to-VFS integration:** define mount policy and ownership; keep system/recovery volumes separate; mount user data read-only by default until an explicit, tested write policy is in place. Preserve RAM VFS as early-boot and recovery fallback.
+3. **Process launch and handle transfer:** implement the next P3 step so one unprivileged program can launch another and pass only explicitly selected, rights-reduced handles. Add wait/exit/reap tests and enforce address-space ownership.
+4. **Privilege and service foundation:** complete credentials, authenticated IPC, default-deny privileged broker, service manager and resource limits before allowing desktop apps or WRAITH to perform privileged operations.
+5. **Driver contracts and networking:** unify keyboard/mouse events, then implement virtio-net and a separately tested network stack. Keep browser and App Store network functions disabled until the complete path exists.
+6. **Audio and display hardening:** keep current QEMU virtio-gpu and HDA paths behind stable interfaces; add reset/error tests and only then move audio into a user-space service.
+7. **Security integration:** connect A/B slot logic, signed update bundles, protected boot-state persistence and a real health checkpoint. Build the independent Sentinel recovery image before enabling repair automation.
+8. **WRAITH service:** integrate the existing Rust library only after process isolation, read-only file handles, trusted launch prompts and protected quarantine storage exist.
+9. **Desktop integration:** replace placeholder settings data with real service-backed state, complete text editing and native application lifecycle, then make the browser network-capable.
+10. **Physical hardware validation:** after QEMU contracts are stable, create a controlled hardware matrix. Do not infer physical GPU/audio/storage support from emulator success.
 
-Do not start package installation, user-account persistence, or system-update transactions until the storage, process-isolation, privilege-broker and rollback prerequisites exist. Windows program execution (P7 beyond W1) likewise waits for persistent storage and the general process loader.
+Windows `.exe` compatibility remains a long-term independent program (P7). Do not let it displace the storage, process, driver, security and networking dependencies above.
 
 ## 5. Definition of done for every milestone
 
