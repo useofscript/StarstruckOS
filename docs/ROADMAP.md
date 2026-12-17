@@ -1,6 +1,6 @@
 # StarstruckOS Roadmap
 
-**Status reviewed:** 2026-12-14  
+**Status reviewed:** 2026-12-17  
 **Default branch:** `main`  
 **Direction:** Rust-first, x86-64, UEFI-first, privacy-first, low-memory, performance-measured.
 
@@ -160,16 +160,17 @@ Goal: run ordinary Windows `.exe` programs as unprivileged applications next to 
 
 ## 4. Immediate implementation sequence
 
-The next code milestone should be **P1.1: Rust block-device contract and host tests**. It is deliberately narrower than adding a filesystem or driver immediately. It creates a testable boundary for persistent storage without tying the kernel to one device or on-disk format.
+The next storage milestone is **P1: exercise the existing ext2 write path through the real QEMU UEFI boot flow**. FAT16/FAT32 already have a controlled write path with flush ordering, crash-injection host tests, and a two-boot persistence check on a disposable QEMU disk. The ext2 write implementation has host-side crash tests; the remaining integration step is to prove it against the QEMU virtio-blk path without weakening the existing FAT and read-only filesystem checks.
 
 Suggested PR sequence:
 
-1. `storage: define checked Rust block-device contract`
-2. `storage: add host tests and fuzzable range validation`
-3. `storage: add QEMU virtual block-device test backend`
-4. `storage: implement and test first persistent filesystem`
+1. Add a dedicated writable ext2 partition to the disposable QEMU test image; never use a host disk.
+2. Exercise create, replace, and delete operations through the kernel's block-device and filesystem interfaces.
+3. Verify flush ordering and reboot persistence; inspect the image after QEMU exits with standard ext2 tools.
+4. Keep the FAT path and all read-only FAT/exFAT/NTFS tests green, including refusal paths for unsupported or unsafe writes.
+5. Document the exact ext2 feature limits and failure behavior before exposing ext2 writes to ordinary applications.
 
-Do not start package installation, user-account persistence, or system-update transactions until the storage, process-isolation, privilege-broker and rollback prerequisites exist. Windows program execution (P7 beyond W1) likewise waits for persistent storage and the general process loader.
+Do not start package installation, user-account persistence, or system-update transactions until storage, process isolation, the privilege broker, and rollback prerequisites exist. Windows program execution (P7 beyond W1) likewise waits for persistent storage and the general process loader.
 
 ## 5. Definition of done for every milestone
 
