@@ -1,10 +1,6 @@
 # GPU drivers and vendor GPU support
 
-**Status:** design, written 2026-12-15. StarstruckOS has no GPU driver today.
-It draws with the CPU into the UEFI GOP framebuffer that the firmware leaves
-behind (`kernel/x86_64/renderer2d.c`). Everything has only run under QEMU.
-Real Nvidia, AMD or Intel GPU support is years of work away, and this document
-says so plainly rather than promising it.
+**Status (Dec 16, 2026):** a Rust display-driver contract, a QEMU virtio-gpu 2D driver, and a desktop output path through that virtual GPU are implemented and tested under QEMU. The software renderer remains the fallback. This is not a physical GPU driver: real Intel, AMD and Nvidia support remains future work, and everything in this document has only been exercised in QEMU.
 
 ## The question
 
