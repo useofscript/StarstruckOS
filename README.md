@@ -6,7 +6,7 @@
 
 <img src="assets/brand/fyxa/fyxa-standing.png" alt="Fyxa, the StarstruckOS mascot: a white robot bunny girl with cyan-striped ears and glowing blue eyes" width="180" align="right">
 
-**Fyxa** is the StarstruckOS mascot, a robot bunny girl brought over from the [Sysfix](https://github.com/Guts-Bolts/Sysfix) project. She waves hello in the welcome window, keeps you company in Settings (About, Fyxa and Updates), and will greet you on the first-boot setup screens. Her art is in [`assets/brand/fyxa`](assets/brand/fyxa).
+**Fyxa** is the StarstruckOS mascot, a robot bunny girl brought over from the [Sysfix](https://github.com/Guts-Bolts/Sysfix) project. She waves hello in the welcome window and appears in Settings (About, Fyxa and Updates). The first-boot setup screens are not integrated yet. Her art is in [`assets/brand/fyxa`](assets/brand/fyxa).
 
 <br clear="right">
 
