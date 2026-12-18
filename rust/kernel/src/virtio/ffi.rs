@@ -2074,6 +2074,79 @@ mod tests {
         );
     }
 
+    /// A GPT disk with one writable ext2 partition and an empty
+    /// /starstruck directory, matching the filesystem path used by QEMU.
+    fn writable_ext2_disk() -> crate::storage::partition::tests::Disk {
+        use crate::storage::ext2::tests::Image;
+        use crate::storage::partition::tests::Gpt;
+
+        let mut image = Image::new(1024, 512);
+        image.add_dir(2, b"starstruck");
+        let bytes = image.finish();
+        let mut disk = Gpt::new(12000)
+            .entry(0, 2200, 2200 + 1023)
+            .build();
+        disk.bytes[2200 * SECTOR_SIZE..][..bytes.len()].copy_from_slice(&bytes);
+        disk.allow_writes();
+        disk
+    }
+
+    #[test]
+    fn ext2_file_write_creates_then_replaces_only_inside_the_partition() {
+        let mut disk = writable_ext2_disk();
+        let before = disk.bytes.clone();
+        let first = b"STARSTRUCK EXT2 WRITE MARKER\nboot count: 1\n";
+        let result = write_volume_file(
+            &mut disk,
+            FS_KIND_EXT2,
+            b"/starstruck/boot.txt",
+            first,
+            |_| 0,
+        )
+        .unwrap();
+        assert_eq!(
+            result,
+            VirtioBlkFileWriteFfi {
+                partition_index: 0,
+                format: FORMAT_EXT2,
+                action: FILE_WRITE_CREATED,
+                bytes_written: first.len() as u32,
+            }
+        );
+
+        let second = b"STARSTRUCK EXT2 WRITE MARKER\nboot count: 2\n";
+        let result = write_volume_file(
+            &mut disk,
+            FS_KIND_EXT2,
+            b"/starstruck/boot.txt",
+            second,
+            |_| 0,
+        )
+        .unwrap();
+        assert_eq!(
+            (result.action, result.bytes_written),
+            (FILE_WRITE_REPLACED, second.len() as u32)
+        );
+
+        let partition = 2200 * SECTOR_SIZE..(2200 + 1024) * SECTOR_SIZE;
+        for (index, (actual, original)) in disk.bytes.iter().zip(&before).enumerate() {
+            if !partition.contains(&index) {
+                assert_eq!(actual, original, "write escaped ext2 partition at byte {index}");
+            }
+        }
+        let mut fs = Ext2FileSystem::mount(
+            PartitionDevice::new(&mut disk, crate::storage::partition::tests::Partition {
+                table_index: 0,
+                start_lba: 2200,
+                sector_count: 1024,
+            }).unwrap()
+        ).unwrap();
+        let node = fs.lookup(b"/starstruck/boot.txt").unwrap();
+        let mut actual = [0u8; 64];
+        let read = fs.read(&node, 0, &mut actual).unwrap();
+        assert_eq!(&actual[..read], second);
+    }
+
     #[test]
     fn file_write_creates_a_file_with_a_long_name() {
         let mut disk = writable_fat_disk();
