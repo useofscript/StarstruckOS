@@ -1113,7 +1113,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@sfdisk -q -V $(BUILD)/virtio-blk-writable.img >/dev/null || { echo "writable scratch partition table damaged"; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk no boot file from an earlier boot" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: no boot file on the fresh writable disk"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk FAT16 volume on partition 1; created /STARSTRUCK/BOOT.TXT with boot count 1: 43 bytes written, flushed and read back; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk FAT write"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@dd if=$(BUILD)/virtio-blk-writable.img of=$(BUILD)/virtio-blk-writable-fat16.img bs=512 skip=2048 count=3000 status=none
+	@dd if=$(BUILD)/virtio-blk-writable.img of=$(BUILD)/virtio-blk-writable-fat16.img bs=512 skip=2048 count=4600 status=none
 	@fsck.fat -n $(BUILD)/virtio-blk-writable-fat16.img >$(BUILD)/virtio-blk-fsck.log 2>&1 || { echo "fsck.fat found problems on the volume the kernel wrote"; cat $(BUILD)/virtio-blk-fsck.log; exit 1; }
 	@LC_ALL=C.UTF-8 mtype -i $(BUILD)/virtio-blk-writable-fat16.img ::/STARSTRUCK/BOOT.TXT > $(BUILD)/virtio-blk-boot-actual.txt || { echo "mtools could not read the file the kernel wrote"; exit 1; }
 	@cmp -s $(BUILD)/virtio-blk-boot-expected.txt $(BUILD)/virtio-blk-boot-actual.txt || { echo "file written at boot has the wrong contents"; cat $(BUILD)/virtio-blk-boot-actual.txt; exit 1; }
@@ -1139,7 +1139,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: virtio-blk read /STARSTRUCK/BOOT.TXT from an earlier boot; boot count 1; device reset" $(BUILD)/uefi-reboot-debug.log || { echo "Second boot did not read the file the first boot wrote"; cat $(BUILD)/uefi-reboot-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk FAT16 volume on partition 1; replaced /STARSTRUCK/BOOT.TXT with boot count 2: 43 bytes written, flushed and read back; device reset" $(BUILD)/uefi-reboot-debug.log || { echo "Second boot did not replace the boot file"; cat $(BUILD)/uefi-reboot-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: no HD Audio controller found; sound stays off" $(BUILD)/uefi-reboot-debug.log || { echo "Second boot (no sound card) did not report missing audio"; cat $(BUILD)/uefi-reboot-debug.log; exit 1; }
-	@dd if=$(BUILD)/virtio-blk-writable.img of=$(BUILD)/virtio-blk-writable-fat16.img bs=512 skip=2048 count=3000 status=none
+	@dd if=$(BUILD)/virtio-blk-writable.img of=$(BUILD)/virtio-blk-writable-fat16.img bs=512 skip=2048 count=4600 status=none
 	@fsck.fat -n $(BUILD)/virtio-blk-writable-fat16.img >$(BUILD)/virtio-blk-fsck.log 2>&1 || { echo "fsck.fat found problems after the second boot"; cat $(BUILD)/virtio-blk-fsck.log; exit 1; }
 	@LC_ALL=C.UTF-8 mtype -i $(BUILD)/virtio-blk-writable-fat16.img ::/STARSTRUCK/BOOT.TXT > $(BUILD)/virtio-blk-boot-actual.txt || { echo "mtools could not read the file after the second boot"; exit 1; }
 	@cmp -s $(BUILD)/virtio-blk-reboot-expected.txt $(BUILD)/virtio-blk-boot-actual.txt || { echo "file after the second boot has the wrong contents"; cat $(BUILD)/virtio-blk-boot-actual.txt; exit 1; }
