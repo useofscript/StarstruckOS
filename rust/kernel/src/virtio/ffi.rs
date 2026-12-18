@@ -2134,17 +2134,16 @@ mod tests {
                 assert_eq!(actual, original, "write escaped ext2 partition at byte {index}");
             }
         }
-        let mut fs = Ext2FileSystem::mount(
-            PartitionDevice::new(&mut disk, crate::storage::partition::tests::Partition {
-                table_index: 0,
-                start_lba: 2200,
-                sector_count: 1024,
-            }).unwrap()
-        ).unwrap();
-        let node = fs.lookup(b"/starstruck/boot.txt").unwrap();
-        let mut actual = [0u8; 64];
-        let read = fs.read(&node, 0, &mut actual).unwrap();
-        assert_eq!(&actual[..read], second);
+        let read_back = read_volume_file(
+            &mut disk,
+            VolumeKind::Ext2,
+            b"/starstruck/boot.txt",
+            |_| 0,
+        )
+        .unwrap();
+        assert_eq!(read_back.format, FORMAT_EXT2);
+        assert_eq!(read_back.file_size, second.len() as u64);
+        assert_eq!(&read_back.data[..read_back.bytes_read as usize], second);
     }
 
     #[test]
