@@ -1173,6 +1173,7 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_file_write(
         && path_len != 0
         && path_len <= FILE_READ_MAX_PATH
         && data_len <= FILE_WRITE_MAX_DATA
+        && matches!(kind, FS_KIND_FAT | FS_KIND_EXT2)
         && (data_len == 0 || !data.is_null());
     if !arguments_ok {
         if !detail_out.is_null() {
