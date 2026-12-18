@@ -368,7 +368,7 @@ impl Default for VirtioBlkFileReadFfi {
 pub struct VirtioBlkFileWriteFfi {
     /// Slot of the partition holding the volume in its table (0-based).
     pub partition_index: u32,
-    /// 16 or 32.
+    /// 16 or 32 for FAT; `FORMAT_EXT2` for ext2.
     pub format: u32,
     /// `FILE_WRITE_CREATED` or `FILE_WRITE_REPLACED`.
     pub action: u32,
@@ -720,10 +720,10 @@ fn verify_ext2_file<D: BlockDevice>(
     Ok(read == data.len() && back[..read] == *data)
 }
 
-/// Find the first partition holding a FAT16 or FAT32 volume and create the
-/// file at `path` with `data`, or replace it if it is already there; then
-/// read it back through a fresh read-only mount. Partitions in other formats,
-/// and FAT12 volumes (which the writer does not support), are skipped.
+/// Find the first partition holding the requested writable FAT16/FAT32 or
+/// ext2 volume and create the file at `path` with `data`, or replace it if it
+/// is already there; then read it back through a fresh read-only mount.
+/// Partitions in other formats, and FAT12 volumes, are skipped.
 ///
 /// Writes go only to blocks inside that partition. The caller decides
 /// whether the disk may be written at all.
