@@ -4429,7 +4429,7 @@ static int run_virtio_blk_operation(
             detail);
     else if (operation == VIRTIO_BLK_FILE_WRITE)
         *status = starstruck_rust_virtio_blk_file_write(&mmio, &queue_page, &request_page,
-            (const uint8_t *)file_job->target->path,
+            file_job->target->kind, (const uint8_t *)file_job->target->path,
             virtio_blk_string_length(file_job->target->path),
             file_job->data, file_job->data_length, &file_job->written, capacity, detail);
     else
