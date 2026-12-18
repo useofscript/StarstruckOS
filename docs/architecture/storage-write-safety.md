@@ -107,7 +107,7 @@ Done so far (`storage/ext2.rs`, host-tested):
 - Folder crash tests: across every crash state of creating a folder (with room in the parent's block and with the parent growing by a block) and of deleting one, the folder is there and empty or gone, other files read unchanged, and the parent's link count is never lower than its subfolders need. The only other damage is a leaked block or inode, or a count one too high.
 - Folder cross-check (local, Dec 14, 2026): on `mkfs.ext2 -d` images with 1 KiB and 4 KiB blocks, creating three nested folders with a file inside, deleting a folder that came with the image, creating 30 folders in a folder that `e2fsck -D` had indexed and deleting 10 of them, filling a new folder with 40 long-named files so it spans several blocks, emptying it and deleting it, and swapping one subfolder for another. `e2fsck -fn` found nothing to fix on either image, and `debugfs` showed the expected folders and read the file back byte for byte.
 
-Not done yet: writing to ext2 at boot.
+QEMU integration (Dec 18, 2026): `make test-uefi` now boots the kernel with an 8 MiB disposable writable GPT disk whose ext2 partition is separate from the FAT16 test partition. On the first boot the kernel creates `/starstruck/boot.txt`; on the second boot it reads the first boot's contents and replaces them. The host extracts the ext2 partition after each boot, runs `e2fsck -fn`, and checks the exact file contents with `debugfs`. The test also verifies that writes stay inside the ext2 partition and that the separate read-only disk remains unchanged. This is QEMU-only; no physical disk is accessed. File deletion and directory create/delete are still host-tested only, not yet exercised through the kernel's boot-time virtio path.
 
 ## Planned pull requests
 
@@ -119,4 +119,4 @@ Not done yet: writing to ext2 at boot.
 6. ext2: volume state and block and inode allocation. Done (host tests and `e2fsck` cross-check).
 7. ext2: create files. Done (host tests, crash test and `e2fsck` cross-check).
 8. ext2: replace and delete files. Done (host tests, crash tests and `e2fsck` cross-check).
-9. ext2: create and delete empty folders. Done (host tests, crash tests and `e2fsck` cross-check). Next: write a file to ext2 at boot in QEMU on the writable scratch image, as step 4 did for FAT.
+9. ext2: create and delete empty folders. Done (host tests, crash tests and `e2fsck` cross-check). Done: create/replace and two-boot persistence in QEMU on the writable scratch image. Next: exercise ext2 file deletion and empty-directory create/delete through the kernel's virtio path.

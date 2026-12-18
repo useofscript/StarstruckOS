@@ -123,7 +123,7 @@ _Static_assert(sizeof(struct starstruck_virtio_blk_file_read) == 88,
 
 struct starstruck_virtio_blk_file_write {
     uint32_t partition_index; /* 0-based slot in the partition table */
-    uint32_t format;          /* 16 or 32 */
+    uint32_t format;          /* 16 or 32 for FAT; STARSTRUCK_FORMAT_EXT2 for ext2 */
     uint32_t action;          /* STARSTRUCK_FILE_WRITE_* */
     uint32_t bytes_written;   /* also read back through a fresh mount */
 };
@@ -214,8 +214,9 @@ uint32_t starstruck_rust_virtio_blk_file_read(
 
 /*
  * Creates or replaces the file at `path` (8.3 names) with `data` (at most
- * STARSTRUCK_FILE_WRITE_MAX_DATA bytes) on the first FAT16 or FAT32 volume,
- * reads it back through a fresh mount, then resets the device. Writes only
+ * STARSTRUCK_FILE_WRITE_MAX_DATA bytes) on the first supported FAT16/FAT32
+ * or ext2 volume selected by `kind`, reads it back through a fresh mount, then
+ * resets the device. Writes only
  * if the device is writable, can flush, and sector 0 starts with the
  * writable scratch signature. Returns a STARSTRUCK_VIRTIO_BLK_* code.
  */
@@ -223,6 +224,7 @@ uint32_t starstruck_rust_virtio_blk_file_write(
     const struct starstruck_virtio_blk_mmio *mmio,
     const struct starstruck_virtio_dma_page *queue_page,
     const struct starstruck_virtio_dma_page *request_page,
+    uint32_t kind,
     const uint8_t *path,
     size_t path_len,
     const uint8_t *data,
