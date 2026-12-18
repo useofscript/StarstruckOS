@@ -681,6 +681,45 @@ fn verify_fat_file<D: BlockDevice>(device: D, path: &[u8], data: &[u8]) -> Resul
     Ok(read == data.len() && back[..read] == *data)
 }
 
+/// Create or replace one file on a writable ext2 volume, then mark it clean.
+/// A failed mutation is still followed by end_writes so a refused operation
+/// does not leave the volume dirty; an I/O failure poisons the mount.
+fn change_ext2_file<D: BlockDevice>(
+    fs: &mut Ext2FileSystem<D>,
+    path: &[u8],
+    data: &[u8],
+) -> Result<u32, FsError> {
+    fs.begin_writes()?;
+    let change = match fs.lookup(path) {
+        Ok(node) if node.kind == NodeKind::File => {
+            fs.replace_file(path, data).map(|()| FILE_WRITE_REPLACED)
+        }
+        Ok(_) => Err(FsError::NotAFile),
+        Err(FsError::NotFound) => fs.create_file(path, data).map(|()| FILE_WRITE_CREATED),
+        Err(error) => Err(error),
+    };
+    let ended = fs.end_writes();
+    let action = change?;
+    ended?;
+    Ok(action)
+}
+
+/// Read an ext2 file back through a fresh read-only mount and compare all bytes.
+fn verify_ext2_file<D: BlockDevice>(
+    device: D,
+    path: &[u8],
+    data: &[u8],
+) -> Result<bool, FsError> {
+    let mut fs = Ext2FileSystem::mount(device)?;
+    let node = fs.lookup(path)?;
+    if node.kind != NodeKind::File || node.size != data.len() as u64 {
+        return Ok(false);
+    }
+    let mut back = [0u8; FILE_WRITE_MAX_DATA];
+    let read = fs.read(&node, 0, &mut back[..data.len()])?;
+    Ok(read == data.len() && back[..read] == *data)
+}
+
 /// Find the first partition holding a FAT16 or FAT32 volume and create the
 /// file at `path` with `data`, or replace it if it is already there; then
 /// read it back through a fresh read-only mount. Partitions in other formats,
@@ -690,11 +729,12 @@ fn verify_fat_file<D: BlockDevice>(device: D, path: &[u8], data: &[u8]) -> Resul
 /// whether the disk may be written at all.
 fn write_volume_file<D: BlockDevice>(
     disk: &mut D,
+    kind: u32,
     path: &[u8],
     data: &[u8],
     io_detail: impl Fn(&D) -> u32,
 ) -> Result<VirtioBlkFileWriteFfi, (u32, u32)> {
-    if data.len() > FILE_WRITE_MAX_DATA {
+    if data.len() > FILE_WRITE_MAX_DATA || !matches!(kind, FS_KIND_FAT | FS_KIND_EXT2) {
         return Err((BLK_READ_BAD_ARGUMENT, 0));
     }
     let table = match read_partition_table(disk) {
@@ -706,27 +746,44 @@ fn write_volume_file<D: BlockDevice>(
         let outcome = (|| {
             let device = PartitionDevice::new_writable(&mut *disk, partition)
                 .map_err(|error| Err((BLK_PARTITION_INVALID, partition_error_code(error))))?;
-            let Some(mut fs) = mounted(FatFileSystem::mount(device))? else {
-                return Ok(None);
-            };
-            let format = match fs.fat_type() {
-                FatType::Fat12 => return Ok(None),
-                FatType::Fat16 => 16,
-                FatType::Fat32 => 32,
-            };
-            let action = change_fat_file(&mut fs, path, data).map_err(Ok)?;
-            let device = PartitionDevice::new(fs.into_device().into_parent(), partition)
-                .map_err(|error| Err((BLK_PARTITION_INVALID, partition_error_code(error))))?;
-            if !verify_fat_file(device, path, data).map_err(Ok)? {
-                return Err(Err((BLK_VERIFY_MISMATCH, 0)));
+            if kind == FS_KIND_FAT {
+                let Some(mut fs) = mounted(FatFileSystem::mount(device))? else {
+                    return Ok(None);
+                };
+                let format = match fs.fat_type() {
+                    FatType::Fat12 => return Ok(None),
+                    FatType::Fat16 => 16,
+                    FatType::Fat32 => 32,
+                };
+                let action = change_fat_file(&mut fs, path, data).map_err(Ok)?;
+                let device = PartitionDevice::new(fs.into_device().into_parent(), partition)
+                    .map_err(|error| Err((BLK_PARTITION_INVALID, partition_error_code(error))))?;
+                if !verify_fat_file(device, path, data).map_err(Ok)? {
+                    return Err(Err((BLK_VERIFY_MISMATCH, 0)));
+                }
+                Ok(Some(VirtioBlkFileWriteFfi {
+                    partition_index: partition.table_index,
+                    format,
+                    action,
+                    bytes_written: data.len() as u32,
+                }))
+            } else {
+                let Some(mut fs) = mounted(Ext2FileSystem::mount(device))? else {
+                    return Ok(None);
+                };
+                let action = change_ext2_file(&mut fs, path, data).map_err(Ok)?;
+                let device = PartitionDevice::new(fs.into_device().into_parent(), partition)
+                    .map_err(|error| Err((BLK_PARTITION_INVALID, partition_error_code(error))))?;
+                if !verify_ext2_file(device, path, data).map_err(Ok)? {
+                    return Err(Err((BLK_VERIFY_MISMATCH, 0)));
+                }
+                Ok(Some(VirtioBlkFileWriteFfi {
+                    partition_index: partition.table_index,
+                    format: FORMAT_EXT2,
+                    action,
+                    bytes_written: data.len() as u32,
+                }))
             }
-            Ok(Some(VirtioBlkFileWriteFfi {
-                partition_index: partition.table_index,
-                format,
-                action,
-                // At most `FILE_WRITE_MAX_DATA`, so this always fits.
-                bytes_written: data.len() as u32,
-            }))
         })();
         match outcome {
             Ok(Some(result)) => return Ok(result),
@@ -738,7 +795,6 @@ fn write_volume_file<D: BlockDevice>(
     }
     Err((BLK_FS_NOT_FOUND, 0))
 }
-
 fn dma_region(page: &VirtioDmaPageFfi) -> Option<DmaRegion> {
     if page.virt == 0
         || page.phys == 0
@@ -1103,6 +1159,7 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_file_write(
     mmio: *const VirtioBlkMmioFfi,
     queue_page: *const VirtioDmaPageFfi,
     request_page: *const VirtioDmaPageFfi,
+    kind: u32,
     path: *const u8,
     path_len: usize,
     data: *const u8,
@@ -1152,7 +1209,7 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_file_write(
         let detail = |disk: &VirtioBlockDevice<'_, '_, MmioBlkTransport>| {
             disk.last_error().map_or(DETAIL_BLOCK_LAYER, blk_error_code)
         };
-        let result = write_volume_file(&mut disk, path, data, detail)?;
+        let result = write_volume_file(&mut disk, kind, path, data, detail)?;
         // SAFETY: caller guarantees `result_out` is writable.
         unsafe { result_out.write(result) };
         Ok(())
