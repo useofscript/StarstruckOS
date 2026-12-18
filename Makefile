@@ -1049,14 +1049,14 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	sha256sum $(BUILD)/virtio-blk-scratch.img > $(BUILD)/virtio-blk-scratch.img.sha256; \
 	rm -f $(BUILD)/virtio-blk-writable.img; \
 	truncate -s 4M $(BUILD)/virtio-blk-writable.img; \
-	printf 'label: gpt\nfirst-lba: 34\nstart=2048, size=3000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-fat16"\nstart=5200, size=1024, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-ext2"\n' | sfdisk -q $(BUILD)/virtio-blk-writable.img; \
+	printf 'label: gpt\nfirst-lba: 34\nstart=2048, size=4600, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-fat16"\nstart=6800, size=1024, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-ext2"\n' | sfdisk -q $(BUILD)/virtio-blk-writable.img; \
 	printf 'STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK' | dd of=$(BUILD)/virtio-blk-writable.img conv=notrunc status=none; \
-	mkfs.vfat -F 16 -s 1 -i 53545232 -n STARWRITE --offset 2048 $(BUILD)/virtio-blk-writable.img 3000 >/dev/null; \
+	mkfs.vfat -F 16 -s 1 -i 53545232 -n STARWRITE --offset 2048 $(BUILD)/virtio-blk-writable.img 4600 >/dev/null; \
 	mmd -i $(BUILD)/virtio-blk-writable.img@@$$((2048 * 512)) ::/STARSTRUCK; \
 	mkdir -p $(BUILD)/virtio-blk-ext2-root/starstruck; \
 	truncate -s $$((512 * 1024)) $(BUILD)/virtio-blk-ext2.img; \
 	mke2fs -q -F -t ext2 -b 1024 -I 128 -d $(BUILD)/virtio-blk-ext2-root $(BUILD)/virtio-blk-ext2.img 512; \
-	dd if=$(BUILD)/virtio-blk-ext2.img of=$(BUILD)/virtio-blk-writable.img bs=512 seek=5200 conv=notrunc status=none; \
+	dd if=$(BUILD)/virtio-blk-ext2.img of=$(BUILD)/virtio-blk-writable.img bs=512 seek=6800 conv=notrunc status=none; \
 	printf 'STARSTRUCK BOOT WRITE MARKER\nboot count: 1\n' > $(BUILD)/virtio-blk-boot-expected.txt; \
 	printf 'STARSTRUCK BOOT WRITE MARKER\nboot count: 2\n' > $(BUILD)/virtio-blk-reboot-expected.txt; \
 	printf 'STARSTRUCK EXT2 VIRTIO WRITE MARKER\n' > $(BUILD)/virtio-blk-ext2-expected.txt; \
@@ -1118,7 +1118,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@LC_ALL=C.UTF-8 mtype -i $(BUILD)/virtio-blk-writable-fat16.img ::/STARSTRUCK/BOOT.TXT > $(BUILD)/virtio-blk-boot-actual.txt || { echo "mtools could not read the file the kernel wrote"; exit 1; }
 	@cmp -s $(BUILD)/virtio-blk-boot-expected.txt $(BUILD)/virtio-blk-boot-actual.txt || { echo "file written at boot has the wrong contents"; cat $(BUILD)/virtio-blk-boot-actual.txt; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk ext2 volume on partition 2; created /starstruck/boot.txt:" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: ext2 virtio write"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@dd if=$(BUILD)/virtio-blk-writable.img of=$(BUILD)/virtio-blk-writable-ext2.img bs=512 skip=5200 count=1024 status=none
+	@dd if=$(BUILD)/virtio-blk-writable.img of=$(BUILD)/virtio-blk-writable-ext2.img bs=512 skip=6800 count=1024 status=none
 	@e2fsck -fn $(BUILD)/virtio-blk-writable-ext2.img >$(BUILD)/virtio-blk-ext2-fsck.log 2>&1 || { echo "e2fsck found problems after the ext2 kernel write"; cat $(BUILD)/virtio-blk-ext2-fsck.log; exit 1; }
 	@debugfs -R "cat /starstruck/boot.txt" $(BUILD)/virtio-blk-writable-ext2.img > $(BUILD)/virtio-blk-ext2-actual.txt 2>$(BUILD)/virtio-blk-ext2-debugfs.log || { echo "debugfs could not read the ext2 file written by the kernel"; cat $(BUILD)/virtio-blk-ext2-debugfs.log; exit 1; }
 	@cmp -s $(BUILD)/virtio-blk-ext2-expected.txt $(BUILD)/virtio-blk-ext2-actual.txt || { echo "ext2 file written at boot has the wrong contents"; cat $(BUILD)/virtio-blk-ext2-actual.txt; exit 1; }
@@ -1144,7 +1144,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@LC_ALL=C.UTF-8 mtype -i $(BUILD)/virtio-blk-writable-fat16.img ::/STARSTRUCK/BOOT.TXT > $(BUILD)/virtio-blk-boot-actual.txt || { echo "mtools could not read the file after the second boot"; exit 1; }
 	@cmp -s $(BUILD)/virtio-blk-reboot-expected.txt $(BUILD)/virtio-blk-boot-actual.txt || { echo "file after the second boot has the wrong contents"; cat $(BUILD)/virtio-blk-boot-actual.txt; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk ext2 volume on partition 2; replaced /starstruck/boot.txt:" $(BUILD)/uefi-reboot-debug.log || { echo "Second boot did not replace the ext2 file"; cat $(BUILD)/uefi-reboot-debug.log; exit 1; }
-	@dd if=$(BUILD)/virtio-blk-writable.img of=$(BUILD)/virtio-blk-writable-ext2.img bs=512 skip=5200 count=1024 status=none
+	@dd if=$(BUILD)/virtio-blk-writable.img of=$(BUILD)/virtio-blk-writable-ext2.img bs=512 skip=6800 count=1024 status=none
 	@e2fsck -fn $(BUILD)/virtio-blk-writable-ext2.img >$(BUILD)/virtio-blk-ext2-fsck.log 2>&1 || { echo "e2fsck found problems after the second ext2 boot"; cat $(BUILD)/virtio-blk-ext2-fsck.log; exit 1; }
 	@debugfs -R "cat /starstruck/boot.txt" $(BUILD)/virtio-blk-writable-ext2.img > $(BUILD)/virtio-blk-ext2-actual.txt 2>$(BUILD)/virtio-blk-ext2-debugfs.log || { echo "debugfs could not read the ext2 file after reboot"; cat $(BUILD)/virtio-blk-ext2-debugfs.log; exit 1; }
 	@cmp -s $(BUILD)/virtio-blk-ext2-expected.txt $(BUILD)/virtio-blk-ext2-actual.txt || { echo "ext2 file after reboot has the wrong contents"; cat $(BUILD)/virtio-blk-ext2-actual.txt; exit 1; }
