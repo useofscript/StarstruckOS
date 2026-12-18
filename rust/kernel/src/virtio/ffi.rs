@@ -2032,8 +2032,14 @@ mod tests {
         let mut disk = writable_fat_disk();
         let before = disk.bytes.clone();
 
-        let result =
-            write_volume_file(&mut disk, FS_KIND_FAT, b"/STARSTRUCK/BOOT.TXT", b"first boot", |_| 0).unwrap();
+        let result = write_volume_file(
+            &mut disk,
+            FS_KIND_FAT,
+            b"/STARSTRUCK/BOOT.TXT",
+            b"first boot",
+            |_| 0,
+        )
+        .unwrap();
         assert_eq!(
             result,
             VirtioBlkFileWriteFfi {
@@ -2049,7 +2055,14 @@ mod tests {
         assert!(fat16.windows(10).any(|w| w == b"first boot"));
 
         let longer = [b'x'; FILE_WRITE_MAX_DATA];
-        let result = write_volume_file(&mut disk, FS_KIND_FAT, b"/starstruck/boot.txt", &longer, |_| 0).unwrap();
+        let result = write_volume_file(
+            &mut disk,
+            FS_KIND_FAT,
+            b"/starstruck/boot.txt",
+            &longer,
+            |_| 0,
+        )
+        .unwrap();
         assert_eq!(
             (result.action, result.bytes_written),
             (FILE_WRITE_REPLACED, FILE_WRITE_MAX_DATA as u32)
@@ -2150,8 +2163,14 @@ mod tests {
     #[test]
     fn file_write_creates_a_file_with_a_long_name() {
         let mut disk = writable_fat_disk();
-        let written =
-            write_volume_file(&mut disk, FS_KIND_FAT, b"/STARSTRUCK/Boot notes.txt", b"notes", |_| 0).unwrap();
+        let written = write_volume_file(
+            &mut disk,
+            FS_KIND_FAT,
+            b"/STARSTRUCK/Boot notes.txt",
+            b"notes",
+            |_| 0,
+        )
+        .unwrap();
         assert_eq!(written.action, FILE_WRITE_CREATED);
         assert_eq!(written.bytes_written, 5);
         // Reads stop at the first FAT volume, so take the FAT12 one away.
