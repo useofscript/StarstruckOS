@@ -2032,7 +2032,7 @@ mod tests {
         let before = disk.bytes.clone();
 
         let result =
-            write_volume_file(&mut disk, b"/STARSTRUCK/BOOT.TXT", b"first boot", |_| 0).unwrap();
+            write_volume_file(&mut disk, FS_KIND_FAT, b"/STARSTRUCK/BOOT.TXT", b"first boot", |_| 0).unwrap();
         assert_eq!(
             result,
             VirtioBlkFileWriteFfi {
@@ -2048,7 +2048,7 @@ mod tests {
         assert!(fat16.windows(10).any(|w| w == b"first boot"));
 
         let longer = [b'x'; FILE_WRITE_MAX_DATA];
-        let result = write_volume_file(&mut disk, b"/starstruck/boot.txt", &longer, |_| 0).unwrap();
+        let result = write_volume_file(&mut disk, FS_KIND_FAT, b"/starstruck/boot.txt", &longer, |_| 0).unwrap();
         assert_eq!(
             (result.action, result.bytes_written),
             (FILE_WRITE_REPLACED, FILE_WRITE_MAX_DATA as u32)
@@ -2078,7 +2078,7 @@ mod tests {
     fn file_write_creates_a_file_with_a_long_name() {
         let mut disk = writable_fat_disk();
         let written =
-            write_volume_file(&mut disk, b"/STARSTRUCK/Boot notes.txt", b"notes", |_| 0).unwrap();
+            write_volume_file(&mut disk, FS_KIND_FAT, b"/STARSTRUCK/Boot notes.txt", b"notes", |_| 0).unwrap();
         assert_eq!(written.action, FILE_WRITE_CREATED);
         assert_eq!(written.bytes_written, 5);
         // Reads stop at the first FAT volume, so take the FAT12 one away.
@@ -2113,7 +2113,7 @@ mod tests {
         ];
         for (path, data, expected) in cases {
             assert_eq!(
-                write_volume_file(&mut disk, path, data, |_| 0),
+                write_volume_file(&mut disk, FS_KIND_FAT, path, data, |_| 0),
                 Err(expected),
                 "{}",
                 std::string::String::from_utf8_lossy(path)
@@ -2131,7 +2131,7 @@ mod tests {
         let before = disk.bytes.clone();
         let writes = disk.writes;
         assert_eq!(
-            write_volume_file(&mut disk, b"/STARSTRUCK/BOOT.TXT", b"x", |_| 0),
+            write_volume_file(&mut disk, FS_KIND_FAT, b"/STARSTRUCK/BOOT.TXT", b"x", |_| 0),
             Err((BLK_FS_WRITE_REFUSED, 11))
         );
         assert_eq!(disk.writes, writes);
@@ -2140,7 +2140,7 @@ mod tests {
         // With only a FAT12 volume left, there is nothing to write to.
         disk.bytes[FAT16_BLOCKS.start * SECTOR_SIZE..][..SECTOR_SIZE].fill(0);
         assert_eq!(
-            write_volume_file(&mut disk, b"/STARSTRUCK/BOOT.TXT", b"x", |_| 0),
+            write_volume_file(&mut disk, FS_KIND_FAT, b"/STARSTRUCK/BOOT.TXT", b"x", |_| 0),
             Err((BLK_FS_NOT_FOUND, 0))
         );
         assert_eq!(disk.writes, writes);
@@ -2178,6 +2178,7 @@ mod tests {
                     ptr::null(),
                     &page,
                     &page,
+                    FS_KIND_FAT,
                     path,
                     path_len,
                     data,
