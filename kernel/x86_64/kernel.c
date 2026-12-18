@@ -4322,6 +4322,13 @@ static const struct virtio_blk_file_target virtio_blk_boot_file = {
     "STARSTRUCK BOOT WRITE MARKER\nboot count: "
 };
 
+/* A separate ext2 file is rewritten on each QEMU boot to prove create,
+ * replace, flush and remount behavior through the kernel-to-virtio path. */
+static const struct virtio_blk_file_target virtio_blk_ext2_write_file = {
+    STARSTRUCK_FS_KIND_EXT2, "ext2 write", "/starstruck/boot.txt",
+    "STARSTRUCK EXT2 VIRTIO WRITE MARKER"
+};
+
 /* Highest boot count the kernel writes; a larger stored count is refused. */
 #define VIRTIO_BLK_BOOT_COUNT_MAX 9999U
 
@@ -4733,6 +4740,44 @@ static void write_virtio_blk_boot_file(
 }
 
 /*
+ * Create the ext2 marker on the first QEMU boot and replace it on later boots.
+ * The Rust ext2 layer marks the volume unclean before mutation, flushes the
+ * file and metadata, marks it clean, and verifies it through a fresh mount.
+ */
+static void write_virtio_blk_ext2_file(
+    const struct virtio_probe_function *function,
+    const struct starstruck_virtio_probe_result *layout)
+{
+    static const uint8_t data[] = "STARSTRUCK EXT2 VIRTIO WRITE MARKER\\n";
+    struct virtio_blk_file_job job;
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+
+    job.target = &virtio_blk_ext2_write_file;
+    job.data = data;
+    job.data_length = sizeof(data) - 1U;
+    job.written.partition_index = 0U;
+    job.written.format = 0U;
+    job.written.action = 0U;
+    job.written.bytes_written = 0U;
+    if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_FILE_WRITE, 0, 0, &job,
+            &capacity, &detail, &status))
+        return;
+    if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure(job.target->label, status, detail);
+        return;
+    }
+    debug_write("STARSTRUCKOS: virtio-blk ext2 volume on partition ");
+    debug_write_u64((uint64_t)job.written.partition_index + 1U);
+    debug_write(job.written.action == STARSTRUCK_FILE_WRITE_CREATED ? "; created " : "; replaced ");
+    debug_write(job.target->path);
+    debug_write(": ");
+    debug_write_u64(job.written.bytes_written);
+    debug_write(" bytes written, flushed and read back; device reset\\r\\n");
+}
+
+/*
  * Reads sector 0 of one virtio-blk device, then resets it. If, and only if,
  * sector 0 carries the writable scratch signature, a second session writes a
  * test pattern to three sectors and reads it back, and a third writes a file
@@ -4794,6 +4839,7 @@ static void exercise_virtio_blk_device(
     debug_write_u64(VIRTIO_BLK_SCRATCH_TEST_SECTOR + 2U);
     debug_write(" written, flushed and verified; device reset\r\n");
     write_virtio_blk_boot_file(function, layout);
+    write_virtio_blk_ext2_file(function, layout);
 }
 
 static void exercise_virtio_blk_devices(const struct virtio_probe_summary *summary)
