@@ -1049,7 +1049,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	sha256sum $(BUILD)/virtio-blk-scratch.img > $(BUILD)/virtio-blk-scratch.img.sha256; \
 	rm -f $(BUILD)/virtio-blk-writable.img; \
 	truncate -s 4M $(BUILD)/virtio-blk-writable.img; \
-	printf 'label: gpt\\nfirst-lba: 34\\nstart=2048, size=3000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-fat16"\\nstart=5200, size=1024, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-ext2"\\n' | sfdisk -q $(BUILD)/virtio-blk-writable.img; \
+	printf 'label: gpt\nfirst-lba: 34\nstart=2048, size=3000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-fat16"\nstart=5200, size=1024, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-ext2"\n' | sfdisk -q $(BUILD)/virtio-blk-writable.img; \
 	printf 'STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK' | dd of=$(BUILD)/virtio-blk-writable.img conv=notrunc status=none; \
 	mkfs.vfat -F 16 -s 1 -i 53545232 -n STARWRITE --offset 2048 $(BUILD)/virtio-blk-writable.img 3000 >/dev/null; \
 	mmd -i $(BUILD)/virtio-blk-writable.img@@$$((2048 * 512)) ::/STARSTRUCK; \
@@ -1057,9 +1057,9 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	truncate -s $$((512 * 1024)) $(BUILD)/virtio-blk-ext2.img; \
 	mke2fs -q -F -t ext2 -b 1024 -I 128 -d $(BUILD)/virtio-blk-ext2-root $(BUILD)/virtio-blk-ext2.img 512; \
 	dd if=$(BUILD)/virtio-blk-ext2.img of=$(BUILD)/virtio-blk-writable.img bs=512 seek=5200 conv=notrunc status=none; \
-	printf 'STARSTRUCK BOOT WRITE MARKER\\nboot count: 1\\n' > $(BUILD)/virtio-blk-boot-expected.txt; \
-	printf 'STARSTRUCK BOOT WRITE MARKER\\nboot count: 2\\n' > $(BUILD)/virtio-blk-reboot-expected.txt; \
-	printf 'STARSTRUCK EXT2 VIRTIO WRITE MARKER\\n' > $(BUILD)/virtio-blk-ext2-expected.txt; \
+	printf 'STARSTRUCK BOOT WRITE MARKER\nboot count: 1\n' > $(BUILD)/virtio-blk-boot-expected.txt; \
+	printf 'STARSTRUCK BOOT WRITE MARKER\nboot count: 2\n' > $(BUILD)/virtio-blk-reboot-expected.txt; \
+	printf 'STARSTRUCK EXT2 VIRTIO WRITE MARKER\n' > $(BUILD)/virtio-blk-ext2-expected.txt; \
 	set +e; timeout 15s qemu-system-x86_64 -cpu max -machine q35 -m 256 \
 		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd \
