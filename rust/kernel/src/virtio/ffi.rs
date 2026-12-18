@@ -705,11 +705,7 @@ fn change_ext2_file<D: BlockDevice>(
 }
 
 /// Read an ext2 file back through a fresh read-only mount and compare all bytes.
-fn verify_ext2_file<D: BlockDevice>(
-    device: D,
-    path: &[u8],
-    data: &[u8],
-) -> Result<bool, FsError> {
+fn verify_ext2_file<D: BlockDevice>(device: D, path: &[u8], data: &[u8]) -> Result<bool, FsError> {
     let mut fs = Ext2FileSystem::mount(device)?;
     let node = fs.lookup(path)?;
     if node.kind != NodeKind::File || node.size != data.len() as u64 {
@@ -2097,9 +2093,7 @@ mod tests {
         let mut image = Image::new(1024, 512);
         image.add_dir(2, b"starstruck");
         let bytes = image.finish();
-        let mut disk = Gpt::new(12000)
-            .entry(0, 2200, 2200 + 1023)
-            .build();
+        let mut disk = Gpt::new(12000).entry(0, 2200, 2200 + 1023).build();
         disk.bytes[2200 * SECTOR_SIZE..][..bytes.len()].copy_from_slice(&bytes);
         disk.allow_writes();
         disk
@@ -2145,16 +2139,14 @@ mod tests {
         let partition = 2200 * SECTOR_SIZE..(2200 + 1024) * SECTOR_SIZE;
         for (index, (actual, original)) in disk.bytes.iter().zip(&before).enumerate() {
             if !partition.contains(&index) {
-                assert_eq!(actual, original, "write escaped ext2 partition at byte {index}");
+                assert_eq!(
+                    actual, original,
+                    "write escaped ext2 partition at byte {index}"
+                );
             }
         }
-        let read_back = read_volume_file(
-            &mut disk,
-            VolumeKind::Ext2,
-            b"/starstruck/boot.txt",
-            |_| 0,
-        )
-        .unwrap();
+        let read_back =
+            read_volume_file(&mut disk, VolumeKind::Ext2, b"/starstruck/boot.txt", |_| 0).unwrap();
         assert_eq!(read_back.format, FORMAT_EXT2);
         assert_eq!(read_back.file_size, second.len() as u64);
         assert_eq!(&read_back.data[..read_back.bytes_read as usize], second);
