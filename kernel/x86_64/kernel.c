@@ -2562,7 +2562,7 @@ static void desktop_pointer_event(
                         starstruck_desktop_manager_state.active_app ==
                             STARSTRUCK_DESKTOP_APP_TERMINAL))
                     kernel_panic("unable to update terminal keyboard focus");
-                debug_write("STARSTRUCKOS: active desktop app changed\\r\\n");
+                debug_write("STARSTRUCKOS: active desktop app changed\r\n");
             }
             return;
         }
@@ -4748,7 +4748,7 @@ static void write_virtio_blk_ext2_file(
     const struct virtio_probe_function *function,
     const struct starstruck_virtio_probe_result *layout)
 {
-    static const uint8_t data[] = "STARSTRUCK EXT2 VIRTIO WRITE MARKER\\n";
+    static const uint8_t data[] = "STARSTRUCK EXT2 VIRTIO WRITE MARKER\n";
     struct virtio_blk_file_job job;
     uint64_t capacity = 0U;
     uint32_t detail = 0U;
@@ -4774,7 +4774,7 @@ static void write_virtio_blk_ext2_file(
     debug_write(job.target->path);
     debug_write(": ");
     debug_write_u64(job.written.bytes_written);
-    debug_write(" bytes written, flushed and read back; device reset\\r\\n");
+    debug_write(" bytes written, flushed and read back; device reset\r\n");
 }
 
 /*
