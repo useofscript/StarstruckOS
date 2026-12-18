@@ -123,7 +123,7 @@ _Static_assert(sizeof(struct starstruck_virtio_blk_file_read) == 88,
 
 struct starstruck_virtio_blk_file_write {
     uint32_t partition_index; /* 0-based slot in the partition table */
-    uint32_t format;          /* 16 or 32 */
+    uint32_t format;          /* 16 or 32 for FAT; STARSTRUCK_FORMAT_EXT2 for ext2 */
     uint32_t action;          /* STARSTRUCK_FILE_WRITE_* */
     uint32_t bytes_written;   /* also read back through a fresh mount */
 };
