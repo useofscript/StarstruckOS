@@ -4780,9 +4780,9 @@ static void write_virtio_blk_ext2_file(
 /*
  * Reads sector 0 of one virtio-blk device, then resets it. If, and only if,
  * sector 0 carries the writable scratch signature, a second session writes a
- * test pattern to three sectors and reads it back, and a third writes a file
- * to its FAT16 volume (Rust re-checks the signature each time and refuses
- * read-only devices). Any other disk is left untouched. Under
+ * test pattern to three sectors and then writes files to its FAT16 and ext2
+ * volumes (Rust re-checks the signature each time and refuses read-only
+ * devices). Any other disk is left untouched. Under
  * QEMU both disks are disposable images created by `make test-uefi`.
  */
 static void exercise_virtio_blk_device(
