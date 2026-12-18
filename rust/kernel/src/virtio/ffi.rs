@@ -2100,6 +2100,28 @@ mod tests {
     }
 
     #[test]
+    fn ext2_file_write_refuses_a_dirty_volume_without_writing() {
+        let mut disk = writable_ext2_disk();
+        let state = 2200 * SECTOR_SIZE + 1024 + 58;
+        disk.bytes[state..state + 2].copy_from_slice(&0u16.to_le_bytes());
+        let before = disk.bytes.clone();
+        let writes = disk.writes;
+
+        assert_eq!(
+            write_volume_file(
+                &mut disk,
+                FS_KIND_EXT2,
+                b"/starstruck/boot.txt",
+                b"must not be written",
+                |_| 0,
+            ),
+            Err((BLK_FS_WRITE_REFUSED, 11))
+        );
+        assert_eq!(disk.writes, writes);
+        assert_eq!(disk.bytes, before);
+    }
+
+    #[test]
     fn ext2_file_write_creates_then_replaces_only_inside_the_partition() {
         let mut disk = writable_ext2_disk();
         let before = disk.bytes.clone();
