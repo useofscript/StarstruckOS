@@ -169,7 +169,8 @@ the menu shows "no sound devices" rather than sample ones.
 scan, the HD Audio driver adds the jacks it found
 (`starstruck_rust_hda_add_to_engine` in `hda_probe.h`), and the desktop
 attaches the engine where it used to install the placeholder. In QEMU the
-menu lists LINE OUT and LINE IN; with no sound card it shows "no sound
+menu lists LINE OUT, SPEAKERS, LINE IN and MICROPHONE (the test machine has
+two codecs, see section 9); with no sound card it shows "no sound
 devices". The placeholder stays in `audio_source.c` for the screens' host
 tests.
 
@@ -311,8 +312,10 @@ and come with signed updates.
   to a `struct starstruck_audio_backend` and drives it through the
   `audio_source.h` wrappers.
 - QEMU boot test (`make test-uefi`): with an HD Audio controller and a
-  `hda-duplex` codec, the log shows it found, started, and its line out and
-  line in listed, and the test tone played; QEMU records the line out to
+  `hda-duplex` codec (codec 0, its line out recorded to a WAV file) and an
+  `hda-micro` codec (codec 1, speakers and a microphone, on QEMU's silent
+  `none` sound backend, which unlike the WAV backend can also feed a
+  microphone), the log shows it found, started, and all four jacks listed, and the test tone played; QEMU records the line out to
   `build/hda-tone.wav` and the test checks that the recording is not
   silent and that its left channel is louder than its right (the tone
   comes from the side-left virtual speaker through surround). Without a sound card, boot finishes the same as before.
