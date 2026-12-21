@@ -261,7 +261,7 @@ static void test_draw_stays_in_body(void)
     struct starstruck_renderer2d renderer;
     struct starstruck_settings_state state;
     struct starstruck_settings_info facts = {
-        2097152U, 9728U, SCREEN_W, SCREEN_H, 3725U
+        2097152U, 9728U, SCREEN_W, SCREEN_H, 3725U, 0U
     };
     uint32_t *pixels = calloc(SCREEN_W * SCREEN_H, sizeof(uint32_t));
     uint32_t page, x, y;

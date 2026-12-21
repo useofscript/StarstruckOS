@@ -164,6 +164,7 @@ static int create_node(
     }
     if (slot == fs->count)
         ++fs->count;
+    ++fs->generation;
     return 1;
 }
 
@@ -196,6 +197,8 @@ int starstruck_vfs_init(struct starstruck_vfs *fs)
         !starstruck_vfs_write_file(
             fs, "/system/readme.txt", "VOLATILE MEMORY FILESYSTEM", 26U))
         return 0;
+    /* The starting files are not a change anyone needs to save. */
+    fs->generation = 0U;
     return 1;
 }
 
@@ -238,6 +241,7 @@ int starstruck_vfs_rename(
             fs->nodes[index].name[i] = new_name[i];
         fs->nodes[index].name[name_length] = '\0';
     }
+    ++fs->generation;
     return 1;
 }
 
@@ -252,6 +256,7 @@ int starstruck_vfs_delete(
     if (index <= 0 || fs->nodes[index].used == 0U)
         return 0;
     delete_node_tree(fs, (uint16_t)index);
+    ++fs->generation;
     return 1;
 }
 
@@ -279,6 +284,7 @@ int starstruck_vfs_write_file(
     if (length < STARSTRUCK_VFS_CONTENT_CAPACITY)
         node->content[length] = '\0';
     node->size = (uint16_t)length;
+    ++fs->generation;
     return 1;
 }
 

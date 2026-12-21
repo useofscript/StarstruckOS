@@ -116,6 +116,12 @@ void starstruck_notepad_cursor_position(const struct starstruck_notepad_state *p
 int starstruck_notepad_button_rect(uint32_t width, uint32_t height, uint32_t button,
                                    int32_t *x, int32_t *y, uint32_t *button_width);
 
+/*
+ * Whether saved notes are kept after a restart (a user data disk is in use
+ * and saving works). The "Saved." message says so; off by default.
+ */
+void starstruck_notepad_set_keeps_after_restart(int keeps);
+
 void starstruck_notepad_draw(struct starstruck_renderer2d *renderer,
                              int32_t x, int32_t y, uint32_t width, uint32_t height,
                              const struct starstruck_notepad_state *pad);

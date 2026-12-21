@@ -639,6 +639,12 @@ test-x64-vfs: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/vfs.c kernel/tests/vfs_test.c -o $(BUILD)/x64_vfs_test
 	$(BUILD)/x64_vfs_test
 
+.PHONY: test-x64-user-data
+test: test-x64-user-data
+test-x64-user-data: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/x86_64/vfs.c kernel/x86_64/user_data.c kernel/tests/user_data_test.c -o $(BUILD)/x64_user_data_test
+	$(BUILD)/x64_user_data_test
+
 test-x64-ps2: $(BUILD)/rust-kernel-host.a | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 kernel/tests/ps2_test.c \
 		$(BUILD)/rust-kernel-host.a $(RUST_HOST_GC_LDFLAGS) -o $(BUILD)/x64_ps2_test
@@ -724,7 +730,7 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/calculator_app.h kernel/x86_64/notepad_app.h kernel/x86_64/terminal_app.h kernel/x86_64/explorer_app.h kernel/x86_64/audio_engine.h kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/sound_page.h kernel/x86_64/update_source.h kernel/x86_64/updates_page.h kernel/x86_64/security_source.h kernel/x86_64/security_page.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h kernel/x86_64/hda_probe.h kernel/x86_64/device_list.h | $(BUILD)
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/calculator_app.h kernel/x86_64/notepad_app.h kernel/x86_64/terminal_app.h kernel/x86_64/explorer_app.h kernel/x86_64/audio_engine.h kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/sound_page.h kernel/x86_64/update_source.h kernel/x86_64/updates_page.h kernel/x86_64/security_source.h kernel/x86_64/security_page.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/user_data.h kernel/x86_64/user_data_disk.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h kernel/x86_64/hda_probe.h kernel/x86_64/device_list.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-compositor: | $(BUILD)
@@ -950,6 +956,9 @@ $(BUILD)/kernel64-shell.o: kernel/x86_64/shell.c kernel/x86_64/shell.h | $(BUILD
 $(BUILD)/kernel64-vfs.o: kernel/x86_64/vfs.c kernel/x86_64/vfs.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
+$(BUILD)/kernel64-user-data.o: kernel/x86_64/user_data.c kernel/x86_64/user_data.h kernel/x86_64/vfs.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
+
 $(BUILD)/kernel64-heap-memory.o: kernel/x86_64/heap_memory.c kernel/x86_64/heap_memory.h kernel/x86_64/heap.h kernel/x86_64/pmm.h kernel/x86_64/vmm.h kernel/x86_64/virtual_range.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
@@ -1037,8 +1046,8 @@ $(BUILD)/kernel64-task-runtime.o: kernel/x86_64/task_runtime.c kernel/x86_64/tas
 $(BUILD)/kernel64-scheduler.o: kernel/x86_64/scheduler.c kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/task_runtime.h kernel/x86_64/tss.h kernel/x86_64/address_space.h kernel/x86_64/vmm.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_SCHEDULER_FREESTANDING -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/rust-xstate.a kernel/x86_64/linker.ld
-	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/rust-xstate.a
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/kernel64-user-data.o $(BUILD)/rust-xstate.a kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/kernel64-user-data.o $(BUILD)/rust-xstate.a
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -1232,6 +1241,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: TSS loaded; double-fault IST1 stack active" $(BUILD)/uefi-debug.log || { echo "Missing TSS/IST1 activation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: IST1 synthetic probe passed" $(BUILD)/uefi-debug.log || { echo "Missing IST1 stack-switch test marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: persistent foreground input session started" $(BUILD)/uefi-debug.log || { echo "Missing persistent input-session marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: no user data disk; files and settings last until restart" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: no user data disk"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: scheduler CR3 and TSS smoke test passed" $(BUILD)/uefi-debug.log || { echo "Missing private address-space CR3/TSS smoke marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring3 syscall smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user-mode syscall write output"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing ring-3 entry, yield, exit, or cleanup marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
@@ -1277,6 +1287,63 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@test "$$(tail -c +513 $(BUILD)/virtio-blk-refusal-signed.img | tr -d '\000' | wc -c)" -eq 0 || { echo "signed read-only image changed after sector 0"; exit 1; }
 	@test "$$(tail -c +513 $(BUILD)/virtio-blk-refusal-plain.img | tr -d '\000' | wc -c)" -eq 0 || { echo "unsigned image changed after sector 0"; exit 1; }
 	@echo "QEMU virtio-blk write refusal test passed."
+	@# Saved work survives a restart: boot 1 makes a folder, a file, a note and
+	@# a settings change (the disk's sector 0 says TEST SAVE) and saves them to
+	@# the user data disk; the host checks the volume and the saved file; boot 2
+	@# (TEST REPORT) must load and list them and write nothing.
+	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
+	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
+	rm -f $(BUILD)/user-data-test.img; \
+	truncate -s 8M $(BUILD)/user-data-test.img; \
+	printf 'label: gpt\nfirst-lba: 34\nstart=2048, size=12000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-user-data"\n' | sfdisk -q $(BUILD)/user-data-test.img; \
+	mkfs.vfat -F 16 -s 1 -i 53545233 -n USERDATA --offset 2048 $(BUILD)/user-data-test.img 6000 >/dev/null; \
+	printf 'STARSTRUCK USER DATA DISK\nTEST SAVE' | dd of=$(BUILD)/user-data-test.img conv=notrunc status=none; \
+	for boot in save report; do \
+		cp $(BUILD)/OVMF_VARS.fd $(BUILD)/OVMF_VARS_USER_DATA.fd; \
+		set +e; timeout 20s qemu-system-x86_64 -cpu max -machine q35 -m 256 \
+			-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
+			-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS_USER_DATA.fd \
+			-drive format=raw,file=$(BUILD)/uefi-esp.img \
+			-drive if=none,id=vblk0,format=raw,file=$(BUILD)/user-data-test.img \
+			-device virtio-blk-pci,drive=vblk0,disable-legacy=on \
+			-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-user-data-$$boot.log \
+			-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
+		if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-user-data-$$boot.log; echo "QEMU user data $$boot run exited unexpectedly: $$result"; exit 1; fi; \
+		if [ "$$boot" = save ]; then \
+			for marker in \
+				"STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 16384; user data disk signature verified; device reset" \
+				"STARSTRUCKOS: user data disk partition 1 (FAT16): nothing saved yet" \
+				"STARSTRUCKOS: user data test made a folder, a file, a note and a settings change" \
+				"STARSTRUCKOS: user data saved to partition 1 (FAT16): first save; "; do \
+				grep -qF "$$marker" $(BUILD)/uefi-user-data-save.log || { cat $(BUILD)/uefi-user-data-save.log; echo "Missing kernel marker: $$marker"; exit 1; }; \
+			done; \
+			! grep -q "saving is off" $(BUILD)/uefi-user-data-save.log || { cat $(BUILD)/uefi-user-data-save.log; echo "Saving stopped in the user data save run"; exit 1; }; \
+			! grep -q "user data item:" $(BUILD)/uefi-user-data-save.log || { echo "File contents were logged outside the report run"; exit 1; }; \
+			sfdisk -q -V $(BUILD)/user-data-test.img >/dev/null || { echo "user data disk partition table damaged"; exit 1; }; \
+			dd if=$(BUILD)/user-data-test.img of=$(BUILD)/user-data-test-fat16.img bs=512 skip=2048 count=12000 status=none; \
+			fsck.fat -n $(BUILD)/user-data-test-fat16.img >$(BUILD)/user-data-fsck.log 2>&1 || { cat $(BUILD)/user-data-fsck.log; echo "fsck.fat found problems on the user data volume"; exit 1; }; \
+			rm -f $(BUILD)/user-data-saved.bin; LC_ALL=C.UTF-8 mcopy -n -i $(BUILD)/user-data-test-fat16.img ::/STARSTRUCK/USERDATA.BIN $(BUILD)/user-data-saved.bin || { echo "mtools could not read the saved user data"; exit 1; }; \
+			python3 -I scripts/check-user-data.py $(BUILD)/user-data-saved.bin > $(BUILD)/user-data-saved.txt || exit 1; \
+			for line in "/home/Projects folder" "/home/Projects/plan.txt file: Plan: keep my work" \
+				"/note1.txt file: Hello from before the restart" "settings: privacy 0 1 "; do \
+				grep -qF "$$line" $(BUILD)/user-data-saved.txt || { cat $(BUILD)/user-data-saved.txt; echo "Saved user data is missing: $$line"; exit 1; }; \
+			done; \
+			printf 'STARSTRUCK USER DATA DISK\nTEST REPORT' | dd of=$(BUILD)/user-data-test.img conv=notrunc status=none; \
+			sha256sum $(BUILD)/user-data-test.img > $(BUILD)/user-data-test.img.sha256; \
+		else \
+			for marker in \
+				"STARSTRUCKOS: user data loaded from partition 1 (FAT16): " \
+				"STARSTRUCKOS: user data item: /home/Projects folder" \
+				"STARSTRUCKOS: user data item: /home/Projects/plan.txt file: Plan: keep my work" \
+				"STARSTRUCKOS: user data item: /note1.txt file: Hello from before the restart" \
+				"STARSTRUCKOS: user data settings: privacy 0 1 "; do \
+				grep -qF "$$marker" $(BUILD)/uefi-user-data-report.log || { cat $(BUILD)/uefi-user-data-report.log; echo "Missing kernel marker after restart: $$marker"; exit 1; }; \
+			done; \
+			! grep -q "user data saved\|saving is off" $(BUILD)/uefi-user-data-report.log || { cat $(BUILD)/uefi-user-data-report.log; echo "The restart with no changes saved or stopped saving"; exit 1; }; \
+			sha256sum --quiet -c $(BUILD)/user-data-test.img.sha256 || { echo "user data disk changed during a restart with no changes"; exit 1; }; \
+		fi; \
+	done
+	@echo "QEMU user data restart test passed."
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
 	printf 'version=1\ndefault=normal\ntimeout=0\n' > $(BUILD)/keyboard-test.conf; \
@@ -1285,6 +1352,45 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	python3 scripts/test-uefi-keyboard.py --ovmf-code "$$OVMF_CODE" \
 		--ovmf-vars $(BUILD)/OVMF_VARS_KEYBOARD.fd --esp $(BUILD)/uefi-esp.img \
 		--debug-log $(BUILD)/uefi-keyboard-debug.log
+
+# Run the desktop in QEMU with a disk for saved work. The disk image
+# ($(USER_DATA_IMG), outside build/ so `make clean` keeps it) is made the first
+# time and reused after that, so files, notes and settings made in one run are
+# there in the next. Delete it to start fresh. QEMU only.
+USER_DATA_IMG ?= starstruck-user-data.img
+.PHONY: run-uefi
+run-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
+	@command -v mkfs.vfat >/dev/null
+	@command -v mcopy >/dev/null
+	@command -v sfdisk >/dev/null
+	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
+	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
+	OVMF_VARS=""; \
+	case "$$OVMF_CODE" in *4M*) OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_VARS_4M.fd' | sort | head -n 1)" ;; esac; \
+	if [ -z "$$OVMF_VARS" ]; then OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_VARS.fd' | sort | head -n 1)"; fi; \
+	if [ -z "$$OVMF_VARS" ]; then echo "OVMF variables image not found"; exit 1; fi; \
+	cp "$$OVMF_VARS" $(BUILD)/OVMF_VARS_RUN.fd; \
+	rm -f $(BUILD)/uefi-run-esp.img; \
+	truncate -s 64M $(BUILD)/uefi-run-esp.img; \
+	mkfs.vfat $(BUILD)/uefi-run-esp.img >/dev/null; \
+	mmd -i $(BUILD)/uefi-run-esp.img ::/EFI ::/EFI/BOOT ::/EFI/STARSTRUCK; \
+	mcopy -i $(BUILD)/uefi-run-esp.img $(BUILD)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
+	mcopy -i $(BUILD)/uefi-run-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
+	mcopy -i $(BUILD)/uefi-run-esp.img $(BUILD)/uefi-test-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
+	if [ ! -e "$(USER_DATA_IMG)" ]; then \
+		truncate -s 16M "$(USER_DATA_IMG)"; \
+		printf 'label: gpt\nfirst-lba: 34\nstart=2048, size=30000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-user-data"\n' | sfdisk -q "$(USER_DATA_IMG)"; \
+		mkfs.vfat -F 16 -s 1 -n USERDATA --offset 2048 "$(USER_DATA_IMG)" 15000 >/dev/null; \
+		printf 'STARSTRUCK USER DATA DISK' | dd of="$(USER_DATA_IMG)" conv=notrunc status=none; \
+		echo "Made $(USER_DATA_IMG) for saved work; it is kept between runs."; \
+	fi; \
+	qemu-system-x86_64 -cpu max -machine q35 -m 512 \
+		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
+		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS_RUN.fd \
+		-drive format=raw,file=$(BUILD)/uefi-run-esp.img \
+		-drive if=none,id=userdata,format=raw,file="$(USER_DATA_IMG)" \
+		-device virtio-blk-pci,drive=userdata,disable-legacy=on \
+		-debugcon file:$(BUILD)/uefi-run-debug.log -global isa-debugcon.iobase=0xe9
 
 # Low-end performance budget: boot on the Celeron-class reference machine
 # described in scripts/perf-budget.json (no AVX, 2 cores, 2 GiB) under QEMU

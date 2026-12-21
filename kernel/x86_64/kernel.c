@@ -40,6 +40,8 @@
 #include "security_page.h"
 #include "shell.h"
 #include "vfs.h"
+#include "user_data.h"
+#include "user_data_disk.h"
 #include "explorer_paging.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
@@ -247,6 +249,23 @@ static size_t starstruck_browser_content_length;
 static uint8_t starstruck_browser_address_focus;
 static uint8_t starstruck_browser_initialized;
 static struct starstruck_vfs starstruck_vfs_state;
+
+/*
+ * The user data store (docs/architecture/storage.md, "User data store"):
+ * Files (and the notes Notepad saves there) and the Settings choices are
+ * loaded from a user data disk at desktop start and saved back after each
+ * change. Without such a disk they last until restart, as before.
+ */
+enum starstruck_user_data_state {
+    STARSTRUCK_USER_DATA_NO_DISK = 0,
+    STARSTRUCK_USER_DATA_ON,
+    /* A disk is there, but saving stopped (see the debug log for why). */
+    STARSTRUCK_USER_DATA_PAUSED
+};
+static uint8_t starstruck_user_data_state;
+static void user_data_load(void);
+static void user_data_sync(void);
+static void user_data_test_save(void);
 static uint8_t starstruck_keyboard_ready;
 static uint8_t starstruck_mouse_ready;
 static uint8_t starstruck_cursor_drawn;
@@ -1930,6 +1949,8 @@ static void desktop_draw_settings(struct starstruck_renderer2d *target)
     info.screen_height = target->info->height;
     /* The PIT runs at 100 Hz (pit_start above). */
     info.uptime_seconds = starstruck_timer_ticks / 100U;
+    info.keeps_after_restart =
+        starstruck_user_data_state == STARSTRUCK_USER_DATA_ON ? 1U : 0U;
     starstruck_settings_draw(target, body.x, body.y, body.width, body.height,
         &starstruck_settings_app, &info);
     if (starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SOUND &&
@@ -2070,7 +2091,9 @@ static void desktop_draw_notepad(struct starstruck_renderer2d *target)
 
 /*
  * Save the note: to its file when it has one, else to the first free
- * /noteN.txt. The file system is in memory, so notes last until restart.
+ * /noteN.txt. With a user data disk, the change then reaches the disk on
+ * the desktop task's next pass (user_data_sync); without one, notes last
+ * until restart.
  */
 static void desktop_notepad_save(void)
 {
@@ -3394,6 +3417,7 @@ static uint64_t desktop_event_task(void *context)
     struct desktop_window_shape before, after;
     (void)context;
 
+    user_data_test_save();
     for (;;) {
         desktop_window_shape_read(&before);
         processed = starstruck_event_loop_step(
@@ -3401,6 +3425,8 @@ static uint64_t desktop_event_task(void *context)
             STARSTRUCK_EVENT_LOOP_MAX_EVENTS,
             desktop_command_line,
             0);
+        /* Anything the events changed in Files or Settings goes to disk. */
+        user_data_sync();
         /*
          * Typing only changes what is inside the open window, so keys queue
          * a partial redraw of that window. If this step opened, closed or
@@ -4130,6 +4156,8 @@ static __attribute__((noreturn)) void start_desktop_session(
         starstruck_taskmgr_init(&starstruck_task_manager_app);
         starstruck_calc_init(&starstruck_calculator_app);
         starstruck_notepad_init(&starstruck_notepad_app);
+        /* Saved files, notes and settings replace the starting ones. */
+        user_data_load();
         /* The sound menu shows what the drivers found, not sample devices. */
         if (!starstruck_audio_engine_attach(&starstruck_audio_engine_state,
                 &starstruck_audio_backend_state))
@@ -4681,8 +4709,11 @@ struct virtio_blk_file_job {
     const struct virtio_blk_file_target *target;
     struct starstruck_virtio_blk_file_read result;
     struct starstruck_virtio_blk_file_write written;
-    const uint8_t *data; /* file write only */
+    const uint8_t *data; /* file write and user data write only */
     size_t data_length;
+    uint8_t *buffer; /* user data read only */
+    size_t capacity;
+    struct starstruck_virtio_blk_user_data user_data;
 };
 
 static size_t virtio_blk_string_length(const char *text)
@@ -4700,6 +4731,8 @@ enum virtio_blk_operation {
     VIRTIO_BLK_PARTITION_SCAN,
     VIRTIO_BLK_FILE_READ,
     VIRTIO_BLK_FILE_WRITE,
+    VIRTIO_BLK_USER_DATA_READ,
+    VIRTIO_BLK_USER_DATA_WRITE,
 };
 
 /*
@@ -4784,6 +4817,12 @@ static int run_virtio_blk_operation(
             (const uint8_t *)file_job->target->path,
             virtio_blk_string_length(file_job->target->path),
             file_job->data, file_job->data_length, &file_job->written, capacity, detail);
+    else if (operation == VIRTIO_BLK_USER_DATA_READ)
+        *status = starstruck_rust_virtio_blk_user_data_read(&mmio, &queue_page, &request_page,
+            file_job->buffer, file_job->capacity, &file_job->user_data, capacity, detail);
+    else if (operation == VIRTIO_BLK_USER_DATA_WRITE)
+        *status = starstruck_rust_virtio_blk_user_data_write(&mmio, &queue_page, &request_page,
+            file_job->data, file_job->data_length, &file_job->user_data, capacity, detail);
     else
         *status = starstruck_rust_virtio_blk_read_sector(
             &mmio, &queue_page, &request_page, 0U, sector, capacity, detail);
@@ -5086,6 +5125,322 @@ static void write_virtio_blk_boot_file(
     debug_write(" bytes written, flushed and read back; device reset\r\n");
 }
 
+/* The first user data disk found in the PCI scan, kept for later saves. */
+static uint8_t starstruck_user_data_have_disk;
+/* Test images only (make test-uefi): what the disk's sector 0 asks for. */
+enum { USER_DATA_TEST_NONE = 0, USER_DATA_TEST_SAVE, USER_DATA_TEST_REPORT };
+static uint8_t starstruck_user_data_test;
+static struct starstruck_pci_io starstruck_user_data_io;
+static struct virtio_probe_function starstruck_user_data_function;
+static struct starstruck_virtio_probe_result starstruck_user_data_layout;
+/* What is on disk now, so a pass with no changes writes nothing. */
+static uint32_t starstruck_user_data_saved_generation;
+static struct starstruck_user_settings starstruck_user_data_saved_settings;
+
+/*
+ * Room for the largest state the desktop can have: 63 items, each with a
+ * 31-byte name and 256 bytes of contents, plus the settings and headers.
+ */
+#define USER_DATA_BUFFER_SIZE 20480U
+_Static_assert(STARSTRUCK_USER_DATA_HEADER_SIZE + 6U +
+                   (STARSTRUCK_VFS_MAX_NODES - 1U) *
+                       (6U + (STARSTRUCK_VFS_NAME_CAPACITY - 1U) +
+                        STARSTRUCK_VFS_CONTENT_CAPACITY) +
+                   6U + STARSTRUCK_USER_DATA_PRIVACY_MAX <=
+               USER_DATA_BUFFER_SIZE,
+               "user data buffer holds the largest saved state");
+_Static_assert(USER_DATA_BUFFER_SIZE <= STARSTRUCK_USER_DATA_MAX, "user data buffer limit");
+_Static_assert(STARSTRUCK_SETTINGS_PRIVACY_COUNT <= STARSTRUCK_USER_DATA_PRIVACY_MAX,
+               "every privacy switch is saved");
+static uint8_t starstruck_user_data_buffer[USER_DATA_BUFFER_SIZE];
+
+static const char user_data_test_save_tag[] = "\nTEST SAVE";
+static const char user_data_test_report_tag[] = "\nTEST REPORT";
+
+static void user_data_remember_disk(
+    const struct virtio_probe_function *function,
+    const struct starstruck_virtio_probe_result *layout,
+    const uint8_t *sector)
+{
+    size_t prefix = sizeof(STARSTRUCK_USER_DATA_SIGNATURE) - 1U;
+
+    if (starstruck_user_data_have_disk != 0U) {
+        debug_write("STARSTRUCKOS: second user data disk left untouched\r\n");
+        return;
+    }
+    /* The scan's I/O description lives on its stack: keep a copy. */
+    starstruck_user_data_io = *function->io;
+    starstruck_user_data_function = *function;
+    starstruck_user_data_function.io = &starstruck_user_data_io;
+    starstruck_user_data_layout = *layout;
+    starstruck_user_data_have_disk = 1U;
+    if (sector_starts_with(sector + prefix, user_data_test_save_tag,
+            sizeof(user_data_test_save_tag) - 1U))
+        starstruck_user_data_test = USER_DATA_TEST_SAVE;
+    else if (sector_starts_with(sector + prefix, user_data_test_report_tag,
+                 sizeof(user_data_test_report_tag) - 1U))
+        starstruck_user_data_test = USER_DATA_TEST_REPORT;
+}
+
+static void user_data_settings_from_app(struct starstruck_user_settings *out)
+{
+    uint32_t i;
+
+    out->privacy_count = STARSTRUCK_SETTINGS_PRIVACY_COUNT;
+    for (i = 0U; i < STARSTRUCK_USER_DATA_PRIVACY_MAX; ++i)
+        out->privacy[i] = i < STARSTRUCK_SETTINGS_PRIVACY_COUNT
+            ? (starstruck_settings_app.privacy[i] != 0U ? 1U : 0U)
+            : 0U;
+    out->diagnostic_history_days = starstruck_settings_app.diagnostic_history_days;
+}
+
+static void user_data_settings_to_app(const struct starstruck_user_settings *in)
+{
+    uint32_t i;
+
+    for (i = 0U; i < STARSTRUCK_SETTINGS_PRIVACY_COUNT; ++i)
+        starstruck_settings_app.privacy[i] = in->privacy[i];
+    starstruck_settings_app.diagnostic_history_days = in->diagnostic_history_days;
+}
+
+static int user_data_settings_same(const struct starstruck_user_settings *a,
+                                   const struct starstruck_user_settings *b)
+{
+    uint32_t i;
+
+    if (a->privacy_count != b->privacy_count ||
+        a->diagnostic_history_days != b->diagnostic_history_days)
+        return 0;
+    for (i = 0U; i < STARSTRUCK_USER_DATA_PRIVACY_MAX; ++i) {
+        if (a->privacy[i] != b->privacy[i])
+            return 0;
+    }
+    return 1;
+}
+
+static void user_data_set_state(uint8_t state)
+{
+    starstruck_user_data_state = state;
+    starstruck_notepad_set_keeps_after_restart(state == STARSTRUCK_USER_DATA_ON);
+}
+
+static void user_data_write_volume(const struct starstruck_virtio_blk_user_data *found)
+{
+    debug_write(" partition ");
+    debug_write_u64((uint64_t)found->partition_index + 1U);
+    debug_write(" (FAT");
+    debug_write_u64(found->fat_bits);
+    debug_write(")");
+}
+
+/* Test images only: list what was loaded, contents included. */
+static void user_data_test_report(void)
+{
+    uint16_t i;
+
+    for (i = 1U; i < starstruck_vfs_state.count; ++i) {
+        const struct starstruck_vfs_node *node = &starstruck_vfs_state.nodes[i];
+        uint16_t chain[STARSTRUCK_VFS_MAX_NODES];
+        uint32_t depth = 0U;
+        uint16_t at = i;
+        char text[STARSTRUCK_VFS_CONTENT_CAPACITY + 1U];
+        uint32_t j;
+
+        if (node->used == 0U)
+            continue;
+        while (at != 0U && depth < STARSTRUCK_VFS_MAX_NODES) {
+            chain[depth++] = at;
+            at = starstruck_vfs_state.nodes[at].parent;
+        }
+        debug_write("STARSTRUCKOS: user data item: ");
+        while (depth != 0U) {
+            debug_write("/");
+            debug_write(starstruck_vfs_state.nodes[chain[--depth]].name);
+        }
+        if (node->type == STARSTRUCK_VFS_DIRECTORY) {
+            debug_write(" folder\r\n");
+            continue;
+        }
+        for (j = 0U; j < node->size && j < STARSTRUCK_VFS_CONTENT_CAPACITY; ++j)
+            text[j] = node->content[j] >= 0x20 && node->content[j] < 0x7F
+                ? node->content[j] : '?';
+        text[j] = '\0';
+        debug_write(" file: ");
+        debug_write(text);
+        debug_write("\r\n");
+    }
+    debug_write("STARSTRUCKOS: user data settings: privacy");
+    for (i = 0U; i < STARSTRUCK_SETTINGS_PRIVACY_COUNT; ++i) {
+        debug_write(" ");
+        debug_write_u64(starstruck_settings_app.privacy[i]);
+    }
+    debug_write("; history days ");
+    debug_write_u64(starstruck_settings_app.diagnostic_history_days);
+    debug_write("\r\n");
+}
+
+/*
+ * Desktop start: replace the starting files and settings with the saved
+ * ones. A damaged or unreadable save is left on the disk unchanged and
+ * saving stays off, so nothing on it is lost; the desktop starts with its
+ * defaults. Logs counts only, never names or contents.
+ */
+static void user_data_load(void)
+{
+    struct virtio_blk_file_job job;
+    struct starstruck_user_settings settings;
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+
+    user_data_settings_from_app(&settings);
+    if (starstruck_user_data_have_disk == 0U) {
+        debug_write("STARSTRUCKOS: no user data disk; files and settings last until restart\r\n");
+        user_data_set_state(STARSTRUCK_USER_DATA_NO_DISK);
+        return;
+    }
+    job.target = 0;
+    job.data = 0;
+    job.data_length = 0U;
+    job.buffer = starstruck_user_data_buffer;
+    job.capacity = sizeof(starstruck_user_data_buffer);
+    job.user_data.partition_index = 0U;
+    job.user_data.fat_bits = 0U;
+    job.user_data.found = 0U;
+    job.user_data.bytes = 0U;
+    user_data_set_state(STARSTRUCK_USER_DATA_PAUSED);
+    if (!run_virtio_blk_operation(&starstruck_user_data_function, &starstruck_user_data_layout,
+            VIRTIO_BLK_USER_DATA_READ, 0, 0, &job, &capacity, &detail, &status)) {
+        debug_write("STARSTRUCKOS: user data disk unusable; saving is off\r\n");
+    } else if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure("user data read", status, detail);
+        debug_write("STARSTRUCKOS: user data not loaded; saving is off\r\n");
+    } else if (job.user_data.found == 0U) {
+        debug_write("STARSTRUCKOS: user data disk");
+        user_data_write_volume(&job.user_data);
+        debug_write(": nothing saved yet\r\n");
+        user_data_set_state(STARSTRUCK_USER_DATA_ON);
+    } else if (!starstruck_user_data_decode(starstruck_user_data_buffer, job.user_data.bytes,
+                   &starstruck_vfs_state, &settings)) {
+        debug_write("STARSTRUCKOS: saved user data is not valid; left unchanged on disk; "
+                    "started with defaults; saving is off\r\n");
+    } else {
+        uint16_t i;
+        uint32_t items = 0U;
+
+        user_data_settings_to_app(&settings);
+        for (i = 1U; i < starstruck_vfs_state.count; ++i)
+            items += starstruck_vfs_state.nodes[i].used != 0U ? 1U : 0U;
+        debug_write("STARSTRUCKOS: user data loaded from");
+        user_data_write_volume(&job.user_data);
+        debug_write(": ");
+        debug_write_u64(job.user_data.bytes);
+        debug_write(" bytes; ");
+        debug_write_u64(items);
+        debug_write(" items; settings restored\r\n");
+        user_data_set_state(STARSTRUCK_USER_DATA_ON);
+    }
+    starstruck_user_data_saved_generation = starstruck_vfs_state.generation;
+    user_data_settings_from_app(&starstruck_user_data_saved_settings);
+    if (starstruck_user_data_test == USER_DATA_TEST_REPORT)
+        user_data_test_report();
+}
+
+/*
+ * After each pass of the desktop task: if Files or Settings changed since
+ * the last save, save everything in one crash-safe step. A failed save
+ * stops saving (the apps then say changes last until restart) and keeps
+ * the last good save on the disk.
+ */
+static void user_data_sync(void)
+{
+    struct virtio_blk_file_job job;
+    struct starstruck_user_settings now;
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+    size_t length;
+
+    if (starstruck_user_data_state != STARSTRUCK_USER_DATA_ON)
+        return;
+    user_data_settings_from_app(&now);
+    if (starstruck_vfs_state.generation == starstruck_user_data_saved_generation &&
+        user_data_settings_same(&now, &starstruck_user_data_saved_settings))
+        return;
+    length = starstruck_user_data_encode(&starstruck_vfs_state, &now,
+        starstruck_user_data_buffer, sizeof(starstruck_user_data_buffer));
+    if (length == 0U) {
+        debug_write("STARSTRUCKOS: user data could not be packed; saving is off\r\n");
+        user_data_set_state(STARSTRUCK_USER_DATA_PAUSED);
+        starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+    job.target = 0;
+    job.data = starstruck_user_data_buffer;
+    job.data_length = length;
+    job.buffer = 0;
+    job.capacity = 0U;
+    job.user_data.partition_index = 0U;
+    job.user_data.fat_bits = 0U;
+    job.user_data.found = 0U;
+    job.user_data.bytes = 0U;
+    if (!run_virtio_blk_operation(&starstruck_user_data_function, &starstruck_user_data_layout,
+            VIRTIO_BLK_USER_DATA_WRITE, 0, 0, &job, &capacity, &detail, &status) ||
+        status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure("user data save", status, detail);
+        if (status == STARSTRUCK_VIRTIO_BLK_FS_WRITE_REFUSED &&
+            detail == STARSTRUCK_USER_DATA_DETAIL_NEEDS_CHECK)
+            debug_write("STARSTRUCKOS: an earlier save was cut off; the user data disk "
+                        "needs a check; saving is off\r\n");
+        else
+            debug_write("STARSTRUCKOS: user data not saved; saving is off\r\n");
+        user_data_set_state(STARSTRUCK_USER_DATA_PAUSED);
+        starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+    starstruck_user_data_saved_generation = starstruck_vfs_state.generation;
+    starstruck_user_data_saved_settings = now;
+    debug_write("STARSTRUCKOS: user data saved to");
+    user_data_write_volume(&job.user_data);
+    debug_write(job.user_data.found != 0U ? ": first save; " : ": replaced; ");
+    debug_write_u64(job.user_data.bytes);
+    debug_write(" bytes written, flushed and read back\r\n");
+}
+
+/*
+ * Test images only (sector 0 says TEST SAVE): make a folder and a file in
+ * Files, save a note in Notepad and flip a Privacy switch, through the same
+ * calls the apps use, so the first pass of the desktop task saves them.
+ */
+static void user_data_test_save(void)
+{
+    static const char plan[] = "Plan: keep my work";
+    static const char note[] = "Hello from before the restart";
+    struct starstruck_notepad_state *pad = &starstruck_notepad_app;
+    uint32_t i;
+
+    if (starstruck_user_data_test != USER_DATA_TEST_SAVE ||
+        starstruck_user_data_state != STARSTRUCK_USER_DATA_ON)
+        return;
+    starstruck_user_data_test = USER_DATA_TEST_NONE;
+    if (!starstruck_vfs_create_directory(&starstruck_vfs_state, "/home", "Projects") ||
+        !starstruck_vfs_create_file(&starstruck_vfs_state, "/home/Projects", "plan.txt") ||
+        !starstruck_vfs_write_file(&starstruck_vfs_state, "/home/Projects/plan.txt",
+            plan, sizeof(plan) - 1U)) {
+        debug_write("STARSTRUCKOS: user data test could not make its files\r\n");
+        return;
+    }
+    (void)starstruck_notepad_new(pad);
+    for (i = 0U; note[i] != '\0'; ++i)
+        (void)starstruck_notepad_type(pad, STARSTRUCK_NOTEPAD_MIN_WIDTH * 2U,
+            STARSTRUCK_NOTEPAD_MIN_HEIGHT * 2U, note[i]);
+    desktop_notepad_save();
+    starstruck_settings_app.privacy[STARSTRUCK_SETTINGS_LOCATION_SERVICES] = 1U;
+    starstruck_settings_app.changed = 1U;
+    debug_write("STARSTRUCKOS: user data test made a folder, a file, a note and a "
+                "settings change\r\n");
+}
+
 /*
  * Reads sector 0 of one virtio-blk device, then resets it. If, and only if,
  * sector 0 carries the writable scratch signature, a second session writes a
@@ -5115,6 +5470,12 @@ static void exercise_virtio_blk_device(
     }
     debug_write("STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: ");
     debug_write_u64(capacity);
+    if (sector_starts_with(sector, STARSTRUCK_USER_DATA_SIGNATURE,
+            sizeof(STARSTRUCK_USER_DATA_SIGNATURE) - 1U)) {
+        debug_write("; user data disk signature verified; device reset\r\n");
+        user_data_remember_disk(function, layout, sector);
+        return;
+    }
     if (sector_starts_with(
             sector, virtio_blk_scratch_signature, sizeof(virtio_blk_scratch_signature) - 1U)) {
         debug_write("; scratch signature verified; device reset\r\n");
