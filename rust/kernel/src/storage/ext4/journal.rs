@@ -572,7 +572,7 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
         if inode.kind != InodeKind::File {
             return Err(FsError::Corrupt);
         }
-        if inode.flags & INODE_FLAGS_UNREADABLE != 0 {
+        if inode.flags & (INODE_FLAGS_UNREADABLE | INODE_FLAG_INLINE_DATA) != 0 {
             return Err(FsError::Unsupported);
         }
         let blocks = inode.size >> self.block_shift;

@@ -11,6 +11,7 @@
 #include "vmm.h"
 #include "virtual_range.h"
 #include "heap_memory.h"
+#include "program_spawn.h"
 #include "interrupts.h"
 #include "interrupt_frame.h"
 #include "exception_policy.h"
@@ -116,6 +117,8 @@ extern const uint8_t starstruck_user_channel_ping_start[];
 extern const uint8_t starstruck_user_channel_ping_end[];
 extern const uint8_t starstruck_user_channel_pong_start[];
 extern const uint8_t starstruck_user_channel_pong_end[];
+extern const uint8_t starstruck_spawn_smoke_image_start[];
+extern const uint8_t starstruck_spawn_smoke_image_end[];
 extern const uint8_t starstruck_user_irq_smoke_exit[];
 
 static struct starstruck_pmm starstruck_physical_memory;
@@ -207,6 +210,8 @@ static struct starstruck_x64_user_process starstruck_user_smoke_process;
 static struct starstruck_handle_table starstruck_user_smoke_handles;
 /* The second program's table in the two-program channel smoke. */
 static struct starstruck_handle_table starstruck_user_smoke_peer_handles;
+/* Starts programs from ELF images; child records use pages only while alive. */
+static struct starstruck_x64_spawner starstruck_spawner_state;
 static struct starstruck_x64_user_process starstruck_user_fault_process;
 static struct starstruck_x64_user_process starstruck_user_irq_process;
 static uint64_t starstruck_user_irq_task_id;
@@ -282,6 +287,10 @@ static void user_data_sync(void);
 static void user_data_test_save(void);
 static uint8_t starstruck_keyboard_ready;
 static uint8_t starstruck_mouse_ready;
+/* USB keyboards and mice are polled from the idle loop (docs/architecture/usb.md). */
+static uint8_t starstruck_usb_running;
+/* QEMU test run only: log the first USB key and mouse move that arrive. */
+static uint8_t starstruck_usb_log_input;
 static uint8_t starstruck_cursor_drawn;
 static int32_t starstruck_cursor_x;
 static int32_t starstruck_cursor_y;
@@ -2340,6 +2349,15 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
         starstruck_renderer2d_set_hover_control(target,
             desktop_hover_control(starstruck_desktop_hover));
     }
+    /* Aero Snap: where the dragged window lands if it is let go now. */
+    if (starstruck_desktop_manager_state.dragging != 0U) {
+        struct starstruck_desktop_rect snap;
+        if (starstruck_desktop_manager_snap_rect(
+                &starstruck_desktop_layout_state,
+                starstruck_desktop_manager_state.snap, &snap))
+            starstruck_renderer2d_snap_preview(target, snap.x, snap.y,
+                snap.width, snap.height);
+    }
     if (starstruck_desktop_manager_state.window_visible != 0U)
         desktop_draw_app_window(target,
             starstruck_desktop_manager_state.active_app,
@@ -2351,6 +2369,13 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
             starstruck_desktop_layout_state.audio_menu.x,
             starstruck_desktop_layout_state.audio_menu.y,
             &starstruck_audio_menu_state);
+    /* The right-click menu, with the row under the pointer lit. */
+    starstruck_renderer2d_set_context_hover(target,
+        starstruck_desktop_hover >= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0 &&
+        starstruck_desktop_hover <= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_3 ?
+            (uint32_t)(starstruck_desktop_hover -
+                STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0) + 1U : 0U);
+    starstruck_renderer2d_context_menu(target, &starstruck_desktop_layout_state);
     /* The name of the taskbar button under the pointer, on top of it all. */
     starstruck_renderer2d_taskbar_tooltip(target,
         &starstruck_desktop_layout_state,
@@ -2399,6 +2424,8 @@ static void desktop_redraw(void)
  * already queued, or another glass surface reaching into that area), queue
  * a full redraw instead.
  */
+static void desktop_add_damage(const struct starstruck_desktop_rect *area);
+
 static void desktop_redraw_hover_area(enum starstruck_desktop_hit target)
 {
     struct starstruck_renderer2d *back = &starstruck_desktop_back_renderer;
@@ -2412,6 +2439,13 @@ static void desktop_redraw_hover_area(enum starstruck_desktop_hit target)
         starstruck_desktop_manager_ready == 0U ||
         starstruck_desktop_redraw_pending != 0U)
         return;
+    /* A right-click menu row: redraw the (solid) menu alone. */
+    if (target >= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0 &&
+        target <= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_3) {
+        if (layout->context_menu_open != 0U)
+            desktop_add_damage(&layout->context_menu);
+        return;
+    }
     if (target == STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE ||
         target == STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE ||
         target == STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE)
@@ -2514,7 +2548,7 @@ struct desktop_window_shape {
     enum starstruck_desktop_app active_app;
     uint32_t open_apps;
     uint32_t width, height;
-    uint8_t visible, minimized, maximized;
+    uint8_t visible, minimized, maximized, resizing;
 };
 
 static void desktop_window_shape_read(struct desktop_window_shape *shape)
@@ -2528,13 +2562,17 @@ static void desktop_window_shape_read(struct desktop_window_shape *shape)
     shape->visible = m->window_visible;
     shape->minimized = m->minimized;
     shape->maximized = m->maximized;
+    shape->resizing = m->resizing;
 }
 
 static int desktop_window_shape_same(
     const struct desktop_window_shape *a, const struct desktop_window_shape *b)
 {
+    /* A resize in progress changes the size on purpose; the pointer
+     * code queues the area it needs. */
     return a->active_app == b->active_app && a->open_apps == b->open_apps &&
-        a->width == b->width && a->height == b->height &&
+        ((a->width == b->width && a->height == b->height) ||
+         (a->resizing != 0U && b->resizing != 0U)) &&
         a->visible == b->visible && a->minimized == b->minimized &&
         a->maximized == b->maximized;
 }
@@ -2954,7 +2992,8 @@ static void desktop_pointer_event(
 {
     enum starstruck_desktop_app previous_app;
     struct starstruck_desktop_rect window_before;
-    uint8_t was_dragging, was_visible;
+    uint8_t was_dragging, was_resizing = 0U, was_visible;
+    uint8_t snap_before = STARSTRUCK_DESKTOP_SNAP_NONE;
     uint32_t was_open = 0U;
     int changed = 0;
     (void)context;
@@ -2980,6 +3019,8 @@ static void desktop_pointer_event(
         previous_app = starstruck_desktop_manager_state.active_app;
         window_before = starstruck_desktop_manager_state.window;
         was_dragging = starstruck_desktop_manager_state.dragging;
+        was_resizing = starstruck_desktop_manager_state.resizing;
+        snap_before = starstruck_desktop_manager_state.snap;
         was_visible = starstruck_desktop_manager_state.window_visible;
         was_open = starstruck_desktop_manager_open_apps(
             &starstruck_desktop_manager_state);
@@ -3095,9 +3136,22 @@ static void desktop_pointer_event(
          * and where it is now (a full redraw costs far more on slow
          * machines). Ending the drag still does a full redraw.
          */
+        /*
+         * A resize step: the same, since the window only grows or shrinks
+         * inside the area of both rectangles.
+         */
+        if (changed != 0 && was_resizing != 0U && was_visible != 0U &&
+            starstruck_desktop_manager_state.resizing != 0U &&
+            starstruck_desktop_manager_state.window_visible != 0U &&
+            previous_app == starstruck_desktop_manager_state.active_app) {
+            desktop_add_window_move_damage(&window_before,
+                &starstruck_desktop_manager_state.window);
+            return;
+        }
         if (changed != 0 && was_dragging != 0U && was_visible != 0U &&
             starstruck_desktop_manager_state.dragging != 0U &&
             starstruck_desktop_manager_state.window_visible != 0U &&
+            starstruck_desktop_manager_state.snap == snap_before &&
             previous_app == starstruck_desktop_manager_state.active_app &&
             window_before.width ==
                 starstruck_desktop_manager_state.window.width &&
@@ -3434,10 +3488,13 @@ static void desktop_keyboard_event(
         return;
     }
 
-    /* Esc closes an open start menu or sound menu before anything else. */
+    /* Esc closes an open menu (start, sound, right-click) before anything. */
     if (event->scancode == 0x01U && event->extended == 0U &&
         (starstruck_desktop_layout_state.audio_menu_open != 0U ||
-         starstruck_desktop_layout_state.start_menu_open != 0U)) {
+         starstruck_desktop_layout_state.start_menu_open != 0U ||
+         starstruck_desktop_layout_state.context_menu_open != 0U)) {
+        starstruck_desktop_layout_close_context_menu(
+            &starstruck_desktop_layout_state);
         (void)starstruck_desktop_layout_set_audio_menu_open(
             &starstruck_desktop_layout_state, 0U);
         (void)starstruck_desktop_layout_set_start_menu_open(
@@ -3883,6 +3940,34 @@ static void desktop_sync_terminal_focus(void)
             &starstruck_event_loop_state, want);
 }
 
+/*
+ * Act on a row of the desktop's right-click menu: open the Terminal, or
+ * Settings at Personalization, System (the display) or About.
+ */
+static void desktop_context_request(void)
+{
+    uint8_t request = starstruck_desktop_manager_state.context_request;
+    uint32_t was_open = starstruck_desktop_manager_open_apps(
+        &starstruck_desktop_manager_state);
+    enum starstruck_desktop_app app = STARSTRUCK_DESKTOP_APP_SETTINGS;
+    starstruck_desktop_manager_state.context_request =
+        STARSTRUCK_DESKTOP_CONTEXT_NONE;
+    if (request == STARSTRUCK_DESKTOP_CONTEXT_TERMINAL)
+        app = STARSTRUCK_DESKTOP_APP_TERMINAL;
+    else if (request == STARSTRUCK_DESKTOP_CONTEXT_PERSONALIZE)
+        starstruck_settings_app.page = STARSTRUCK_SETTINGS_PAGE_PERSONALIZATION;
+    else if (request == STARSTRUCK_DESKTOP_CONTEXT_DISPLAY)
+        starstruck_settings_app.page = STARSTRUCK_SETTINGS_PAGE_SYSTEM;
+    else if (request == STARSTRUCK_DESKTOP_CONTEXT_ABOUT)
+        starstruck_settings_app.page = STARSTRUCK_SETTINGS_PAGE_ABOUT;
+    else
+        return;
+    if (starstruck_desktop_manager_launch_app(&starstruck_desktop_manager_state,
+            &starstruck_desktop_layout_state, app))
+        desktop_focus_changed(was_open);
+    starstruck_desktop_redraw_pending = 1U;
+}
+
 static uint64_t desktop_event_task(void *context)
 {
     size_t processed;
@@ -3910,6 +3995,9 @@ static uint64_t desktop_event_task(void *context)
         if (starstruck_desktop_manager_state.power_request !=
             STARSTRUCK_DESKTOP_POWER_NONE)
             desktop_power_request();
+        if (starstruck_desktop_manager_state.context_request !=
+            STARSTRUCK_DESKTOP_CONTEXT_NONE)
+            desktop_context_request();
         desktop_window_shape_read(&after);
         if (!desktop_window_shape_same(&before, &after))
             starstruck_desktop_redraw_pending = 1U;
@@ -4222,6 +4310,86 @@ static void run_user_channel_smoke(void)
         kernel_panic("two-program channel exchange or cleanup failed");
 
     debug_write("STARSTRUCKOS: two-program channel smoke passed\r\n");
+}
+
+/*
+ * The kernel starts a program from a real ELF image and moves one end of a
+ * channel into it. The program finds that end at its first handle, waits for
+ * "ping", answers "pong" and exits. Reaping it closes its end and gives its
+ * child record back; the kernel then reads "pong" and closes its own end.
+ */
+static void run_spawn_smoke(void)
+{
+    struct starstruck_handle_table *kernel_table =
+        &starstruck_user_smoke_peer_handles;
+    static const uint8_t ping[4] = {'p', 'i', 'n', 'g'};
+    uint8_t message[64];
+    uint32_t mine = 0U, theirs = 0U, kind = 0U, rights = 0U, object = 0U;
+    uint32_t length = 0U;
+    uint64_t task_id = 0U, reaped_id = 0U, status = 0U;
+    unsigned int runs = 0U;
+    int32_t reaped, spawned;
+    size_t image_size = (size_t)(
+        (uintptr_t)starstruck_spawn_smoke_image_end -
+        (uintptr_t)starstruck_spawn_smoke_image_start);
+
+    if (starstruck_rust_handle_table_init(kernel_table) != STARSTRUCK_HANDLE_OK ||
+        starstruck_x64_channel_connect(&starstruck_channel_pool_state,
+            kernel_table, kernel_table, &mine, &theirs) != 0)
+        kernel_panic("unable to connect the spawn smoke channel");
+    spawned = starstruck_x64_spawn(&starstruck_spawner_state,
+        starstruck_spawn_smoke_image_start, image_size,
+        kernel_table, &theirs, 1U, &task_id);
+    if (spawned != 0) {
+        debug_write("STARSTRUCKOS: spawn failed: error -");
+        debug_write_u64((uint64_t)(-(int64_t)spawned));
+        debug_write(", step ");
+        debug_write_u64(starstruck_spawner_state.last_failure_step);
+        debug_write(", launch result ");
+        debug_write_u64((uint64_t)(uint32_t)starstruck_spawner_state.last_launch_result);
+        debug_write("\r\n");
+        kernel_panic("unable to spawn the smoke program");
+    }
+    if (
+        /* The passed end left the kernel's table. */
+        starstruck_rust_handle_table_validate(kernel_table) != 1 ||
+        starstruck_rust_handle_describe(kernel_table, theirs,
+            &kind, &rights, &object) == STARSTRUCK_HANDLE_OK ||
+        starstruck_x64_spawn_live_children(&starstruck_spawner_state) != 1U ||
+        starstruck_rust_handle_describe(kernel_table, mine,
+            &kind, &rights, &object) != STARSTRUCK_HANDLE_OK ||
+        starstruck_rust_channel_send(&starstruck_channel_pool_state,
+            object, ping, sizeof(ping)) != STARSTRUCK_CHANNEL_OK)
+        kernel_panic("unable to start the spawn smoke program");
+
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
+    __asm__ __volatile__("cli" : : : "memory");
+    while ((reaped = starstruck_x64_spawn_reap_exited(
+                &starstruck_spawner_state, &reaped_id, &status)) == 0) {
+        if (++runs > 160U ||
+            !starstruck_x64_scheduler_run(&starstruck_scheduler_state))
+            kernel_panic("spawn smoke program did not finish");
+    }
+
+    if (reaped != 1 || reaped_id != task_id || status != 0x52U ||
+        starstruck_x64_spawn_live_children(&starstruck_spawner_state) != 0U ||
+        starstruck_rust_channel_receive(&starstruck_channel_pool_state,
+            object, message, sizeof(message), &length) != STARSTRUCK_CHANNEL_OK ||
+        length != 4U || message[0] != 'p' || message[1] != 'o' ||
+        message[2] != 'n' || message[3] != 'g' ||
+        /* The child's end closed when it was reaped. */
+        starstruck_rust_channel_receive(&starstruck_channel_pool_state,
+            object, message, sizeof(message), &length) != STARSTRUCK_CHANNEL_EPIPE ||
+        starstruck_rust_handle_close(kernel_table, mine, &kind, &object) !=
+            STARSTRUCK_HANDLE_OK)
+        kernel_panic("spawn smoke exchange or reap failed");
+    starstruck_x64_kernel_object_release(&starstruck_channel_pool_state,
+        kind, object);
+    if (starstruck_rust_channel_pool_validate(&starstruck_channel_pool_state) != 0 ||
+        starstruck_rust_handle_table_validate(kernel_table) != 0)
+        kernel_panic("spawn smoke left a channel or handle behind");
+
+    debug_write("STARSTRUCKOS: spawn with handles smoke passed\r\n");
 }
 
 #define STARSTRUCK_USER_FAULT_CODE_PAGE \
@@ -4589,6 +4757,52 @@ static void report_idle_footprint(void)
     debug_write("\r\n");
 }
 
+static void debug_write_hex_byte(uint8_t value);
+
+static void debug_write_signed(int32_t value)
+{
+    if (value < 0) {
+        debug_write("-");
+        debug_write_u64((uint64_t)(-(int64_t)value));
+    } else {
+        debug_write_u64((uint64_t)value);
+    }
+}
+
+/*
+ * USB keyboards and mice (docs/architecture/usb.md, step 3): one poll per
+ * wake of the idle loop, with interrupts off, into the PS/2 queues. Which
+ * key was pressed is logged only in the QEMU test run, and only once.
+ */
+static void poll_usb_input(void)
+{
+    static uint8_t logged_key;
+    static uint8_t logged_move;
+    struct starstruck_usb_poll_result result;
+
+    if (starstruck_usb_running == 0U)
+        return;
+    if (!starstruck_rust_usb_poll(
+            (struct starstruck_keyboard *)&starstruck_keyboard_state,
+            (struct starstruck_pointer_queue *)&starstruck_pointer_events, &result) ||
+        starstruck_usb_log_input == 0U)
+        return;
+    if (result.key_events != 0U && logged_key == 0U) {
+        logged_key = 1U;
+        debug_write("STARSTRUCKOS: QEMU test run: USB keyboard key reached the keyboard queue: set-1 code 0x");
+        debug_write_hex_byte(result.last_key);
+        debug_write("\r\n");
+    }
+    if (result.mouse_events != 0U && logged_move == 0U) {
+        logged_move = 1U;
+        debug_write("STARSTRUCKOS: QEMU test run: USB mouse move reached the pointer queue: x ");
+        debug_write_signed(result.last_dx);
+        debug_write(", y ");
+        debug_write_signed(result.last_dy);
+        debug_write("\r\n");
+    }
+}
+
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
 {
@@ -4744,6 +4958,12 @@ static __attribute__((noreturn)) void start_desktop_session(
             starstruck_scheduler_prewarm_task_id))
         kernel_panic("unable to prewarm shared kernel task-stack mappings");
 
+    if (!starstruck_x64_spawner_init(&starstruck_spawner_state,
+            &starstruck_scheduler_state, &starstruck_virtual_memory,
+            &starstruck_physical_memory, starstruck_x64_kernel_object_release,
+            &starstruck_channel_pool_state))
+        kernel_panic("unable to initialize the program spawner");
+
     if (!starstruck_address_space_create(
             &starstruck_smoke_space,
             &starstruck_virtual_memory,
@@ -4768,6 +4988,7 @@ static __attribute__((noreturn)) void start_desktop_session(
     debug_write("STARSTRUCKOS: scheduler CR3 and TSS smoke test passed\r\n");
     run_user_mode_smoke();
     run_user_channel_smoke();
+    run_spawn_smoke();
     run_user_fault_smoke();
     run_user_irq_return_smoke();
     run_user_xstate_smoke();
@@ -4836,6 +5057,7 @@ static __attribute__((noreturn)) void start_desktop_session(
 
     for (;;) {
         __asm__ __volatile__("cli" : : : "memory");
+        poll_usb_input();
         if (!desktop_input_pending()) {
             if (starstruck_idle_reported == 0U) {
                 starstruck_idle_reported = 1U;
@@ -6559,6 +6781,9 @@ static void start_xhci_controller(const struct virtio_probe_summary *summary)
         debug_write("); USB stays off\r\n");
         return;
     }
+    starstruck_usb_running = report.running;
+    starstruck_usb_log_input = (uint8_t)(report.running != 0U &&
+        starstruck_rust_qemu_self_test_requested() != 0);
     debug_write("STARSTRUCKOS: USB controller started: xHCI ");
     debug_write_u64(report.version >> 8);
     debug_write(".");

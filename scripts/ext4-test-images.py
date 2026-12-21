@@ -10,9 +10,10 @@ so a test can check the reader against an independent writer:
     ext4-test-images.py OUTDIR
 
 For each image NAME it writes OUTDIR/NAME.img and OUTDIR/NAME.txt. The
-manifest's first line says what to expect: `read`, `inline` (some small
-files and folders are stored inside their inode, which the reader refuses),
-or `refuse ERROR` (mounting must fail with that error). `read replayed`
+manifest's first line says what to expect: `read`, `inline` (the reader may
+refuse files and folders kept inside their inode; no image needs it now
+that it reads them), or `refuse ERROR` (mounting must fail with that
+error). `read replayed`
 means the volume needs recovery and the listing is what it holds once its
 journal is replayed; the journals are written with debugfs's `jo`, `jw`
 and `jc` (journal open, write and close), which add transactions without
@@ -130,8 +131,9 @@ def write_tree(root, files, links=()):
     return folders
 
 
-def make(outdir, name, size, mkfs_args, files, expect="read", after=None):
-    links = BASIC_LINKS if files is BASIC_FILES else []
+def make(outdir, name, size, mkfs_args, files, expect="read", after=None, links=None):
+    if links is None:
+        links = BASIC_LINKS if files is BASIC_FILES else []
     with tempfile.TemporaryDirectory() as tree:
         folders = write_tree(tree, files, links)
         image = os.path.join(outdir, name + ".img")
@@ -448,8 +450,16 @@ def main():
     fill = [(f"fill {i:04}", 1024) for i in range(1200)]
     make(outdir, "ext4-fragmented", 16 * MIB, ["-t", "ext4", "-b", "1024"], fill, after=fragment)
 
-    # Small files and folders stored inside their inode.
-    make(outdir, "ext4-inline", 32 * MIB, ["-t", "ext4", "-O", "inline_data"], BASIC_FILES, expect="inline")
+    # Small files, folders and links stored inside their inode; a file of
+    # 110 bytes overflows i_block into the inode's `system.data` attribute.
+    make(
+        outdir,
+        "ext4-inline",
+        32 * MIB,
+        ["-t", "ext4", "-O", "inline_data"],
+        BASIC_FILES + [("inline medium.txt", 110), ("folder/inline 90.bin", 90)],
+        links=BASIC_LINKS,
+    )
 
     # Marked as needing recovery, but with an empty journal: nothing to
     # replay.

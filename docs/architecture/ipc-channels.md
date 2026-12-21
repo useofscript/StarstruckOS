@@ -96,8 +96,8 @@ channel.
 
 ## Next steps
 
-1. Let a program start another program and pass it a handle (a launch call
-   that takes handles from the parent), so programs, not only the kernel,
-   can connect to each other.
+1. Let a program start another program and pass it a handle. The kernel side
+   exists (`program-spawn.md`): the kernel can start a program and move a
+   channel end into it. A system call for programs comes next.
 2. A blocking receive once the scheduler can put a task to sleep, so a
    waiting program stops yielding in a loop.

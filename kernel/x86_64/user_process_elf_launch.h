@@ -20,6 +20,13 @@ enum starstruck_x64_user_process_elf_launch_result {
 
 struct starstruck_handle_table;
 
+/* A kernel object reference to place in a new program's handle table. */
+struct starstruck_x64_launch_handle {
+    uint32_t kind;
+    uint32_t rights;
+    uint32_t object;
+};
+
 /*
  * Load a static ET_EXEC image, create its guarded argv/envp stack, prepare the
  * process descriptor, and register its ring-3 entry task.
@@ -38,6 +45,13 @@ struct starstruck_handle_table;
  * starstruck_x64_user_process_reap. If the table cannot be set up, the process
  * is destroyed and the image unloaded (HANDLES), or CLEANUP if that fails.
  *
+ * `initial_handles` (with `handles` not NULL) are inserted in order, after the
+ * empty table is attached and before the process is scheduled, so the program finds them at its first handles
+ * (STARSTRUCK_HANDLE_FIRST, then the next slots). Each entry carries one
+ * object reference that the caller hands over: on success the new table owns
+ * it; on any failure the table is emptied again without releasing anything,
+ * so the references stay with the caller.
+ *
  * This schedules the process; the CPL0-to-CPL3 transition occurs only when the
  * caller runs the scheduler.
  */
@@ -53,6 +67,8 @@ int starstruck_x64_user_process_launch_elf(
     const char *const envp[],
     size_t envc,
     uint64_t requested_rflags,
+    const struct starstruck_x64_launch_handle *initial_handles,
+    size_t initial_handle_count,
     uint64_t *task_id_out);
 
 #endif

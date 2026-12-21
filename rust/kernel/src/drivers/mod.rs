@@ -12,8 +12,9 @@
 //! (`docs/architecture/audio.md`). `qemu_fw_cfg` reads the one switch the
 //! QEMU test run sets to turn on the boot self-checks. `xhci` finds USB xHCI
 //! host controllers, `xhci_controller` starts them, `usb_device` finds out
-//! what is plugged in and `usb_host` ties it together for the kernel
-//! (`docs/architecture/usb.md`).
+//! what is plugged in, `usb_hid` turns keyboard and mouse reports into
+//! scancodes and mouse events, and `usb_host` ties it together for the
+//! kernel (`docs/architecture/usb.md`).
 
 pub mod device_list;
 pub mod display;
@@ -28,6 +29,7 @@ pub mod ps2_keyboard;
 pub mod ps2_mouse;
 pub mod qemu_fw_cfg;
 pub mod usb_device;
+pub mod usb_hid;
 pub mod usb_host;
 pub mod xhci;
 pub mod xhci_controller;
