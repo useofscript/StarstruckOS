@@ -93,7 +93,6 @@ spawner and about 3.4 KB of code.
 1. Done (Dec 21, 2026): programs run after boot, the bootstrap loop reaps
    exited children, and the timer pauses a program that never yields
    (`cooperative-scheduler.md`).
-2. Done for `process_wait` (Dec 21, 2026). A sleeping channel receive is
-   next.
+2. Done (Dec 21, 2026): `process_wait` and channel receive both sleep.
 3. Start programs from files on disk once Storage can hand the kernel a
    file, instead of only from an image in memory.

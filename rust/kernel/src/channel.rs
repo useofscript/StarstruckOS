@@ -518,9 +518,38 @@ pub unsafe extern "C" fn starstruck_rust_channel_pool_validate(pool: *const Chan
     }
 }
 
+/// The other endpoint of the channel `object` belongs to, with the same
+/// generation: the endpoint whose receiver gets what `object` sends. Returns
+/// 0 for a malformed id (it says nothing about whether either end is open).
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_channel_peer(object: u32) -> u32 {
+    let low = object & SLOT_MASK;
+    if low == 0 || low as usize > CHANNEL_SLOTS * 2 {
+        return 0;
+    }
+    (object & !SLOT_MASK) | (((low - 1) ^ 1) + 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peer_is_the_other_endpoint_of_the_same_channel() {
+        let mut pool = ChannelPool::new();
+        let (a, b) = pool.create().unwrap();
+        assert_eq!(starstruck_rust_channel_peer(a), b);
+        assert_eq!(starstruck_rust_channel_peer(b), a);
+        let (c, d) = pool.create().unwrap();
+        assert_eq!(starstruck_rust_channel_peer(c), d);
+        assert_eq!(starstruck_rust_channel_peer(d), c);
+        assert_eq!(starstruck_rust_channel_peer(0), 0);
+        assert_eq!(starstruck_rust_channel_peer(0x0005_0000), 0);
+        assert_eq!(
+            starstruck_rust_channel_peer((CHANNEL_SLOTS as u32 * 2) + 1),
+            0
+        );
+    }
 
     fn received(pool: &mut ChannelPool, object: u32) -> Result<([u8; 64], usize), i32> {
         let mut buffer = [0u8; 64];

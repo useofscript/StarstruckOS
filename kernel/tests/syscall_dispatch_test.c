@@ -55,9 +55,11 @@ static int spawner_tag;
 static struct starstruck_x64_kernel_objects test_objects;
 static struct starstruck_x64_kernel_objects other_objects;
 static unsigned object_retains, object_releases, wait_calls;
-static unsigned watch_calls, block_calls;
+static unsigned watch_calls, block_calls, wake_calls;
 static int watch_should_fail, block_should_fail;
-static uint64_t watched_task;
+static uint64_t watched_task, woken_task;
+/* What "happens elsewhere" while the caller sleeps. */
+static void (*block_hook)(void);
 static uint32_t last_process_object;
 static int32_t wait_result;
 static uint64_t wait_status;
@@ -248,15 +250,30 @@ int starstruck_x64_scheduler_yield_current(
     return scheduler == &test_scheduler && !yield_should_fail;
 }
 
-/* Sleeping in process_wait: the kernel reaps the child meanwhile. */
 int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler)
 {
     ++block_calls;
     if (scheduler != &test_scheduler || block_should_fail)
         return 0;
-    wait_result = 0;
+    if (block_hook != NULL)
+        block_hook();
     return 1;
+}
+
+int starstruck_x64_scheduler_wake(
+    struct starstruck_x64_scheduler *scheduler, uint64_t task_id)
+{
+    assert(scheduler == &test_scheduler);
+    ++wake_calls;
+    woken_task = task_id;
+    return 1;
+}
+
+/* Sleeping in process_wait: the kernel reaps the child meanwhile. */
+static void child_reaped_meanwhile(void)
+{
+    wait_result = 0;
 }
 
 void starstruck_x64_scheduler_exit_user_process(
@@ -335,9 +352,12 @@ static void reset_fixture(void)
     other_objects.channels = NULL;
     other_objects.spawner = NULL;
     object_retains = object_releases = wait_calls = 0U;
-    watch_calls = block_calls = 0U;
+    watch_calls = block_calls = wake_calls = 0U;
     watch_should_fail = block_should_fail = 0;
-    watched_task = 0U;
+    watched_task = woken_task = 0U;
+    block_hook = NULL;
+    test_objects.scheduler = NULL;
+    memset(test_objects.channel_waiters, 0, sizeof(test_objects.channel_waiters));
     last_process_object = 0U;
     wait_result = 0;
     wait_status = 0U;
@@ -1022,6 +1042,7 @@ static void test_process_wait_returns_the_childs_status(void)
 
     /* While the child runs, the caller sleeps until it is reaped. */
     memset(test_out_bytes, 0xEE, sizeof(test_out_bytes));
+    block_hook = child_reaped_meanwhile;
     wait_result = -11;
     wait_status = 0x52U;
     assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
@@ -1055,6 +1076,98 @@ static void test_process_wait_returns_the_childs_status(void)
     assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
         (uint64_t)handle, TEST_USER_OUT, 0U) == -14);
     copy_out_should_fail = 0;
+}
+
+/* The other program's actions while the receiver sleeps. */
+static struct starstruck_x64_syscall_context sleep_context;
+static uint32_t sleep_sender;
+
+static void other_program_sends(void)
+{
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        sleep_sender, TEST_USER_BUFFER, 3U) == 0);
+}
+
+static void other_program_closes(void)
+{
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CLOSE,
+        sleep_sender, 0U, 0U) == 0);
+}
+
+static int64_t dispatch_receive_flags(uint32_t handle, uint64_t flags)
+{
+    struct starstruck_x64_interrupt_frame frame;
+    reset_frame(&frame);
+    frame.rax = STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE;
+    frame.rdi = handle;
+    frame.rsi = TEST_USER_OUT + 8U;
+    frame.rdx = 64U;
+    frame.r10 = flags;
+    assert(starstruck_x64_syscall_dispatch(&sleep_context, &frame));
+    return (int64_t)frame.rax;
+}
+
+static void test_channel_receive_sleeps_until_a_message(void)
+{
+    uint32_t a = 0U, b = 0U;
+    reset_fixture();
+    sleep_context = channel_context();
+    create_channel(&sleep_context, &a, &b);
+    sleep_sender = a;
+
+    /* With no scheduler to wake it, receive does not sleep. */
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT + 8U, 64U) == -11);
+    assert(block_calls == 0U);
+
+    /* A send from the other end wakes the sleeping receiver. */
+    test_objects.scheduler = &test_scheduler;
+    block_hook = other_program_sends;
+    memset(test_out_bytes, 0xEE, sizeof(test_out_bytes));
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT + 8U, 64U) == 3);
+    assert(block_calls == 1U && wake_calls == 1U);
+    assert(woken_task == TEST_TASK_ID);
+    for (size_t i = 0U; i < 3U; ++i)
+        assert(test_out_bytes[8U + i] == test_user_bytes[i]);
+    /* The wake used up the waiter: a later send wakes nobody. */
+    block_hook = NULL;
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        a, TEST_USER_BUFFER, 1U) == 0);
+    assert(wake_calls == 1U);
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT + 8U, 64U) == 1);
+    assert(block_calls == 1U);
+
+    /* If it cannot sleep, -EAGAIN; the waiter is taken back. */
+    block_should_fail = 1;
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT + 8U, 64U) == -11);
+    block_should_fail = 0;
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_SEND,
+        a, TEST_USER_BUFFER, 1U) == 0);
+    assert(wake_calls == 1U);
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT + 8U, 64U) == 1);
+
+    /* NO_WAIT never sleeps; unknown flags are refused before anything else. */
+    block_hook = other_program_sends;
+    assert(dispatch_receive_flags(b, 1U) == -11);
+    assert(dispatch_receive_flags(b, 2U) == -22);
+    assert(dispatch_receive_flags(b, 3U) == -22);
+    assert(block_calls == 2U);
+    block_hook = NULL;
+
+    /* The other end closing wakes the receiver, which then gets EPIPE. */
+    block_hook = other_program_closes;
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
+        b, TEST_USER_OUT + 8U, 64U) == -32);
+    assert(wake_calls == 2U && woken_task == TEST_TASK_ID);
+    assert(block_calls == 3U);
+    block_hook = NULL;
+    assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CLOSE,
+        b, 0U, 0U) == 0);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
 }
 
 static void test_kernel_object_callbacks(void)
@@ -1115,6 +1228,7 @@ int main(void)
     test_kernel_object_callbacks();
     test_spawn_checks_arguments_then_calls_the_spawner();
     test_process_wait_returns_the_childs_status();
+    test_channel_receive_sleeps_until_a_message();
     test_connect_puts_one_end_in_each_table();
     test_connect_is_all_or_nothing();
     return 0;

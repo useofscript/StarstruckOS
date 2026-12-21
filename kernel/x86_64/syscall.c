@@ -20,6 +20,65 @@
 _Static_assert(STARSTRUCK_X64_CHANNEL_RIGHTS <= 0xFFU,
     "channel rights must fit in a handle's 8-bit rights mask");
 
+/*
+ * Channel receivers asleep until a message reaches their endpoint or its
+ * peer closes. Wakes may be spurious: a woken receiver checks again.
+ */
+static int channel_waiter_add(struct starstruck_x64_kernel_objects *objects,
+    uint32_t endpoint, uint64_t task_id)
+{
+    struct starstruck_x64_channel_waiter *free_entry = NULL;
+    uint32_t i;
+
+    for (i = 0U; i < STARSTRUCK_X64_CHANNEL_WAITERS; ++i) {
+        struct starstruck_x64_channel_waiter *entry = &objects->channel_waiters[i];
+        if (entry->task_id != 0U && entry->endpoint == endpoint) {
+            entry->task_id = task_id;
+            return 1;
+        }
+        if (entry->task_id == 0U && free_entry == NULL)
+            free_entry = entry;
+    }
+    if (free_entry == NULL)
+        return 0;
+    free_entry->endpoint = endpoint;
+    free_entry->task_id = task_id;
+    return 1;
+}
+
+static void channel_waiter_remove(struct starstruck_x64_kernel_objects *objects,
+    uint32_t endpoint)
+{
+    uint32_t i;
+    for (i = 0U; i < STARSTRUCK_X64_CHANNEL_WAITERS; ++i) {
+        struct starstruck_x64_channel_waiter *entry = &objects->channel_waiters[i];
+        if (entry->task_id != 0U && entry->endpoint == endpoint) {
+            entry->task_id = 0U;
+            entry->endpoint = 0U;
+        }
+    }
+}
+
+/* Wake the receiver asleep on `endpoint`, if there is one. */
+static void channel_waiter_wake(struct starstruck_x64_kernel_objects *objects,
+    uint32_t endpoint)
+{
+    uint32_t i;
+
+    if (objects->scheduler == NULL || endpoint == 0U)
+        return;
+    for (i = 0U; i < STARSTRUCK_X64_CHANNEL_WAITERS; ++i) {
+        struct starstruck_x64_channel_waiter *entry = &objects->channel_waiters[i];
+        if (entry->task_id != 0U && entry->endpoint == endpoint) {
+            uint64_t task_id = entry->task_id;
+            entry->task_id = 0U;
+            entry->endpoint = 0U;
+            /* A task that is no longer asleep is simply not woken. */
+            (void)starstruck_x64_scheduler_wake(objects->scheduler, task_id);
+        }
+    }
+}
+
 int starstruck_x64_kernel_object_retain(
     void *context, uint32_t kind, uint32_t object)
 {
@@ -38,12 +97,15 @@ int starstruck_x64_kernel_object_retain(
 void starstruck_x64_kernel_object_release(
     void *context, uint32_t kind, uint32_t object)
 {
-    const struct starstruck_x64_kernel_objects *objects = context;
+    struct starstruck_x64_kernel_objects *objects = context;
 
     if (objects == NULL)
         return;
-    if (kind == STARSTRUCK_X64_OBJECT_KIND_CHANNEL && objects->channels != NULL)
+    if (kind == STARSTRUCK_X64_OBJECT_KIND_CHANNEL && objects->channels != NULL) {
         (void)starstruck_rust_channel_release(objects->channels, object);
+        /* If that was the last reference, a receiver on the other end gets EPIPE. */
+        channel_waiter_wake(objects, starstruck_rust_channel_peer(object));
+    }
     else if (kind == STARSTRUCK_X64_OBJECT_KIND_PROCESS &&
              objects->spawner != NULL)
         starstruck_x64_spawn_object_release(objects->spawner, object);
@@ -266,14 +328,14 @@ static int64_t syscall_duplicate(
  * this kind is the object store the call works on, so a later close drops
  * the reference in the store the handle came from.
  */
-static const struct starstruck_x64_kernel_objects *syscall_kernel_objects(
+static struct starstruck_x64_kernel_objects *syscall_kernel_objects(
     const struct starstruck_x64_syscall_context *context)
 {
     if (!syscall_object_ops_ready(context) ||
         context->retain_object != starstruck_x64_kernel_object_retain ||
         context->release_object != starstruck_x64_kernel_object_release)
         return NULL;
-    return (const struct starstruck_x64_kernel_objects *)context->object_context;
+    return (struct starstruck_x64_kernel_objects *)context->object_context;
 }
 
 static int syscall_channels_ready(
@@ -378,8 +440,12 @@ static int64_t syscall_channel_send(
             starstruck_x64_user_process_address_space(process),
             message, buffer, (size_t)length))
         return -STARSTRUCK_SYSCALL_EFAULT;
-    return starstruck_rust_channel_send(
+    result = starstruck_rust_channel_send(
         context->channels, endpoint, message, (size_t)length);
+    if (result == STARSTRUCK_CHANNEL_OK)
+        channel_waiter_wake(syscall_kernel_objects(context),
+            starstruck_rust_channel_peer(endpoint));
+    return result;
 }
 
 static int64_t syscall_channel_receive(
@@ -387,9 +453,11 @@ static int64_t syscall_channel_receive(
     struct starstruck_x64_user_process *process,
     uint64_t raw_handle,
     uint64_t buffer,
-    uint64_t capacity)
+    uint64_t capacity,
+    uint64_t flags)
 {
     uint8_t message[STARSTRUCK_CHANNEL_MESSAGE_MAX];
+    struct starstruck_x64_kernel_objects *objects;
     struct starstruck_address_space *space;
     struct starstruck_handle_table *table;
     uint64_t window = 0U;
@@ -407,6 +475,8 @@ static int64_t syscall_channel_receive(
         return handle;
     if (window > sizeof(message))
         return -STARSTRUCK_SYSCALL_EINVAL;
+    if (starstruck_rust_syscall_channel_receive_flags_check(flags) != 0)
+        return -STARSTRUCK_SYSCALL_EINVAL;
     space = starstruck_x64_user_process_address_space(process);
     /* Check the buffer before taking a message, so a bad buffer loses none. */
     if (window != 0U &&
@@ -416,13 +486,34 @@ static int64_t syscall_channel_receive(
     table = starstruck_x64_user_process_handles(process);
     if (table == NULL)
         return -STARSTRUCK_SYSCALL_EBADF;
-    result = starstruck_rust_handle_lookup(table, (uint32_t)handle,
-        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHT_RECEIVE,
-        &endpoint);
-    if (result != STARSTRUCK_HANDLE_OK)
-        return result;
-    result = starstruck_rust_channel_receive(
-        context->channels, endpoint, message, (size_t)window, &received);
+    objects = syscall_kernel_objects(context);
+    for (;;) {
+        /* Look the handle up again after each sleep. */
+        result = starstruck_rust_handle_lookup(table, (uint32_t)handle,
+            STARSTRUCK_X64_OBJECT_KIND_CHANNEL,
+            STARSTRUCK_X64_CHANNEL_RIGHT_RECEIVE, &endpoint);
+        if (result != STARSTRUCK_HANDLE_OK)
+            return result;
+        result = starstruck_rust_channel_receive(
+            context->channels, endpoint, message, (size_t)window, &received);
+        if (result != STARSTRUCK_CHANNEL_EAGAIN)
+            break;
+        /*
+         * Nothing yet and the other end is open: sleep until a send or a
+         * close on the other end wakes us. Nothing else runs between the
+         * check and the sleep (kernel code is never paused), so a message
+         * cannot be missed. If sleeping is not possible, return -EAGAIN.
+         */
+        if ((flags & STARSTRUCK_X64_CHANNEL_RECEIVE_NO_WAIT) != 0U ||
+            objects->scheduler == NULL ||
+            !channel_waiter_add(objects, endpoint,
+                context->scheduler->current_task_id))
+            return result;
+        if (!starstruck_x64_scheduler_block_current(context->scheduler)) {
+            channel_waiter_remove(objects, endpoint);
+            return result;
+        }
+    }
     if (result != STARSTRUCK_CHANNEL_OK)
         return result;
     if ((uint64_t)received > window)
@@ -576,7 +667,7 @@ int starstruck_x64_syscall_dispatch(
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_RECEIVE:
         result = syscall_channel_receive(context, process,
-            frame->rdi, frame->rsi, frame->rdx);
+            frame->rdi, frame->rsi, frame->rdx, frame->r10);
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_SPAWN:
         result = syscall_spawn(context, process,

@@ -57,7 +57,8 @@ startup is over (`kernel.c`, the loop after the desktop starts):
 - A program in `process_wait` sleeps (it is blocked, not ready) until the
   loop's reaper finishes its child and wakes it. When programs are alive but
   none is ready, the loop halts until the next interrupt instead of
-  spinning. Channel receive does not sleep yet: it returns `-EAGAIN`.
+  spinning. Channel receive sleeps the same way until a message arrives or
+  the other end closes (`ipc-channels.md`).
 
 The rest of this document describes the cooperative core that this builds on.
 

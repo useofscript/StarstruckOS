@@ -63,6 +63,11 @@ int64_t starstruck_rust_syscall_channel_send_check(
 int64_t starstruck_rust_syscall_channel_receive_check(
     uint64_t handle, uint64_t buffer, uint64_t capacity, uint64_t *window_out);
 
+/* channel_receive's flags (R10): 0 sleeps while the inbox is empty, NO_WAIT
+ * returns -EAGAIN at once; any other bit is -EINVAL. */
+#define STARSTRUCK_X64_CHANNEL_RECEIVE_NO_WAIT 1ULL
+int64_t starstruck_rust_syscall_channel_receive_flags_check(uint64_t flags);
+
 /*
  * spawn(image, image_size, handles, handle_count): 0, or -EINVAL (size 0 or
  * more than 8 handles), -E2BIG (image over 64 KiB) or -EFAULT (a range
