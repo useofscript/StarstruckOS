@@ -16,8 +16,8 @@ use crate::drivers::device_list::{STATE_ERROR, STATE_NO_DRIVER, STATE_READY};
 use crate::drivers::pic_pit::{HardwarePorts, PitClock, pit_read_count};
 use crate::drivers::usb_device::{self, Found, HidDevice, NAME_MAX, UsbDeviceInfo};
 use crate::drivers::xhci_controller::{
-    Controller, FIRST_DEVICE_PAGE, PAGE_BYTES, PORT_CONNECTED, UsbError,
-    XhciHardware, delay, wait_for,
+    Controller, FIRST_DEVICE_PAGE, PAGE_BYTES, PORT_CONNECTED, StartError, UsbError, XhciHardware,
+    delay, register_window_bytes, wait_for,
 };
 
 /// Most pages the kernel lends: the controller's two and one per kept device.
@@ -191,8 +191,13 @@ pub fn start(hw: &mut impl XhciHardware, report: &mut UsbReport) -> Option<UsbHo
         Ok(controller) => controller,
         Err(error) => {
             report.status = error as u32;
-            // Nothing was handed to the controller unless it started.
-            report.pages_used = 0;
+            // The controller only knows the pages once it was told to run;
+            // if it then did not start, it may still use them.
+            report.pages_used = if error == StartError::RunStuck {
+                hw.page_count() as u8
+            } else {
+                0
+            };
             return None;
         }
     };
@@ -285,21 +290,21 @@ impl KernelMmio {
     }
 
     fn word(&self, page: usize, offset: usize) -> Option<*mut u32> {
-        (page < self.page_count && offset % 4 == 0 && offset + 4 <= PAGE_BYTES)
+        (page < self.page_count && offset.is_multiple_of(4) && offset + 4 <= PAGE_BYTES)
             .then(|| (self.page_virtual[page] as usize + offset) as *mut u32)
     }
 }
 
 impl XhciHardware for KernelMmio {
     fn read32(&mut self, offset: u32) -> u32 {
-        if offset % 4 != 0 || offset.saturating_add(4) > self.register_bytes {
+        if !offset.is_multiple_of(4) || offset.saturating_add(4) > self.register_bytes {
             return u32::MAX;
         }
         // SAFETY: inside the mapped, uncached register window (checked).
         unsafe { core::ptr::read_volatile(self.registers.add(offset as usize) as *const u32) }
     }
     fn write32(&mut self, offset: u32, value: u32) {
-        if offset % 4 != 0 || offset.saturating_add(4) > self.register_bytes {
+        if !offset.is_multiple_of(4) || offset.saturating_add(4) > self.register_bytes {
             return;
         }
         // SAFETY: as above.
@@ -355,7 +360,10 @@ static HOST: HostSlot = HostSlot {
 };
 
 impl HostSlot {
-    fn enter<R>(&'static self, f: impl FnOnce(&mut Option<(KernelMmio, UsbHost)>) -> R) -> Option<R> {
+    fn enter<R>(
+        &'static self,
+        f: impl FnOnce(&mut Option<(KernelMmio, UsbHost)>) -> R,
+    ) -> Option<R> {
         if self
             .busy
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -378,9 +386,32 @@ fn mmio_is_sane(mmio: &UsbMmio) -> bool {
         && pages >= FIRST_DEVICE_PAGE
         && (0..pages).all(|page| {
             mmio.page_virtual[page] != 0
-                && mmio.page_virtual[page] % PAGE_BYTES as u64 == 0
-                && mmio.page_physical[page] % PAGE_BYTES as u64 == 0
+                && mmio.page_virtual[page].is_multiple_of(PAGE_BYTES as u64)
+                && mmio.page_physical[page].is_multiple_of(PAGE_BYTES as u64)
         })
+}
+
+/// C entry point: how many bytes of the register window to map, read from
+/// its first page (already mapped at `registers`). At most `limit`.
+///
+/// # Safety
+///
+/// `registers` must be 0 or the virtual address of the window's first page,
+/// mapped uncached.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_xhci_register_bytes(registers: u64, limit: u32) -> u32 {
+    if registers == 0 {
+        return 0;
+    }
+    let base = registers as *const u32;
+    register_window_bytes(
+        |offset| {
+            // SAFETY: capability registers are in the first page, which the
+            // caller mapped; offsets here are below 0x20.
+            unsafe { core::ptr::read_volatile(base.add(offset as usize / 4)) }
+        },
+        limit,
+    )
 }
 
 /// C entry point: start the controller described by `mmio` and fill
@@ -451,7 +482,11 @@ mod tests {
     fn run(fake: &mut FakeXhci) -> (Option<UsbHost>, UsbReport) {
         let mut report = UsbReport::default();
         let host = start(fake, &mut report);
-        assert_eq!(fake.errors, Vec::<&str>::new(), "the controller saw a mistake");
+        assert_eq!(
+            fake.errors,
+            Vec::<&str>::new(),
+            "the controller saw a mistake"
+        );
         (host, report)
     }
 
@@ -472,11 +507,17 @@ mod tests {
 
         let keyboard = report.devices[0];
         assert_eq!((keyboard.port, keyboard.speed), (1, SPEED_FULL));
-        assert_eq!((keyboard.kind, keyboard.state), (KIND_KEYBOARD, STATE_READY));
+        assert_eq!(
+            (keyboard.kind, keyboard.state),
+            (KIND_KEYBOARD, STATE_READY)
+        );
         assert_eq!((keyboard.vendor_id, keyboard.product_id), (0x0627, 0x0001));
         assert_eq!(name(&keyboard), "QEMU USB KEYBOARD");
         let mouse = report.devices[1];
-        assert_eq!((mouse.port, mouse.kind, mouse.state), (2, KIND_MOUSE, STATE_READY));
+        assert_eq!(
+            (mouse.port, mouse.kind, mouse.state),
+            (2, KIND_MOUSE, STATE_READY)
+        );
         assert_eq!(name(&mouse), "QEMU USB MOUSE");
         let stick = report.devices[2];
         assert_eq!((stick.port, stick.speed), (5, SPEED_HIGH));
@@ -491,7 +532,12 @@ mod tests {
         assert!(fake.running());
 
         let host = host.unwrap();
-        let kept: Vec<_> = host.devices.iter().flatten().map(|d| (d.info.port, d.page)).collect();
+        let kept: Vec<_> = host
+            .devices
+            .iter()
+            .flatten()
+            .map(|d| (d.info.port, d.page))
+            .collect();
         assert_eq!(kept, vec![(1, 2), (2, 3)]);
     }
 
@@ -501,7 +547,10 @@ mod tests {
         let (host, report) = run(&mut fake);
         assert!(host.is_none());
         assert_eq!(report.status, START_OK);
-        assert_eq!((report.connected, report.listed, report.pages_used), (0, 0, 0));
+        assert_eq!(
+            (report.connected, report.listed, report.pages_used),
+            (0, 0, 0)
+        );
         assert_eq!(report.running, 0);
         assert!(!fake.running());
     }
@@ -511,7 +560,10 @@ mod tests {
         let mut fake = FakeXhci::new(vec![usb_stick(3)]);
         let (host, report) = run(&mut fake);
         assert!(host.is_none());
-        assert_eq!((report.connected, report.listed, report.hid_devices), (1, 1, 0));
+        assert_eq!(
+            (report.connected, report.listed, report.hid_devices),
+            (1, 1, 0)
+        );
         assert_eq!(report.devices[0].state, STATE_NO_DRIVER);
         assert_eq!(report.pages_used, 0);
         assert_eq!(fake.enabled_slots(), 0);
@@ -650,6 +702,27 @@ mod tests {
     }
 
     #[test]
+    fn register_window_size_comes_from_the_capabilities() {
+        let mut fake = FakeXhci::new(Vec::new());
+        // The fake: doorbells at 0x2000 (+36 bytes), legacy capability at 0x80.
+        assert_eq!(register_window_bytes(|o| fake.read32(o), 0x10000), 0x3000);
+        assert_eq!(register_window_bytes(|o| fake.read32(o), 0x2000), 0x2000);
+        // An Intel-like layout: extended capabilities at 0x8000.
+        let intel = |offset: u32| match offset {
+            0x00 => 0x0110_0080,
+            0x04 => 0x1000_0840,
+            0x10 => 0x2000_7FFF,
+            0x14 => 0x3000,
+            0x18 => 0x2000,
+            _ => 0,
+        };
+        assert_eq!(register_window_bytes(intel, 0x10000), 0x9000);
+        // Nothing there (all ones) or nonsense: one page.
+        assert_eq!(register_window_bytes(|_| u32::MAX, 0x10000), 0x1000);
+        assert_eq!(register_window_bytes(|_| 0, 0x10000), 0x1000);
+    }
+
+    #[test]
     fn configuration_parsing() {
         // A wireless receiver: keyboard, then mouse, then a vendor interface.
         let combo = [
@@ -699,7 +772,10 @@ mod tests {
         );
 
         // A zero length or a length past the end stops the walk.
-        assert_eq!(parse_configuration(&[9, 2, 9, 0, 1, 1, 0, 0, 0, 0, 4]).boot_count, 0);
+        assert_eq!(
+            parse_configuration(&[9, 2, 9, 0, 1, 1, 0, 0, 0, 0, 4]).boot_count,
+            0
+        );
         assert_eq!(parse_configuration(&[0, 0, 0]).value, 0);
         assert_eq!(parse_configuration(&[200, 2, 1]).value, 0);
         assert_eq!(parse_configuration(&[]).value, 0);
@@ -751,9 +827,15 @@ mod tests {
                 START_BAD_ARGUMENT
             );
             let mmio = UsbMmio::default();
-            assert_eq!(starstruck_rust_usb_start(&mmio, core::ptr::null_mut()), START_BAD_ARGUMENT);
+            assert_eq!(
+                starstruck_rust_usb_start(&mmio, core::ptr::null_mut()),
+                START_BAD_ARGUMENT
+            );
             // Nothing mapped, no pages: refused without touching anything.
-            assert_eq!(starstruck_rust_usb_start(&mmio, &mut report), START_BAD_ARGUMENT);
+            assert_eq!(
+                starstruck_rust_usb_start(&mmio, &mut report),
+                START_BAD_ARGUMENT
+            );
             assert_eq!(report.status, START_BAD_ARGUMENT);
             let mut unaligned = UsbMmio {
                 registers: 0x1000,
@@ -763,9 +845,15 @@ mod tests {
             };
             unaligned.page_virtual = [0x1000, 0x2001, 0, 0, 0, 0];
             unaligned.page_physical = [0x1000, 0x2000, 0, 0, 0, 0];
-            assert_eq!(starstruck_rust_usb_start(&unaligned, &mut report), START_BAD_ARGUMENT);
+            assert_eq!(
+                starstruck_rust_usb_start(&unaligned, &mut report),
+                START_BAD_ARGUMENT
+            );
             unaligned.page_count = 7;
-            assert_eq!(starstruck_rust_usb_start(&unaligned, &mut report), START_BAD_ARGUMENT);
+            assert_eq!(
+                starstruck_rust_usb_start(&unaligned, &mut report),
+                START_BAD_ARGUMENT
+            );
         }
     }
 }

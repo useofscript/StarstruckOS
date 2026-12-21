@@ -171,6 +171,34 @@ pub trait XhciHardware {
     }
 }
 
+/// How many bytes of the register window the driver uses, from the
+/// capability registers (all in the window's first page): operational
+/// registers and ports, interrupter 0, the doorbells and the start of the
+/// extended capabilities. Page-rounded, at least one page, at most `limit`.
+/// The kernel maps this much; the BAR itself is never sized.
+pub fn register_window_bytes(mut read: impl FnMut(u32) -> u32, limit: u32) -> u32 {
+    let page = PAGE_BYTES as u32;
+    let cap_length = read(CAP_LENGTH_VERSION) & 0xFF;
+    let params1 = read(CAP_HCSPARAMS1);
+    if cap_length < 0x20 || params1 == u32::MAX {
+        return page.min(limit.max(page));
+    }
+    let ports = params1 >> 24;
+    let extended = ((read(CAP_HCCPARAMS1) >> 16) & 0xFFFF) * 4;
+    let doorbells = read(CAP_DBOFF) & !0x3;
+    let runtime = read(CAP_RTSOFF) & !0x1F;
+    let mut needed = (cap_length + OP_PORTS + PORT_STRIDE * ports)
+        .max(runtime.saturating_add(0x40))
+        .max(doorbells.saturating_add(4 * (u32::from(MAX_SLOTS) + 1)));
+    if extended != 0 {
+        needed = needed.max(extended.saturating_add(page));
+    }
+    needed
+        .div_ceil(page)
+        .saturating_mul(page)
+        .clamp(page, limit.max(page))
+}
+
 /// Polls `done` until it is true or `micros` have passed. False on timeout.
 pub fn wait_for<H: XhciHardware>(
     hw: &mut H,
@@ -275,7 +303,7 @@ impl Ring {
     /// Where the next TRB will go, with the cycle bit the controller expects
     /// there (for a Set TR Dequeue Pointer command).
     pub fn dequeue_pointer(&self, hw: &impl XhciHardware) -> u64 {
-        self.physical(hw) + u64::from(self.enqueue) * TRB_BYTES as u64 | u64::from(self.cycle)
+        (self.physical(hw) + u64::from(self.enqueue) * TRB_BYTES as u64) | u64::from(self.cycle)
     }
 
     /// Writes one TRB with the producer's cycle bit and returns its physical
@@ -520,7 +548,12 @@ impl Controller {
 
         let config = hw.read32(op + OP_CONFIG);
         hw.write32(op + OP_CONFIG, (config & !0xFF) | u32::from(info.max_slots));
-        zero(hw, PAGE_CONTROLLER, DCBAA_OFFSET, ERST_OFFSET - DCBAA_OFFSET);
+        zero(
+            hw,
+            PAGE_CONTROLLER,
+            DCBAA_OFFSET,
+            ERST_OFFSET - DCBAA_OFFSET,
+        );
         let base = hw.page_physical(PAGE_CONTROLLER);
         write64(hw, op + OP_DCBAAP, base + DCBAA_OFFSET as u64);
 
@@ -639,7 +672,11 @@ impl Controller {
     }
 
     /// Runs one command and returns its completion event.
-    pub fn command(&mut self, hw: &mut impl XhciHardware, trb: [u32; 4]) -> Result<Event, UsbError> {
+    pub fn command(
+        &mut self,
+        hw: &mut impl XhciHardware,
+        trb: [u32; 4],
+    ) -> Result<Event, UsbError> {
         let address = self.command.push(hw, trb);
         self.ring_doorbell(hw, 0, 0);
         let event = self
@@ -734,7 +771,10 @@ impl Controller {
         for port in 1..=self.info.max_ports {
             let status = self.port_status(hw, port);
             if status & PORT_POWER == 0 {
-                hw.write32(self.port_register(port), Self::port_neutral(status) | PORT_POWER);
+                hw.write32(
+                    self.port_register(port),
+                    Self::port_neutral(status) | PORT_POWER,
+                );
                 switched = true;
             }
         }

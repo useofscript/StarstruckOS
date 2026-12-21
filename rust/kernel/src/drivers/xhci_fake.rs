@@ -19,8 +19,7 @@ use crate::drivers::xhci_controller::{
     PAGE_BYTES, TRB_ADDRESS_DEVICE, TRB_COMMAND_COMPLETION, TRB_CONFIGURE_ENDPOINT, TRB_CYCLE,
     TRB_DATA, TRB_DISABLE_SLOT, TRB_ENABLE_SLOT, TRB_EVALUATE_CONTEXT, TRB_IOC, TRB_LINK,
     TRB_NORMAL, TRB_PORT_STATUS_CHANGE, TRB_RESET_ENDPOINT, TRB_SET_DEQUEUE, TRB_SETUP,
-    TRB_SHORT_OK, TRB_STATUS, TRB_TOGGLE_CYCLE, TRB_TRANSFER_EVENT, XhciHardware, trb_type,
-    typed,
+    TRB_SHORT_OK, TRB_STATUS, TRB_TOGGLE_CYCLE, TRB_TRANSFER_EVENT, XhciHardware, trb_type, typed,
 };
 
 pub const CAP_LENGTH: u32 = 0x40;
@@ -319,7 +318,8 @@ impl FakeXhci {
             self.errors.push("event before the event ring was set up");
             return;
         }
-        if self.erdp < self.event_start || self.erdp >= self.event_start + 16 * u64::from(self.event_size)
+        if self.erdp < self.event_start
+            || self.erdp >= self.event_start + 16 * u64::from(self.event_size)
         {
             self.errors.push("ERDP outside the event ring");
             return;
@@ -333,7 +333,10 @@ impl FakeXhci {
         self.write_mem32(address, trb[0]);
         self.write_mem32(address + 4, trb[1]);
         self.write_mem32(address + 8, trb[2]);
-        self.write_mem32(address + 12, (trb[3] & !TRB_CYCLE) | u32::from(self.event_cycle));
+        self.write_mem32(
+            address + 12,
+            (trb[3] & !TRB_CYCLE) | u32::from(self.event_cycle),
+        );
         self.event_index = next;
         if next == 0 {
             self.event_cycle = !self.event_cycle;
@@ -445,7 +448,10 @@ impl FakeXhci {
 
     fn endpoint_mut(&mut self, slot: u8, dci: u8) -> Option<&mut Endpoint> {
         let index = self.slot_index(slot)?;
-        self.slots[index].endpoints.iter_mut().find(|e| e.dci == dci)
+        self.slots[index]
+            .endpoints
+            .iter_mut()
+            .find(|e| e.dci == dci)
     }
 
     fn address_device(&mut self, slot_id: u8, input: u64) -> u32 {
@@ -455,16 +461,19 @@ impl FakeXhci {
         let drop = self.read_mem32(input);
         let add = self.read_mem32(input + 4);
         if drop != 0 || add != 0b11 {
-            self.errors.push("Address Device: input control context not 0/0b11");
+            self.errors
+                .push("Address Device: input control context not 0/0b11");
             return CC_TRB_ERROR;
         }
         let slot_context = self.context(input, 1);
         let port = (self.read_mem32(slot_context + 4) >> 16) as u8;
         let ep0 = self.context(input, 2);
         let info = self.read_mem32(ep0 + 4);
-        let dequeue = u64::from(self.read_mem32(ep0 + 8)) | u64::from(self.read_mem32(ep0 + 12)) << 32;
+        let dequeue =
+            u64::from(self.read_mem32(ep0 + 8)) | u64::from(self.read_mem32(ep0 + 12)) << 32;
         if (info >> 3) & 7 != 4 {
-            self.errors.push("Address Device: endpoint 0 is not a control endpoint");
+            self.errors
+                .push("Address Device: endpoint 0 is not a control endpoint");
             return CC_TRB_ERROR;
         }
         let output = {
@@ -472,7 +481,8 @@ impl FakeXhci {
             u64::from(self.read_mem32(entry)) | u64::from(self.read_mem32(entry + 4)) << 32
         };
         if output == 0 {
-            self.errors.push("Address Device: no device context in the table");
+            self.errors
+                .push("Address Device: no device context in the table");
             return CC_TRB_ERROR;
         }
         let Some(device) = self.devices.iter().position(|d| d.port == port) else {
@@ -530,14 +540,17 @@ impl FakeXhci {
             }
             let at = self.context(input, usize::from(dci) + 1);
             let info = self.read_mem32(at + 4);
-            let dequeue = u64::from(self.read_mem32(at + 8)) | u64::from(self.read_mem32(at + 12)) << 32;
+            let dequeue =
+                u64::from(self.read_mem32(at + 8)) | u64::from(self.read_mem32(at + 12)) << 32;
             if (info >> 3) & 7 != 7 {
-                self.errors.push("Configure Endpoint: not an interrupt IN endpoint");
+                self.errors
+                    .push("Configure Endpoint: not an interrupt IN endpoint");
                 return CC_TRB_ERROR;
             }
             let interval = (self.read_mem32(at) >> 16) & 0xFF;
             if !(3..=10).contains(&interval) {
-                self.errors.push("Configure Endpoint: full-speed interval out of range");
+                self.errors
+                    .push("Configure Endpoint: full-speed interval out of range");
             }
             self.slots[index].endpoints.retain(|e| e.dci != dci);
             self.slots[index].endpoints.push(Endpoint {
@@ -568,7 +581,10 @@ impl FakeXhci {
                 2 => Ok(device.config.clone()),
                 3 if value & 0xFF == 0 => Ok(vec![4, 3, 0x09, 0x04]),
                 3 => {
-                    let Some(text) = device.product.filter(|_| value & 0xFF == u16::from(device.device[15])) else {
+                    let Some(text) = device
+                        .product
+                        .filter(|_| value & 0xFF == u16::from(device.device[15]))
+                    else {
                         return Err(());
                     };
                     let mut bytes = vec![0, 3];
@@ -601,8 +617,13 @@ impl FakeXhci {
             self.errors.push("doorbell for a slot that is not enabled");
             return;
         };
-        let Some(position) = self.slots[slot_index].endpoints.iter().position(|e| e.dci == dci) else {
-            self.errors.push("doorbell for an endpoint that is not configured");
+        let Some(position) = self.slots[slot_index]
+            .endpoints
+            .iter()
+            .position(|e| e.dci == dci)
+        else {
+            self.errors
+                .push("doorbell for an endpoint that is not configured");
             return;
         };
         if self.slots[slot_index].endpoints[position].halted {
@@ -636,7 +657,13 @@ impl FakeXhci {
                                 if (sent as u32) < length {
                                     self.slots[slot_index].data_short = true;
                                     if trb[3] & TRB_SHORT_OK != 0 {
-                                        self.transfer_event(address, CC_SHORT, length - sent as u32, slot_id, 1);
+                                        self.transfer_event(
+                                            address,
+                                            CC_SHORT,
+                                            length - sent as u32,
+                                            slot_id,
+                                            1,
+                                        );
                                     }
                                 }
                             }
@@ -698,7 +725,11 @@ impl FakeXhci {
         let Some(device_index) = self.slots[slot_index].device else {
             return;
         };
-        let Some(position) = self.slots[slot_index].endpoints.iter().position(|e| e.dci == dci) else {
+        let Some(position) = self.slots[slot_index]
+            .endpoints
+            .iter()
+            .position(|e| e.dci == dci)
+        else {
             return;
         };
         let Some((address, buffer, length, short_ok, ioc)) =
@@ -731,7 +762,9 @@ impl FakeXhci {
         let device = &mut self.devices[device_index];
         match device.reports.iter_mut().find(|(d, _)| *d == dci) {
             Some((_, queue)) => queue.push_back(report.to_vec()),
-            None => device.reports.push((dci, VecDeque::from([report.to_vec()]))),
+            None => device
+                .reports
+                .push((dci, VecDeque::from([report.to_vec()]))),
         }
         let slot = self
             .slots
@@ -787,7 +820,10 @@ impl FakeXhci {
             0x30 => self.dcbaap as u32,
             0x34 => (self.dcbaap >> 32) as u32,
             0x38 => self.config,
-            o if o >= 0x400 && o < 0x400 + 0x10 * u32::from(self.max_ports) && (o - 0x400) % 0x10 == 0 => {
+            o if o >= 0x400
+                && o < 0x400 + 0x10 * u32::from(self.max_ports)
+                && (o - 0x400) % 0x10 == 0 =>
+            {
                 self.portsc[((o - 0x400) / 0x10) as usize]
             }
             _ => 0,
@@ -822,11 +858,15 @@ impl FakeXhci {
             0x30 => self.dcbaap = (self.dcbaap & !0xFFFF_FFFF) | u64::from(value & !0x3F),
             0x34 => self.dcbaap = (self.dcbaap & 0xFFFF_FFFF) | u64::from(value) << 32,
             0x38 => self.config = value,
-            o if o >= 0x400 && o < 0x400 + 0x10 * u32::from(self.max_ports) && (o - 0x400) % 0x10 == 0 => {
+            o if o >= 0x400
+                && o < 0x400 + 0x10 * u32::from(self.max_ports)
+                && (o - 0x400) % 0x10 == 0 =>
+            {
                 let index = ((o - 0x400) / 0x10) as usize;
                 let mut status = self.portsc[index];
                 if value & (1 << 1) != 0 {
-                    self.errors.push("PORTSC write with PED set (disables the port)");
+                    self.errors
+                        .push("PORTSC write with PED set (disables the port)");
                     status &= !(1 << 1);
                 }
                 status &= !(value & (0x7F << 17));
@@ -837,7 +877,12 @@ impl FakeXhci {
                     status |= 1 << 1 | 1 << 21;
                     // QEMU queues a port status change event.
                     let port = index as u32 + 1;
-                    self.event([port << 24, 0, CC_SUCCESS << 24, typed(TRB_PORT_STATUS_CHANGE)]);
+                    self.event([
+                        port << 24,
+                        0,
+                        CC_SUCCESS << 24,
+                        typed(TRB_PORT_STATUS_CHANGE),
+                    ]);
                 }
                 self.portsc[index] = status;
             }
@@ -892,11 +937,13 @@ impl XhciHardware for FakeXhci {
             o if o == RUNTIME + 0x30 => self.erstba_low = value & !0x3F,
             o if o == RUNTIME + 0x34 => {
                 if self.erstsz != 1 {
-                    self.errors.push("ERSTSZ must be 1 before ERSTBA is written");
+                    self.errors
+                        .push("ERSTSZ must be 1 before ERSTBA is written");
                     return;
                 }
                 let table = u64::from(self.erstba_low) | u64::from(value) << 32;
-                let start = u64::from(self.read_mem32(table)) | u64::from(self.read_mem32(table + 4)) << 32;
+                let start =
+                    u64::from(self.read_mem32(table)) | u64::from(self.read_mem32(table + 4)) << 32;
                 let size = self.read_mem32(table + 8) & 0xFFFF;
                 if !(16..=4096).contains(&size) {
                     self.errors.push("event ring segment size out of range");

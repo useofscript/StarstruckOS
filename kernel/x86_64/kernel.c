@@ -4614,6 +4614,9 @@ static void report_device_list(void)
             debug_write_hex_byte(entry.device);
             debug_write(".");
             debug_write_hex_byte(entry.function);
+        } else if (entry.bus_kind == STARSTRUCK_DEVICE_BUS_USB) {
+            debug_write(" | USB port ");
+            debug_write_u64(entry.bus);
         } else {
             debug_write(" | built in");
         }
@@ -5880,6 +5883,212 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
 }
 
 /*
+ * USB start-up (docs/architecture/usb.md, step 2). The register window is
+ * mapped into its own slot (the size comes from the capability registers;
+ * the BAR is never sized), six zeroed DMA pages are lent, and bus mastering
+ * is turned on with the PCI interrupt line masked: the driver polls. When a
+ * keyboard or mouse is kept the controller keeps running with the pages it
+ * uses; every other page is given back. Anything failing means no USB input
+ * and one log line.
+ */
+#define XHCI_MMIO_SLOT 10U
+#define XHCI_MMIO_MAX_BYTES 0x10000U
+#define XHCI_DMA_FIRST_PAGE 16U
+
+static const char *usb_speed_words(uint8_t speed)
+{
+    static const char *const words[] = { "unknown speed", "full speed", "low speed",
+                                         "high speed", "SuperSpeed" };
+
+    return speed < sizeof(words) / sizeof(words[0]) ? words[speed] : "SuperSpeed";
+}
+
+static const char *usb_kind_word(uint8_t kind)
+{
+    static const char *const words[] = { "device", "keyboard", "mouse", "keyboard and mouse",
+                                         "hub", "storage", "input device", "audio" };
+
+    return kind < sizeof(words) / sizeof(words[0]) ? words[kind] : "device";
+}
+
+static uint8_t usb_kind_category(uint8_t kind)
+{
+    switch (kind) {
+    case STARSTRUCK_USB_KIND_KEYBOARD:
+    case STARSTRUCK_USB_KIND_MOUSE:
+    case STARSTRUCK_USB_KIND_KEYBOARD_AND_MOUSE:
+    case STARSTRUCK_USB_KIND_INPUT_OTHER:
+        return STARSTRUCK_DEVICE_INPUT;
+    case STARSTRUCK_USB_KIND_STORAGE:
+        return STARSTRUCK_DEVICE_STORAGE;
+    case STARSTRUCK_USB_KIND_AUDIO:
+        return STARSTRUCK_DEVICE_AUDIO;
+    default:
+        return STARSTRUCK_DEVICE_USB;
+    }
+}
+
+static void debug_write_hex_u16(uint16_t value)
+{
+    debug_write_hex_byte((uint8_t)(value >> 8));
+    debug_write_hex_byte((uint8_t)value);
+}
+
+static void report_usb_devices(const struct starstruck_usb_report *report)
+{
+    uint32_t i;
+
+    for (i = 0U; i < report->listed && i < STARSTRUCK_USB_MAX_LISTED; ++i) {
+        const struct starstruck_usb_report_device *device = &report->devices[i];
+        char name[STARSTRUCK_USB_NAME_MAX];
+        uint32_t j;
+
+        for (j = 0U; j < STARSTRUCK_USB_NAME_MAX; ++j)
+            name[j] = device->name[j];
+        name[STARSTRUCK_USB_NAME_MAX - 1U] = '\0';
+        debug_write("STARSTRUCKOS: USB port ");
+        debug_write_u64(device->port);
+        debug_write(": ");
+        debug_write(usb_kind_word(device->kind));
+        debug_write(" | ");
+        debug_write(name);
+        debug_write(" | ");
+        debug_write_hex_u16(device->vendor_id);
+        debug_write(":");
+        debug_write_hex_u16(device->product_id);
+        debug_write(" | ");
+        debug_write(usb_speed_words(device->speed));
+        debug_write(" | ");
+        debug_write(device_state_word(device->state));
+        debug_write("\r\n");
+        (void)starstruck_device_list_add_usb(&starstruck_device_list_state,
+            usb_kind_category(device->kind), device->port, device->vendor_id,
+            device->product_id, device->class_code, name,
+            device->state != STARSTRUCK_DEVICE_NO_DRIVER ? "USB HID" : "", device->state);
+    }
+}
+
+static void start_xhci_controller(const struct virtio_probe_summary *summary)
+{
+    const struct virtio_probe_function *function = &summary->xhci_function;
+    struct virtio_mmio_mapping registers;
+    struct starstruck_usb_mmio mmio;
+    struct starstruck_usb_report report;
+    uint32_t command_status;
+    uint32_t original_command;
+    uint32_t bytes;
+    uint32_t pages;
+    uint32_t status;
+    uint32_t kept;
+    uint32_t i;
+
+    if (!summary->xhci_have_first)
+        return;
+    registers.physical_page = summary->xhci_register_base;
+    registers.virtual_base = STARSTRUCK_VMM_MMIO_WINDOW_BASE +
+        (uint64_t)XHCI_MMIO_SLOT * VIRTIO_BLK_MMIO_SLOT_SIZE;
+    registers.pages = 0U;
+    if (!starstruck_vmm_map_mmio_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+            registers.physical_page, registers.virtual_base)) {
+        debug_write("STARSTRUCKOS: USB controller registers could not be mapped; USB stays off\r\n");
+        return;
+    }
+    registers.pages = 1U;
+    bytes = starstruck_rust_xhci_register_bytes(registers.virtual_base, XHCI_MMIO_MAX_BYTES);
+    pages = (bytes + (uint32_t)STARSTRUCK_VMM_PAGE_SIZE - 1U) / (uint32_t)STARSTRUCK_VMM_PAGE_SIZE;
+    for (i = 1U; i < pages; ++i) {
+        if (!starstruck_vmm_map_mmio_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+                registers.physical_page + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE,
+                registers.virtual_base + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE)) {
+            unmap_virtio_region(&registers);
+            debug_write("STARSTRUCKOS: USB controller registers could not be mapped; USB stays off\r\n");
+            return;
+        }
+        registers.pages = i + 1U;
+    }
+
+    for (i = 0U; i < sizeof(mmio); ++i)
+        ((uint8_t *)&mmio)[i] = 0U;
+    mmio.registers = registers.virtual_base;
+    mmio.register_bytes = registers.pages * (uint32_t)STARSTRUCK_VMM_PAGE_SIZE;
+    for (i = 0U; i < STARSTRUCK_USB_MAX_PAGES; ++i) {
+        mmio.page_virtual[i] = VIRTIO_BLK_DMA_WINDOW +
+            (uint64_t)(XHCI_DMA_FIRST_PAGE + i) * STARSTRUCK_VMM_PAGE_SIZE;
+        if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+                &starstruck_physical_memory, mmio.page_virtual[i], &mmio.page_physical[i]))
+            break;
+        mmio.page_count = i + 1U;
+    }
+
+    if (!starstruck_pci_read(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, &command_status))
+        kernel_panic("unable to read USB controller PCI command register");
+    original_command = command_status & 0xFFFFU;
+    /* The upper half is the status register (write-1-to-clear): write zeros. */
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET,
+            original_command | PCI_COMMAND_MEMORY_SPACE | PCI_COMMAND_BUS_MASTER |
+                PCI_COMMAND_INTX_DISABLE))
+        kernel_panic("unable to enable USB controller bus mastering");
+
+    for (i = 0U; i < sizeof(report); ++i)
+        ((uint8_t *)&report)[i] = 0U;
+    status = starstruck_rust_usb_start(&mmio, &report);
+
+    /* Not running: bus mastering off again, so it can no longer DMA. */
+    if (report.running == 0U &&
+        !starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, original_command))
+        kernel_panic("unable to restore USB controller PCI command register");
+    kept = report.pages_used < mmio.page_count ? report.pages_used : mmio.page_count;
+    for (i = kept; i < mmio.page_count; ++i) {
+        if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory, &starstruck_physical_memory,
+                mmio.page_physical[i], mmio.page_virtual[i]))
+            kernel_panic("unable to release USB DMA page");
+    }
+    /* Running: the window stays mapped for the rest of the run (slot 10 is USB's). */
+    if (report.running == 0U && kept == 0U)
+        unmap_virtio_region(&registers);
+    if (kept != 0U && report.running == 0U)
+        debug_write("STARSTRUCKOS: USB controller did not stop; its pages are withheld\r\n");
+
+    (void)starstruck_device_list_bind(&starstruck_device_list_state, function->bus,
+        function->device, function->function, "XHCI",
+        status != STARSTRUCK_USB_START_OK ? STARSTRUCK_DEVICE_ERROR
+        : report.running != 0U ? STARSTRUCK_DEVICE_RUNNING : STARSTRUCK_DEVICE_READY);
+    if (status != STARSTRUCK_USB_START_OK) {
+        debug_write("STARSTRUCKOS: USB controller start-up stopped (error ");
+        debug_write_u64(status);
+        debug_write("); USB stays off\r\n");
+        return;
+    }
+    debug_write("STARSTRUCKOS: USB controller started: xHCI ");
+    debug_write_u64(report.version >> 8);
+    debug_write(".");
+    debug_write_u64((report.version >> 4) & 0xFU);
+    debug_write("; ports ");
+    debug_write_u64(report.max_ports);
+    debug_write("; devices found ");
+    debug_write_u64(report.connected);
+    debug_write("; keyboards and mice ");
+    debug_write_u64(report.hid_devices);
+    debug_write("; failed ");
+    debug_write_u64(report.failed_ports);
+    if (report.failed_ports != 0U) {
+        debug_write(" (last error ");
+        debug_write_u64(report.detail);
+        debug_write(")");
+    }
+    debug_write("; RAM ");
+    debug_write_u64((uint64_t)kept * 4U);
+    debug_write(" KiB");
+    if (report.firmware_handoff != 0U)
+        debug_write("; taken over from the firmware");
+    debug_write("\r\n");
+    report_usb_devices(&report);
+}
+
+/*
  * Read-only PCI scan. It reads vendor, class and capability registers only:
  * no command-register writes, no BAR sizing, no bus mastering and no device
  * initialization. After the scan, the virtio-blk smoke tests run on at most
@@ -6212,6 +6421,7 @@ static void probe_virtio_devices(void)
     debug_write("STARSTRUCKOS: USB xHCI controllers: ");
     debug_write_u64(summary.xhci_controllers);
     debug_write("\r\n");
+    start_xhci_controller(&summary);
     if (summary.virtio_gpu_devices != 0U) {
         debug_write("STARSTRUCKOS: virtio-gpu devices: ");
         debug_write_u64(summary.virtio_gpu_devices);

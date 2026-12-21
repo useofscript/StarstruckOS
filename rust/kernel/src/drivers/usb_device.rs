@@ -109,8 +109,7 @@ pub fn parse_configuration(bytes: &[u8]) -> ConfigSummary {
             DESCRIPTOR_ENDPOINT if length >= 7 => {
                 if let Some((number, 0, CLASS_HID, HID_SUBCLASS_BOOT, protocol)) = current {
                     let is_interrupt_in = item[2] & 0x80 != 0 && item[3] & 0x3 == 0x3;
-                    let known =
-                        protocol == HID_PROTOCOL_KEYBOARD || protocol == HID_PROTOCOL_MOUSE;
+                    let known = protocol == HID_PROTOCOL_KEYBOARD || protocol == HID_PROTOCOL_MOUSE;
                     let count = usize::from(summary.boot_count);
                     let taken = summary.boot[..count].iter().any(|b| b.number == number);
                     if is_interrupt_in && known && !taken && count < MAX_INTERFACES {
@@ -288,6 +287,7 @@ fn write_slot_context(
 }
 
 /// Writes endpoint context `dci` into the input context.
+#[allow(clippy::too_many_arguments)]
 pub fn write_endpoint_context(
     controller: &Controller,
     hw: &mut impl XhciHardware,
@@ -328,6 +328,7 @@ fn set_add_flags(controller: &Controller, hw: &mut impl XhciHardware, flags: u32
     hw.mem_write32(PAGE_SHARED, control + 4, flags);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn get_descriptor(
     controller: &mut Controller,
     hw: &mut impl XhciHardware,
@@ -435,16 +436,7 @@ fn describe(
     controller.clear_input_context(hw);
     set_add_flags(controller, hw, 0b11);
     write_slot_context(controller, hw, port, speed, 1);
-    write_endpoint_context(
-        controller,
-        hw,
-        1,
-        EP_TYPE_CONTROL,
-        max_packet,
-        0,
-        &ep0,
-        8,
-    );
+    write_endpoint_context(controller, hw, 1, EP_TYPE_CONTROL, max_packet, 0, &ep0, 8);
     controller.context_command(hw, TRB_ADDRESS_DEVICE, slot)?;
     // SET_ADDRESS recovery time.
     delay(hw, 2_000);
@@ -465,16 +457,7 @@ fn describe(
         max_packet = reported;
         controller.clear_input_context(hw);
         set_add_flags(controller, hw, 0b10);
-        write_endpoint_context(
-            controller,
-            hw,
-            1,
-            EP_TYPE_CONTROL,
-            max_packet,
-            0,
-            &ep0,
-            8,
-        );
+        write_endpoint_context(controller, hw, 1, EP_TYPE_CONTROL, max_packet, 0, &ep0, 8);
         controller.context_command(hw, TRB_EVALUATE_CONTEXT, slot)?;
     }
 
@@ -535,7 +518,14 @@ fn describe(
         class,
         name: [0; NAME_MAX],
     };
-    if !read_product_name(controller, hw, slot, &mut ep0, product_string, &mut info.name) {
+    if !read_product_name(
+        controller,
+        hw,
+        slot,
+        &mut ep0,
+        product_string,
+        &mut info.name,
+    ) {
         let fallback = kind_name(kind, class).as_bytes();
         info.name[..fallback.len()].copy_from_slice(fallback);
     }

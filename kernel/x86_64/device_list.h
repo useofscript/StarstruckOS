@@ -35,6 +35,8 @@
 #define STARSTRUCK_DEVICE_BUS_PCI 0U
 /* Not on PCI: legacy chips and what the firmware handed over. */
 #define STARSTRUCK_DEVICE_BUS_BUILT_IN 1U
+/* On a USB controller's root port: `bus` is the port, the ids are USB ids. */
+#define STARSTRUCK_DEVICE_BUS_USB 2U
 
 /* struct starstruck_device_entry.state */
 #define STARSTRUCK_DEVICE_NO_DRIVER 0U
@@ -88,6 +90,11 @@ int starstruck_device_list_add_pci(struct starstruck_device_list *list, uint8_t 
                                    uint8_t prog_if);
 int starstruck_device_list_add_built_in(struct starstruck_device_list *list, uint8_t category,
                                         const char *name, const char *driver, uint8_t state);
+/* A device on root port `port` of a USB controller (USB vendor and product ids). */
+int starstruck_device_list_add_usb(struct starstruck_device_list *list, uint8_t category,
+                                   uint8_t port, uint16_t vendor_id, uint16_t product_id,
+                                   uint8_t class_code, const char *name, const char *driver,
+                                   uint8_t state);
 /* A driver records that it is bound to the PCI function, and what it is doing. */
 int starstruck_device_list_bind(struct starstruck_device_list *list, uint8_t bus,
                                 uint8_t device, uint8_t function, const char *driver,
