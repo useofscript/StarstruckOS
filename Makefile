@@ -1240,6 +1240,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: scheduler CR3 and TSS smoke test passed" $(BUILD)/uefi-debug.log || { echo "Missing private address-space CR3/TSS smoke marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring3 syscall smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user-mode syscall write output"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing ring-3 entry, yield, exit, or cleanup marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: self-test text cleared from the Terminal" $(BUILD)/uefi-debug.log || { echo "Self-test text was not cleared from the user's Terminal"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: two-program channel smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing two-program channel marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 user page-fault containment smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user page-fault containment marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 hardware IRQ0 return and cleanup smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing ring-3 hardware IRQ return marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
