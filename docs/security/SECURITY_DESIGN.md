@@ -178,7 +178,7 @@ Sentinel must diagnose and run every supported repair with **no model at all**. 
 ### 6.2 The model is untrusted
 
 - Logs, crash text, file names, and config files the model reads may contain attacker-written text (prompt injection). So model output never carries authority.
-- The model can only emit a **typed repair plan**: a list of operations from a fixed allowlist, each with typed arguments (slot IDs, package IDs, service names), never paths to arbitrary files, shell text, or scripts.
+- The model can only emit a **typed repair plan**: a list of operations from a fixed allowlist, each with typed arguments (slot IDs, package IDs, service names), never paths to arbitrary files, shell text, or scripts. The wire format and its checks are in [REPAIR_PLAN.md](REPAIR_PLAN.md) (`rust/kernel/src/repair_plan.rs`).
 - The **policy engine** checks each step against the allowlist, its preconditions, and the authorization level:
 
 | Level | Examples | Needs |

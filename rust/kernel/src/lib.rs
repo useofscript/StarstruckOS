@@ -9,6 +9,7 @@ pub mod fyxa_grants;
 pub mod handle_table;
 pub mod kernel_stack;
 pub mod kernel_stack_backing;
+pub mod repair_plan;
 pub mod setup_flow;
 pub mod setup_state;
 pub mod storage;
