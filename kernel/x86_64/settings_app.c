@@ -409,22 +409,31 @@ static void draw_accounts(struct starstruck_renderer2d *renderer,
     int32_t switch_x, switch_y;
     uint32_t full_room = width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U;
     uint32_t control_room;
+    const char *name;
+    char initial[2];
 
     switch_origin(width, 0U, &switch_x, &switch_y);
     control_room = (uint32_t)(switch_x - STARSTRUCK_SETTINGS_CONTENT_X) - 8U;
     draw_heading(renderer, x, y, "Accounts",
         "Your account lives on this PC. No online account needed.");
 
-    /* Row 0: the same round badge and name as the start menu. */
+    /* Row 0: the same round badge and name as the start menu, from
+     * first-boot setup (there is no preset account). */
+    name = starstruck_renderer2d_account_name();
+    initial[0] = name[0] != '\0' ? name[0] : '?';
+    if (initial[0] >= 'a' && initial[0] <= 'z')
+        initial[0] = (char)(initial[0] - 'a' + 'A');
+    initial[1] = '\0';
     starstruck_renderer2d_round_rect(renderer, body_left + (int32_t)width - 12 - 28,
         y + time_row_y(0U) - 2, 28U, 28U, 14U, SETTINGS_ACCENT, 255U);
     starstruck_renderer2d_round_rect(renderer, body_left + (int32_t)width - 12 - 27,
         y + time_row_y(0U) - 1, 26U, 13U, 7U, 0xFFFFFFU, 60U);
     starstruck_renderer2d_text(renderer,
         body_left + (int32_t)width - 12 - 14 -
-            (int32_t)(starstruck_renderer2d_text_width("S", 1U) / 2U),
-        y + time_row_y(0U) + 8, "S", 0xFFFFFFU, 1U);
-    draw_time_row(renderer, x, y, 0U, control_room, full_room, "Script",
+            (int32_t)(starstruck_renderer2d_text_width(initial, 1U) / 2U),
+        y + time_row_y(0U) + 8, initial, 0xFFFFFFU, 1U);
+    draw_time_row(renderer, x, y, 0U, control_room, full_room,
+        name[0] != '\0' ? name : "Not set up yet",
         "Local account on this PC. Owner.", SETTINGS_ACCENT);
 
     draw_time_row(renderer, x, y, 1U, control_room, full_room,

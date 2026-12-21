@@ -1500,6 +1500,24 @@ void starstruck_renderer2d_desktop_taskbar_hover(
     draw_aero_background(renderer, 0, running_mask, focused_slot, hover_slot);
 }
 
+/* The owner's display name from first-boot setup; empty until setup ends. */
+static char starstruck_account_name[65];
+
+void starstruck_renderer2d_set_account_name(const char *display_name)
+{
+    uint32_t i = 0U;
+    if (display_name != NULL)
+        for (; i + 1U < sizeof(starstruck_account_name) &&
+               display_name[i] != '\0'; ++i)
+            starstruck_account_name[i] = display_name[i];
+    starstruck_account_name[i] = '\0';
+}
+
+const char *starstruck_renderer2d_account_name(void)
+{
+    return starstruck_account_name;
+}
+
 void starstruck_renderer2d_start_menu(
     struct starstruck_renderer2d *renderer,
     const struct starstruck_desktop_layout *layout)
@@ -1581,10 +1599,24 @@ void starstruck_renderer2d_start_menu(
     circle(renderer, avatar_x, avatar_y, 20U, 0xFFFFFFU, 200U);
     circle(renderer, avatar_x, avatar_y, 17U, 0x4A9EE8U, 255U);
     circle(renderer, avatar_x, avatar_y - 5, 11U, 0xFFFFFFU, 45U);
-    starstruck_renderer2d_text(renderer, avatar_x - 5, avatar_y - 7,
-        "S", 0xFFFFFFU, 2U);
-    starstruck_renderer2d_text(renderer, avatar_x - 18, avatar_y + 28,
-        "Script", 0xFFFFFFU, 1U);
+    /* The owner's initial and name, from first-boot setup. */
+    if (starstruck_account_name[0] != '\0') {
+        char initial[2];
+        uint32_t name_width = starstruck_renderer2d_text_width(
+            starstruck_account_name, 1U);
+        uint32_t name_room = column_width > 16U ? column_width - 16U : 0U;
+        initial[0] = starstruck_account_name[0];
+        if (initial[0] >= 'a' && initial[0] <= 'z')
+            initial[0] = (char)(initial[0] - 'a' + 'A');
+        initial[1] = '\0';
+        starstruck_renderer2d_text(renderer, avatar_x - 5, avatar_y - 7,
+            initial, 0xFFFFFFU, 2U);
+        if (name_width > name_room)
+            name_width = name_room;
+        starstruck_renderer2d_text_fit(renderer,
+            avatar_x - (int32_t)(name_width / 2U), avatar_y + 28,
+            starstruck_account_name, 0xFFFFFFU, 1U, name_room);
+    }
     starstruck_renderer2d_blend(renderer, column_x + 12, avatar_y + 44,
         column_width - 24U, 1U, 0xFFFFFFU, 70U);
     /* Links under the picture, as on Windows 7. Rows match desktop_layout.c. */
