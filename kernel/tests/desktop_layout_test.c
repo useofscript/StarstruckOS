@@ -70,48 +70,74 @@ int main(void)
 
     /* Start menu: above the shelf, starting just left of the orb. */
     assert(layout.start_menu_open == 0U);
-    assert(layout.start_menu.x == 509 && layout.start_menu.y == 492);
-    assert(layout.start_menu.width == 360U && layout.start_menu.height == 240U);
-    assert(layout.start_items[0].x == 527 && layout.start_items[0].y == 558);
-    assert(layout.start_items[3].y == 672);
+    assert(layout.start_menu.x == 509 && layout.start_menu.y == 460);
+    assert(layout.start_menu.width == 360U && layout.start_menu.height == 272U);
+    assert(layout.start_items[0].x == 527 && layout.start_items[0].y == 526);
+    assert(layout.start_items[3].y == 640);
     /* Closed, the menu's spot belongs to the window underneath. */
     assert(starstruck_desktop_hit_test(&layout, 540, 520) ==
            STARSTRUCK_DESKTOP_HIT_WINDOW_BODY);
     assert(starstruck_desktop_hit_test(&layout, 540, 570) ==
            STARSTRUCK_DESKTOP_HIT_NONE);
     assert(starstruck_desktop_layout_set_start_menu_open(&layout, 1U));
-    assert(starstruck_desktop_hit_test(&layout, 540, 570) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 538) ==
            STARSTRUCK_DESKTOP_HIT_START_ITEM_0);
-    assert(starstruck_desktop_hit_test(&layout, 540, 610) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 578) ==
            STARSTRUCK_DESKTOP_HIT_START_ITEM_1);
-    assert(starstruck_desktop_hit_test(&layout, 540, 650) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 618) ==
            STARSTRUCK_DESKTOP_HIT_START_ITEM_2);
-    assert(starstruck_desktop_hit_test(&layout, 540, 690) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 658) ==
            STARSTRUCK_DESKTOP_HIT_START_ITEM_3);
     /* The search pill, the gap between two rows and the right column are
      * menu body. */
-    assert(starstruck_desktop_hit_test(&layout, 540, 520) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 488) ==
            STARSTRUCK_DESKTOP_HIT_START_MENU);
-    assert(starstruck_desktop_hit_test(&layout, 540, 594) ==
+    assert(starstruck_desktop_hit_test(&layout, 540, 562) ==
            STARSTRUCK_DESKTOP_HIT_START_MENU);
-    assert(starstruck_desktop_hit_test(&layout, 800, 600) ==
+    assert(starstruck_desktop_hit_test(&layout, 800, 568) ==
            STARSTRUCK_DESKTOP_HIT_START_MENU);
     /* Right-column links: Settings, Task Manager, Calculator, Notepad. */
-    assert(layout.start_links[0].x == 747 && layout.start_links[0].y == 622);
-    assert(layout.start_links[1].y == 642);
-    assert(layout.start_links[2].y == 662);
-    assert(layout.start_links[3].y == 682 && layout.start_links[3].height == 18U);
-    assert(starstruck_desktop_hit_test(&layout, 760, 630) ==
+    assert(layout.start_links[0].x == 747 && layout.start_links[0].y == 590);
+    assert(layout.start_links[1].y == 610);
+    assert(layout.start_links[2].y == 630);
+    assert(layout.start_links[3].y == 650 && layout.start_links[3].height == 18U);
+    assert(starstruck_desktop_hit_test(&layout, 760, 598) ==
            STARSTRUCK_DESKTOP_HIT_START_LINK_0);
-    assert(starstruck_desktop_hit_test(&layout, 760, 650) ==
+    assert(starstruck_desktop_hit_test(&layout, 760, 618) ==
            STARSTRUCK_DESKTOP_HIT_START_LINK_1);
-    assert(starstruck_desktop_hit_test(&layout, 760, 670) ==
+    assert(starstruck_desktop_hit_test(&layout, 760, 638) ==
            STARSTRUCK_DESKTOP_HIT_START_LINK_2);
-    assert(starstruck_desktop_hit_test(&layout, 760, 690) ==
+    assert(starstruck_desktop_hit_test(&layout, 760, 658) ==
            STARSTRUCK_DESKTOP_HIT_START_LINK_3);
     /* The gap between two links is menu body. */
-    assert(starstruck_desktop_hit_test(&layout, 760, 641) ==
+    assert(starstruck_desktop_hit_test(&layout, 760, 609) ==
            STARSTRUCK_DESKTOP_HIT_START_MENU);
+    /* Power strip at the bottom right: Lock, Restart, Shut down. */
+    {
+        const struct starstruck_desktop_rect *lock = &layout.start_power[0];
+        const struct starstruck_desktop_rect *restart = &layout.start_power[1];
+        const struct starstruck_desktop_rect *off = &layout.start_power[2];
+        assert(off->x + (int32_t)off->width ==
+               layout.start_menu.x + (int32_t)layout.start_menu.width - 12);
+        assert(restart->x + (int32_t)restart->width + 6 == off->x);
+        assert(lock->x + (int32_t)lock->width + 6 == restart->x);
+        assert(off->y == restart->y && lock->y == off->y &&
+               off->height == STARSTRUCK_DESKTOP_START_POWER_HEIGHT);
+        /* Below the links and the pinned rows, inside the menu. */
+        assert(off->y > layout.start_links[3].y + 18);
+        assert(off->y > layout.start_items[3].y + 34);
+        assert(off->y + (int32_t)off->height <=
+               layout.start_menu.y + (int32_t)layout.start_menu.height);
+        assert(starstruck_desktop_hit_test(&layout, lock->x + 4, lock->y + 4) ==
+               STARSTRUCK_DESKTOP_HIT_POWER_LOCK);
+        assert(starstruck_desktop_hit_test(&layout, restart->x + 4,
+                   restart->y + 4) == STARSTRUCK_DESKTOP_HIT_POWER_RESTART);
+        assert(starstruck_desktop_hit_test(&layout, off->x + 4, off->y + 4) ==
+               STARSTRUCK_DESKTOP_HIT_POWER_SHUT_DOWN);
+        /* The gap between two buttons is menu body. */
+        assert(starstruck_desktop_hit_test(&layout, off->x - 3, off->y + 4) ==
+               STARSTRUCK_DESKTOP_HIT_START_MENU);
+    }
     /* The orb and the dock still answer while the menu is open. */
     assert(starstruck_desktop_hit_test(&layout, 530, 760) ==
            STARSTRUCK_DESKTOP_HIT_START_ORB);
@@ -128,7 +154,8 @@ int main(void)
            STARSTRUCK_DESKTOP_HIT_WINDOW_BODY);
     /* The smallest screen with a menu still fits it whole above the shelf. */
     assert(layout.has_start_menu == 1U && layout.shelf.y == 340);
-    assert(layout.start_menu.height == 240U && layout.start_menu.y == 92);
+    assert(layout.start_menu.height == 272U && layout.start_menu.y == 60);
+    assert(layout.start_power[2].width != 0U);
     assert(layout.start_menu.x == 189);
     assert(layout.start_items[3].y + (int32_t)layout.start_items[3].height <=
            layout.start_menu.y + (int32_t)layout.start_menu.height);

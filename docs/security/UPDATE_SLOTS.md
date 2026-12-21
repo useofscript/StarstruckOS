@@ -52,7 +52,7 @@ Two copies are stored. `starstruck_update_state_load` picks the newer valid copy
 
 ## What this needs from Storage
 
-The Storage area owns disk layout. This logic only needs the following, which Storage can provide in whatever way fits the disk layout:
+Everything security and recovery need from Storage, this included, is collected in [STORAGE_NEEDS.md](STORAGE_NEEDS.md). The Storage area owns disk layout. This logic only needs the following, which Storage can provide in whatever way fits the disk layout:
 
 1. **Two release slots, A and B.** Each holds one whole release: its boot manifest and the kernel (later initrd). The loader must be able to open each slot's files from UEFI. One simple way: `\EFI\STARSTRUCK\A\` and `\EFI\STARSTRUCK\B\` on the EFI System Partition. Larger later parts of the system may live in matching A/B partitions.
 2. **A small protected state area** holding the two 64-byte copies of this record, each in its own sector (or block), so writing one copy never touches the other.

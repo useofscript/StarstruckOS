@@ -12,9 +12,10 @@
  * rust/kernel/src/account_names.rs. This file draws the screens and turns
  * clicks and keys into flow actions. All state lives in one struct: no heap.
  *
- * Nothing is saved yet: there is no protected settings store or privileged
- * broker, so the choices are kept in memory until restart, and setup runs
- * again on the next boot. The screens say so.
+ * Setup itself is not saved yet: there is no setup record, account store or
+ * privileged broker, so setup runs again on the next boot and the account
+ * lasts until restart. The screens say so. With a user data disk, the
+ * desktop already saves the Privacy switches, so those are kept.
  *
  * The look is deliberately plain. The Desktop area owns the glass style and
  * can restyle these screens later without touching the rules.
@@ -76,6 +77,9 @@ struct starstruck_setup_state {
     /* A password was accepted on the account screen (and then wiped). */
     uint8_t password_set;
     uint8_t focus;
+    /* Set by the kernel when a user data disk saves the Privacy switches,
+     * so the screens can say those are kept; the rest is not saved yet. */
+    uint8_t privacy_saved;
     /* Short line under the buttons: why Next did nothing, or 0. */
     const char *message;
 };

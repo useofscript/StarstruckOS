@@ -9,8 +9,9 @@
  * A list of pages on the left and the chosen page on the right, drawn in
  * the app window's body. All state lives in one small struct: no heap.
  *
- * Choices last until restart for now; saving them waits for persistent
- * storage and the settings store (builtin-apps.md 3.2).
+ * The kernel saves the choices with the rest of the desktop's user data
+ * when a user data disk is attached (docs/architecture/storage.md); the
+ * page only says when they will not outlast a restart.
  */
 
 enum starstruck_settings_page {
@@ -80,6 +81,8 @@ struct starstruck_settings_info {
     uint32_t screen_width;
     uint32_t screen_height;
     uint64_t uptime_seconds;
+    /* 1 when changes are saved to a user data disk and kept after restart. */
+    uint8_t keeps_after_restart;
 };
 
 /* Start with the first-boot defaults (etc/starstruckos/setup-defaults.conf). */

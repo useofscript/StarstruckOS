@@ -20,6 +20,7 @@
 //! sorted by offset, so only those whose bytes fall in the window are
 //! looked at.
 
+use crate::category::{Category, category};
 use crate::definitions::{Anchor, Definitions, FileKind, MAX_PATTERN_LEN};
 
 /// Bytes kept from one piece to the next.
@@ -114,6 +115,7 @@ impl<'a> Matcher<'a> {
             tail_len: 0,
             consumed: 0,
             hit: None,
+            unwanted_hit: None,
         }
     }
 
@@ -143,6 +145,13 @@ impl<'a> Matcher<'a> {
     }
 }
 
+/// Whether a pattern's detection is an unwanted app (`PUP.` name). An
+/// unreadable name counts as malware, the stricter choice.
+fn is_unwanted(defs: &Definitions<'_>, name_index: u32) -> bool {
+    defs.name(name_index)
+        .is_some_and(|name| category(name) == Category::Unwanted)
+}
+
 /// One file being scanned. Fixed size: 63 tail bytes plus a few counters.
 #[derive(Debug)]
 pub struct Scan<'m, 'a> {
@@ -151,7 +160,11 @@ pub struct Scan<'m, 'a> {
     tail: [u8; TAIL_SIZE],
     tail_len: usize,
     consumed: u64,
+    /// The first malware pattern found; the scan stops there.
     hit: Option<PatternHit>,
+    /// The first unwanted-app (PUP) pattern found; the scan goes on looking
+    /// for malware after it, because malware wins.
+    unwanted_hit: Option<PatternHit>,
 }
 
 /// The tail of the previous piece followed by the new piece, without
@@ -215,6 +228,7 @@ impl Scan<'_, '_> {
         let due = |s: usize, len: usize| s + len > tail_len && s + len <= window_len;
 
         let mut hit = None;
+        let mut unwanted_hit = self.unwanted_hit;
         // Every pattern is at least 4 bytes, so a start needs at least two
         // bytes after it to be due; the last position can be skipped.
         let starts = window_len.saturating_sub(1);
@@ -241,11 +255,16 @@ impl Scan<'_, '_> {
                         && self.kind_applies(p.kind)
                         && window.matches(s, p.bytes)
                     {
-                        hit = Some(PatternHit {
+                        let found = PatternHit {
                             pattern_index: index,
                             name_index: p.name_index,
                             offset: window_base + s as u64,
-                        });
+                        };
+                        if is_unwanted(defs, p.name_index) {
+                            unwanted_hit = unwanted_hit.or(Some(found));
+                            continue;
+                        }
+                        hit = Some(found);
                         break;
                     }
                 }
@@ -267,12 +286,17 @@ impl Scan<'_, '_> {
                 let s = (offset - window_base) as usize;
                 if due(s, p.bytes.len()) && self.kind_applies(p.kind) && window.matches(s, p.bytes)
                 {
-                    hit = Some(PatternHit {
+                    let found = PatternHit {
                         pattern_index: index,
                         name_index: p.name_index,
                         offset,
-                    });
-                    break;
+                    };
+                    if is_unwanted(defs, p.name_index) {
+                        unwanted_hit = unwanted_hit.or(Some(found));
+                    } else {
+                        hit = Some(found);
+                        break;
+                    }
                 }
                 index += 1;
             }
@@ -288,12 +312,18 @@ impl Scan<'_, '_> {
         self.tail_len = keep;
         self.consumed += chunk.len() as u64;
         self.hit = hit;
+        self.unwanted_hit = unwanted_hit;
         hit
     }
 
-    /// The hit, if one was found so far.
+    /// The first malware hit, if one was found so far.
     pub fn result(&self) -> Option<PatternHit> {
         self.hit
+    }
+
+    /// The first unwanted-app (PUP) hit, if one was found so far.
+    pub fn unwanted_result(&self) -> Option<PatternHit> {
+        self.unwanted_hit
     }
 
     /// How many bytes have been fed so far.
@@ -375,8 +405,21 @@ mod tests {
 
     /// Plain whole-file search, as the reference.
     fn naive_any(defs: &Definitions<'_>, kind: Option<FileKind>, data: &[u8]) -> bool {
+        naive_where(defs, kind, data, |_| true)
+    }
+
+    /// Plain whole-file search over the patterns whose name passes `keep`.
+    fn naive_where(
+        defs: &Definitions<'_>,
+        kind: Option<FileKind>,
+        data: &[u8],
+        keep: impl Fn(&str) -> bool,
+    ) -> bool {
         (0..defs.pattern_count()).any(|i| {
             let p = defs.pattern(i).unwrap();
+            if !keep(defs.name(p.name_index).unwrap()) {
+                return false;
+            }
             if p.kind != FileKind::Any && Some(p.kind) != kind {
                 return false;
             }
@@ -543,6 +586,106 @@ mod tests {
         let hit = scan_in_pieces(&m, None, data, &[2]).unwrap();
         assert_eq!(hit.offset, 5);
         assert_hit_is_real(&defs, data, hit);
+    }
+
+    fn build_named(patterns: Vec<PatternEntry>) -> Vec<u8> {
+        Builder {
+            definitions_version: 1,
+            names: vec![b"Trojan.One".to_vec(), b"PUP.Adware.Two".to_vec()],
+            patterns,
+            ..Builder::default()
+        }
+        .sorted()
+        .build()
+    }
+
+    #[test]
+    fn an_unwanted_app_pattern_does_not_stop_the_search_for_malware() {
+        let file = build_named(vec![
+            anywhere(1, 0, b"ADWARE!!"),
+            anywhere(0, 0, b"EVILCODE"),
+        ]);
+        let m = Matcher::new(Definitions::parse(&file).unwrap());
+        let data = b"....ADWARE!!........EVILCODE....ADWARE!!";
+        for size in [1, 3, 7, data.len()] {
+            let mut scan = m.start(None);
+            for piece in data.chunks(size) {
+                scan.feed(piece);
+            }
+            let malware = scan.result().unwrap();
+            assert_eq!((malware.name_index, malware.offset), (0, 20));
+            let unwanted = scan.unwanted_result().unwrap();
+            assert_eq!((unwanted.name_index, unwanted.offset), (1, 4));
+        }
+
+        // Only an unwanted pattern: no malware hit, the scan reads to the end.
+        let data = b"....ADWARE!!....";
+        let mut scan = m.start(None);
+        assert_eq!(scan.feed(data), None);
+        assert_eq!(scan.result(), None);
+        assert_eq!(scan.unwanted_result().map(|h| h.offset), Some(4));
+
+        // Anchored unwanted patterns count the same way.
+        let file = build_named(vec![anchored(1, 0, 2, b"TOOLBAR!")]);
+        let m = Matcher::new(Definitions::parse(&file).unwrap());
+        let mut scan = m.start(None);
+        scan.feed(b"..TOOLBAR!..");
+        assert_eq!(scan.result(), None);
+        assert_eq!(scan.unwanted_result().map(|h| h.offset), Some(2));
+    }
+
+    #[test]
+    fn categories_agree_with_naive_search_on_random_input() {
+        let mut rng = Rng(0x0dd5_eed5_0000_0042);
+        for round in 0..300 {
+            let alphabet = 2 + rng.below(3) as u8;
+            let mut patterns = Vec::new();
+            for _ in 0..(1 + rng.below(10)) {
+                let len = 4 + rng.below(6);
+                let bytes: Vec<u8> = (0..len)
+                    .map(|_| rng.below(alphabet as usize) as u8)
+                    .collect();
+                let name = rng.below(2) as u32;
+                if rng.below(3) == 0 {
+                    patterns.push(anchored(name, 0, rng.below(300) as u32, &bytes));
+                } else {
+                    patterns.push(anywhere(name, 0, &bytes));
+                }
+            }
+            let file = build_named(patterns);
+            let defs = Definitions::parse(&file).unwrap();
+            let m = Matcher::new(defs);
+            let len = rng.below(400);
+            let data: Vec<u8> = (0..len)
+                .map(|_| rng.below(alphabet as usize) as u8)
+                .collect();
+            let want_malware = naive_where(&defs, None, &data, |n| !n.starts_with("PUP."));
+            for size in [1, 1 + rng.below(70), len.max(1)] {
+                let mut scan = m.start(None);
+                for piece in data.chunks(size) {
+                    scan.feed(piece);
+                }
+                assert_eq!(scan.result().is_some(), want_malware, "round {round}");
+                if let Some(hit) = scan.result() {
+                    assert_hit_is_real(&defs, &data, hit);
+                    assert_eq!(hit.name_index, 0);
+                }
+                if let Some(hit) = scan.unwanted_result() {
+                    assert_hit_is_real(&defs, &data, hit);
+                    assert_eq!(hit.name_index, 1);
+                }
+                // When no malware stops the scan early, every unwanted
+                // pattern in the file is noticed.
+                if !want_malware {
+                    let want_unwanted = naive_where(&defs, None, &data, |n| n.starts_with("PUP."));
+                    assert_eq!(
+                        scan.unwanted_result().is_some(),
+                        want_unwanted,
+                        "round {round}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

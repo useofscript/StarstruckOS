@@ -624,7 +624,9 @@ void starstruck_setup_draw(struct starstruck_renderer2d *renderer,
             layout.next.y - 18, state->message, WARN, 1U, panel->width - 48U);
     starstruck_renderer2d_text_fit(renderer, panel->x + 24,
         panel->y + (int32_t)panel->height - 24,
-        "Kept until you restart for now: saving comes with system storage.",
+        state->privacy_saved != 0U ?
+            "Privacy choices are saved. The rest is kept until you restart for now." :
+            "Kept until you restart for now: saving comes with system storage.",
         MUTED, 1U, panel->width - 48U);
 }
 

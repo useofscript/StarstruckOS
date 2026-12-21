@@ -3,13 +3,20 @@
 //!
 //! Pure logic over facts the WRAITH service gathers: where the file came
 //! from, what the hash list and the pattern matcher said, whether the owner
-//! allowed the file, and whether protection is on. The process loader acts
-//! on the answer; this module never touches a file.
+//! allowed the file, and which protections are on
+//! (`docs/security/WRAITH_PROTECTIONS.md`). The process loader acts on the
+//! answer; this module never touches a file.
+//!
+//! Unwanted apps (detections named `PUP.`) are only ever asked about: they
+//! are never moved to quarantine without the owner, even on an exact match.
 //!
 //! Fail closed: when a check that the file's origin needs is missing, a
 //! program from outside the system is not started. The base system is the
 //! one exception, because it was already checked at boot and refusing it
 //! would leave the machine unusable.
+
+use crate::category::{Category, category};
+use crate::settings::{Protection, ProtectionSettings};
 
 /// Where the program file came from, as Storage records it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,14 +75,33 @@ impl Allowance<'_> {
     }
 }
 
-/// Whether WRAITH's detections are applied right now (WRAITH.md section 7).
+/// The protections the launch decision depends on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Protection {
-    On,
-    /// Paused by the owner with the password; comes back on its own.
-    Paused,
-    /// Launch checks turned off by the owner with the password.
-    Off,
+pub struct Switches {
+    /// Real-time protection: malware checks at start.
+    pub real_time: bool,
+    /// Unwanted app blocking: PUP checks at start (needs real-time on).
+    pub unwanted_apps: bool,
+    /// Check apps and files: the first-run question for files from outside.
+    pub check_apps: bool,
+}
+
+impl Switches {
+    /// Everything on, the default.
+    pub const ALL_ON: Self = Self {
+        real_time: true,
+        unwanted_apps: true,
+        check_apps: true,
+    };
+
+    /// The switches as the owner set them, at monotonic time `now`.
+    pub fn from_settings(settings: &ProtectionSettings, now: u64) -> Self {
+        Self {
+            real_time: settings.is_on(Protection::RealTime, now),
+            unwanted_apps: settings.is_on(Protection::UnwantedApps, now),
+            check_apps: settings.is_on(Protection::CheckApps, now),
+        }
+    }
 }
 
 /// Everything the decision looks at.
@@ -84,8 +110,11 @@ pub struct LaunchFacts<'a> {
     pub origin: Origin,
     pub hash: HashVerdict<'a>,
     pub pattern: PatternVerdict<'a>,
+    /// A PUP pattern the matcher also found (it keeps looking for malware
+    /// after one, see `matcher.rs`).
+    pub unwanted_pattern: Option<&'a str>,
     pub allowance: Allowance<'a>,
-    pub protection: Protection,
+    pub switches: Switches,
 }
 
 /// Why a program was not started without a detection.
@@ -115,6 +144,11 @@ pub enum LaunchDecision<'a> {
     BlockAndAsk {
         detection: &'a str,
     },
+    /// An unwanted app (PUP): do not start yet; ask the owner *Remove*
+    /// (quarantine, the default) / *Allow this app* (password) / *Don't run*.
+    AskUnwanted {
+        detection: &'a str,
+    },
     /// Not started, and the screen explains why.
     NotStarted(NotStartedReason),
 }
@@ -126,23 +160,43 @@ const fn needs_pattern_scan(origin: Origin) -> bool {
 
 /// Decides whether a program may start.
 pub fn decide<'a>(facts: &LaunchFacts<'a>) -> LaunchDecision<'a> {
-    if facts.protection == Protection::On {
+    let switches = facts.switches;
+    if switches.real_time {
+        let blocks = |detection: &str| !facts.allowance.overrides(detection);
+        let mut unwanted = None;
+
+        // Malware first: it wins over any unwanted-app finding.
         if let HashVerdict::Match {
             detection,
             high_confidence,
         } = facts.hash
-            && !facts.allowance.overrides(detection)
+            && blocks(detection)
         {
-            return if high_confidence {
-                LaunchDecision::BlockAndQuarantine { detection }
-            } else {
-                LaunchDecision::BlockAndAsk { detection }
-            };
+            match category(detection) {
+                Category::Malware if high_confidence => {
+                    return LaunchDecision::BlockAndQuarantine { detection };
+                }
+                Category::Malware => return LaunchDecision::BlockAndAsk { detection },
+                Category::Unwanted => unwanted = Some(detection),
+            }
         }
         if let PatternVerdict::Match { detection } = facts.pattern
-            && !facts.allowance.overrides(detection)
+            && blocks(detection)
         {
-            return LaunchDecision::BlockAndAsk { detection };
+            match category(detection) {
+                Category::Malware => return LaunchDecision::BlockAndAsk { detection },
+                Category::Unwanted => unwanted = unwanted.or(Some(detection)),
+            }
+        }
+        if let Some(detection) = facts.unwanted_pattern
+            && blocks(detection)
+        {
+            unwanted = unwanted.or(Some(detection));
+        }
+        if switches.unwanted_apps
+            && let Some(detection) = unwanted
+        {
+            return LaunchDecision::AskUnwanted { detection };
         }
 
         // Missing checks. The base system was checked at boot; anything
@@ -155,9 +209,9 @@ pub fn decide<'a>(facts: &LaunchFacts<'a>) -> LaunchDecision<'a> {
         }
     }
 
-    // The first-run prompt is a consent step, not a detection, so it stays
-    // even while protection is paused or off.
-    if facts.origin == Origin::FromOutside && !facts.allowance.is_allowed() {
+    // The first-run question is a consent step, not a detection, so it does
+    // not depend on real-time protection; it has its own setting.
+    if switches.check_apps && facts.origin == Origin::FromOutside && !facts.allowance.is_allowed() {
         return LaunchDecision::AskFirstRun;
     }
     LaunchDecision::Run
@@ -205,6 +259,39 @@ pub const fn answer_first_run(answer: FirstRunAnswer, password_verified: bool) -
     }
 }
 
+/// The owner's answer when an unwanted app was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnwantedAnswer {
+    /// Move it to quarantine (the default button).
+    Remove,
+    /// Run it and stop asking about this detection for this file.
+    AllowThisApp,
+    /// Leave it where it is, but do not start it now.
+    DontRun,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnwantedOutcome {
+    Quarantine,
+    /// Run, and add the file to the allow-list as
+    /// [`Allowance::AllowedDespite`] that detection.
+    RunAndAllowDespite,
+    DontRun,
+    /// "Allow this app" needs the owner's password first.
+    NeedsPassword,
+}
+
+/// Applies the owner's answer on the unwanted-app question.
+/// `password_verified` must come from the trusted path.
+pub const fn answer_unwanted(answer: UnwantedAnswer, password_verified: bool) -> UnwantedOutcome {
+    match answer {
+        UnwantedAnswer::Remove => UnwantedOutcome::Quarantine,
+        UnwantedAnswer::DontRun => UnwantedOutcome::DontRun,
+        UnwantedAnswer::AllowThisApp if password_verified => UnwantedOutcome::RunAndAllowDespite,
+        UnwantedAnswer::AllowThisApp => UnwantedOutcome::NeedsPassword,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,7 +302,13 @@ mod tests {
         Origin::LocalBuild,
         Origin::FromOutside,
     ];
-    const PROTECTIONS: [Protection; 3] = [Protection::On, Protection::Paused, Protection::Off];
+    fn all_switches() -> impl Iterator<Item = Switches> {
+        (0..8u8).map(|bits| Switches {
+            real_time: bits & 1 != 0,
+            unwanted_apps: bits & 2 != 0,
+            check_apps: bits & 4 != 0,
+        })
+    }
 
     fn clean(origin: Origin) -> LaunchFacts<'static> {
         LaunchFacts {
@@ -226,8 +319,9 @@ mod tests {
             } else {
                 PatternVerdict::NotChecked
             },
+            unwanted_pattern: None,
             allowance: Allowance::None,
-            protection: Protection::On,
+            switches: Switches::ALL_ON,
         }
     }
 
@@ -415,8 +509,13 @@ mod tests {
     }
 
     #[test]
-    fn paused_or_off_skips_detections_but_keeps_the_first_run_prompt() {
-        for protection in [Protection::Paused, Protection::Off] {
+    fn real_time_off_skips_detections_but_keeps_the_first_run_prompt() {
+        for check_apps in [true, false] {
+            let switches = Switches {
+                real_time: false,
+                unwanted_apps: true,
+                check_apps,
+            };
             for origin in ORIGINS {
                 let facts = LaunchFacts {
                     hash: HashVerdict::Match {
@@ -424,16 +523,57 @@ mod tests {
                         high_confidence: true,
                     },
                     pattern: PatternVerdict::NotChecked,
-                    protection,
+                    unwanted_pattern: Some("PUP.Test"),
+                    switches,
                     ..clean(origin)
                 };
-                let expected = if origin == Origin::FromOutside {
+                let expected = if origin == Origin::FromOutside && check_apps {
                     LaunchDecision::AskFirstRun
                 } else {
                     LaunchDecision::Run
                 };
-                assert_eq!(decide(&facts), expected, "{protection:?} {origin:?}");
+                assert_eq!(decide(&facts), expected, "{switches:?} {origin:?}");
             }
+        }
+    }
+
+    /// Rules that hold for every input.
+    fn check_rules(facts: &LaunchFacts<'_>, decision: LaunchDecision<'_>) {
+        let s = facts.switches;
+        // A program from outside never runs without the question unless the
+        // owner allowed it or turned the question off.
+        if s.check_apps && facts.origin == Origin::FromOutside && facts.allowance == Allowance::None
+        {
+            assert_ne!(decision, LaunchDecision::Run, "{facts:?}");
+        }
+        // Unwanted apps are never quarantined without asking.
+        if let LaunchDecision::BlockAndQuarantine { detection }
+        | LaunchDecision::BlockAndAsk { detection } = decision
+        {
+            assert_eq!(category(detection), Category::Malware, "{facts:?}");
+        }
+        if let LaunchDecision::AskUnwanted { detection } = decision {
+            assert_eq!(category(detection), Category::Unwanted);
+            assert!(s.real_time && s.unwanted_apps);
+        }
+        // With real-time protection off, nothing is blocked or held back
+        // for a detection or a missing check.
+        if !s.real_time {
+            assert!(matches!(
+                decision,
+                LaunchDecision::Run | LaunchDecision::AskFirstRun
+            ));
+        }
+        // With real-time on, a non-overridden malware hash match never runs.
+        if s.real_time
+            && let HashVerdict::Match { detection, .. } = facts.hash
+            && category(detection) == Category::Malware
+            && !facts.allowance.overrides(detection)
+        {
+            assert!(matches!(
+                decision,
+                LaunchDecision::BlockAndQuarantine { .. } | LaunchDecision::BlockAndAsk { .. }
+            ));
         }
     }
 
@@ -450,54 +590,242 @@ mod tests {
                 detection: "B",
                 high_confidence: false,
             },
+            HashVerdict::Match {
+                detection: "PUP.E",
+                high_confidence: true,
+            },
         ];
         let patterns = [
             PatternVerdict::NotChecked,
             PatternVerdict::Clean,
             PatternVerdict::Match { detection: "A" },
             PatternVerdict::Match { detection: "C" },
+            PatternVerdict::Match { detection: "PUP.D" },
         ];
         let allowances = [
             Allowance::None,
             Allowance::Allowed,
             Allowance::AllowedDespite("A"),
             Allowance::AllowedDespite("B"),
+            Allowance::AllowedDespite("PUP.E"),
         ];
         for origin in ORIGINS {
             for hash in hashes {
                 for pattern in patterns {
                     for allowance in allowances {
-                        for protection in PROTECTIONS {
-                            let facts = LaunchFacts {
-                                origin,
-                                hash,
-                                pattern,
-                                allowance,
-                                protection,
-                            };
-                            let decision = decide(&facts);
-                            // A program from outside never runs without the
-                            // prompt unless the owner allowed it.
-                            if origin == Origin::FromOutside && allowance == Allowance::None {
-                                assert_ne!(decision, LaunchDecision::Run);
-                            }
-                            // With protection on, a non-overridden hash match
-                            // never runs.
-                            if protection == Protection::On
-                                && let HashVerdict::Match { detection, .. } = hash
-                                && !allowance.overrides(detection)
-                            {
-                                assert!(matches!(
-                                    decision,
-                                    LaunchDecision::BlockAndQuarantine { .. }
-                                        | LaunchDecision::BlockAndAsk { .. }
-                                ));
+                        for unwanted_pattern in [None, Some("PUP.F")] {
+                            for switches in all_switches() {
+                                let facts = LaunchFacts {
+                                    origin,
+                                    hash,
+                                    pattern,
+                                    unwanted_pattern,
+                                    allowance,
+                                    switches,
+                                };
+                                check_rules(&facts, decide(&facts));
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn unwanted_apps_are_asked_about_never_quarantined() {
+        for origin in ORIGINS {
+            let exact = LaunchFacts {
+                hash: HashVerdict::Match {
+                    detection: "PUP.Adware.SearchBar",
+                    high_confidence: true,
+                },
+                ..clean(origin)
+            };
+            assert_eq!(
+                decide(&exact),
+                LaunchDecision::AskUnwanted {
+                    detection: "PUP.Adware.SearchBar"
+                }
+            );
+        }
+        let by_pattern = LaunchFacts {
+            pattern: PatternVerdict::Match {
+                detection: "PUP.Miner.HiddenCoin",
+            },
+            ..clean(Origin::LocalBuild)
+        };
+        assert_eq!(
+            decide(&by_pattern),
+            LaunchDecision::AskUnwanted {
+                detection: "PUP.Miner.HiddenCoin"
+            }
+        );
+        let also_found = LaunchFacts {
+            unwanted_pattern: Some("PUP.Bundler.OfferPack"),
+            ..clean(Origin::FromOutside)
+        };
+        assert_eq!(
+            decide(&also_found),
+            LaunchDecision::AskUnwanted {
+                detection: "PUP.Bundler.OfferPack"
+            }
+        );
+    }
+
+    #[test]
+    fn malware_wins_over_an_unwanted_app() {
+        let both = LaunchFacts {
+            hash: HashVerdict::Match {
+                detection: "PUP.Adware.SearchBar",
+                high_confidence: true,
+            },
+            pattern: PatternVerdict::Match {
+                detection: "Trojan.Test",
+            },
+            unwanted_pattern: Some("PUP.Other"),
+            ..clean(Origin::FromOutside)
+        };
+        assert_eq!(
+            decide(&both),
+            LaunchDecision::BlockAndAsk {
+                detection: "Trojan.Test"
+            }
+        );
+        // With unwanted app blocking off, the malware is still caught.
+        let off = LaunchFacts {
+            switches: Switches {
+                unwanted_apps: false,
+                ..Switches::ALL_ON
+            },
+            ..both
+        };
+        assert_eq!(
+            decide(&off),
+            LaunchDecision::BlockAndAsk {
+                detection: "Trojan.Test"
+            }
+        );
+    }
+
+    #[test]
+    fn unwanted_app_blocking_off_ignores_unwanted_apps_only() {
+        let switches = Switches {
+            unwanted_apps: false,
+            ..Switches::ALL_ON
+        };
+        let pup = |origin| LaunchFacts {
+            hash: HashVerdict::Match {
+                detection: "PUP.Adware.SearchBar",
+                high_confidence: true,
+            },
+            switches,
+            ..clean(origin)
+        };
+        assert_eq!(decide(&pup(Origin::LocalBuild)), LaunchDecision::Run);
+        // The first-run question is separate and still asked.
+        assert_eq!(
+            decide(&pup(Origin::FromOutside)),
+            LaunchDecision::AskFirstRun
+        );
+    }
+
+    #[test]
+    fn allowing_an_unwanted_app_covers_that_detection_and_the_question() {
+        let allowed = LaunchFacts {
+            hash: HashVerdict::Match {
+                detection: "PUP.Adware.SearchBar",
+                high_confidence: true,
+            },
+            allowance: Allowance::AllowedDespite("PUP.Adware.SearchBar"),
+            ..clean(Origin::FromOutside)
+        };
+        assert_eq!(decide(&allowed), LaunchDecision::Run);
+        let other = LaunchFacts {
+            unwanted_pattern: Some("PUP.Other"),
+            ..allowed
+        };
+        assert_eq!(
+            decide(&other),
+            LaunchDecision::AskUnwanted {
+                detection: "PUP.Other"
+            }
+        );
+    }
+
+    #[test]
+    fn check_apps_off_lets_outside_programs_start_without_the_question() {
+        let facts = LaunchFacts {
+            switches: Switches {
+                check_apps: false,
+                ..Switches::ALL_ON
+            },
+            ..clean(Origin::FromOutside)
+        };
+        assert_eq!(decide(&facts), LaunchDecision::Run);
+        // Malware checks still apply.
+        let bad = LaunchFacts {
+            hash: HashVerdict::Match {
+                detection: "Trojan.Test",
+                high_confidence: true,
+            },
+            ..facts
+        };
+        assert_eq!(
+            decide(&bad),
+            LaunchDecision::BlockAndQuarantine {
+                detection: "Trojan.Test"
+            }
+        );
+    }
+
+    #[test]
+    fn switches_follow_the_settings() {
+        use crate::settings::OffFor;
+        let mut settings = ProtectionSettings::default();
+        assert_eq!(Switches::from_settings(&settings, 0), Switches::ALL_ON);
+        for (p, how) in [
+            (Protection::RealTime, OffFor::OneHour),
+            (Protection::UnwantedApps, OffFor::UntilTurnedOn),
+            (Protection::CheckApps, OffFor::UntilTurnedOn),
+        ] {
+            let w = settings.request_turn_off(p, how, 0).unwrap();
+            settings.confirm_turn_off(&w, true, 0).unwrap();
+        }
+        let none = Switches {
+            real_time: false,
+            unwanted_apps: false,
+            check_apps: false,
+        };
+        assert_eq!(Switches::from_settings(&settings, 10), none);
+        // Real-time comes back after the hour.
+        assert_eq!(
+            Switches::from_settings(&settings, 3_600),
+            Switches {
+                real_time: true,
+                ..none
+            }
+        );
+    }
+
+    #[test]
+    fn unwanted_answers() {
+        assert_eq!(
+            answer_unwanted(UnwantedAnswer::Remove, false),
+            UnwantedOutcome::Quarantine
+        );
+        assert_eq!(
+            answer_unwanted(UnwantedAnswer::DontRun, true),
+            UnwantedOutcome::DontRun
+        );
+        assert_eq!(
+            answer_unwanted(UnwantedAnswer::AllowThisApp, false),
+            UnwantedOutcome::NeedsPassword
+        );
+        assert_eq!(
+            answer_unwanted(UnwantedAnswer::AllowThisApp, true),
+            UnwantedOutcome::RunAndAllowDespite
+        );
     }
 
     #[test]

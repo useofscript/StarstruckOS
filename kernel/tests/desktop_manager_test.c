@@ -186,14 +186,15 @@ int main(void)
 
     /* A start menu row launches its app and closes the menu. */
     press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
-    press_at(&manager, &layout, 540, 650);
+    press_at(&manager, &layout, layout.start_items[2].x + 12,
+             layout.start_items[2].y + 8);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
     assert(manager.window_visible == 1U);
 
     /* Empty menu space keeps it open; a click outside only closes it. */
     press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
-    press_at(&manager, &layout, 800, 600);
+    press_at(&manager, &layout, 800, layout.start_menu.y + 108);
     assert(layout.start_menu_open == 1U);
     press_at(&manager, &layout, 660, 760);
     assert(layout.start_menu_open == 0U);
@@ -364,6 +365,33 @@ int main(void)
         assert(m2.window.x == pad.x && m2.window.y == pad.y);
         assert(starstruck_desktop_manager_switch(0, &l2) == 0);
         assert(starstruck_desktop_manager_background(0, under, rects, 4U) == 0U);
+    }
+
+    /*
+     * The start menu's power buttons: a press closes the menu and leaves
+     * the request for the kernel, which acts on it and clears it.
+     */
+    {
+        struct starstruck_desktop_layout l3;
+        struct starstruck_desktop_manager m3;
+        uint32_t k;
+        assert(starstruck_desktop_layout_init(&l3, 1280U, 800U));
+        assert(starstruck_desktop_manager_init(&m3, &l3));
+        assert(m3.power_request == STARSTRUCK_DESKTOP_POWER_NONE);
+        /* With the menu closed, the spot is not a power button. */
+        press_at(&m3, &l3, l3.orb.x + 8, l3.orb.y + 8);
+        assert(l3.start_menu_open == 1U);
+        press_at(&m3, &l3, l3.orb.x + 8, l3.orb.y + 8);
+        assert(starstruck_desktop_hit_test(&l3, l3.start_power[0].x + 4,
+                   l3.start_power[0].y + 4) != STARSTRUCK_DESKTOP_HIT_POWER_LOCK);
+        for (k = 0U; k < STARSTRUCK_DESKTOP_START_POWER; ++k) {
+            press_at(&m3, &l3, l3.orb.x + 8, l3.orb.y + 8);
+            press_at(&m3, &l3, l3.start_power[k].x + 6, l3.start_power[k].y + 6);
+            assert(l3.start_menu_open == 0U);
+            assert(m3.power_request == STARSTRUCK_DESKTOP_POWER_LOCK + k);
+            m3.power_request = STARSTRUCK_DESKTOP_POWER_NONE;
+        }
+        assert(m3.active_app == STARSTRUCK_DESKTOP_APP_NONE);
     }
 
     puts("x86-64 Aero desktop window manager tests passed");

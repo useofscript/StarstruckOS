@@ -58,6 +58,8 @@ make uefi-app
 make test-uefi
 ```
 
+To try the desktop yourself, run `make run-uefi`. It also attaches a disk for saved work, `starstruck-user-data.img` (made the first time and kept after that), so the folders, files, Notepad notes and Settings choices you make are still there the next time you run it. Delete that file to start fresh.
+
 These tests establish behavior in the configured emulator environment only. They do not establish compatibility with every UEFI implementation, motherboard, storage controller, GPU, or physical machine.
 
 ## Current technical boundaries

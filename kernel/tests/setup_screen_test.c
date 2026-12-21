@@ -309,7 +309,11 @@ static void test_draw_sizes(void)
     struct starstruck_setup_state s;
     uint32_t n;
     starstruck_setup_init(&s);
+    assert(s.privacy_saved == 0U);
     draw_at(&s, 320U, 200U); /* too small: draws a note only */
+    s.privacy_saved = 1U; /* the other footer line */
+    draw_at(&s, 480U, 360U);
+    s.privacy_saved = 0U;
     for (n = 0U; n < 8U; ++n) {
         draw_at(&s, 480U, 360U);
         draw_at(&s, 1280U, 800U);

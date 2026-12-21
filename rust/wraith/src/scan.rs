@@ -7,8 +7,9 @@
 //! reads the file through [`Reader`], so this code needs no allocator, no
 //! file system and no network.
 
+use crate::category::{Category, category};
 use crate::definitions::{FileKind, HashMatch, MAX_PATTERN_END, SHA256_SIZE};
-use crate::launch::{HashVerdict, PatternVerdict};
+use crate::launch::{Allowance, HashVerdict, PatternVerdict};
 use crate::matcher::{Matcher, PatternHit, detect_kind};
 
 /// Size of the pieces a scan reads (WRAITH.md section 3.3).
@@ -52,10 +53,15 @@ pub struct ScanReport<'a> {
     pub kind: Option<FileKind>,
     /// The hash list entry for this file, if it has one.
     pub hash_match: Option<HashMatch<'a>>,
-    /// The first known pattern in the file, if any.
+    /// The first malware pattern in the file, if any.
     pub pattern_hit: Option<PatternHit>,
     /// The detection name of `pattern_hit`.
     pub pattern_detection: Option<&'a str>,
+    /// The first unwanted-app (PUP) pattern, if any. Patterns are still
+    /// searched for malware after one is found.
+    pub unwanted_hit: Option<PatternHit>,
+    /// The detection name of `unwanted_hit`.
+    pub unwanted_detection: Option<&'a str>,
     /// False when the file is larger than [`MAX_PATTERN_END`]: patterns were
     /// checked in the first 256 MiB only. The hash always covers the whole
     /// file.
@@ -82,10 +88,74 @@ impl<'a> ScanReport<'a> {
         }
     }
 
+    /// The unwanted-app pattern, for `LaunchFacts::unwanted_pattern`.
+    pub fn unwanted_pattern(&self) -> Option<&'a str> {
+        self.unwanted_detection
+    }
+
     /// True when the hash list or the patterns found something.
     pub fn is_detection(&self) -> bool {
-        self.hash_match.is_some() || self.pattern_hit.is_some()
+        self.hash_match.is_some() || self.pattern_hit.is_some() || self.unwanted_hit.is_some()
     }
+
+    /// What a scan of this file reports, for on-demand scans and download
+    /// checks: malware first, then unwanted apps if that protection is on.
+    /// A detection the owner allowed despite is not reported.
+    pub fn finding(&self, allowance: Allowance<'_>, unwanted_apps: bool) -> Finding<'a> {
+        let reported = |name: &str| !matches!(allowance, Allowance::AllowedDespite(a) if a == name);
+        let mut unwanted = None;
+        if let Some(m) = self.hash_match
+            && reported(m.name)
+        {
+            match category(m.name) {
+                Category::Malware => {
+                    return Finding::Malware {
+                        detection: m.name,
+                        sure: m.high_confidence,
+                    };
+                }
+                Category::Unwanted => unwanted = Some(m.name),
+            }
+        }
+        if let Some(name) = self.pattern_detection
+            && reported(name)
+        {
+            match category(name) {
+                Category::Malware => {
+                    return Finding::Malware {
+                        detection: name,
+                        sure: false,
+                    };
+                }
+                Category::Unwanted => unwanted = unwanted.or(Some(name)),
+            }
+        }
+        if let Some(name) = self.unwanted_detection
+            && reported(name)
+        {
+            unwanted = unwanted.or(Some(name));
+        }
+        match unwanted {
+            Some(detection) if unwanted_apps => Finding::Unwanted { detection },
+            _ => Finding::Clean,
+        }
+    }
+}
+
+/// What a scan found in one file, after the owner's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finding<'a> {
+    Clean,
+    /// Malware. `sure` is an exact match on a high-confidence definition:
+    /// moved to quarantine without asking.
+    Malware {
+        detection: &'a str,
+        sure: bool,
+    },
+    /// An unwanted app: only ever asked about.
+    Unwanted {
+        detection: &'a str,
+    },
 }
 
 /// Scans one file. `buf` is the caller's working buffer, normally
@@ -142,6 +212,7 @@ fn scan_with_limit<'a, R: Reader, H: Sha256>(
     let defs = matcher.definitions();
     let sha256 = hasher.finish();
     let pattern_hit = scan.result();
+    let unwanted_hit = scan.unwanted_result();
     Ok(ScanReport {
         sha256,
         size,
@@ -149,6 +220,8 @@ fn scan_with_limit<'a, R: Reader, H: Sha256>(
         hash_match: defs.lookup_hash(&sha256),
         pattern_hit,
         pattern_detection: pattern_hit.and_then(|hit| defs.name(hit.name_index)),
+        unwanted_hit,
+        unwanted_detection: unwanted_hit.and_then(|hit| defs.name(hit.name_index)),
         patterns_cover_whole_file: size <= pattern_limit,
     })
 }
@@ -480,6 +553,131 @@ mod tests {
         )
         .unwrap();
         assert!(report.patterns_cover_whole_file);
+    }
+
+    fn named_defs(hashes: Vec<HashEntry>, patterns: Vec<PatternEntry>) -> Vec<u8> {
+        Builder {
+            definitions_version: 1,
+            issued_at: 0,
+            hashes,
+            patterns,
+            names: vec![b"Trojan.Test".to_vec(), b"PUP.Adware.Test".to_vec()],
+        }
+        .build()
+    }
+
+    #[test]
+    fn unwanted_apps_are_reported_separately_from_malware() {
+        let mut file = sample_file(5_000);
+        file[100..108].copy_from_slice(b"\x01ADWARE\x02");
+        let bytes = named_defs(vec![], vec![anywhere(1, 0, b"\x01ADWARE\x02")]);
+        let matcher = Matcher::new(Definitions::parse(&bytes).unwrap());
+        let mut buf = [0u8; 256];
+        let report = scan_file(
+            &matcher,
+            &mut SliceReader::new(&file, 50),
+            TestHash::default(),
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(report.pattern_hit, None);
+        assert_eq!(report.pattern_verdict(), PatternVerdict::Clean);
+        assert_eq!(report.unwanted_pattern(), Some("PUP.Adware.Test"));
+        assert!(report.is_detection());
+        assert_eq!(
+            report.finding(Allowance::None, true),
+            Finding::Unwanted {
+                detection: "PUP.Adware.Test"
+            }
+        );
+        assert_eq!(report.finding(Allowance::None, false), Finding::Clean);
+        assert_eq!(
+            report.finding(Allowance::AllowedDespite("PUP.Adware.Test"), true),
+            Finding::Clean
+        );
+
+        // Malware later in the same file is still found, and wins.
+        file[4_000..4_008].copy_from_slice(b"\x03TROJAN\x04");
+        let bytes = named_defs(
+            vec![],
+            vec![
+                anywhere(1, 0, b"\x01ADWARE\x02"),
+                anywhere(0, 0, b"\x03TROJAN\x04"),
+            ],
+        );
+        let matcher = Matcher::new(Definitions::parse(&bytes).unwrap());
+        let report = scan_file(
+            &matcher,
+            &mut SliceReader::new(&file, 50),
+            TestHash::default(),
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(report.pattern_detection, Some("Trojan.Test"));
+        assert_eq!(report.unwanted_detection, Some("PUP.Adware.Test"));
+        assert_eq!(
+            report.finding(Allowance::None, false),
+            Finding::Malware {
+                detection: "Trojan.Test",
+                sure: false
+            }
+        );
+    }
+
+    #[test]
+    fn an_exact_unwanted_app_match_is_never_sure_malware() {
+        let file = sample_file(2_000);
+        let bytes = named_defs(
+            vec![HashEntry {
+                sha256: test_hash(&file),
+                name_index: 1,
+                flags: 1,
+            }],
+            vec![],
+        );
+        let matcher = Matcher::new(Definitions::parse(&bytes).unwrap());
+        let mut buf = [0u8; 256];
+        let report = scan_file(
+            &matcher,
+            &mut SliceReader::new(&file, 99),
+            TestHash::default(),
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(
+            report.finding(Allowance::None, true),
+            Finding::Unwanted {
+                detection: "PUP.Adware.Test"
+            }
+        );
+
+        let bytes = named_defs(
+            vec![HashEntry {
+                sha256: test_hash(&file),
+                name_index: 0,
+                flags: 1,
+            }],
+            vec![],
+        );
+        let matcher = Matcher::new(Definitions::parse(&bytes).unwrap());
+        let report = scan_file(
+            &matcher,
+            &mut SliceReader::new(&file, 99),
+            TestHash::default(),
+            &mut buf,
+        )
+        .unwrap();
+        assert_eq!(
+            report.finding(Allowance::None, false),
+            Finding::Malware {
+                detection: "Trojan.Test",
+                sure: true
+            }
+        );
+        assert_eq!(
+            report.finding(Allowance::AllowedDespite("Trojan.Test"), true),
+            Finding::Clean
+        );
     }
 
     #[test]

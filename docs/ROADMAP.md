@@ -1,6 +1,6 @@
 # StarstruckOS Roadmap
 
-**Status reviewed:** 2026-12-17  
+**Status reviewed:** 2026-12-21  
 **Default branch:** `main`  
 **Direction:** Rust-first, x86-64, UEFI-first, privacy-first, low-memory, performance-measured.
 
@@ -45,7 +45,7 @@ The current repository has advanced beyond the original BIOS bootstrap:
 | User execution | User-process preparation, ring-3 entry/IRETQ and syscall smoke-test targets exist | Not a complete general-purpose process, credential, or application runtime |
 | Graphics | GOP framebuffer handoff, software renderer, desktop/window-management components | No GPU acceleration, full display-driver stack or production compositor |
 | Built-in applications | Terminal, Explorer, local Browser shell and App Store catalog/launch actions | Browser has no internet networking; package installation is not implemented |
-| Filesystem | Bounded RAM-only VFS | No persistent block storage; current VFS is deliberately small and volatile |
+| Filesystem | Bounded RAM VFS, saved to a user data disk when one is attached (QEMU) | The VFS stays small (64 items, 256-byte files); saved work needs a disk marked for user data, QEMU only |
 | Rust | Pinned toolchain, `no_std` kernel crate, Rust task/runtime/context and extended-state components linked into the kernel build | Kernel remains mixed C/Rust; migration is incremental |
 | Fyxa Sentinel | Recovery architecture and validation contracts | No independently bootable recovery image or autonomous repair engine |
 | Audio | Reproducible source-based system sound assets and staging scripts | No kernel audio driver or integrated sound server/session manager |
@@ -159,6 +159,18 @@ Goal: run ordinary Windows `.exe` programs as unprivileged applications next to 
 
 **Exit criteria (first milestone, W2):** a MinGW-built 64-bit console program loaded from the QEMU disk prints its output and exits with its status code in the UEFI boot test, running as an unprivileged process.
 
+### P8 — Server edition (long term)
+
+Goal: a headless build of StarstruckOS for rack servers, starting with Dell PowerEdge R740 machines (two Xeon Scalable sockets, ECC RAM, iDRAC9), that runs network services such as the Guts & Bolts game servers as isolated services. Same kernel and base system as the desktop, built without the desktop; same vision (small, fast, private, secure). Nothing here is implemented; StarstruckOS cannot run server software today and has never booted on a server. Design: `docs/architecture/server-edition.md`.
+
+- Direction (decided Dec 21, 2026): Linux software is rebuilt from source against a native POSIX layer (a musl-based C library and a C++ library on StarstruckOS system calls), not run through Linux binary emulation; services run in native sandboxes under a service manager, not Docker; the TCP/IP stack is layered `no_std` Rust; the first console is iDRAC Serial-over-LAN, then an SSH-compatible admin service that is off by default; updates reuse the signed A/B slots (P5).
+- Missing today: more than one CPU (no APIC, SMP or preemption), NUMA, machine-check/ECC handling, any networking, a real serial driver (the kernel logs to QEMU's debug port only), USB input, a journaled filesystem, NVMe and RAID, threads, a POSIX API and a service manager.
+- Stages: S1 headless boot in QEMU with a 16550 serial console, ACPI parsing and a server performance-budget machine; S2 SMP; S3 NUMA, large RAM and machine checks; S4 virtio-net and the TCP/IP stack; S5 journaled filesystem, NVMe and mirroring; S6 the POSIX layer, then Guts & Bolts' C++ servers built from source in the QEMU boot test; S7 service manager, sandboxes, remote admin and remote signed updates; S8 the first real R740 (its own network card and disk controller, USB keyboard for the iDRAC console); S9 a JavaScript runtime and Postgres, long term and optional.
+- Depends on P1 (storage), P3 (processes, credentials, broker), P4 (drivers and networking) and P5 (updates). Only S1 can start now.
+- The design note lists what each area (kernel core, drivers, storage, security and recovery, desktop) must supply, and what the owner can do with the machines meanwhile (run a mainstream Linux server distribution, where the Guts & Bolts servers already build).
+
+**Exit criteria (first milestone, S6):** in a QEMU server machine with several cores and two NUMA nodes, StarstruckOS boots headless to a serial console and runs `GutsAndBoltsServer`, built from source, as an unprivileged service that accepts TCP connections from the test harness.
+
 ## 4. Immediate implementation sequence
 
 The next storage milestone is **P1: exercise the existing ext2 write path through the real QEMU UEFI boot flow**. FAT16/FAT32 already have a controlled write path with flush ordering, crash-injection host tests, and a two-boot persistence check on a disposable QEMU disk. The ext2 write implementation has host-side crash tests; the remaining integration step is to prove it against the QEMU virtio-blk path without weakening the existing FAT and read-only filesystem checks.
@@ -170,6 +182,8 @@ Suggested PR sequence:
 3. Verify flush ordering and reboot persistence; inspect the image after QEMU exits with standard ext2 tools.
 4. Keep the FAT path and all read-only FAT/exFAT/NTFS tests green, including refusal paths for unsupported or unsafe writes.
 5. Document the exact ext2 feature limits and failure behavior before exposing ext2 writes to ordinary applications.
+
+Saved work (Dec 21, 2026): with a user data disk attached (`make run-uefi` makes one), Files, the notes Notepad saves there and the Settings Privacy choices are saved after each change and loaded at the next start, in one crash-safe file on a FAT16 volume (`storage/user_data.rs`, `kernel/x86_64/user_data.c`). `make test-uefi` checks a save, a restart that loads it, and that a restart with no changes writes nothing. QEMU only. Not saved yet: unsaved Notepad text, window positions, sound volume and other pages' choices. A save cut off by a crash keeps the previous save readable but turns saving off until the disk is checked; an automatic check is next.
 
 Do not start package installation, user-account persistence, or system-update transactions until storage, process isolation, the privilege broker, and rollback prerequisites exist. Windows program execution (P7 beyond W1) likewise waits for persistent storage and the general process loader.
 

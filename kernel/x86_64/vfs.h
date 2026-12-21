@@ -26,6 +26,8 @@ struct starstruck_vfs_node {
 struct starstruck_vfs {
     struct starstruck_vfs_node nodes[STARSTRUCK_VFS_MAX_NODES];
     uint16_t count;
+    /* Goes up by one with every change, so a saver can tell when to save. */
+    uint32_t generation;
 };
 
 struct starstruck_vfs_entry {

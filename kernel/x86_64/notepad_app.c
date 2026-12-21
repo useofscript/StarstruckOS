@@ -7,6 +7,15 @@
 #define PAD_LINE 0xC8DCEAU
 #define PAD_RED 0xB43C38U
 
+/* Whether saved notes outlive a restart (set by the kernel from the user
+ * data store); kept apart from the note so New and Open do not reset it. */
+static uint8_t notepad_keeps_after_restart;
+
+void starstruck_notepad_set_keeps_after_restart(int keeps)
+{
+    notepad_keeps_after_restart = keeps != 0 ? 1U : 0U;
+}
+
 static void clear_bytes(void *block, uint32_t size)
 {
     volatile uint8_t *bytes = (volatile uint8_t *)block;
@@ -510,7 +519,9 @@ void starstruck_notepad_draw(struct starstruck_renderer2d *renderer,
 
     switch (pad->status) {
     case STARSTRUCK_NOTEPAD_STATUS_SAVED:
-        message = "Saved. Notes are kept until you restart for now.";
+        message = notepad_keeps_after_restart != 0U
+            ? "Saved."
+            : "Saved until restart: no disk to save on.";
         break;
     case STARSTRUCK_NOTEPAD_STATUS_SAVE_FAILED:
         message = "Could not save: there is no room for another file.";

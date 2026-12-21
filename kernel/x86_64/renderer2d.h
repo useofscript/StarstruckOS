@@ -209,6 +209,17 @@ void starstruck_renderer2d_taskbar_tooltip(
     const struct starstruck_desktop_layout *layout, uint32_t slot);
 /* The name the taskbar shows for an app id (1-8), or "" for another id. */
 const char *starstruck_renderer2d_app_name(uint32_t app);
+/*
+ * Whole-screen pictures for the start menu's power buttons, drawn over the
+ * night wallpaper: a message card ("Restarting", "Shutting down", "It's
+ * now safe to turn off your PC"), and the lock screen with the account's
+ * name. The lock screen says plainly that it has no password yet.
+ */
+void starstruck_renderer2d_message_screen(
+    struct starstruck_renderer2d *renderer, const char *title,
+    const char *line);
+void starstruck_renderer2d_lock_screen(
+    struct starstruck_renderer2d *renderer, const char *name);
 /* Draws the open start menu at the layout's rectangles; no-op when closed. */
 void starstruck_renderer2d_start_menu(
     struct starstruck_renderer2d *renderer,
