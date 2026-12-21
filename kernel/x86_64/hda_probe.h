@@ -68,6 +68,12 @@ uint32_t starstruck_rust_hda_pci_probe(
  * card still goes back into reset.
  */
 #define STARSTRUCK_HDA_OPTION_KEEP_ON 2U
+/*
+ * ... and record a tenth of a second from the first microphone (or other
+ * input) of QEMU's virtual codec, then wipe the sample page and switch the
+ * input off again. A real sound card's microphone stays off.
+ */
+#define STARSTRUCK_HDA_OPTION_MIC_CHECK 4U
 
 /* Whether an output was kept on (struct starstruck_hda_report.live.status). */
 #define STARSTRUCK_HDA_LIVE_NOT_ASKED 0U
@@ -90,6 +96,18 @@ uint32_t starstruck_rust_hda_pci_probe(
 #define STARSTRUCK_HDA_TONE_NO_SAMPLE_PAGE 8U
 #define STARSTRUCK_HDA_TONE_NO_CLOCK 9U
 #define STARSTRUCK_HDA_TONE_HZ 750U
+
+/* What the microphone check did (struct starstruck_hda_report.mic.status). */
+#define STARSTRUCK_HDA_MIC_NOT_ASKED 0U
+#define STARSTRUCK_HDA_MIC_RECORDED 1U
+#define STARSTRUCK_HDA_MIC_SKIPPED_REAL_HARDWARE 2U
+#define STARSTRUCK_HDA_MIC_NO_INPUT 3U
+#define STARSTRUCK_HDA_MIC_NO_STREAM 4U
+#define STARSTRUCK_HDA_MIC_CODEC_FAILED 5U
+#define STARSTRUCK_HDA_MIC_STREAM_STUCK 6U
+#define STARSTRUCK_HDA_MIC_TOO_SLOW 7U
+#define STARSTRUCK_HDA_MIC_NO_SAMPLE_PAGE 8U
+#define STARSTRUCK_HDA_MIC_NO_CLOCK 9U
 
 /* Jack direction, as the audio engine counts them. */
 #define STARSTRUCK_HDA_OUTPUT 0U
@@ -139,6 +157,23 @@ struct starstruck_hda_live_output {
 
 _Static_assert(sizeof(struct starstruck_hda_live_output) == 16, "HD Audio live output ABI");
 
+/* The microphone check (STARSTRUCK_HDA_OPTION_MIC_CHECK). */
+struct starstruck_hda_mic_check {
+    /* One of the STARSTRUCK_HDA_MIC_* values. */
+    uint32_t status;
+    /* Bytes the stream brought in, and how long it took. */
+    uint32_t bytes;
+    uint32_t ms;
+    /* The jack and the converter it went through. */
+    uint8_t codec;
+    uint8_t pin;
+    uint8_t converter;
+    /* 1 when the sample page was wiped afterwards. */
+    uint8_t wiped;
+};
+
+_Static_assert(sizeof(struct starstruck_hda_mic_check) == 16, "HD Audio microphone check ABI");
+
 struct starstruck_hda_report {
     uint32_t status;
     /* Codecs that stopped answering while being read. */
@@ -168,9 +203,11 @@ struct starstruck_hda_report {
     uint8_t tone_reserved[2];
     /* The output kept on for the volume slider (STARSTRUCK_HDA_OPTION_KEEP_ON). */
     struct starstruck_hda_live_output live;
+    /* The microphone check (STARSTRUCK_HDA_OPTION_MIC_CHECK). */
+    struct starstruck_hda_mic_check mic;
 };
 
-_Static_assert(sizeof(struct starstruck_hda_report) == 296, "HD Audio report ABI");
+_Static_assert(sizeof(struct starstruck_hda_report) == 312, "HD Audio report ABI");
 
 struct starstruck_hda_mmio {
     /* Virtual address of the 16 KiB register window, mapped uncached. */

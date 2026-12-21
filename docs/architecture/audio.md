@@ -91,7 +91,7 @@ Steps, each its own small change:
 4. **Play.** Set up one output stream at 48 kHz, 16-bit stereo, with a small
    ring of buffers (two 4 KiB halves, about 21 ms each). In QEMU the test
    records what was played to a WAV file and checks it is not silent.
-5. **Record** (later): the same for one input stream.
+5. **Record.** The same for one input stream (see "Recording" below).
 
 Interrupts are not needed at first: the driver checks the stream position
 when the mixer asks for more samples.
@@ -127,6 +127,24 @@ not move, and stops at once if the PIT clock stops. Afterwards the jack is
 switched off, the converter muted and detached, and the stream reset. A
 real sound card never plays the tone (no beep at start-up); if a stream
 refuses to stop, both pages are kept out of use for good.
+
+Recording (step 5, Dec 21, 2026): the route from an input jack to an input
+converter (ADC) is found the same way, backwards: an ADC whose connection
+list holds the jack, straight or through one mixer or selector. Opening it
+switches the jack's input on, sets the amps on the way to 0 dB (no boost)
+and gives the ADC stream tag 1 on input stream 0, which fills the sample
+page as a ring. Closing it switches the jack off, takes the ADC off the
+stream and mutes it. The microphone is off unless something asks for it:
+listing a jack never switches it on.
+
+At start-up on QEMU's virtual codec only, the driver checks recording once:
+it picks the first microphone (or else the first other input), wipes the
+sample page, records a tenth of a second, switches the input off and wipes
+the page again before handing it back. Nothing recorded is kept, looked at
+or sent anywhere. A real sound card's microphone is never switched on at
+start-up. QEMU's WAV sound backend cannot feed a microphone, so the test
+machine has a second codec on the silent `none` backend (section 9) and the
+check records silence from it; what it shows is that sound comes in.
 
 ### 4.2 virtio-sound (later)
 
@@ -302,7 +320,8 @@ and come with signed updates.
 | 6 | Virtual surround engine with host tests | Done (Dec 15, 2026) |
 | 6b | Playback path (surround, mix-down, software volume); the QEMU test tone goes through surround | Done (Dec 21, 2026) |
 | 7 | Whole-system device list, if the Desktop work wants that page | Planned |
-| 8 | Microphone input, virtio-sound | Later |
+| 8a | Microphone recording through HD Audio, checked once at boot in QEMU | Done (Dec 21, 2026), QEMU's codec only |
+| 8b | Programs recording through the engine, virtio-sound | Later |
 
 ## 9. Tests
 
@@ -318,4 +337,6 @@ and come with signed updates.
   microphone), the log shows it found, started, and all four jacks listed, and the test tone played; QEMU records the line out to
   `build/hda-tone.wav` and the test checks that the recording is not
   silent and that its left channel is louder than its right (the tone
-  comes from the side-left virtual speaker through surround). Without a sound card, boot finishes the same as before.
+  comes from the side-left virtual speaker through surround). The log also
+  shows the microphone check: bytes recorded from codec 1's microphone,
+  the recording wiped, and the microphone off. Without a sound card, boot finishes the same as before.
