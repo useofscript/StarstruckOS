@@ -279,6 +279,144 @@ static void wrong_contents_are_refused(void)
     }
 }
 
+/* A setup-state record as rust/kernel/src/setup_state.rs writes one. */
+static void make_record(uint8_t *out, uint64_t sequence, uint32_t state)
+{
+    uint32_t crc, i;
+    memset(out, 0, STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE);
+    memcpy(out, "SSSU", 4U);
+    out[4] = 1U; out[6] = 32U;
+    for (i = 0U; i < 8U; ++i)
+        out[8U + i] = (uint8_t)(sequence >> (8U * i));
+    out[16] = (uint8_t)state;
+    out[20] = 1U;
+    crc = starstruck_user_data_crc32(out, 28U);
+    for (i = 0U; i < 4U; ++i)
+        out[28U + i] = (uint8_t)(crc >> (8U * i));
+}
+
+static void setup_and_account_round_trip(void)
+{
+    struct starstruck_vfs fs, back;
+    struct starstruck_user_settings settings = default_settings();
+    struct starstruck_user_settings loaded = default_settings();
+    struct starstruck_user_settings bad;
+    size_t plain, length, i;
+    static const char display[] = "Ren\xc3\xa9" "e Doe";
+
+    assert(starstruck_vfs_init(&fs));
+    assert(starstruck_vfs_init(&back));
+
+    /* Nothing saved yet: no new sections, the same bytes as before. */
+    plain = starstruck_user_data_encode(&fs, &settings, buffer, sizeof(buffer));
+    assert(plain != 0U);
+
+    /* Slot B only, then both slots, then the account name. */
+    make_record(settings.setup_record[1], 1U, 2U);
+    settings.setup_slots = 2U;
+    length = starstruck_user_data_encode(&fs, &settings, buffer, sizeof(buffer));
+    assert(length == plain + 4U + 65U);
+    assert(starstruck_user_data_decode(buffer, length, &back, &loaded));
+    assert(loaded.setup_slots == 2U);
+    assert(memcmp(loaded.setup_record, settings.setup_record, sizeof(loaded.setup_record)) == 0);
+    assert(loaded.user_name_length == 0U);
+
+    make_record(settings.setup_record[0], 2U, 3U);
+    settings.setup_slots = 3U;
+    settings.user_name_length = 4U;
+    memcpy(settings.user_name, "renn", 4U);
+    settings.display_name_length = (uint8_t)strlen(display);
+    memcpy(settings.display_name, display, strlen(display));
+    length = starstruck_user_data_encode(&fs, &settings, buffer, sizeof(buffer));
+    assert(length == plain + 4U + 65U + 4U + 2U + 4U + strlen(display));
+    loaded = default_settings();
+    assert(starstruck_user_data_decode(buffer, length, &back, &loaded));
+    assert(memcmp(&loaded, &settings, sizeof(loaded)) == 0);
+
+    /* Every flipped byte and every cut is still caught. */
+    for (i = 0U; i < length; ++i) {
+        memcpy(copy, buffer, length);
+        copy[i] ^= 0x21U;
+        assert(!starstruck_user_data_decode(copy, length, &back, &loaded));
+        assert(!starstruck_user_data_decode(copy, i, &back, &loaded));
+    }
+
+    /* The longest names fit. */
+    settings.user_name_length = STARSTRUCK_USER_DATA_USER_NAME_MAX;
+    memset(settings.user_name, 'u', sizeof(settings.user_name));
+    settings.display_name_length = STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX;
+    memset(settings.display_name, 'd', sizeof(settings.display_name));
+    length = starstruck_user_data_encode(&fs, &settings, buffer, sizeof(buffer));
+    assert(length != 0U);
+    loaded = default_settings();
+    assert(starstruck_user_data_decode(buffer, length, &back, &loaded));
+    assert(memcmp(&loaded, &settings, sizeof(loaded)) == 0);
+
+    /* Things that are never packed. */
+    bad = settings; bad.setup_slots = 4U;
+    assert(starstruck_user_data_encode(&fs, &bad, buffer, sizeof(buffer)) == 0U);
+    bad = settings; bad.setup_slots = 1U;          /* slot B not empty */
+    assert(starstruck_user_data_encode(&fs, &bad, buffer, sizeof(buffer)) == 0U);
+    bad = settings; bad.user_name_length = STARSTRUCK_USER_DATA_USER_NAME_MAX + 1U;
+    assert(starstruck_user_data_encode(&fs, &bad, buffer, sizeof(buffer)) == 0U);
+    bad = settings; bad.user_name_length = 0U;     /* display name with no user */
+    assert(starstruck_user_data_encode(&fs, &bad, buffer, sizeof(buffer)) == 0U);
+    bad = settings; bad.display_name[3] = '\n';
+    assert(starstruck_user_data_encode(&fs, &bad, buffer, sizeof(buffer)) == 0U);
+    bad = settings; bad.user_name[0] = '\0';
+    assert(starstruck_user_data_encode(&fs, &bad, buffer, sizeof(buffer)) == 0U);
+    bad = settings; bad.display_name[0] = 0x7F;
+    assert(starstruck_user_data_encode(&fs, &bad, buffer, sizeof(buffer)) == 0U);
+
+    /* Hand-built sections with a good checksum but wrong contents. */
+    {
+        uint8_t *body = copy + 16;
+        static const uint8_t no_user[] = { 4, 0, 3, 0,  0, 1, 'x' };
+        static const uint8_t long_user[] = { 4, 0, 2, 0,  33, 0 };
+        static const uint8_t control[] = { 4, 0, 4, 0,  1, 1, 'a', 9 };
+        static const uint8_t length_off[] = { 4, 0, 4, 0,  1, 2, 'a', 'b' };
+        static const uint8_t account_ok[] = { 4, 0, 4, 0,  1, 1, 'a', 'b' };
+        struct starstruck_user_settings kept;
+
+        memcpy(body, no_user, sizeof(no_user));
+        assert(!starstruck_user_data_decode(copy, seal(copy, sizeof(no_user)), &back, &loaded));
+        memcpy(body, long_user, sizeof(long_user));
+        assert(!starstruck_user_data_decode(copy, seal(copy, sizeof(long_user)), &back, &loaded));
+        memcpy(body, control, sizeof(control));
+        assert(!starstruck_user_data_decode(copy, seal(copy, sizeof(control)), &back, &loaded));
+        memcpy(body, length_off, sizeof(length_off));
+        assert(!starstruck_user_data_decode(copy, seal(copy, sizeof(length_off)), &back, &loaded));
+        /* Two account sections. */
+        memcpy(body, account_ok, sizeof(account_ok));
+        memcpy(body + sizeof(account_ok), account_ok, sizeof(account_ok));
+        assert(!starstruck_user_data_decode(copy, seal(copy, 2U * sizeof(account_ok)),
+            &back, &loaded));
+        /* One is fine; the setup fields stay as the caller had them. */
+        loaded = settings;
+        kept = loaded;
+        assert(starstruck_user_data_decode(copy, seal(copy, sizeof(account_ok)), &back, &loaded));
+        assert(loaded.user_name_length == 1U && loaded.user_name[0] == 'a');
+        assert(loaded.display_name_length == 1U && loaded.display_name[0] == 'b');
+        assert(loaded.setup_slots == kept.setup_slots);
+        assert(memcmp(loaded.setup_record, kept.setup_record, sizeof(kept.setup_record)) == 0);
+
+        /* Setup: no slot marked, unknown bits, a marked-empty slot with
+         * bytes in it, or the wrong length are refused. */
+        body[0] = 3U; body[1] = 0U; body[2] = 65U; body[3] = 0U;
+        memset(body + 4, 0, 65U);
+        assert(!starstruck_user_data_decode(copy, seal(copy, 69U), &back, &loaded));
+        body[4] = 4U;
+        assert(!starstruck_user_data_decode(copy, seal(copy, 69U), &back, &loaded));
+        body[4] = 1U; body[4 + 1 + 32] = 1U;
+        assert(!starstruck_user_data_decode(copy, seal(copy, 69U), &back, &loaded));
+        body[4 + 1 + 32] = 0U; body[2] = 64U;
+        assert(!starstruck_user_data_decode(copy, seal(copy, 68U), &back, &loaded));
+        body[2] = 65U; body[5] = 0xAAU;
+        assert(starstruck_user_data_decode(copy, seal(copy, 69U), &back, &loaded));
+        assert(loaded.setup_slots == 1U && loaded.setup_record[0][0] == 0xAAU);
+    }
+}
+
 static void crc_matches_zlib(void)
 {
     assert(starstruck_user_data_crc32((const uint8_t *)"123456789", 9U) == 0xCBF43926U);
@@ -292,6 +430,7 @@ int main(void)
     full_file_system_fits();
     damaged_saves_are_refused_whole();
     wrong_contents_are_refused();
+    setup_and_account_round_trip();
     puts("user data tests passed");
     return 0;
 }

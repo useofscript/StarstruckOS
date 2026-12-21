@@ -814,7 +814,7 @@ $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 $(BUILD)/kernel64.o: kernel/x86_64/program_spawn.h
 # USB driver header (docs/architecture/usb.md), listed apart to keep merges simple.
 $(BUILD)/kernel64.o: kernel/x86_64/usb.h
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/rtc.h kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/calculator_app.h kernel/x86_64/notepad_app.h kernel/x86_64/terminal_app.h kernel/x86_64/explorer_app.h kernel/x86_64/audio_engine.h kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/sound_page.h kernel/x86_64/update_source.h kernel/x86_64/updates_page.h kernel/x86_64/security_source.h kernel/x86_64/security_page.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/user_data.h kernel/x86_64/user_data_disk.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h kernel/x86_64/hda_probe.h kernel/x86_64/device_list.h | $(BUILD)
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/rtc.h kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/calculator_app.h kernel/x86_64/notepad_app.h kernel/x86_64/terminal_app.h kernel/x86_64/explorer_app.h kernel/x86_64/audio_engine.h kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/sound_page.h kernel/x86_64/update_source.h kernel/x86_64/updates_page.h kernel/x86_64/security_source.h kernel/x86_64/security_page.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/user_data.h kernel/x86_64/user_data_disk.h kernel/x86_64/user_data_store.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h kernel/x86_64/hda_probe.h kernel/x86_64/device_list.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-compositor: | $(BUILD)
@@ -1452,18 +1452,20 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 16384; user data disk signature verified; device reset" \
 				"STARSTRUCKOS: user data disk partition 1 (FAT16): nothing saved yet" \
 				"STARSTRUCKOS: user data test made a folder, a file, a note and a settings change" \
+				"STARSTRUCKOS: user data test saved a setup record and an account name" \
 				"STARSTRUCKOS: user data saved to partition 1 (FAT16): first save; "; do \
 				grep -qF "$$marker" $(BUILD)/uefi-user-data-save.log || { cat $(BUILD)/uefi-user-data-save.log; echo "Missing kernel marker: $$marker"; exit 1; }; \
 			done; \
 			! grep -q "saving is off" $(BUILD)/uefi-user-data-save.log || { cat $(BUILD)/uefi-user-data-save.log; echo "Saving stopped in the user data save run"; exit 1; }; \
-			! grep -q "user data item:" $(BUILD)/uefi-user-data-save.log || { echo "File contents were logged outside the report run"; exit 1; }; \
+			! grep -q "user data item:\|user data account:\|user data setup record:" $(BUILD)/uefi-user-data-save.log || { echo "File contents or names were logged outside the report run"; exit 1; }; \
 			sfdisk -q -V $(BUILD)/user-data-test.img >/dev/null || { echo "user data disk partition table damaged"; exit 1; }; \
 			dd if=$(BUILD)/user-data-test.img of=$(BUILD)/user-data-test-fat16.img bs=512 skip=2048 count=12000 status=none; \
 			fsck.fat -n $(BUILD)/user-data-test-fat16.img >$(BUILD)/user-data-fsck.log 2>&1 || { cat $(BUILD)/user-data-fsck.log; echo "fsck.fat found problems on the user data volume"; exit 1; }; \
 			rm -f $(BUILD)/user-data-saved.bin; LC_ALL=C.UTF-8 mcopy -n -i $(BUILD)/user-data-test-fat16.img ::/STARSTRUCK/USERDATA.BIN $(BUILD)/user-data-saved.bin || { echo "mtools could not read the saved user data"; exit 1; }; \
 			python3 -I scripts/check-user-data.py $(BUILD)/user-data-saved.bin > $(BUILD)/user-data-saved.txt || exit 1; \
 			for line in "/home/Projects folder" "/home/Projects/plan.txt file: Plan: keep my work" \
-				"/note1.txt file: Hello from before the restart" "settings: privacy 0 1 "; do \
+				"/note1.txt file: Hello from before the restart" "settings: privacy 0 1 " \
+				"setup: slot B sequence 1 state 3 schema 1" "account: user tester; display Test User"; do \
 				grep -qF "$$line" $(BUILD)/user-data-saved.txt || { cat $(BUILD)/user-data-saved.txt; echo "Saved user data is missing: $$line"; exit 1; }; \
 			done; \
 			printf 'STARSTRUCK USER DATA DISK\nTEST REPORT' | dd of=$(BUILD)/user-data-test.img conv=notrunc status=none; \
@@ -1474,7 +1476,9 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data item: /home/Projects folder" \
 				"STARSTRUCKOS: user data item: /home/Projects/plan.txt file: Plan: keep my work" \
 				"STARSTRUCKOS: user data item: /note1.txt file: Hello from before the restart" \
-				"STARSTRUCKOS: user data settings: privacy 0 1 "; do \
+				"STARSTRUCKOS: user data settings: privacy 0 1 " \
+				"STARSTRUCKOS: user data setup record: slot B 53535355010020000100000000000000030000000100000000000000d062f74d" \
+				"STARSTRUCKOS: user data account: user tester; display Test User"; do \
 				grep -qF "$$marker" $(BUILD)/uefi-user-data-report.log || { cat $(BUILD)/uefi-user-data-report.log; echo "Missing kernel marker after restart: $$marker"; exit 1; }; \
 			done; \
 			! grep -q "user data saved\|saving is off" $(BUILD)/uefi-user-data-report.log || { cat $(BUILD)/uefi-user-data-report.log; echo "The restart with no changes saved or stopped saving"; exit 1; }; \
@@ -1486,7 +1490,9 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data loaded from partition 1 (FAT16): " \
 				"STARSTRUCKOS: user data item: /home/Projects/plan.txt file: Plan: keep my work" \
 				"STARSTRUCKOS: user data item: /note1.txt file: Hello from before the restart" \
-				"STARSTRUCKOS: user data settings: privacy 0 1 "; do \
+				"STARSTRUCKOS: user data settings: privacy 0 1 " \
+				"STARSTRUCKOS: user data setup record: slot B 53535355010020000100000000000000030000000100000000000000d062f74d" \
+				"STARSTRUCKOS: user data account: user tester; display Test User"; do \
 				grep -qF "$$marker" $(BUILD)/uefi-user-data-repair.log || { cat $(BUILD)/uefi-user-data-repair.log; echo "Missing kernel marker after a cut-off save: $$marker"; exit 1; }; \
 			done; \
 			! grep -q "saving is off\|user data check failed" $(BUILD)/uefi-user-data-repair.log || { cat $(BUILD)/uefi-user-data-repair.log; echo "Saving stayed off after the repair"; exit 1; }; \
