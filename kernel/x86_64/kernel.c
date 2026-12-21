@@ -117,6 +117,10 @@ extern const uint8_t starstruck_user_xstate_a_start[];
 extern const uint8_t starstruck_user_xstate_a_end[];
 extern const uint8_t starstruck_user_xstate_b_start[];
 extern const uint8_t starstruck_user_xstate_b_end[];
+extern const uint8_t starstruck_user_preempt_spinner_start[];
+extern const uint8_t starstruck_user_preempt_spinner_end[];
+extern const uint8_t starstruck_user_preempt_setter_start[];
+extern const uint8_t starstruck_user_preempt_setter_end[];
 extern const uint8_t starstruck_user_channel_ping_start[];
 extern const uint8_t starstruck_user_channel_ping_end[];
 extern const uint8_t starstruck_user_channel_pong_start[];
@@ -233,6 +237,10 @@ static uint64_t starstruck_user_xstate_a_task_id;
 static struct starstruck_x64_user_process starstruck_user_xstate_b_process;
 static uint64_t starstruck_user_xstate_b_task_id;
 static volatile uint8_t starstruck_user_irq_test_active;
+/* Timer preemption of user programs: on from its boot smoke onward. */
+static volatile uint8_t starstruck_preemption_enabled;
+static volatile uint8_t starstruck_preempt_smoke_active;
+static volatile uint32_t starstruck_preempt_smoke_ticks;
 static volatile uint8_t starstruck_user_irq_frame_valid;
 static volatile uint64_t starstruck_user_irq_frame_count;
 static uint64_t starstruck_user_fault_task_id;
@@ -5038,6 +5046,19 @@ static void run_user_fault_smoke(void)
 void starstruck_irq_frame_report(
     struct starstruck_x64_interrupt_frame *frame)
 {
+    /*
+     * The timer stopped a user program: count its slice and pause it once
+     * the slice is used. The interrupt is already acknowledged, so the timer
+     * keeps ticking while other tasks run; kernel code is never paused.
+     */
+    if (starstruck_preemption_enabled != 0U && frame != NULL &&
+        frame->vector == 0x20U && starstruck_x64_frame_from_user(frame)) {
+        if (starstruck_preempt_smoke_active != 0U &&
+            ++starstruck_preempt_smoke_ticks > 200U)
+            kernel_panic("timer preemption smoke: the spinning program was never paused");
+        (void)starstruck_x64_scheduler_timer_tick(&starstruck_scheduler_state, 1);
+        return;
+    }
     if (starstruck_user_irq_test_active == 0U || frame == NULL ||
         frame->vector != 0x20U || !starstruck_x64_frame_from_user(frame))
         return;
@@ -5261,6 +5282,152 @@ static void run_user_xstate_smoke(void)
         kernel_panic("user-mode AVX state isolation or cleanup smoke failed");
 
     debug_write("STARSTRUCKOS: user-mode AVX task-state isolation smoke passed\r\n");
+}
+
+#define STARSTRUCK_USER_PREEMPT_SPINNER_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x10000ULL)
+#define STARSTRUCK_USER_PREEMPT_SETTER_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x11000ULL)
+#define STARSTRUCK_USER_PREEMPT_SPINNER_STACK_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x12000ULL)
+#define STARSTRUCK_USER_PREEMPT_SETTER_STACK_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x13000ULL)
+/* Fixed in user_xstate_smoke.S: the page both programs share. */
+#define STARSTRUCK_USER_PREEMPT_SHARED_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x14000ULL)
+
+/*
+ * A program that never gives the processor back is paused by the timer.
+ * The spinner loops until the setter writes a word to their shared page.
+ * The setter yields once before writing, so the spinner is already spinning
+ * whichever task the scheduler starts first, and the write can only happen
+ * after the timer pauses the spinner. Both share one address space here only to share the
+ * page; the timer pauses programs in separate spaces the same way.
+ */
+static void run_user_preemption_smoke(void)
+{
+    struct starstruck_x64_user_process *spinner = &starstruck_user_xstate_a_process;
+    struct starstruck_x64_user_process *setter = &starstruck_user_xstate_b_process;
+    uint64_t spinner_code = 0U, setter_code = 0U, spinner_stack = 0U;
+    uint64_t setter_stack = 0U, shared = 0U;
+    uint64_t spinner_status = UINT64_MAX, setter_status = UINT64_MAX;
+    uint64_t preemptions_before = starstruck_scheduler_state.preemptions;
+    unsigned int runs = 0U;
+    size_t spinner_size = (size_t)(
+        (uintptr_t)starstruck_user_preempt_spinner_end -
+        (uintptr_t)starstruck_user_preempt_spinner_start);
+    size_t setter_size = (size_t)(
+        (uintptr_t)starstruck_user_preempt_setter_end -
+        (uintptr_t)starstruck_user_preempt_setter_start);
+
+    if (spinner_size == 0U || spinner_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        setter_size == 0U || setter_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        !starstruck_address_space_create(
+            &starstruck_smoke_space,
+            &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_PREEMPT_SPINNER_PAGE, &spinner_code) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_PREEMPT_SETTER_PAGE, &setter_code) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_PREEMPT_SPINNER_STACK_PAGE, &spinner_stack) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_PREEMPT_SETTER_STACK_PAGE, &setter_stack) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_PREEMPT_SHARED_PAGE, &shared) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_smoke_space, STARSTRUCK_USER_PREEMPT_SPINNER_PAGE,
+            starstruck_user_preempt_spinner_start, spinner_size) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_smoke_space, STARSTRUCK_USER_PREEMPT_SETTER_PAGE,
+            starstruck_user_preempt_setter_start, setter_size) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_PREEMPT_SPINNER_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_PREEMPT_SETTER_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_x64_user_process_prepare(
+            spinner, &starstruck_smoke_space,
+            STARSTRUCK_USER_PREEMPT_SPINNER_PAGE,
+            STARSTRUCK_USER_PREEMPT_SPINNER_STACK_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE,
+            0x202U) ||
+        !starstruck_x64_user_process_prepare(
+            setter, &starstruck_smoke_space,
+            STARSTRUCK_USER_PREEMPT_SETTER_PAGE,
+            STARSTRUCK_USER_PREEMPT_SETTER_STACK_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE,
+            0x202U) ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state, spinner, user_smoke_entry, spinner,
+            &starstruck_user_xstate_a_task_id) ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state, setter, user_smoke_entry, setter,
+            &starstruck_user_xstate_b_task_id))
+        kernel_panic("unable to prepare the timer preemption smoke");
+    if (spinner_code == 0U || setter_code == 0U || spinner_stack == 0U ||
+        setter_stack == 0U || shared == 0U)
+        kernel_panic("timer preemption smoke pages lack physical backing");
+
+    starstruck_preempt_smoke_ticks = 0U;
+    starstruck_preempt_smoke_active = 1U;
+    starstruck_preemption_enabled = 1U;
+    /* Only the timer; the 100 Hz PIT is already running. */
+    starstruck_pic_set_masks(0xFEU, 0xFFU);
+    __asm__ __volatile__("cli" : : : "memory");
+    while (!starstruck_x64_scheduler_get_exit_status(
+               &starstruck_scheduler_state, starstruck_user_xstate_a_task_id,
+               &spinner_status) ||
+           !starstruck_x64_scheduler_get_exit_status(
+               &starstruck_scheduler_state, starstruck_user_xstate_b_task_id,
+               &setter_status)) {
+        if (++runs > 400U ||
+            !starstruck_x64_scheduler_run(&starstruck_scheduler_state))
+            kernel_panic("timer preemption smoke did not finish");
+    }
+    __asm__ __volatile__("cli" : : : "memory");
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
+    starstruck_preempt_smoke_active = 0U;
+
+    if (spinner_status != 0xA7U || setter_status != 0xB7U ||
+        starstruck_scheduler_state.preemptions == preemptions_before ||
+        starstruck_scheduler_state.current != NULL ||
+        starstruck_scheduler_state.active_cr3 !=
+            starstruck_virtual_memory.root_physical_address ||
+        !starstruck_x64_scheduler_reap(
+            &starstruck_scheduler_state, starstruck_user_xstate_a_task_id) ||
+        !starstruck_x64_scheduler_reap(
+            &starstruck_scheduler_state, starstruck_user_xstate_b_task_id) ||
+        !starstruck_x64_user_process_destroy(spinner) ||
+        !starstruck_x64_user_process_destroy(setter) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_PREEMPT_SHARED_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_PREEMPT_SETTER_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_PREEMPT_SPINNER_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_PREEMPT_SETTER_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_PREEMPT_SPINNER_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_space)) {
+        debug_write("STARSTRUCKOS: timer preemption smoke: spinner status ");
+        debug_write_u64(spinner_status);
+        debug_write(", setter status ");
+        debug_write_u64(setter_status);
+        debug_write(", pauses ");
+        debug_write_u64(starstruck_scheduler_state.preemptions - preemptions_before);
+        debug_write("\r\n");
+        kernel_panic("timer preemption smoke failed");
+    }
+
+    debug_write("STARSTRUCKOS: timer preemption smoke passed: a program that never yields was paused ");
+    debug_write_u64(starstruck_scheduler_state.preemptions - preemptions_before);
+    debug_write(" time(s)\r\n");
 }
 
 /*
@@ -5545,6 +5712,7 @@ static __attribute__((noreturn)) void start_desktop_session(
     run_user_fault_smoke();
     run_user_irq_return_smoke();
     run_user_xstate_smoke();
+    run_user_preemption_smoke();
 
     /*
      * The ring-3 smoke writes through the real write() system call into the

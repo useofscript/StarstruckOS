@@ -6,9 +6,37 @@ The repository contains a bounded task lifecycle registry, resource-owning task 
 
 ## Required execution model
 
-The scheduler is single-CPU, cooperative, kernel-mode only, and non-preemptive. Tasks may run in the kernel root or in a private address space that shares the kernel PML4 entries; all tasks still execute at ring 0. A task runs until it explicitly yields, blocks, or exits. No timer interrupt may switch task contexts in this milestone.
+The scheduler is single-CPU, cooperative, kernel-mode only, and non-preemptive. Tasks may run in the kernel root or in a private address space that shares the kernel PML4 entries; all tasks still execute at ring 0. A kernel task runs until it explicitly yields, blocks, or exits. The one exception is a user program interrupted by the timer in ring 3 (see Timer preemption of user programs below).
 
-All scheduler and task-runtime mutations are serialized on the single CPU and may be called only from bootstrap or normal task context, never from an interrupt handler. The current IRQ handlers only enqueue keyboard/pointer input or update diagnostic tick counters; they do not access scheduler state, task records, PMM, or VMM. The scheduler saves IF and disables maskable interrupts while it changes task state, updates TSS RSP0, changes CR3, and switches stacks. A resumed task restores its saved IF state; a newly started task acknowledges the outgoing stack before enabling interrupts. Timer-driven scheduling remains disabled.
+All scheduler and task-runtime mutations are serialized on the single CPU and may be called only from bootstrap or normal task context, never from an interrupt handler, except `starstruck_x64_scheduler_timer_tick` from the timer interrupt of a ring-3 program. The current IRQ handlers only enqueue keyboard/pointer input or update diagnostic tick counters; they do not access scheduler state, task records, PMM, or VMM. The scheduler saves IF and disables maskable interrupts while it changes task state, updates TSS RSP0, changes CR3, and switches stacks. A resumed task restores its saved IF state; a newly started task acknowledges the outgoing stack before enabling interrupts. Timer-driven scheduling applies only to user programs.
+
+## Timer preemption of user programs
+
+Kernel tasks stay cooperative. A user program (a task bound to a user
+process, running ring-3 code) is also paused by the timer, so a program that
+never yields cannot keep the processor:
+
+- After the timer interrupt is acknowledged, the IRQ path calls
+  `starstruck_x64_scheduler_timer_tick(scheduler, interrupted_user)` with
+  `interrupted_user` set only when the saved frame is from CPL3. Kernel code,
+  including system calls, kernel-root sections (interrupts off) and kernel
+  tasks such as the desktop, is never paused here.
+- The scheduler counts ticks for the task it finds running. After
+  `STARSTRUCK_X64_SCHEDULER_SLICE_TICKS` (2) ticks in a row, 10 to 20 ms of
+  the 100 Hz timer, it yields that task exactly as a `yield` system call
+  would: the task stays ready, other ready tasks run, and it resumes inside
+  the interrupt handler, which then returns to ring 3 with `IRETQ`. The count
+  starts again when a tick finds a different task, and after each pause.
+  `preemptions` counts pauses for diagnostics.
+- The task's kernel stack holds the interrupt frame while it is paused; the
+  context switch already saves each task's FP/SIMD state, so a paused
+  program's registers come back intact.
+- The kernel turns preemption on in its boot smoke (`run_user_preemption_smoke`):
+  a program that spins until a second program writes to their shared page
+  can only finish if the timer pauses it (the second program yields once
+  first, so the spinner is running whichever starts first).
+
+The rest of this document describes the cooperative core that this builds on.
 
 ## Bootstrap context
 
@@ -83,7 +111,7 @@ A task's first-entry trampoline acknowledges the previous stack switch before ca
 
 ## Explicitly out of scope
 
-- Timer-driven preemption, SMP, user-mode tasks, syscall entry, signals, priorities, real-time scheduling, and FPU context switching.
+- Timer preemption of kernel tasks, SMP, user-mode tasks, syscall entry, signals, priorities, real-time scheduling, and FPU context switching.
 - Multiple concurrent desktop services, background jobs, and general-purpose task scheduling.
 - Claiming the graphical desktop is bootable.
 

@@ -14,6 +14,11 @@ struct starstruck_address_space;
 #define STARSTRUCK_X64_SCHEDULER_MAX_TASKS STARSTRUCK_TASK_RUNTIME_MAX_COUNT
 /* Top 8 KiB is reserved for CPL3-to-CPL0 interrupt/syscall frames. */
 #define STARSTRUCK_X64_USER_INTERRUPT_STACK_RESERVE 8192ULL
+/*
+ * A user program that keeps the processor is paused after this many timer
+ * ticks in a row (2 ticks of the 100 Hz timer: 10 to 20 ms).
+ */
+#define STARSTRUCK_X64_SCHEDULER_SLICE_TICKS 2U
 
 struct starstruck_x64_scheduler_task {
     struct starstruck_x64_scheduler *scheduler;
@@ -39,6 +44,10 @@ struct starstruck_x64_scheduler {
     struct starstruck_x64_tss *tss;
     struct starstruck_vmm *kernel_vmm;
     uint64_t active_cr3;
+    /* Timer slices: which task the count is for, its ticks, and pauses so far. */
+    uint64_t slice_task_id;
+    uint64_t preemptions;
+    uint32_t slice_ticks;
     uint8_t tss_configured;
     uint8_t cr3_switching_enabled;
     uint8_t initialized;
@@ -133,6 +142,18 @@ int starstruck_x64_scheduler_get_exit_status(
     const struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id,
     uint64_t *status_out);
+/*
+ * Called by the timer interrupt, after the interrupt is acknowledged.
+ * interrupted_user says the tick stopped ring-3 code; kernel code, including
+ * system calls and kernel tasks, is never paused here. Once the current user
+ * program has had STARSTRUCK_X64_SCHEDULER_SLICE_TICKS ticks in a row, it
+ * yields as if it had asked to: other ready tasks run, and it resumes later
+ * from this call, which returns 1. Returns 0 when nothing was paused.
+ */
+int starstruck_x64_scheduler_timer_tick(
+    struct starstruck_x64_scheduler *scheduler,
+    int interrupted_user);
+
 int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler);
 int starstruck_x64_scheduler_wake(

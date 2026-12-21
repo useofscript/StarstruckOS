@@ -129,7 +129,8 @@ implemented and covered by host tests plus a UEFI smoke test:
      verifies `#PF` capture, task termination, switch-off acknowledgement,
      resource reclamation, and continued boot.
    - Implemented boot smokes: user IRQ return to CPL3 and paired user-mode AVX
-     state isolation across cooperative task yields. Timer preemption remains disabled.
+     state isolation across cooperative task yields. Timer preemption of user
+     programs now has its own boot smoke (see `cooperative-scheduler.md`).
 
 ## Proposed syscall contract
 
@@ -155,7 +156,7 @@ The fixed ring-3 boot smoke is enabled and tested. Outside that self-test:
 - Do not add general user application launch or filesystem-backed executable
   loading until process ownership, resource limits, and fault handling are
   complete.
-- Keep timer preemption and SMP disabled.
+- Keep SMP disabled; only user programs are paused by the timer.
 - Do not introduce `SYSRETQ` without separate canonical-address and RFLAGS
   validation.
 - Keep the existing kernel-only desktop scheduler operational.

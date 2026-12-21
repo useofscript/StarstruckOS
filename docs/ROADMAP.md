@@ -41,7 +41,7 @@ The current repository has advanced beyond the original BIOS bootstrap:
 | UEFI | x86-64 EFI application, configuration parsing, ELF staging, boot menu, memory-map handling, ExitBootServices and kernel handoff paths | OVMF-tested foundation; hardware and firmware matrix still required |
 | Kernel memory | PMM, VMM, address-space, heap, stack and frame-metadata components with host/runtime tests | Hardening, stress tests, fragmentation and pressure behavior |
 | Interrupts | IDT/ISR, exception diagnostics, TSS and interrupt tests | Complete fault policy, driver IRQ coverage and broader adversarial testing |
-| Execution | Task/context runtime, cooperative single-CPU scheduler, private address-space switching | Not preemptive or SMP; scheduler contract remains cooperative |
+| Execution | Task/context runtime, single-CPU scheduler, private address-space switching; the timer pauses user programs after a 10-20 ms slice | Kernel tasks stay cooperative; no SMP or priorities |
 | User execution | User-process preparation, ring-3 entry/IRETQ and syscall smoke-test targets exist | Not a complete general-purpose process, credential, or application runtime |
 | Graphics | GOP framebuffer handoff, software renderer, desktop/window-management components | No GPU acceleration, full display-driver stack or production compositor |
 | Built-in applications | Terminal, Explorer, local Browser shell and App Store catalog/launch actions | Browser has no internet networking; package installation is not implemented |

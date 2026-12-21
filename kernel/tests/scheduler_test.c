@@ -220,6 +220,24 @@ static uint64_t task_user_process(void *argument)
         assert(starstruck_x64_syscall_dispatch(&syscall_context, &frame));
         assert((int64_t)frame.rax == -38);
 
+        /* Timer slices: only ring-3 ticks count, and the second one pauses. */
+        assert(!starstruck_x64_scheduler_timer_tick(&scheduler, 0));
+        assert(!starstruck_x64_scheduler_timer_tick(NULL, 1));
+        assert(scheduler.slice_ticks == 0U);
+        assert(!starstruck_x64_scheduler_timer_tick(&scheduler, 1));
+        assert(scheduler.slice_ticks == 1U);
+        assert(scheduler.slice_task_id == scheduler.current_task_id);
+        stage = 20U;
+        assert(starstruck_x64_scheduler_timer_tick(&scheduler, 1));
+        /* Resumed here by the next run, with a fresh slice. */
+        assert(stage == 21U);
+        assert(scheduler.current != NULL &&
+            scheduler.current->user_process == &test_user_process);
+        assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
+        assert(tss.rsp0 == task_stack_top(scheduler.current_task_id));
+        assert(scheduler.slice_ticks == 0U);
+        assert(scheduler.preemptions == 1U);
+
         stage = 8U;
         frame.rax = STARSTRUCK_X64_SYSCALL_YIELD;
         assert(starstruck_x64_syscall_dispatch(&syscall_context, &frame));
@@ -420,6 +438,15 @@ static void run_scheduler_test(void *unused)
         }
 
         stage = 0U;
+        assert(scheduler.preemptions == 0U);
+        assert(starstruck_x64_scheduler_run(&scheduler));
+        /* The timer paused the program; nothing else was ready. */
+        assert(stage == 20U);
+        assert(scheduler.current == NULL);
+        assert(scheduler.preemptions == 1U);
+        assert(starstruck_task_find(&runtime.manager, user_task_id)->state !=
+            STARSTRUCK_TASK_ZOMBIE);
+        stage = 21U;
         assert(starstruck_x64_scheduler_run(&scheduler));
         assert(stage == 8U);
         assert(starstruck_x64_user_process_state(&test_user_process)->task_bound == 1U);

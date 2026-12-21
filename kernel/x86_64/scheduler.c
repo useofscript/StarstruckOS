@@ -410,6 +410,7 @@ int starstruck_x64_scheduler_init(
     scheduler->runtime = runtime;
     scheduler->pending_outgoing_id = STARSTRUCK_TASK_INVALID_ID;
     scheduler->current_task_id = STARSTRUCK_TASK_INVALID_ID;
+    scheduler->slice_task_id = STARSTRUCK_TASK_INVALID_ID;
     scheduler->initialized = 1U;
     active_scheduler = scheduler;
     return 1;
@@ -754,6 +755,33 @@ static int scheduler_switch_from_current(
 int starstruck_x64_scheduler_yield_current(
     struct starstruck_x64_scheduler *scheduler)
 {
+    return scheduler_switch_from_current(scheduler, 0);
+}
+
+int starstruck_x64_scheduler_timer_tick(
+    struct starstruck_x64_scheduler *scheduler,
+    int interrupted_user)
+{
+    struct starstruck_x64_scheduler_task *task;
+
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U || interrupted_user == 0)
+        return 0;
+    task = scheduler->current;
+    if (task == NULL || task->user_process == NULL ||
+        scheduler->current_task_id != task->id ||
+        scheduler->pending_outgoing_id != STARSTRUCK_TASK_INVALID_ID)
+        return 0;
+    /* The count starts again whenever the tick finds another task running. */
+    if (scheduler->slice_task_id != task->id) {
+        scheduler->slice_task_id = task->id;
+        scheduler->slice_ticks = 0U;
+    }
+    if (++scheduler->slice_ticks < STARSTRUCK_X64_SCHEDULER_SLICE_TICKS)
+        return 0;
+    scheduler->slice_ticks = 0U;
+    scheduler->slice_task_id = STARSTRUCK_TASK_INVALID_ID;
+    ++scheduler->preemptions;
     return scheduler_switch_from_current(scheduler, 0);
 }
 
