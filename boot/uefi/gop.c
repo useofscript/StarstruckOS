@@ -34,6 +34,91 @@ struct starstruck_efi_gop {
     struct starstruck_efi_gop_mode *mode;
 };
 
+static EFI_GUID starstruck_gop_guid = {
+    0x9042A9DEU, 0x23DCU, 0x4A38U,
+    {0x96U, 0xFBU, 0x7AU, 0xDEU, 0xD0U, 0x80U, 0x51U, 0x6AU}
+};
+
+/* EFI_GRAPHICS_OUTPUT_BLT_OPERATION values used here. */
+#define STARSTRUCK_BLT_VIDEO_FILL 0U
+#define STARSTRUCK_BLT_BUFFER_TO_VIDEO 2U
+
+typedef EFI_STATUS (EFIAPI *starstruck_gop_blt_fn)(
+    struct starstruck_efi_gop *self, UINT32 *buffer, UINTN operation,
+    UINTN source_x, UINTN source_y, UINTN destination_x, UINTN destination_y,
+    UINTN width, UINTN height, UINTN delta);
+
+int starstruck_gop_screen_open(
+    EFI_BOOT_SERVICES *boot_services,
+    struct starstruck_gop_screen *screen)
+{
+    struct starstruck_efi_gop *gop = 0;
+    EFI_STATUS status;
+
+    if (screen == 0)
+        return 0;
+    screen->gop = 0;
+    screen->width = 0U;
+    screen->height = 0U;
+    if (boot_services == 0)
+        return 0;
+    status = uefi_call_wrapper(
+        boot_services->LocateProtocol, 3, &starstruck_gop_guid, 0, (VOID **)&gop);
+    if (EFI_ERROR(status) || gop == 0 || gop->blt == 0 || gop->mode == 0 ||
+        gop->mode->info == 0 || gop->mode->size_of_info <
+            sizeof(struct starstruck_efi_gop_mode_info) ||
+        gop->mode->info->horizontal_resolution == 0U ||
+        gop->mode->info->vertical_resolution == 0U)
+        return 0;
+    screen->gop = gop;
+    screen->width = gop->mode->info->horizontal_resolution;
+    screen->height = gop->mode->info->vertical_resolution;
+    return 1;
+}
+
+static int screen_rect_ok(
+    const struct starstruck_gop_screen *screen,
+    uint32_t x, uint32_t y, uint32_t width, uint32_t height)
+{
+    return screen != 0 && screen->gop != 0 && width != 0U && height != 0U &&
+        x < screen->width && y < screen->height &&
+        width <= screen->width - x && height <= screen->height - y;
+}
+
+int starstruck_gop_screen_fill(
+    const struct starstruck_gop_screen *screen,
+    uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t rgb)
+{
+    struct starstruck_efi_gop *gop;
+    UINT32 pixel = rgb;
+    EFI_STATUS status;
+
+    if (!screen_rect_ok(screen, x, y, width, height))
+        return 0;
+    gop = (struct starstruck_efi_gop *)screen->gop;
+    status = uefi_call_wrapper((starstruck_gop_blt_fn)gop->blt, 10, gop, &pixel,
+        (UINTN)STARSTRUCK_BLT_VIDEO_FILL, (UINTN)0U, (UINTN)0U,
+        (UINTN)x, (UINTN)y, (UINTN)width, (UINTN)height, (UINTN)0U);
+    return EFI_ERROR(status) ? 0 : 1;
+}
+
+int starstruck_gop_screen_put(
+    const struct starstruck_gop_screen *screen, uint32_t *pixels,
+    uint32_t x, uint32_t y, uint32_t width, uint32_t height)
+{
+    struct starstruck_efi_gop *gop;
+    EFI_STATUS status;
+
+    if (pixels == 0 || !screen_rect_ok(screen, x, y, width, height))
+        return 0;
+    gop = (struct starstruck_efi_gop *)screen->gop;
+    status = uefi_call_wrapper((starstruck_gop_blt_fn)gop->blt, 10, gop, pixels,
+        (UINTN)STARSTRUCK_BLT_BUFFER_TO_VIDEO, (UINTN)0U, (UINTN)0U,
+        (UINTN)x, (UINTN)y, (UINTN)width, (UINTN)height,
+        (UINTN)width * sizeof(UINT32));
+    return EFI_ERROR(status) ? 0 : 1;
+}
+
 int starstruck_gop_capture(
     EFI_BOOT_SERVICES *boot_services,
     struct starstruck_framebuffer_info *framebuffer)

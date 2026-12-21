@@ -44,12 +44,38 @@ def wait_for_file_text(path, needle, timeout, process):
     raise RuntimeError(f"Timed out waiting for UEFI debug marker: {needle}")
 
 
+def wait_for_count(path, needle, count, timeout, process):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists() and path.read_text(errors="replace").count(needle) >= count:
+            return
+        if process.poll() is not None:
+            raise RuntimeError(f"QEMU exited early with status {process.returncode}")
+        time.sleep(0.05)
+    raise RuntimeError(f"Timed out waiting for UEFI debug marker #{count}: {needle}")
+
+
+def press(stream, key, command_id):
+    send_qmp_command(
+        stream, "send-key",
+        {"keys": [{"type": "qcode", "data": key}], "hold-time": 120},
+        command_id=command_id,
+    )
+    time.sleep(0.15)
+    return command_id + 1
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--ovmf-code", required=True)
     parser.add_argument("--ovmf-vars", required=True)
     parser.add_argument("--esp", required=True)
     parser.add_argument("--debug-log", required=True)
+    parser.add_argument(
+        "--scenario", choices=("power-off", "recovery"), default="power-off",
+        help="power-off: menu without a configuration (3 items), pick Shut down. "
+             "recovery: shipped starstruck.conf, pick Recovery (not installed "
+             "yet), expect the menu back with a message, then pick Shut down.")
     args = parser.parse_args()
 
     debug_log = Path(args.debug_log)
@@ -103,25 +129,28 @@ def main():
                         process,
                     )
 
-                    # Two Down presses select the third entry (power off). Enter
-                    # invokes ResetSystem(EfiResetShutdown) inside the disposable VM.
-                    send_qmp_command(
-                        stream, "send-key",
-                        {"keys": [{"type": "qcode", "data": "down"}], "hold-time": 120},
-                        command_id=2,
-                    )
-                    time.sleep(0.15)
-                    send_qmp_command(
-                        stream, "send-key",
-                        {"keys": [{"type": "qcode", "data": "down"}], "hold-time": 120},
-                        command_id=3,
-                    )
-                    time.sleep(0.15)
-                    send_qmp_command(
-                        stream, "send-key",
-                        {"keys": [{"type": "qcode", "data": "ret"}], "hold-time": 120},
-                        command_id=4,
-                    )
+                    if args.scenario == "power-off":
+                        # Two Down presses select the third item (Shut down).
+                        # Enter invokes ResetSystem(EfiResetShutdown) inside
+                        # the disposable VM.
+                        command_id = press(stream, "down", 2)
+                        command_id = press(stream, "down", command_id)
+                        press(stream, "ret", command_id)
+                    else:
+                        # Items: Start StarstruckOS, Recovery, Restart, Shut down.
+                        # Down stops the countdown and selects Recovery.
+                        command_id = press(stream, "down", 2)
+                        command_id = press(stream, "ret", command_id)
+                        wait_for_count(
+                            debug_log,
+                            "STARSTRUCK UEFI: boot menu displayed",
+                            2, 10, process,
+                        )
+                        # Back at the menu with the first item selected:
+                        # three Down presses reach Shut down.
+                        for _ in range(3):
+                            command_id = press(stream, "down", command_id)
+                        press(stream, "ret", command_id)
 
                 try:
                     return_code = process.wait(timeout=8)
@@ -129,13 +158,26 @@ def main():
                     raise RuntimeError("QEMU did not shut down after the power-off menu action") from exc
 
                 output = debug_log.read_text(errors="replace") if debug_log.exists() else ""
-                expected = "STARSTRUCK UEFI: power-off entry selected"
-                if expected not in output:
+                expected = ["STARSTRUCK UEFI: power-off entry selected"]
+                if args.scenario == "recovery":
+                    expected = [
+                        "STARSTRUCK UEFI: boot menu lists 2 start entries",
+                        "STARSTRUCK UEFI: boot menu countdown stopped by a key press",
+                        "STARSTRUCK UEFI: start entry selected: Recovery",
+                        "STARSTRUCK UEFI: chosen entry did not start; back to the boot menu",
+                    ] + expected
+                for marker in expected:
+                    if marker not in output:
+                        raise RuntimeError(
+                            f"Missing debug marker: {marker}. "
+                            f"QEMU exit status: {return_code}. Debug log:\n{output}"
+                        )
+                if "ExitBootServices succeeded" in output:
                     raise RuntimeError(
-                        "Keyboard input did not select the power-off entry. "
-                        f"QEMU exit status: {return_code}. Debug log:\n{output}"
+                        "A kernel was started although Shut down was chosen. "
+                        f"Debug log:\n{output}"
                     )
-                print("QEMU/OVMF UEFI keyboard navigation test passed.")
+                print(f"QEMU/OVMF UEFI keyboard navigation test passed ({args.scenario}).")
                 return 0
             finally:
                 if process.poll() is None:

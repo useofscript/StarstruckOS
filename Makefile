@@ -221,7 +221,7 @@ test-key-list: | $(BUILD)
 		nm -u $(BUILD)/key_list_combined.o; \
 		echo "key list checks must not depend on outside symbols"; exit 1; fi
 
-$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/frame_metadata.h boot/uefi/boot_signature.h boot/uefi/trusted_keys.h boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
+$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/boot_menu.h boot/uefi/frame_metadata.h boot/uefi/boot_signature.h boot/uefi/trusted_keys.h boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -Iboot/state -c $< -o $@
 
 # Boot signature checks (docs/security/CRYPTO_DECISION.md, BOOT_MANIFEST.md).
@@ -343,6 +343,18 @@ $(BUILD)/uefi-framebuffer.o: boot/uefi/framebuffer.c boot/uefi/framebuffer.h boo
 $(BUILD)/uefi-gop.o: boot/uefi/gop.c boot/uefi/gop.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
 
+# Boot menu items and drawing (desktop heading font); host-tested below.
+$(BUILD)/uefi-boot-menu.o: boot/uefi/boot_menu.c boot/uefi/boot_menu.h boot/uefi/config.h kernel/x86_64/font.h kernel/x86_64/font_atlas.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
+
+.PHONY: test-uefi-boot-menu
+test: test-uefi-boot-menu
+test-uefi-boot-menu: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-Iboot/uefi boot/uefi/config.c boot/uefi/boot_menu.c boot/uefi/boot_menu_test.c \
+		-o $(BUILD)/uefi_boot_menu_test
+	$(BUILD)/uefi_boot_menu_test
+
 $(BUILD)/uefi-transition.o: boot/uefi/x64_transition.S | $(BUILD)
 	as --64 $< -o $@
 
@@ -351,7 +363,7 @@ $(BUILD)/uefi-x64-handoff-map.o: boot/uefi/x64_handoff_map.c boot/uefi/x64_hando
 
 # Every loader object except the generated trusted-key table, so test builds
 # can link the same loader with a throwaway key.
-UEFI_LOADER_OBJS := $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o \
+UEFI_LOADER_OBJS := $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-boot-menu.o $(BUILD)/uefi-transition.o \
                     $(BUILD)/uefi-boot-signature.o $(BUILD)/uefi-boot-verify.o $(BUILD)/uefi-boot-manifest.o $(BUILD)/uefi-monocypher.o $(BUILD)/uefi-monocypher-ed25519.o
 
 $(BUILD)/starstruck-uefi.so: $(UEFI_LOADER_OBJS) $(BUILD)/uefi-trusted-keys.o
@@ -1154,6 +1166,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: page tables constructed and validated" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: page tables constructed and validated"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: kernel stack reserved with guard page" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: kernel stack reserved with guard page"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: boot menu displayed"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCK UEFI: boot menu lists 2 start entries" $(BUILD)/uefi-debug.log || { echo "Boot menu did not list both starstruck.conf entries (StarstruckOS and Recovery)"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCK UEFI: boot menu drawn with graphics; text zoom [1-3]" $(BUILD)/uefi-debug.log || { echo "Boot menu was not drawn with large graphics text"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: ExitBootServices succeeded" $(BUILD)/uefi-debug.log || { echo "ExitBootServices did not succeed"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: boot signature UNVERIFIED: no boot manifest found; starting anyway because enforcement is off" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: unverified boot warning"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: boot menu timeout; default entry selected"; cat $(BUILD)/uefi-debug.log; exit 1; }
@@ -1357,6 +1371,12 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	python3 scripts/test-uefi-keyboard.py --ovmf-code "$$OVMF_CODE" \
 		--ovmf-vars $(BUILD)/OVMF_VARS_KEYBOARD.fd --esp $(BUILD)/uefi-esp.img \
 		--debug-log $(BUILD)/uefi-keyboard-debug.log
+	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
+	mcopy -o -i $(BUILD)/uefi-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
+	cp $(BUILD)/OVMF_VARS.fd $(BUILD)/OVMF_VARS_KEYBOARD.fd; \
+	python3 scripts/test-uefi-keyboard.py --scenario recovery --ovmf-code "$$OVMF_CODE" \
+		--ovmf-vars $(BUILD)/OVMF_VARS_KEYBOARD.fd --esp $(BUILD)/uefi-esp.img \
+		--debug-log $(BUILD)/uefi-keyboard-recovery-debug.log
 
 # Run the desktop in QEMU with a disk for saved work. The disk image
 # ($(USER_DATA_IMG), outside build/ so `make clean` keeps it) is made the first
