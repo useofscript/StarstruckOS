@@ -34,6 +34,14 @@
 #define STARSTRUCK_BOOT_FLAG_INITRD        (1u << 5)
 #define STARSTRUCK_BOOT_FLAG_RECOVERY      (1u << 6)
 #define STARSTRUCK_BOOT_FLAG_CRASH_RECORD  (1u << 7)
+/*
+ * Live mode: the chosen boot entry's command line has the word "live" (the
+ * live disc image sets it). The kernel and every area must then leave the
+ * PC's disks and the boot medium untouched. Added without a version bump:
+ * a kernel that does not know the bit ignores it. See
+ * docs/architecture/live-image.md.
+ */
+#define STARSTRUCK_BOOT_FLAG_LIVE          (1u << 8)
 
 enum starstruck_boot_mode {
     STARSTRUCK_BOOT_MODE_UNKNOWN = 0,

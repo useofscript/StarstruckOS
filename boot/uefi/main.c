@@ -143,6 +143,7 @@ struct starstruck_boot_artifacts {
     UINT64 kernel_entry;
     struct starstruck_framebuffer_info framebuffer;
     BOOLEAN has_framebuffer;
+    BOOLEAN live_mode;
     UINTN page_table_pool_pages;
     UINTN page_table_pages_used;
     UINTN raw_map_pages;
@@ -529,6 +530,8 @@ static EFI_STATUS exit_boot_services_with_retry(
             info->framebuffer = a->framebuffer;
             info->flags |= STARSTRUCK_BOOT_FLAG_FRAMEBUFFER;
         }
+        if (a->live_mode)
+            info->flags |= STARSTRUCK_BOOT_FLAG_LIVE;
         a->normalized_count = (UINTN)count;
 
         /* No allocation, free, console, protocol, or other firmware call here. */
@@ -833,6 +836,12 @@ static EFI_STATUS stage_default_kernel(
         debug_write("STARSTRUCK UEFI: boot preparation failed; safe diagnostic fallback\r\n");
         starstruck_elf64_unload(uefi_release_kernel_pages, system_table->BootServices, &loaded);
         return EFI_SUCCESS;
+    }
+
+    /* Live mode is the chosen entry's own choice; it only ever adds caution. */
+    if (starstruck_config_command_line_has_word(entry->command_line, "live")) {
+        artifacts.live_mode = TRUE;
+        debug_write("STARSTRUCK UEFI: live mode requested by the boot entry\r\n");
     }
 
     console_write(system_table, L"Boot metadata and page tables validated. Memory-map ranges: ");

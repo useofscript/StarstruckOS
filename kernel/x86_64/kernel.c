@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "live_mode.h"
 #include "boot_info.h"
 #include "memory_map.h"
 #include "pmm.h"
@@ -737,6 +738,14 @@ void starstruck_ist_test_report(uint64_t entry_stack_pointer)
     debug_write("STARSTRUCKOS: TSS loaded; double-fault IST1 stack active\r\n");
     debug_write("STARSTRUCKOS: IST1 synthetic probe passed\r\n");
     return;
+}
+
+/* Set once from validated boot information; see live_mode.h. */
+static uint8_t starstruck_live_mode_on;
+
+int starstruck_live_mode(void)
+{
+    return starstruck_live_mode_on != 0U;
 }
 
 static int validate_boot_information(
@@ -7644,6 +7653,11 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
 
     if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U)
         debug_write("STARSTRUCKOS: GOP framebuffer handoff validated\r\n");
+    /* Before any driver starts, so every area can check it. */
+    starstruck_live_mode_on = (info->flags & STARSTRUCK_BOOT_FLAG_LIVE) != 0U ? 1U : 0U;
+    debug_write(starstruck_live_mode_on != 0U
+        ? "STARSTRUCKOS: live mode on: started from the live disc entry\r\n"
+        : "STARSTRUCKOS: live mode off\r\n");
 
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();

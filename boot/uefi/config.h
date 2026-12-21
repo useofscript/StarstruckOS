@@ -45,4 +45,13 @@ int starstruck_config_parse(
     size_t size,
     struct starstruck_boot_config *config);
 
+/*
+ * Returns 1 when word appears in command_line as a whole word (words are
+ * separated by spaces), 0 otherwise or for NULL/empty input. Reads at most
+ * STARSTRUCK_CONFIG_CMDLINE_SIZE bytes.
+ */
+int starstruck_config_command_line_has_word(
+    const char *command_line,
+    const char *word);
+
 #endif
