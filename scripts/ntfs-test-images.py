@@ -17,12 +17,21 @@ STARSTRUCK_NTFS_IMAGES variable names OUTDIR.
 
 The images cover the cluster and sector sizes Windows formats with, and a
 directory big enough that its index is a B-tree several levels deep.
+
+One image, "fragmented", holds a file in hundreds of pieces, too many for
+one MFT record, so NTFS keeps its map in several records tied together by
+an attribute list. Making it needs the ntfs-3g driver mounted through FUSE,
+which needs root: the script uses `sudo -n` for that one image and skips it
+with a message when sudo is not allowed.
 """
 
+import errno
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 MIB = 1024 * 1024
 
@@ -89,6 +98,81 @@ def make_image(outdir, scratch, name, volume, cluster, sector, files):
             handle.write(f"{size}\t{file_name}\n")
 
 
+def make_fragmented(outdir, scratch):
+    """A volume with one file in hundreds of one-cluster pieces.
+
+    Fill the volume with one-cluster files, delete every other one, then
+    write a big file: the only free space left is the holes, so its data
+    lands in one piece per hole.
+    """
+    name = "fragmented"
+    if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode != 0:
+        print(f"{name}: skipped, needs sudo to mount with ntfs-3g")
+        return
+    image = os.path.join(outdir, name + ".img")
+    with open(image, "wb") as handle:
+        handle.truncate(8 * MIB)
+    run("mkntfs", "--force", "--quick", "--quiet", "--cluster-size", "4096",
+        "--label", name, image)
+    mount = os.path.join(scratch, "mnt")
+    os.makedirs(mount, exist_ok=True)
+    options = f"uid={os.getuid()},gid={os.getgid()},umask=022,allow_other"
+    driver = subprocess.Popen(
+        ["sudo", "-n", "ntfs-3g", "-f", "-o", options, image, mount], env=ENV
+    )
+    for _ in range(100):
+        if os.path.ismount(mount):
+            break
+        if driver.poll() is not None:
+            sys.exit("ntfs-3g failed to mount the fragmented image")
+        time.sleep(0.1)
+    else:
+        sys.exit("ntfs-3g did not mount the fragmented image")
+    files = []
+    try:
+        index = 0
+        while True:
+            file_name = f"fill {index:05}"
+            data = contents(file_name, 4096)
+            try:
+                with open(os.path.join(mount, file_name), "wb") as handle:
+                    handle.write(data)
+            except OSError as error:
+                if error.errno != errno.ENOSPC:
+                    raise
+                try:
+                    os.remove(os.path.join(mount, file_name))
+                except OSError:
+                    pass
+                break
+            files.append((file_name, 4096))
+            index += 1
+        kept = []
+        for number, (file_name, size) in enumerate(files):
+            if number % 2:
+                os.remove(os.path.join(mount, file_name))
+            else:
+                kept.append((file_name, size))
+        holes = len(files) - len(kept)
+        big = ("fragmented.bin", (holes * 2 // 3) * 4096 - 123)
+        with open(os.path.join(mount, big[0]), "wb") as handle:
+            handle.write(contents(*big))
+        kept.append(big)
+    finally:
+        subprocess.run(["sudo", "-n", "umount", mount], check=False)
+        driver.wait()
+    info = subprocess.run(
+        ["ntfsinfo", "--force", "--file", "/" + big[0], image],
+        capture_output=True, text=True, env=ENV,
+    )
+    if "$ATTRIBUTE_LIST" not in info.stdout:
+        sys.exit(f"{name}: {big[0]} has no attribute list:\n{info.stdout}{info.stderr}")
+    with open(os.path.join(outdir, name + ".txt"), "w", encoding="utf-8") as handle:
+        for file_name, size in kept:
+            handle.write(f"{size}\t{file_name}\n")
+    print(f"{name}: {len(kept)} files, {big[0]} over about {holes * 2 // 3} pieces")
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -98,6 +182,8 @@ def main():
         for name, volume, cluster, sector, files in IMAGES:
             make_image(outdir, scratch, name, volume, cluster, sector, files)
             print(f"{name}: {len(files)} files")
+        make_fragmented(outdir, scratch)
+        shutil.rmtree(os.path.join(scratch, "mnt"), ignore_errors=True)
 
 
 if __name__ == "__main__":
