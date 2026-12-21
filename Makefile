@@ -275,11 +275,12 @@ test: test-boot-signature
 # Host signing tool: keygen, keys-c, sign, verify.
 BOOT_SIGN_TOOL := $(BUILD)/starstruck-boot-sign
 
-$(BOOT_SIGN_TOOL): boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c boot/tools/boot_manifest_writer.h boot/tools/update_manifest_writer.c boot/tools/update_manifest_writer.h boot/tools/key_list_writer.c boot/tools/key_list_writer.h boot/state/boot_manifest.c boot/state/boot_manifest.h boot/state/boot_verify.c boot/state/boot_verify.h boot/state/update_manifest.c boot/state/update_manifest.h boot/state/key_list.c boot/state/key_list.h $(MONOCYPHER_SRCS) | $(BUILD)
+$(BOOT_SIGN_TOOL): boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c boot/tools/boot_manifest_writer.h boot/tools/update_manifest_writer.c boot/tools/update_manifest_writer.h boot/tools/key_list_writer.c boot/tools/key_list_writer.h boot/state/boot_manifest.c boot/state/boot_manifest.h boot/state/boot_verify.c boot/state/boot_verify.h boot/state/update_manifest.c boot/state/update_manifest.h boot/state/key_list.c boot/state/key_list.h boot/tools/root_rotation_writer.c boot/tools/root_rotation_writer.h boot/state/root_rotation.c boot/state/root_rotation.h $(MONOCYPHER_SRCS) | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iboot/state -Iboot/tools -Ithird_party/monocypher \
 		boot/tools/boot_manifest_tool.c boot/tools/boot_manifest_writer.c \
 		boot/tools/update_manifest_writer.c boot/state/update_manifest.c \
 		boot/tools/key_list_writer.c boot/state/key_list.c \
+		boot/tools/root_rotation_writer.c boot/state/root_rotation.c \
 		boot/state/boot_manifest.c boot/state/boot_verify.c $(MONOCYPHER_SRCS) -o $@
 
 boot-sign-tool: $(BOOT_SIGN_TOOL)

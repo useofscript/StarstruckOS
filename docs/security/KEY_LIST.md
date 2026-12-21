@@ -108,6 +108,22 @@ A **rotation record** ("SSRR", 208 bytes, little-endian) says "root number N is 
 
 `starstruck_root_rotation_verify(record, current_root, stored_number)` accepts it only if it names the machine's current root, its number is above the stored one, and **both** signatures are right: the old root names its successor, and the new root shows it really holds its private half. The machine then pins the new root in place of the old one and stores the number, in one commit with the key list ([STORAGE_NEEDS.md](STORAGE_NEEDS.md)). Key lists signed by the old root are refused from then on. A machine that missed several rotations applies them in order, each naming the root before it. No time rule applies, so a wrong clock never blocks a rotation; the number stops replays.
 
+With the signing tool, on the offline machine:
+
+```sh
+# Replace root 1 by root 2. Both secret keys are needed, so this is done offline.
+starstruck-boot-sign rotate-root root.key root-2.key rotation-1.rr --number 1
+
+# Check it as a machine on root 1 would, and save the new root's public key.
+starstruck-boot-sign verify-root-rotation root.pub rotation-1.rr --write-new-public root-2.pub
+```
+
+`make test-update-pack` covers 13 rotation cases:
+- making records, and refusing an existing file, a missing number or the same key;
+- checking a record and saving the new key;
+- refusing a replay, skipping ahead, going back, and an edited record;
+- after rotating, accepting key lists signed by the new root and refusing the old root's.
+
 What this does not do: it can't protect against a **stolen** root key, because whoever holds it could sign a rotation to a key of their own. That is why the root lives on a machine that is never online and is used only a few times a year. If it were ever stolen, the way back is a fresh install from trusted media.
 
 ## Choices made (and why)
@@ -122,4 +138,3 @@ What this does not do: it can't protect against a **stolen** root key, because w
 ## Still to do
 
 - Wiring: loader and updater take their keys from the stored list; the protected state area stores the list and its highest sequence (needs Storage, [STORAGE_NEEDS.md](STORAGE_NEEDS.md)).
-- Signing tool commands for root rotation.
