@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "settings_app.h"
+#include "setup_defaults_conf.h"
 
 #define SCREEN_W 640U
 #define SCREEN_H 400U
@@ -26,15 +27,25 @@ static struct starstruck_framebuffer_info screen_info(void)
 static void test_defaults_match_first_boot(void)
 {
     struct starstruck_settings_state state;
+    uint32_t i;
     memset(&state, 0xA5, sizeof(state));
     starstruck_settings_init(&state);
     assert(state.page == STARSTRUCK_SETTINGS_PAGE_SYSTEM);
-    /* setup-defaults.conf: everything that can send data off is off. */
-    assert(state.privacy[STARSTRUCK_SETTINGS_CRASH_REPORT_UPLOAD] == 0U);
-    assert(state.privacy[STARSTRUCK_SETTINGS_LOCATION_SERVICES] == 0U);
-    assert(state.privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC] == 0U);
-    assert(state.privacy[STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL] == 1U);
-    assert(state.diagnostic_history_days == 14U);
+    /* No privacy setting starts on, the local diagnostic history included. */
+    for (i = 0U; i < STARSTRUCK_SETTINGS_PRIVACY_COUNT; ++i)
+        assert(state.privacy[i] == 0U);
+    /* And each switch matches setup-defaults.conf, the file the default
+     * check reads, so the two can't drift apart again. */
+    assert(state.privacy[STARSTRUCK_SETTINGS_CRASH_REPORT_UPLOAD] ==
+           starstruck_setup_default("CRASH_REPORT_UPLOAD"));
+    assert(state.privacy[STARSTRUCK_SETTINGS_LOCATION_SERVICES] ==
+           starstruck_setup_default("LOCATION_SERVICES"));
+    assert(state.privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC] ==
+           starstruck_setup_default("NETWORK_TIME_SYNC"));
+    assert(state.privacy[STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL] ==
+           starstruck_setup_default("DIAGNOSTIC_HISTORY_LOCAL"));
+    assert(state.diagnostic_history_days ==
+           starstruck_setup_default("DIAGNOSTIC_HISTORY_DAYS"));
     assert(state.changed == 0U);
     /* The whole app fits the "under 4 KiB of state" rule with room to spare. */
     assert(sizeof(state) < 64U);

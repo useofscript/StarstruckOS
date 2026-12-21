@@ -60,7 +60,7 @@ enum starstruck_settings_privacy {
 struct starstruck_settings_state {
     uint8_t page;
     uint8_t privacy[STARSTRUCK_SETTINGS_PRIVACY_COUNT];
-    /* Days the local diagnostic history is kept (setup default 14). */
+    /* Days the local diagnostic history is kept once turned on (default 14). */
     uint8_t diagnostic_history_days;
     /* Set once anything was changed, so the page can say it is not saved. */
     uint8_t changed;
