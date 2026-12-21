@@ -145,7 +145,7 @@ Package installs are covered by [package-management.md](../architecture/package-
 
 - **Offline root key**, kept off any networked machine, signs a short list of online signing keys with expiry dates.
 - **Online signing keys** sign releases. A signed **revocation list** can withdraw a key early.
-- The loader and updater pin the root key's public half. Rotating the root key needs a release signed by both the old and new root keys.
+- The loader and updater pin the root key's public half. Rotating the root key needs a record signed by both the old and new root keys (done Dec 21, 2026: [KEY_LIST.md](KEY_LIST.md#replacing-the-root-key)).
 - Key list format and checker done Dec 21, 2026: see [KEY_LIST.md](KEY_LIST.md). A key is withdrawn by a newer list (higher sequence) that leaves it out; machines store the highest sequence, so older lists are refused. Keys have time windows (applied by the updater, not at boot) and uses (boot, update, WRAITH definitions).
 
 ### 5.3 A/B slots and trial boot
