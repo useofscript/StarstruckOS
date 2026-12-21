@@ -4560,6 +4560,11 @@ static void run_user_xstate_smoke(void)
  * metadata (which live outside the usable pool). Time: raw TSC values; under
  * QEMU -icount they count virtual nanoseconds since machine reset.
  */
+/* The startup theme (start_startup_sound, below the HD Audio start-up). */
+static uint8_t starstruck_startup_sound_active;
+static void start_startup_sound(void);
+static void pump_startup_sound(void);
+
 static void report_idle_footprint(void)
 {
     uint64_t idle_tsc = read_tsc();
@@ -4869,10 +4874,14 @@ static __attribute__((noreturn)) void start_desktop_session(
     for (;;) {
         __asm__ __volatile__("cli" : : : "memory");
         poll_usb_input();
+        if (starstruck_startup_sound_active != 0U)
+            pump_startup_sound();
         if (!desktop_input_pending()) {
             if (starstruck_idle_reported == 0U) {
                 starstruck_idle_reported = 1U;
                 report_idle_footprint();
+                /* After the idle report, so boot time and idle memory are measured without it. */
+                start_startup_sound();
             }
             /* STI inhibits recognition until HLT, preventing a lost wakeup. */
             __asm__ __volatile__("sti; hlt" : : : "memory");
@@ -6122,6 +6131,16 @@ static void exercise_virtio_blk_devices(const struct virtio_probe_summary *summa
 #define HDA_REGISTER_PAGES 4U
 #define HDA_DMA_PAGE (VIRTIO_BLK_DMA_WINDOW + 8U * STARSTRUCK_VMM_PAGE_SIZE)
 #define HDA_SAMPLE_PAGE (VIRTIO_BLK_DMA_WINDOW + 9U * STARSTRUCK_VMM_PAGE_SIZE)
+/* The startup theme's BDL page and 16-page ring (slots 10 to 31 stay free for other drivers). */
+#define HDA_PLAYER_BDL_PAGE (VIRTIO_BLK_DMA_WINDOW + 32U * STARSTRUCK_VMM_PAGE_SIZE)
+#define HDA_PLAYER_RING (VIRTIO_BLK_DMA_WINDOW + 33U * STARSTRUCK_VMM_PAGE_SIZE)
+
+/* What the start-up left on, for the startup theme. */
+static uint8_t starstruck_hda_kept_on;
+static struct virtio_probe_function starstruck_hda_kept_function;
+static uint32_t starstruck_hda_kept_command;
+static struct starstruck_hda_player_config starstruck_startup_sound_config;
+static struct starstruck_hda_player starstruck_startup_sound;
 
 static void debug_write_hex_u32(uint32_t value)
 {
@@ -6388,6 +6407,19 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
     /* Kept on: the window stays mapped for the rest of the run (slot 8 is HD Audio's). */
     if (!keep_on)
         unmap_virtio_region(&registers);
+    if (keep_on) {
+        starstruck_hda_kept_on = 1U;
+        starstruck_hda_kept_function = *function;
+        starstruck_hda_kept_command = (original_command | PCI_COMMAND_MEMORY_SPACE |
+            PCI_COMMAND_INTX_DISABLE) & ~(uint32_t)PCI_COMMAND_BUS_MASTER;
+        for (i = 0U; i < sizeof(starstruck_startup_sound_config); ++i)
+            ((uint8_t *)&starstruck_startup_sound_config)[i] = 0U;
+        starstruck_startup_sound_config.registers = registers.virtual_base;
+        starstruck_startup_sound_config.codec = report.live.amp.codec;
+        starstruck_startup_sound_config.converter = report.live.converter;
+        starstruck_startup_sound_config.input_streams = report.input_streams;
+        starstruck_startup_sound_config.output_streams = report.output_streams;
+    }
 
     (void)starstruck_device_list_bind(&starstruck_device_list_state, function->bus,
         function->device, function->function, "HD AUDIO",
@@ -6619,6 +6651,124 @@ static void start_xhci_controller(const struct virtio_probe_summary *summary)
         debug_write("; taken over from the firmware");
     debug_write("\r\n");
     report_usb_devices(&report);
+}
+
+/*
+ * The startup theme (docs/architecture/audio.md, step 8): once the desktop
+ * is first idle, the theme built into the kernel plays on the output the
+ * start-up kept on. Only QEMU's virtual codec keeps one on, so real sound
+ * cards stay silent. It borrows 17 pages (68 KiB: the BDL and a 16-page
+ * ring) and bus mastering, and gives both back when the theme ends or
+ * anything fails. The microphone is never touched.
+ */
+static void free_startup_sound_pages(uint32_t ring_pages)
+{
+    struct starstruck_hda_player_config *config = &starstruck_startup_sound_config;
+    uint32_t i;
+
+    for (i = 0U; i < ring_pages; ++i) {
+        if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory, &starstruck_physical_memory,
+                config->ring_physical[i], config->ring_virtual + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE))
+            kernel_panic("unable to release startup sound page");
+    }
+    if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory, &starstruck_physical_memory,
+            config->bdl_physical, config->bdl_virtual))
+        kernel_panic("unable to release startup sound BDL page");
+}
+
+static int set_hda_bus_master(uint32_t on)
+{
+    const struct virtio_probe_function *function = &starstruck_hda_kept_function;
+
+    return starstruck_pci_write(function->io, function->bus, function->device, function->function,
+        PCI_COMMAND_OFFSET,
+        on ? starstruck_hda_kept_command | PCI_COMMAND_BUS_MASTER : starstruck_hda_kept_command);
+}
+
+static void finish_startup_sound(void)
+{
+    const struct starstruck_hda_player *player = &starstruck_startup_sound;
+
+    starstruck_startup_sound_active = 0U;
+    /* The controller can no longer DMA, whatever happened. */
+    if (!set_hda_bus_master(0U))
+        kernel_panic("unable to turn HD Audio bus mastering off");
+    if (player->reason == STARSTRUCK_HDA_PLAYER_REASON_STOP_FAILED) {
+        debug_write("STARSTRUCKOS: startup sound stream did not stop; its pages are withheld\r\n");
+        return;
+    }
+    free_startup_sound_pages(STARSTRUCK_HDA_PLAYER_RING_PAGES);
+    if (player->status == STARSTRUCK_HDA_PLAYER_FINISHED) {
+        debug_write("STARSTRUCKOS: startup sound finished: ");
+        debug_write_u64(player->frames_written);
+        debug_write(" frames in ");
+        debug_write_u64(player->ms);
+        debug_write(" ms; underruns: ");
+        debug_write_u64(player->underruns);
+        debug_write("; stream stopped, 68 KiB freed, microphone untouched\r\n");
+    } else {
+        debug_write("STARSTRUCKOS: startup sound stopped early (reason ");
+        debug_write_u64(player->reason);
+        debug_write(") after ");
+        debug_write_u64(player->frames_written);
+        debug_write(" frames; 68 KiB freed\r\n");
+    }
+}
+
+static void start_startup_sound(void)
+{
+    struct starstruck_hda_player_config *config = &starstruck_startup_sound_config;
+    uint32_t status;
+    uint32_t i;
+
+    if (!starstruck_hda_kept_on) {
+        debug_write("STARSTRUCKOS: startup sound skipped: no sound output to play it on\r\n");
+        return;
+    }
+    config->bdl_virtual = HDA_PLAYER_BDL_PAGE;
+    config->ring_virtual = HDA_PLAYER_RING;
+    if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+            &starstruck_physical_memory, config->bdl_virtual, &config->bdl_physical)) {
+        debug_write("STARSTRUCKOS: startup sound skipped: no memory\r\n");
+        return;
+    }
+    for (i = 0U; i < STARSTRUCK_HDA_PLAYER_RING_PAGES; ++i) {
+        if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+                &starstruck_physical_memory,
+                config->ring_virtual + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE,
+                &config->ring_physical[i])) {
+            free_startup_sound_pages(i);
+            debug_write("STARSTRUCKOS: startup sound skipped: no memory\r\n");
+            return;
+        }
+    }
+    if (!set_hda_bus_master(1U)) {
+        free_startup_sound_pages(STARSTRUCK_HDA_PLAYER_RING_PAGES);
+        debug_write("STARSTRUCKOS: startup sound skipped: bus mastering refused\r\n");
+        return;
+    }
+    status = starstruck_rust_hda_player_start(&starstruck_startup_sound, config,
+        &starstruck_audio_engine_state, starstruck_timer_ticks * 10U);
+    if (status != STARSTRUCK_HDA_PLAYER_PLAYING) {
+        finish_startup_sound();
+        return;
+    }
+    starstruck_startup_sound_active = 1U;
+    debug_write("STARSTRUCKOS: startup sound playing: ");
+    debug_write_u64(starstruck_startup_sound.total_frames);
+    debug_write(" frames at 48000 Hz on codec ");
+    debug_write_u64(config->codec);
+    debug_write(" converter ");
+    debug_write_u64(config->converter);
+    debug_write(" from a 64 KiB ring\r\n");
+}
+
+static void pump_startup_sound(void)
+{
+    if (starstruck_rust_hda_player_pump(&starstruck_startup_sound,
+            &starstruck_audio_engine_state, starstruck_timer_ticks * 10U) !=
+        STARSTRUCK_HDA_PLAYER_PLAYING)
+        finish_startup_sound();
 }
 
 /*

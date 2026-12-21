@@ -884,7 +884,7 @@ pub struct HdaMmio {
 
 const _: () = assert!(core::mem::size_of::<HdaMmio>() == 48);
 
-struct Mmio {
+pub(crate) struct Mmio {
     registers: *mut u8,
     dma: *mut u8,
     dma_physical: u64,
@@ -895,6 +895,19 @@ struct Mmio {
 }
 
 impl Mmio {
+    /// Registers and a DMA page for the BDL, for the player
+    /// (`hda_player.rs`). It writes its samples into its own ring.
+    pub(crate) fn with_bdl_page(registers: u64, bdl_virtual: u64, bdl_physical: u64) -> Self {
+        Self {
+            registers: registers as *mut u8,
+            dma: bdl_virtual as *mut u8,
+            dma_physical: bdl_physical,
+            sample: core::ptr::null_mut(),
+            sample_physical: 0,
+            clock: None,
+        }
+    }
+
     /// Register access only, for immediate commands after start-up. The DMA
     /// and sample hooks are never used by [`Immediate`].
     fn registers_only(registers: u64) -> Self {
@@ -959,12 +972,13 @@ impl HdaHardware for Mmio {
         self.dma_physical
     }
     fn bdl_write(&mut self, entry: u8, address: u64, length: u32, flags: u32) {
-        if self.dma.is_null() {
+        if self.dma.is_null() || entry >= 64 {
             return;
         }
         let at = hda_stream::BDL_OFFSET as usize + entry as usize * 16;
-        // SAFETY: the BDL is 16-byte entries at offset 3 KiB of the DMA page;
-        // `entry` is below `BDL_ENTRIES`, so it stays inside the page.
+        // SAFETY: the BDL is 16-byte entries at offset 3 KiB of the DMA page.
+        // The tone uses 2 entries and the player 16, so it stays inside the
+        // page (64 would still fit).
         unsafe {
             let base = self.dma.add(at);
             core::ptr::write_volatile(base as *mut u64, address.to_le());

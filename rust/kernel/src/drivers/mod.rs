@@ -21,6 +21,7 @@ pub mod display;
 pub mod hda;
 pub mod hda_codec;
 pub mod hda_controller;
+pub mod hda_player;
 pub mod hda_stream;
 pub mod pic_pit;
 pub mod pointer;

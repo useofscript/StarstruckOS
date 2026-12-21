@@ -195,6 +195,50 @@ pub fn reset_stream(hw: &mut impl HdaHardware, sd: u16) -> bool {
     wait_ctl(hw, sd, CTL_RESET, false)
 }
 
+/// Sets stream `sd` up from a clean reset and starts it: stream tag `tag`,
+/// sample `format`, the BDL at `bdl_physical` with entries 0 to `last_entry`
+/// covering `cyclic_bytes` in all. The controller then loops over that
+/// buffer until the stream is stopped.
+pub fn start_stream(
+    hw: &mut impl HdaHardware,
+    sd: u16,
+    tag: u8,
+    format: u16,
+    bdl_physical: u64,
+    cyclic_bytes: u32,
+    last_entry: u8,
+) -> Result<(), StreamError> {
+    if !stop_stream(hw, sd) {
+        return Err(StreamError::StopFailed);
+    }
+    if !reset_stream(hw, sd) {
+        return Err(StreamError::ResetStuck);
+    }
+    let ctl = (tag as u32 & 0xF) << CTL_TAG_SHIFT;
+    hw.write32(sd + SD_CTL, ctl);
+    hw.write8(sd + SD_STS, STS_CLEAR);
+    hw.write32(sd + SD_CBL, cyclic_bytes);
+    hw.write16(sd + SD_LVI, last_entry as u16);
+    hw.write16(sd + SD_FMT, format);
+    hw.write32(sd + SD_BDPL, bdl_physical as u32);
+    hw.write32(sd + SD_BDPU, (bdl_physical >> 32) as u32);
+    hw.write32(sd + SD_CTL, ctl | CTL_RUN);
+    Ok(())
+}
+
+/// Stops stream `sd`, resets it and clears its tag, so it is as it was
+/// before [`start_stream`]. An error means its DMA may still be live.
+pub fn finish_stream(hw: &mut impl HdaHardware, sd: u16) -> Result<(), StreamError> {
+    if !stop_stream(hw, sd) {
+        return Err(StreamError::StopFailed);
+    }
+    let _ = reset_stream(hw, sd);
+    let ctl = hw.read32(sd + SD_CTL);
+    hw.write32(sd + SD_CTL, ctl & !(0xF << CTL_TAG_SHIFT));
+    hw.write8(sd + SD_STS, STS_CLEAR);
+    Ok(())
+}
+
 /// Why playing stopped early.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StreamError {
@@ -227,22 +271,8 @@ pub fn play(
     target_bytes: u32,
     timeout_micros: u64,
 ) -> Result<Playback, StreamError> {
-    if !stop_stream(hw, sd) {
-        return Err(StreamError::StopFailed);
-    }
-    if !reset_stream(hw, sd) {
-        return Err(StreamError::ResetStuck);
-    }
     let bdl = hw.dma_physical() + BDL_OFFSET;
-    let ctl = (tag as u32 & 0xF) << CTL_TAG_SHIFT;
-    hw.write32(sd + SD_CTL, ctl);
-    hw.write8(sd + SD_STS, STS_CLEAR);
-    hw.write32(sd + SD_CBL, SAMPLE_BYTES);
-    hw.write16(sd + SD_LVI, (BDL_ENTRIES - 1) as u16);
-    hw.write16(sd + SD_FMT, format);
-    hw.write32(sd + SD_BDPL, bdl as u32);
-    hw.write32(sd + SD_BDPU, (bdl >> 32) as u32);
-    hw.write32(sd + SD_CTL, ctl | CTL_RUN);
+    start_stream(hw, sd, tag, format, bdl, SAMPLE_BYTES, BDL_ENTRIES - 1)?;
 
     let mut result = Playback::default();
     let start = hw.now_micros();
@@ -282,13 +312,7 @@ pub fn play(
         hw.pause();
     }
 
-    if !stop_stream(hw, sd) {
-        return Err(StreamError::StopFailed);
-    }
-    let _ = reset_stream(hw, sd);
-    let ctl = hw.read32(sd + SD_CTL);
-    hw.write32(sd + SD_CTL, ctl & !(0xF << CTL_TAG_SHIFT));
-    hw.write8(sd + SD_STS, STS_CLEAR);
+    finish_stream(hw, sd)?;
     Ok(result)
 }
 
