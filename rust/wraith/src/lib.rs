@@ -12,6 +12,7 @@ extern crate std;
 
 pub mod definitions;
 pub mod launch;
+pub mod loading;
 pub mod matcher;
 pub mod quarantine;
 pub mod scan;
