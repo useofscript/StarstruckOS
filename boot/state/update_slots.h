@@ -46,7 +46,9 @@ enum starstruck_update_event {
     STARSTRUCK_UPDATE_EVENT_TRIAL_STARTED = 4,
     STARSTRUCK_UPDATE_EVENT_TRIAL_HEALTHY = 5,
     STARSTRUCK_UPDATE_EVENT_TRIAL_ROLLED_BACK = 6,
-    STARSTRUCK_UPDATE_EVENT_TRIAL_CANCELLED = 7
+    STARSTRUCK_UPDATE_EVENT_TRIAL_CANCELLED = 7,
+    STARSTRUCK_UPDATE_EVENT_ROLLBACK_STAGED = 8, /* owner asked to go back */
+    STARSTRUCK_UPDATE_EVENT_ROLLBACK_DONE = 9    /* older release proved healthy */
 };
 
 struct starstruck_update_state {
@@ -69,7 +71,10 @@ enum starstruck_update_result {
     STARSTRUCK_UPDATE_ERR_STATE = 3,      /* input state is not valid */
     STARSTRUCK_UPDATE_ERR_DEFAULT_SLOT = 4, /* refused: would touch the default slot */
     STARSTRUCK_UPDATE_ERR_NOT_CLEARED = 5,  /* stage_trial without clear_slot first */
-    STARSTRUCK_UPDATE_ERR_ROLLBACK = 6      /* release older than minimum_svn */
+    STARSTRUCK_UPDATE_ERR_ROLLBACK = 6,     /* release older than minimum_svn */
+    STARSTRUCK_UPDATE_ERR_TRIAL_PENDING = 7, /* finish or cancel the trial first */
+    STARSTRUCK_UPDATE_ERR_NO_PREVIOUS = 8,   /* the other slot is empty */
+    STARSTRUCK_UPDATE_ERR_PREVIOUS_BAD = 9   /* the other slot failed before */
 };
 
 enum starstruck_update_boot_kind {
@@ -152,7 +157,29 @@ int starstruck_update_stage_trial(const struct starstruck_update_state *state,
                                   uint64_t release_id, uint8_t max_attempts,
                                   struct starstruck_update_state *next);
 
-/* User or updater gives up on a pending trial; the slot is kept but not tried. */
+/*
+ * Owner pressed "Roll back": go back to the release in the other slot.
+ * It is booted as a trial like any update, so if it no longer starts the
+ * loader returns to the current release by itself; once it reaches the
+ * health checkpoint it becomes the default (event ROLLBACK_DONE). The
+ * current release stays in its slot, untouched.
+ * Refused while a trial is pending, when the other slot is empty or bad, or
+ * when its SVN is below minimum_svn (it has security holes fixed since).
+ */
+int starstruck_update_stage_rollback(const struct starstruck_update_state *state,
+                                     struct starstruck_update_state *next);
+
+/*
+ * 1 if the pending trial goes back to an older release (lower release id
+ * than the default), which is what stage_rollback creates.
+ */
+int starstruck_update_trial_is_rollback(const struct starstruck_update_state *state);
+
+/*
+ * User or updater gives up on a pending trial; the slot is kept but not
+ * tried. A cancelled update is marked bad; a cancelled roll back is not,
+ * because that release already ran well before.
+ */
 int starstruck_update_cancel_trial(const struct starstruck_update_state *state,
                                    struct starstruck_update_state *next);
 

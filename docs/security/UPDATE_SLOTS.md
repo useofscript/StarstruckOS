@@ -16,7 +16,8 @@ The computer keeps two copies of the system, **slot A** and **slot B**. One is t
 - When a trial reaches the health checkpoint it becomes the default and the minimum SVN rises to its SVN. If the new release fixed a security bug (higher SVN), the old release is then too old to boot; otherwise it stays as a fallback.
 - If the default slot cannot be booted (damaged, or below the minimum SVN), the loader boots the other slot if that one is fine. If neither can be booted, it starts Sentinel recovery.
 - Booting the normal release writes nothing, so everyday boots do not wear the disk.
-- The user (or updater) can cancel a pending trial. The cancelled release is never tried or used as a fallback.
+- The user (or updater) can cancel a pending trial. A cancelled update is never tried or used as a fallback.
+- **Roll back** (the owner's button in Settings › Updates, `stage_rollback`): the release in the other slot is booted as a trial, exactly like an update. If it reaches the health checkpoint it becomes the default again (event "roll back done"); if it no longer starts, the loader returns to the current release by itself and marks the old one bad. The current release is not touched, so the owner can go forward again the same way. Roll back is refused while a trial is pending (`ERR_TRIAL_PENDING`), when the other slot is empty (`ERR_NO_PREVIOUS`) or bad (`ERR_PREVIOUS_BAD`), and when the old release's SVN is below the minimum (`ERR_ROLLBACK`), because going back would reopen security holes fixed since. Cancelling a roll back keeps the old release, since it ran well before.
 
 ## Stored record (64 bytes, little-endian)
 
@@ -30,7 +31,7 @@ The computer keeps two copies of the system, **slot A** and **slot B**. One is t
 | 17 | 1 | trial slot (0, 1, or 0xFF for none) |
 | 18 | 1 | trial attempts started |
 | 19 | 1 | allowed trial attempts (1 to 8) |
-| 20 | 4 | last event (installed, slot cleared, trial staged, started, healthy, rolled back, cancelled) |
+| 20 | 4 | last event (installed, slot cleared, trial staged, started, healthy, rolled back, cancelled, roll back staged, roll back done) |
 | 24 | 4 | minimum SVN |
 | 28 | 8 | SVN of slot A, slot B |
 | 36 | 8 | flags of slot A, slot B (1 = valid release, 2 = bad) |
@@ -46,7 +47,8 @@ Two copies are stored. `starstruck_update_state_load` picks the newer valid copy
 1. **Loader, every boot:** load both copies, `choose_boot`. If `write_needed`, save `next_state` and boot `slot` only if the save worked, else boot `slot_if_write_fails`. Pass the booted slot to the kernel in the boot information. If no copy is valid, start recovery.
 2. **Running system, after the health checkpoint:** `mark_healthy(state, booted_slot)`; save the result when it returns OK.
 3. **Updater:** verify the whole update bundle first, then `clear_slot` and save, write the release into that slot, flush, read it back and verify it, then `stage_trial` and save. Reboot when the user chooses.
-4. **First install:** `starstruck_update_initial` with the installed release in slot A.
+4. **Settings › Updates, "Roll back":** `stage_rollback` and save; the old release is used at the next restart the owner chooses. The page maps the refusals to the reasons in [UPDATE_SETTINGS.md](UPDATE_SETTINGS.md#roll-back).
+5. **First install:** `starstruck_update_initial` with the installed release in slot A.
 
 ## What this needs from Storage
 

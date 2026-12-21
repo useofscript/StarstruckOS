@@ -306,6 +306,128 @@ static void test_load(void)
     CHECK(starstruck_update_state_load(c0, sizeof(c0), c1, sizeof(c1), &out) == 1);
 }
 
+/* Update to B (same SVN 3, release 200) that proved healthy. */
+static struct starstruck_update_state updated_to_b(uint32_t svn)
+{
+    struct starstruck_update_state s = staged(svn, 0);
+    struct starstruck_update_state h;
+    struct starstruck_update_boot_decision d;
+
+    CHECK(starstruck_update_choose_boot(&s, &d) == STARSTRUCK_UPDATE_OK);
+    CHECK(starstruck_update_mark_healthy(&d.next_state, B, &h) == STARSTRUCK_UPDATE_OK);
+    CHECK(h.default_slot == B);
+    return h;
+}
+
+static void test_owner_rollback(void)
+{
+    struct starstruck_update_state s = updated_to_b(3);
+    struct starstruck_update_state r;
+    struct starstruck_update_state h;
+    struct starstruck_update_state x;
+    struct starstruck_update_boot_decision d;
+
+    CHECK(starstruck_update_stage_rollback(&s, &r) == STARSTRUCK_UPDATE_OK);
+    CHECK(r.trial_slot == A && r.default_slot == B && r.trial_attempts == 0);
+    CHECK(r.last_event == STARSTRUCK_UPDATE_EVENT_ROLLBACK_STAGED);
+    CHECK(r.sequence == s.sequence + 1);
+    CHECK(starstruck_update_trial_is_rollback(&r));
+    CHECK(!starstruck_update_trial_is_rollback(&s));
+    /* The current release is untouched. */
+    CHECK(r.slot_flags[B] == STARSTRUCK_UPDATE_SLOT_VALID && r.slot_release_id[B] == 200);
+    /* Only one change at a time. */
+    CHECK(starstruck_update_stage_rollback(&r, &x) == STARSTRUCK_UPDATE_ERR_TRIAL_PENDING);
+
+    /* It boots as a trial, then becomes the default. */
+    CHECK(starstruck_update_choose_boot(&r, &d) == STARSTRUCK_UPDATE_OK);
+    CHECK(d.kind == STARSTRUCK_UPDATE_BOOT_TRIAL && d.slot == A);
+    CHECK(d.slot_if_write_fails == B);
+    CHECK(starstruck_update_mark_healthy(&d.next_state, A, &h) == STARSTRUCK_UPDATE_OK);
+    CHECK(h.default_slot == A && h.trial_slot == NONE);
+    CHECK(h.last_event == STARSTRUCK_UPDATE_EVENT_ROLLBACK_DONE);
+    CHECK(h.minimum_svn == 3);
+    /* The newer release stays as a way forward again. */
+    CHECK(starstruck_update_slot_bootable(&h, B));
+    CHECK(starstruck_update_stage_rollback(&h, &x) == STARSTRUCK_UPDATE_OK);
+    CHECK(x.trial_slot == B && !starstruck_update_trial_is_rollback(&x));
+}
+
+static void test_rollback_that_no_longer_starts(void)
+{
+    struct starstruck_update_state s = updated_to_b(3);
+    struct starstruck_update_boot_decision d;
+    unsigned int i;
+
+    CHECK(starstruck_update_stage_rollback(&s, &s) == STARSTRUCK_UPDATE_OK);
+    for (i = 0; i < 2; ++i) {
+        CHECK(starstruck_update_choose_boot(&s, &d) == STARSTRUCK_UPDATE_OK);
+        CHECK(d.kind == STARSTRUCK_UPDATE_BOOT_TRIAL && d.slot == A);
+        s = d.next_state; /* never reaches the health checkpoint */
+    }
+    CHECK(starstruck_update_choose_boot(&s, &d) == STARSTRUCK_UPDATE_OK);
+    CHECK(d.kind == STARSTRUCK_UPDATE_BOOT_ROLLED_BACK && d.slot == B);
+    CHECK(d.next_state.default_slot == B);
+    CHECK(d.next_state.slot_flags[A] ==
+          (STARSTRUCK_UPDATE_SLOT_VALID | STARSTRUCK_UPDATE_SLOT_BAD));
+    CHECK(starstruck_update_stage_rollback(&d.next_state, &s) ==
+          STARSTRUCK_UPDATE_ERR_PREVIOUS_BAD);
+}
+
+static void test_rollback_refusals(void)
+{
+    struct starstruck_update_state s = fresh();
+    struct starstruck_update_state t;
+    struct starstruck_update_state x;
+
+    /* First install: nothing to go back to. */
+    CHECK(starstruck_update_stage_rollback(&s, &x) == STARSTRUCK_UPDATE_ERR_NO_PREVIOUS);
+    /* The update fixed security holes (SVN 3 -> 4): going back is refused. */
+    s = updated_to_b(4);
+    CHECK(s.minimum_svn == 4);
+    CHECK(starstruck_update_stage_rollback(&s, &x) == STARSTRUCK_UPDATE_ERR_ROLLBACK);
+    CHECK(x.sequence == s.sequence && x.trial_slot == NONE); /* unchanged */
+    /* A pending update must be finished or cancelled first. */
+    t = staged(3, 0);
+    CHECK(starstruck_update_stage_rollback(&t, &x) == STARSTRUCK_UPDATE_ERR_TRIAL_PENDING);
+    /* Bad input. */
+    CHECK(starstruck_update_stage_rollback(&s, NULL) == STARSTRUCK_UPDATE_ERR_ARGUMENT);
+    CHECK(starstruck_update_stage_rollback(NULL, &x) == STARSTRUCK_UPDATE_ERR_STATE);
+    t = s;
+    t.default_slot = 7;
+    CHECK(starstruck_update_stage_rollback(&t, &x) == STARSTRUCK_UPDATE_ERR_STATE);
+}
+
+static void test_cancel_rollback_keeps_release(void)
+{
+    struct starstruck_update_state s = updated_to_b(3);
+    struct starstruck_update_state r;
+    struct starstruck_update_state c;
+
+    CHECK(starstruck_update_stage_rollback(&s, &r) == STARSTRUCK_UPDATE_OK);
+    CHECK(starstruck_update_cancel_trial(&r, &c) == STARSTRUCK_UPDATE_OK);
+    CHECK(c.trial_slot == NONE && c.default_slot == B);
+    CHECK(c.slot_flags[A] == STARSTRUCK_UPDATE_SLOT_VALID);
+    CHECK(starstruck_update_slot_bootable(&c, A));
+    /* Can be asked for again later. */
+    CHECK(starstruck_update_stage_rollback(&c, &r) == STARSTRUCK_UPDATE_OK);
+}
+
+static void test_rollback_events_round_trip(void)
+{
+    struct starstruck_update_state s = updated_to_b(3);
+    struct starstruck_update_state out;
+    uint8_t buf[STARSTRUCK_UPDATE_STATE_SIZE];
+
+    CHECK(starstruck_update_stage_rollback(&s, &s) == STARSTRUCK_UPDATE_OK);
+    CHECK(starstruck_update_state_encode(&s, buf) == STARSTRUCK_UPDATE_OK);
+    CHECK(starstruck_update_state_decode(buf, sizeof(buf), &out));
+    CHECK(out.last_event == STARSTRUCK_UPDATE_EVENT_ROLLBACK_STAGED);
+    s.last_event = STARSTRUCK_UPDATE_EVENT_ROLLBACK_DONE;
+    CHECK(starstruck_update_state_valid(&s));
+    s.last_event = STARSTRUCK_UPDATE_EVENT_ROLLBACK_DONE + 1u;
+    CHECK(!starstruck_update_state_valid(&s));
+}
+
 /*
  * Simulation: many updates, some good and some broken, with the power cut
  * at random moments. Storage is two copies; a cut during a write destroys
@@ -328,6 +450,8 @@ struct sim {
     unsigned int rollbacks;
     unsigned int updates_kept;
     unsigned int power_cuts;
+    unsigned int owner_rollbacks;
+    unsigned int rollbacks_done;
 };
 
 static uint32_t rnd(struct sim *sim, uint32_t n)
@@ -408,8 +532,12 @@ static void sim_boot(struct sim *sim)
         return;
     }
     if (starstruck_update_mark_healthy(&s, slot, &h) == STARSTRUCK_UPDATE_OK) {
-        if (sim_write(sim, &h))
-            ++sim->updates_kept;
+        if (sim_write(sim, &h)) {
+            if (h.last_event == STARSTRUCK_UPDATE_EVENT_ROLLBACK_DONE)
+                ++sim->rollbacks_done;
+            else
+                ++sim->updates_kept;
+        }
     }
 }
 
@@ -441,6 +569,31 @@ static void sim_update(struct sim *sim, uint64_t release_id)
     (void)sim_write(sim, &t);
 }
 
+/* The owner presses Roll back. Only releases that ran well are offered. */
+static void sim_owner_rollback(struct sim *sim)
+{
+    struct starstruck_update_state s;
+    struct starstruck_update_state r;
+    int result;
+    uint8_t previous;
+
+    if (!sim_load(sim, &s))
+        return;
+    previous = (uint8_t)(1u - s.default_slot);
+    result = starstruck_update_stage_rollback(&s, &r);
+    if (result != STARSTRUCK_UPDATE_OK) {
+        CHECK(result == STARSTRUCK_UPDATE_ERR_TRIAL_PENDING ||
+              result == STARSTRUCK_UPDATE_ERR_NO_PREVIOUS ||
+              result == STARSTRUCK_UPDATE_ERR_PREVIOUS_BAD ||
+              result == STARSTRUCK_UPDATE_ERR_ROLLBACK);
+        return;
+    }
+    CHECK(r.slot_svn[previous] >= r.minimum_svn);
+    CHECK(sim->disk_complete[previous] && sim->disk_works[previous]);
+    if (sim_write(sim, &r))
+        ++sim->owner_rollbacks;
+}
+
 static void test_simulation(void)
 {
     struct sim sim;
@@ -461,14 +614,18 @@ static void test_simulation(void)
     for (step = 0; step < 200000u; ++step) {
         if (rnd(&sim, 6) == 0)
             sim_update(&sim, ++release);
+        else if (rnd(&sim, 25) == 0)
+            sim_owner_rollback(&sim);
         else
             sim_boot(&sim);
     }
-    (void)printf("simulation: %u boots, %u updates, %u kept, %u rolled back, %u power cuts\n",
+    (void)printf("simulation: %u boots, %u updates, %u kept, %u rolled back, %u power cuts, "
+                 "%u roll backs asked, %u done\n",
                  sim.boots, (unsigned int)(release - 1), sim.updates_kept,
-                 sim.rollbacks, sim.power_cuts);
+                 sim.rollbacks, sim.power_cuts, sim.owner_rollbacks, sim.rollbacks_done);
     CHECK(sim.updates_kept > 1000u);
     CHECK(sim.rollbacks > 1000u);
+    CHECK(sim.rollbacks_done > 100u);
 }
 
 int main(void)
@@ -480,6 +637,11 @@ int main(void)
     test_attempt_limits();
     test_updater_rules();
     test_cancel();
+    test_owner_rollback();
+    test_rollback_that_no_longer_starts();
+    test_rollback_refusals();
+    test_cancel_rollback_keeps_release();
+    test_rollback_events_round_trip();
     test_invalid_states();
     test_encoding();
     test_load();

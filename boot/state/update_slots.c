@@ -43,7 +43,7 @@ int starstruck_update_state_valid(const struct starstruck_update_state *state)
         return 0;
     if (state->trial_attempts > state->max_trial_attempts)
         return 0;
-    if (state->last_event > STARSTRUCK_UPDATE_EVENT_TRIAL_CANCELLED)
+    if (state->last_event > STARSTRUCK_UPDATE_EVENT_ROLLBACK_DONE)
         return 0;
     for (i = 0; i < 2u; ++i) {
         if ((state->slot_flags[i] & ~STARSTRUCK_UPDATE_SLOT_KNOWN_FLAGS) != 0u)
@@ -329,6 +329,15 @@ int starstruck_update_choose_boot(const struct starstruck_update_state *state,
     return STARSTRUCK_UPDATE_OK;
 }
 
+int starstruck_update_trial_is_rollback(const struct starstruck_update_state *state)
+{
+    if (!starstruck_update_state_valid(state) ||
+        state->trial_slot == STARSTRUCK_UPDATE_NO_SLOT)
+        return 0;
+    return state->slot_release_id[state->trial_slot] <
+           state->slot_release_id[state->default_slot];
+}
+
 int starstruck_update_mark_healthy(const struct starstruck_update_state *state,
                                    uint8_t booted_slot,
                                    struct starstruck_update_state *next)
@@ -342,12 +351,18 @@ int starstruck_update_mark_healthy(const struct starstruck_update_state *state,
         state->trial_slot != booted_slot || state->trial_attempts == 0u)
         return STARSTRUCK_UPDATE_UNCHANGED;
 
-    next->default_slot = booted_slot;
-    next->trial_slot = STARSTRUCK_UPDATE_NO_SLOT;
-    next->trial_attempts = 0u;
-    if (next->slot_svn[booted_slot] > next->minimum_svn)
-        next->minimum_svn = next->slot_svn[booted_slot];
-    bump(next, STARSTRUCK_UPDATE_EVENT_TRIAL_HEALTHY);
+    {
+        const uint32_t event = starstruck_update_trial_is_rollback(state)
+                                   ? STARSTRUCK_UPDATE_EVENT_ROLLBACK_DONE
+                                   : STARSTRUCK_UPDATE_EVENT_TRIAL_HEALTHY;
+
+        next->default_slot = booted_slot;
+        next->trial_slot = STARSTRUCK_UPDATE_NO_SLOT;
+        next->trial_attempts = 0u;
+        if (next->slot_svn[booted_slot] > next->minimum_svn)
+            next->minimum_svn = next->slot_svn[booted_slot];
+        bump(next, event);
+    }
     return STARSTRUCK_UPDATE_OK;
 }
 
@@ -403,6 +418,33 @@ int starstruck_update_stage_trial(const struct starstruck_update_state *state,
     return STARSTRUCK_UPDATE_OK;
 }
 
+int starstruck_update_stage_rollback(const struct starstruck_update_state *state,
+                                     struct starstruck_update_state *next)
+{
+    uint8_t previous;
+
+    if (next == NULL)
+        return STARSTRUCK_UPDATE_ERR_ARGUMENT;
+    if (!starstruck_update_state_valid(state))
+        return STARSTRUCK_UPDATE_ERR_STATE;
+    copy_state(next, state);
+    if (state->trial_slot != STARSTRUCK_UPDATE_NO_SLOT)
+        return STARSTRUCK_UPDATE_ERR_TRIAL_PENDING;
+    previous = other_slot(state->default_slot);
+    if ((state->slot_flags[previous] & STARSTRUCK_UPDATE_SLOT_VALID) == 0u)
+        return STARSTRUCK_UPDATE_ERR_NO_PREVIOUS;
+    if ((state->slot_flags[previous] & STARSTRUCK_UPDATE_SLOT_BAD) != 0u)
+        return STARSTRUCK_UPDATE_ERR_PREVIOUS_BAD;
+    if (state->slot_svn[previous] < state->minimum_svn)
+        return STARSTRUCK_UPDATE_ERR_ROLLBACK;
+
+    next->trial_slot = previous;
+    next->trial_attempts = 0u;
+    next->max_trial_attempts = (uint8_t)STARSTRUCK_UPDATE_DEFAULT_TRIAL_ATTEMPTS;
+    bump(next, STARSTRUCK_UPDATE_EVENT_ROLLBACK_STAGED);
+    return STARSTRUCK_UPDATE_OK;
+}
+
 int starstruck_update_cancel_trial(const struct starstruck_update_state *state,
                                    struct starstruck_update_state *next)
 {
@@ -413,8 +455,10 @@ int starstruck_update_cancel_trial(const struct starstruck_update_state *state,
     copy_state(next, state);
     if (state->trial_slot == STARSTRUCK_UPDATE_NO_SLOT)
         return STARSTRUCK_UPDATE_UNCHANGED;
-    /* Never proven, so never used as a fallback either. */
-    next->slot_flags[state->trial_slot] |= STARSTRUCK_UPDATE_SLOT_BAD;
+    /* A new release was never proven, so it is not used as a fallback
+     * either. A cancelled roll back keeps its release: it ran well before. */
+    if (!starstruck_update_trial_is_rollback(state))
+        next->slot_flags[state->trial_slot] |= STARSTRUCK_UPDATE_SLOT_BAD;
     next->trial_slot = STARSTRUCK_UPDATE_NO_SLOT;
     next->trial_attempts = 0u;
     bump(next, STARSTRUCK_UPDATE_EVENT_TRIAL_CANCELLED);

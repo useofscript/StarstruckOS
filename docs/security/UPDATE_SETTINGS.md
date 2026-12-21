@@ -54,7 +54,7 @@ From `rollback_status`. Show "Roll back to the previous version" only for `Avail
 | `PreviousHasSecurityHoles` | The previous version has security holes that were fixed since, so going back isn't safe. |
 | `UpdateInProgress` | Finish the current update first. |
 
-Ask once before rolling back ("Go back to *release* at the next restart?"). The page needs the slot facts (`SlotFacts`) from the slot record.
+Ask once before rolling back ("Go back to *release* at the next restart?"). The page needs the slot facts (`SlotFacts`) from the slot record. The switch itself is `starstruck_update_stage_rollback` in [UPDATE_SLOTS.md](UPDATE_SLOTS.md); its refusals match the reasons above: `ERR_TRIAL_PENDING` → `UpdateInProgress`, `ERR_NO_PREVIOUS` → `NoPreviousRelease`, `ERR_PREVIOUS_BAD` → `PreviousDamaged`, `ERR_ROLLBACK` → `PreviousHasSecurityHoles`. The old release starts as a trial, so if it no longer boots the computer comes back to the current release by itself (history: `RolledBackAutomatically`).
 
 ### Update from a file or USB stick
 
@@ -118,5 +118,4 @@ after a restart:    finish_restart(state, now, outcome from the slot record)
 
 - Storage encoding for settings, state and history (waits on the protected store; Storage channel).
 - The update service itself: fetching the signed index, writing the spare slot (waits on Storage slots).
-- A C slot function to switch back to the previous slot for "Roll back" (this area).
 - The page (Desktop channel).
