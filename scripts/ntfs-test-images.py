@@ -18,12 +18,13 @@ STARSTRUCK_NTFS_IMAGES variable names OUTDIR.
 The images cover the cluster and sector sizes Windows formats with, and a
 directory big enough that its index is a B-tree several levels deep.
 
-Two images need the ntfs-3g driver mounted through FUSE, which needs root:
+Three images need the ntfs-3g driver mounted through FUSE, which needs root:
 the script uses `sudo -n` for them and skips them with a message when sudo
 is not allowed. "fragmented" holds a file in hundreds of pieces, too many
 for one MFT record, so NTFS keeps its map in several records tied together
 by an attribute list. "compressed" holds files in a folder marked for
 compression, which ntfs-3g compresses with LZNT1 the way Windows does.
+"links" holds Windows symbolic links, a junction and a WSL link.
 """
 
 import contextlib
@@ -230,6 +231,64 @@ def make_compressed(outdir, scratch):
     print(f"{name}: {len(COMPRESSED_FILES)} files")
 
 
+def reparse_value(tag, data):
+    return struct.pack("<IHH", tag, len(data), 0) + data
+
+
+def windows_link(target, relative=None):
+    """A symbolic link's reparse data (`relative` given) or a junction's
+    (`relative` None) to the Windows path `target`."""
+    name = target.encode("utf-16-le")
+    fields = struct.pack("<HHHH", 0, len(name), len(name), len(name))
+    if relative is None:
+        return reparse_value(0xA0000003, fields + name + name)
+    flags = struct.pack("<I", 1 if relative else 0)
+    return reparse_value(0xA000000C, fields + flags + name + name)
+
+
+def wsl_link(target):
+    return reparse_value(0xA000001D, struct.pack("<I", 2) + target.encode())
+
+
+def make_links(outdir, scratch):
+    """A volume with Windows symbolic links and junctions, written by
+    ntfs-3g from raw reparse data (`system.ntfs_reparse_data`), the way
+    Windows stores them. The manifest lists each link as
+    "link<TAB>name<TAB>path it leads to"."""
+    name = "links"
+    image = new_volume(outdir, name, 8 * MIB)
+    files = [("readme.txt", 5000)]
+    links = [
+        ("relative link", windows_link("docs\\readme.txt", relative=True), False,
+         "docs/readme.txt"),
+        ("absolute link", windows_link("\\??\\C:\\docs\\sub\\deep.txt", relative=False),
+         False, "docs/sub/deep.txt"),
+        ("junction", windows_link("\\??\\D:\\docs"), True, "docs"),
+        ("wsl link", wsl_link("docs/sub/deep.txt"), False, "docs/sub/deep.txt"),
+    ]
+    with mounted(image, os.path.join(scratch, "mnt")) as mount:
+        for file_name, size in files:
+            with open(os.path.join(mount, file_name), "wb") as handle:
+                handle.write(contents(file_name, size))
+        os.makedirs(os.path.join(mount, "docs", "sub"))
+        with open(os.path.join(mount, "docs", "readme.txt"), "wb") as handle:
+            handle.write(contents("readme.txt", 5000))
+        with open(os.path.join(mount, "docs", "sub", "deep.txt"), "wb") as handle:
+            handle.write(contents("deep.txt", 70_000))
+        for link_name, value, is_dir, _ in links:
+            path = os.path.join(mount, link_name)
+            if is_dir:
+                os.mkdir(path)
+            else:
+                open(path, "wb").close()
+            os.setxattr(path, "system.ntfs_reparse_data", value)
+    write_manifest(outdir, name, files)
+    with open(os.path.join(outdir, name + ".txt"), "a", encoding="utf-8") as handle:
+        for link_name, _, _, leads in links:
+            handle.write(f"link\t{link_name}\t{leads}\n")
+    print(f"{name}: {len(links)} links")
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -242,8 +301,9 @@ def main():
         if can_mount():
             make_fragmented(outdir, scratch)
             make_compressed(outdir, scratch)
+            make_links(outdir, scratch)
         else:
-            print("fragmented, compressed: skipped, need sudo to mount with ntfs-3g")
+            print("fragmented, compressed, links: skipped, need sudo to mount with ntfs-3g")
         shutil.rmtree(os.path.join(scratch, "mnt"), ignore_errors=True)
 
 
