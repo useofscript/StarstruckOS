@@ -341,6 +341,51 @@ int main(void)
         }
     }
 
+    /* Five to eight taskbar buttons; the glass and menus move to fit. */
+    {
+        struct starstruck_desktop_layout t;
+        int32_t five_orb;
+        uint32_t five_wide;
+        assert(starstruck_desktop_layout_init(&t, 1280U, 800U));
+        assert(t.dock_count == STARSTRUCK_DESKTOP_PINNED_SLOTS);
+        assert(t.dock[5].width == 0U);
+        five_orb = t.orb.x;
+        five_wide = t.shelf.width;
+        assert(starstruck_desktop_layout_set_window(&t, 100, 100, 400U, 200U));
+        assert(starstruck_desktop_layout_set_start_menu_open(&t, 1U));
+        assert(!starstruck_desktop_layout_set_dock_count(&t, 4U));
+        assert(!starstruck_desktop_layout_set_dock_count(&t, 9U));
+        assert(!starstruck_desktop_layout_set_dock_count(0, 6U));
+        assert(starstruck_desktop_layout_set_dock_count(&t, 8U));
+        assert(t.dock_count == 8U);
+        /* Three more buttons: 3 x (32 + 10) px wider, still centred. */
+        assert(t.shelf.width == five_wide + 3U * (STARSTRUCK_DESKTOP_ICON_SIZE +
+               STARSTRUCK_DESKTOP_ICON_GAP));
+        assert(t.orb.x == five_orb - 63);
+        assert(t.dock[7].x == t.dock[6].x + 42 && t.dock[7].width == 32U);
+        /* The window and the open start menu stay. */
+        assert(t.has_window == 1U && t.window.x == 100 && t.window.width == 400U);
+        assert(t.start_menu_open == 1U && t.start_menu.x == t.orb.x - 8);
+        assert(starstruck_desktop_layout_set_start_menu_open(&t, 0U));
+        assert(starstruck_desktop_hit_test(&t, t.dock[5].x + 4, t.dock[5].y + 4) ==
+               STARSTRUCK_DESKTOP_HIT_DOCK_5);
+        assert(starstruck_desktop_hit_test(&t, t.dock[7].x + 4, t.dock[7].y + 4) ==
+               STARSTRUCK_DESKTOP_HIT_DOCK_7);
+        assert(starstruck_desktop_hover_slot(&t, t.dock[6].x + 4, t.dock[6].y + 4) == 6U);
+        assert(starstruck_desktop_hover_target(&t, t.dock[6].x + 4, t.dock[6].y + 4) ==
+               STARSTRUCK_DESKTOP_HIT_DOCK_6);
+        assert(starstruck_desktop_hit_dock_slot(STARSTRUCK_DESKTOP_HIT_DOCK_0) == 0U);
+        assert(starstruck_desktop_hit_dock_slot(STARSTRUCK_DESKTOP_HIT_DOCK_4) == 4U);
+        assert(starstruck_desktop_hit_dock_slot(STARSTRUCK_DESKTOP_HIT_DOCK_7) == 7U);
+        assert(starstruck_desktop_hit_dock_slot(STARSTRUCK_DESKTOP_HIT_START_ORB) ==
+               STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        /* Back to five: the extra buttons are gone. */
+        assert(starstruck_desktop_layout_set_dock_count(&t, 5U));
+        assert(t.shelf.width == five_wide && t.orb.x == five_orb);
+        assert(starstruck_desktop_hit_test(&t, t.dock[4].x + 50, t.dock[4].y + 4) !=
+               STARSTRUCK_DESKTOP_HIT_DOCK_5);
+    }
+
     puts("x86-64 desktop layout and hit-test tests passed");
     return 0;
 }
