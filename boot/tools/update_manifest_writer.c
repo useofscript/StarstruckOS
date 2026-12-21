@@ -48,6 +48,7 @@ size_t starstruck_update_manifest_write(
     put_u64(out + 48, m->issued_at);
     put_u64(out + 56, m->expires_at);
     put_u16(out + 64, m->slot_layout_version);
+    put_u16(out + 66, m->bundle_kind);
     for (i = 0; i < m->entry_count; ++i) {
         const struct starstruck_update_manifest_entry *e = &m->entries[i];
         uint8_t *p = out + STARSTRUCK_UPDATE_MANIFEST_HEADER_SIZE +

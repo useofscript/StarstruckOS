@@ -1,6 +1,6 @@
 # Update manifest
 
-Status: format and checker done (Dec 14, 2026). Nothing installs updates yet.
+Status: format and checker done (Dec 14, 2026); definitions-only bundles for Fyxa WRAITH added Dec 21, 2026. Nothing installs updates yet.
 Code: `boot/state/update_manifest.{h,c}`, test writer `boot/tools/update_manifest_writer.{h,c}`,
 tests `boot/tests/update_manifest_test.c` (`make test-update-manifest`, part of `make test`).
 
@@ -37,13 +37,14 @@ Header, 80 bytes:
 | 48 | 8 | issued_at | seconds since 1970 (UTC) |
 | 56 | 8 | expires_at | must be later than issued_at |
 | 64 | 2 | slot_layout_version | newest slot layout the update needs |
-| 66 | 14 | reserved | zeros |
+| 66 | 2 | bundle_kind | 0 system release, 1 WRAITH definitions only |
+| 68 | 12 | reserved | zeros |
 
 Entry, 160 bytes each:
 
 | Offset | Size | Field | Rule |
 |---|---|---|---|
-| 0 | 4 | role | 1 boot manifest, 2 kernel, 3 initrd, 4 system file |
+| 0 | 4 | role | 1 boot manifest, 2 kernel, 3 initrd, 4 system file, 5 WRAITH definitions |
 | 4 | 4 | flags | 0 |
 | 8 | 8 | size | 1 byte to 1 GiB (a boot manifest: at most its own maximum size) |
 | 16 | 64 | sha512 | SHA-512 of the file |
@@ -53,7 +54,13 @@ Then a 64-byte Ed25519 signature over everything before it.
 
 Rules for the list:
 
-- Exactly one boot manifest and one kernel; at most one initrd; system files are optional.
+- **System release** (kind 0): exactly one boot manifest and one kernel; at most one initrd;
+  at most one WRAITH definitions file; system files are optional.
+- **Definitions only** (kind 1): exactly one entry, the WRAITH definitions file. The release
+  fields `security_version`, `minimum_from_release` and `slot_layout_version` must be 0, and
+  `release_id` holds the **definitions version** (not 0).
+- The definitions file is always named `wraith.defs`, is 64 bytes to 16 MiB, and that name is
+  used for nothing else.
 - Names use only `a-z 0-9 . _ -`, are 1 to 79 characters, do not start with `.` and are
   unique. There is no `/` or `\`, so a name can never point outside the slot.
 
@@ -76,6 +83,11 @@ output is zeroed:
 7. **Upgrade path**: the installed release must be at least `minimum_from_release`.
 8. **Slot layout**: the update must not need a newer slot layout than this system can write.
 
+For a **definitions-only** bundle, steps 5 to 8 are replaced by one rule: the definitions
+version must be greater than `installed_definitions_version`, the highest one WRAITH has
+accepted ([WRAITH.md §5.3](WRAITH.md#53-no-going-back)). Freshness still applies, so a mirror
+cannot hold back new definitions either.
+
 Then, for each file as it is read: `starstruck_update_manifest_check_file` (size and hash
 computed while streaming) or `..._check_file_data` (whole file in memory). The hash comparison
 takes the same time whether it matches or not.
@@ -84,6 +96,12 @@ Finally `starstruck_update_manifest_check_boot_manifest` checks the bundled boot
 hash must match the listing, it must pass the loader's own check with the same trusted keys and
 minimum SVN, and its SVN and release must equal the update's. So the new slot can never hold a
 boot manifest the loader would refuse.
+
+When the bundle has a `wraith.defs`, `starstruck_update_manifest_check_definitions` checks its
+hash, then its header: `SSWD` magic, format 1, header size 64, total size equal to the file.
+In a definitions-only bundle the version inside the file must also equal the signed version,
+so a signed bundle cannot carry older definitions under a newer number. The full table check is
+WRAITH's own (`rust/wraith/src/definitions.rs`).
 
 ## Choices made
 
@@ -96,6 +114,10 @@ boot manifest the loader would refuse.
 - **Plain names instead of paths**: the updater decides where files go in the slot; the bundle
   cannot.
 - **One-day clock allowance** for `issued_at`, because PC clocks drift.
+- **Definitions use the same manifest, keys and checks** instead of a format of their own, so
+  WRAITH has no download code and no key of its own, and a USB stick works offline. The kind
+  sits in a field that was reserved, so older checkers refuse a definitions bundle instead of
+  misreading it.
 
 ## Making a bundle
 
@@ -122,11 +144,24 @@ writes, then writes `update.manifest`. Before it writes the signed manifest it r
 updater's own checks over the whole folder; if anything fails, no signed manifest is left behind.
 Expiry defaults to 30 days after `--issued` (default: now).
 
+`pack-update --definitions wraith.defs` also ships WRAITH's definitions inside a release.
+
+A **definitions-only** bundle (WRAITH virus definitions between releases):
+
+```sh
+# The signed version is read from the file's own header, so they always agree.
+starstruck-boot-sign pack-definitions release.key defs-41 --definitions wraith.defs [--days 30]
+
+# Check it the way a machine with definitions version 40 would.
+starstruck-boot-sign verify-update release.pub defs-41 --definitions 40
+```
+
 `verify-update` uses the real clock unless given `--now`; `--allow-stale` is for checking an
 old bundle offline. `make test-update-pack` (part of `make test`) builds bundles with throwaway
-keys and checks 24 good and bad cases: wrong key, expired, no clock, same release, too old to
+keys and checks 41 good and bad cases: wrong key, expired, no clock, same release, too old to
 upgrade, rollback, a changed or missing file, an edited manifest, a swapped boot manifest,
-unsafe names and more.
+unsafe names, and for definitions: same or older version, a changed file, an older file swapped
+in, a file that is not definitions, and definitions inside a release.
 
 ## Still to do
 
