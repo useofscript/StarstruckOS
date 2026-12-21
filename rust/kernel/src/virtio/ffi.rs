@@ -25,6 +25,7 @@ use crate::drivers::display::Rect;
 use crate::storage::block::BlockDevice;
 use crate::storage::exfat::ExfatFileSystem;
 use crate::storage::ext2::Ext2FileSystem;
+use crate::storage::ext4::Ext4FileSystem;
 use crate::storage::fat::{FatFileSystem, FatType};
 use crate::storage::fs::{FileSystem, FsError, NodeKind};
 use crate::storage::ntfs::NtfsFileSystem;
@@ -275,6 +276,9 @@ pub const FS_KIND_FAT: u32 = 1;
 pub const FS_KIND_EXT2: u32 = 2;
 pub const FS_KIND_EXFAT: u32 = 3;
 pub const FS_KIND_NTFS: u32 = 4;
+/// An ext4 volume (one that uses extents), read with the ext4 reader. Plain
+/// ext2 and ext3 volumes are left to `FS_KIND_EXT2`.
+pub const FS_KIND_EXT4: u32 = 5;
 
 /// File read result: `format` for an ext2 volume. FAT volumes report 12, 16
 /// or 32.
@@ -283,6 +287,8 @@ pub const FORMAT_EXT2: u32 = 2;
 pub const FORMAT_EXFAT: u32 = 3;
 /// File read result: `format` for an NTFS volume.
 pub const FORMAT_NTFS: u32 = 4;
+/// File read result: `format` for an ext4 volume.
+pub const FORMAT_EXT4: u32 = 5;
 
 /// Longest path, in bytes, that a file read accepts from the caller.
 pub const FILE_READ_MAX_PATH: usize = 256;
@@ -338,7 +344,7 @@ pub struct VirtioBlkFileReadFfi {
     /// Slot of the partition holding the volume in its table (0-based).
     pub partition_index: u32,
     /// 12, 16 or 32 for FAT; `FORMAT_EXT2` for ext2; `FORMAT_EXFAT` for exFAT;
-    /// `FORMAT_NTFS` for NTFS.
+    /// `FORMAT_NTFS` for NTFS; `FORMAT_EXT4` for ext4.
     pub format: u32,
     /// Size of the file in bytes, from its directory entry.
     pub file_size: u64,
@@ -523,6 +529,7 @@ enum VolumeKind {
     Ext2,
     Exfat,
     Ntfs,
+    Ext4,
 }
 
 /// A mount result as the partition search uses it: `Ok(Some)` to read from
@@ -555,8 +562,8 @@ fn copy_file_start<F: FileSystem>(
 
 /// Find the first partition holding a volume of `kind` and copy the start of
 /// the file at `path` out of it. Reads only. A partition in another format
-/// (or a variant the reader does not support, such as ext4) is
-/// skipped; a volume of `kind` that is damaged stops the search, because
+/// (or a variant the reader does not support, such as ext4 for the ext2
+/// reader, or plain ext2 for the ext4 search) is skipped; a volume of `kind` that is damaged stops the search, because
 /// guessing past a corrupt volume would hide the problem.
 fn read_volume_file<D: BlockDevice>(
     disk: &mut D,
@@ -615,6 +622,16 @@ fn read_volume_file<D: BlockDevice>(
                         return Ok(None);
                     };
                     result.format = FORMAT_NTFS;
+                    copy_file_start(&mut fs, path, &mut result).map_err(Ok)?;
+                }
+                VolumeKind::Ext4 => {
+                    let Some(mut fs) = mounted(Ext4FileSystem::mount(device))? else {
+                        return Ok(None);
+                    };
+                    if !fs.uses_extents() {
+                        return Ok(None);
+                    }
+                    result.format = FORMAT_EXT4;
                     copy_file_start(&mut fs, path, &mut result).map_err(Ok)?;
                 }
             }
@@ -1015,9 +1032,10 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_partition_scan(
 }
 
 /// Find the first partition of format `kind` (`FS_KIND_FAT`, `FS_KIND_EXT2`,
-/// `FS_KIND_EXFAT` or `FS_KIND_NTFS`) on a virtio-blk disk and read the start
-/// of the file at `path` (bytes, `/`-separated; FAT ignores ASCII case, exFAT
-/// and NTFS ignore case through the volume's up-case table, ext2 does not),
+/// `FS_KIND_EXFAT`, `FS_KIND_NTFS` or `FS_KIND_EXT4`) on a virtio-blk disk and
+/// read the start of the file at `path` (bytes, `/`-separated; FAT ignores
+/// ASCII case, exFAT and NTFS ignore case through the volume's up-case table,
+/// ext2 and ext4 do not),
 /// then reset the device. Reads only: this never writes to the disk.
 ///
 /// # Safety
@@ -1041,6 +1059,7 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_file_read(
         FS_KIND_EXT2 => Some(VolumeKind::Ext2),
         FS_KIND_EXFAT => Some(VolumeKind::Exfat),
         FS_KIND_NTFS => Some(VolumeKind::Ntfs),
+        FS_KIND_EXT4 => Some(VolumeKind::Ext4),
         _ => None,
     };
     let Some(kind) = kind.filter(|_| {
@@ -1743,13 +1762,19 @@ mod tests {
         let ntfs = ntfs.build().into_bytes();
         assert!(ntfs.len() <= 2048 * SECTOR_SIZE);
 
-        let mut disk = Gpt::new(8500)
+        let (ext4, _) = crate::storage::ext4::tests::sample_volume();
+        assert!(ext4.len() <= 2048 * SECTOR_SIZE);
+
+        let mut disk = Gpt::new(10_600)
             .entry(0, 34, 1000)
             .entry(1, 1100, 1100 + 2047)
             .entry(2, 3200, 3200 + 511)
             .entry(3, 4000, 4000 + 2047)
             .entry(4, 6200, 6200 + 2047)
+            .entry(5, 8400, 8400 + 2047)
             .build();
+        let start = 8400 * SECTOR_SIZE;
+        disk.bytes[start..start + ext4.len()].copy_from_slice(&ext4);
         let start = 6200 * SECTOR_SIZE;
         disk.bytes[start..start + ntfs.len()].copy_from_slice(&ntfs);
         let start = 4000 * SECTOR_SIZE;
@@ -1852,6 +1877,42 @@ mod tests {
     }
 
     #[test]
+    fn file_read_finds_the_ext4_volume_and_skips_plain_ext2() {
+        let mut disk = fat_disk();
+        let (_, hello) = crate::storage::ext4::tests::sample_volume();
+        // The ext2 volume on partition 3 does not use extents, so the ext4
+        // search passes it by (it has no /hello.txt, which would otherwise
+        // stop the search).
+        let result = read_volume_file(&mut disk, VolumeKind::Ext4, b"/hello.txt", |_| 0).unwrap();
+        assert_eq!((result.partition_index, result.format), (5, FORMAT_EXT4));
+        assert_eq!((result.file_size, result.bytes_read), (100, 64));
+        assert_eq!(&result.data[..], &hello[..64]);
+        // ext4 names are exact.
+        assert_eq!(
+            read_volume_file(&mut disk, VolumeKind::Ext4, b"/HELLO.TXT", |_| 0),
+            Err((BLK_FS_NOT_FOUND, fs_error_code(FsError::NotFound)))
+        );
+        // The ext2 search still stops at the ext2 volume.
+        let result =
+            read_volume_file(&mut disk, VolumeKind::Ext2, b"/starstruck/hello.txt", |_| 0).unwrap();
+        assert_eq!((result.partition_index, result.format), (2, FORMAT_EXT2));
+
+        // A superblock that fails its checksum stops the search.
+        let superblock = 8400 * SECTOR_SIZE + 1024;
+        disk.bytes[superblock + 0x78] ^= 1;
+        assert!(matches!(
+            read_volume_file(&mut disk, VolumeKind::Ext4, b"/hello.txt", |_| 0),
+            Err((BLK_FS_INVALID, _))
+        ));
+        // With no ext4 volume at all, nothing is found.
+        disk.bytes[superblock + 0x38] = 0;
+        assert_eq!(
+            read_volume_file(&mut disk, VolumeKind::Ext4, b"/hello.txt", |_| 0),
+            Err((BLK_FS_NOT_FOUND, 0))
+        );
+    }
+
+    #[test]
     fn file_read_reports_missing_files_and_bad_volumes() {
         let mut disk = fat_disk();
         assert_eq!(
@@ -1899,13 +1960,14 @@ mod tests {
         };
         let mut result = VirtioBlkFileReadFfi::default();
         let long = [b'a'; FILE_READ_MAX_PATH + 1];
-        let cases: [(u32, *const u8, usize, bool); 6] = [
+        let cases: [(u32, *const u8, usize, bool); 7] = [
             (FS_KIND_FAT, ptr::null(), 4, true),
             (FS_KIND_FAT, b"/A".as_ptr(), 0, true),
             (FS_KIND_EXT2, long.as_ptr(), long.len(), true),
             (FS_KIND_EXT2, b"/A".as_ptr(), 2, false),
             (0, b"/A".as_ptr(), 2, true),
             (3, b"/A".as_ptr(), 2, true),
+            (FS_KIND_EXT4 + 1, b"/A".as_ptr(), 2, true),
         ];
         for (kind, path, len, with_result) in cases {
             let mut detail = 99u32;

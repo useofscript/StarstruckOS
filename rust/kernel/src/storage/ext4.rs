@@ -556,6 +556,12 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
         self.dirty
     }
 
+    /// Whether the volume stores files in extents, the layout that makes a
+    /// volume ext4 rather than ext2 or ext3.
+    pub const fn uses_extents(&self) -> bool {
+        self.incompat & INCOMPAT_EXTENTS != 0
+    }
+
     /// Give the device back.
     pub fn into_device(self) -> D {
         self.device
@@ -1918,6 +1924,13 @@ pub(crate) mod tests {
                 Err(error) => error,
             }
         }
+    }
+
+    /// A 1 MiB ext4 volume (4 KiB blocks, 64-bit, `metadata_csum`) holding
+    /// `/hello.txt` among others, and that file's contents, for other
+    /// modules' tests.
+    pub(crate) fn sample_volume() -> (Vec<u8>, Vec<u8>) {
+        (Image::new(META).bytes, pattern(100, 1))
     }
 
     fn list(
