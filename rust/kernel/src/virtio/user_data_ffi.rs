@@ -21,7 +21,8 @@ use super::ffi::{
 use crate::storage::fs::FsError;
 use crate::storage::partition::PartitionError;
 use crate::storage::user_data::{
-    USER_DATA_MAX, UserDataError, UserDataVolume, read_user_data, write_user_data,
+    USER_DATA_MAX, UserDataError, UserDataVolume, read_user_data, recover_user_data,
+    write_user_data,
 };
 
 /// Sector 0 of a user data disk starts with these bytes.
@@ -47,6 +48,22 @@ pub struct VirtioBlkUserDataFfi {
     pub found: u32,
     /// Bytes read, or written and read back.
     pub bytes: u32,
+}
+
+/// What a recovery call found or did.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VirtioBlkUserDataRecoveryFfi {
+    pub partition_index: u32,
+    pub fat_bits: u32,
+    /// 1 if the volume was left dirty by a cut-off save and was repaired;
+    /// 0 if it was clean and nothing was written.
+    pub repaired: u32,
+    /// Leaked clusters freed.
+    pub freed_clusters: u32,
+    /// FAT sectors whose mirror copies were brought in line.
+    pub fat_sectors_fixed: u32,
+    pub reserved: u32,
 }
 
 fn failure(error: UserDataError, disk: &VirtioBlockDevice<'_, '_, MmioBlkTransport>) -> (u32, u32) {
@@ -242,6 +259,77 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_user_data_write(
     }
 }
 
+/// After a save was cut off (crash or power cut), bring the user data
+/// disk's volume back to a clean state so saving can carry on, then reset
+/// the device. Frees only clusters no file or folder reaches and fixes
+/// lagging FAT mirrors; the last complete save is untouched. A volume that
+/// was not cut off is left alone (`repaired` 0, nothing written).
+///
+/// Nothing is written unless sector 0 carries [`USER_DATA_SIGNATURE`] and
+/// the device accepts writes and can flush. `scratch` (`scratch_len` bytes,
+/// one bit per cluster of the volume) is used for the bitmap of reachable
+/// clusters. Returns one of the `BLK_*` codes; damage a cut-off save cannot
+/// leave is [`BLK_FS_INVALID`] or [`BLK_FS_WRITE_REFUSED`] with nothing
+/// written.
+///
+/// # Safety
+/// As for [`super::ffi::starstruck_rust_virtio_blk_read_sector`]; `scratch`
+/// must be valid for `scratch_len` bytes of writes and not be a DMA page,
+/// and `result_out` must point to a writable
+/// [`VirtioBlkUserDataRecoveryFfi`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_virtio_blk_user_data_recover(
+    mmio: *const VirtioBlkMmioFfi,
+    queue_page: *const VirtioDmaPageFfi,
+    request_page: *const VirtioDmaPageFfi,
+    scratch: *mut u8,
+    scratch_len: usize,
+    result_out: *mut VirtioBlkUserDataRecoveryFfi,
+    capacity_out: *mut u64,
+    detail_out: *mut u32,
+) -> u32 {
+    if result_out.is_null() || scratch.is_null() || scratch_len == 0 {
+        if !detail_out.is_null() {
+            // SAFETY: caller guarantees a non-null `detail_out` is writable.
+            unsafe { detail_out.write(0) };
+        }
+        return BLK_READ_BAD_ARGUMENT;
+    }
+    let work = |device: &mut VirtioBlk<'_, MmioBlkTransport>, request_mem: DmaRegion| {
+        // SAFETY: the request page meets the driver's requirements.
+        unsafe { require_user_data_disk(device, request_mem, true) }?;
+        // SAFETY: as above.
+        let mut disk = unsafe { VirtioBlockDevice::new(device, request_mem) }
+            .map_err(|error| (BLK_READ_REQUEST_FAILED, blk_error_code(error)))?;
+        // SAFETY: the caller guarantees `scratch_len` writable bytes at
+        // `scratch` that nothing else uses during the call.
+        let scratch = unsafe { core::slice::from_raw_parts_mut(scratch, scratch_len) };
+        let found = recover_user_data(&mut disk, scratch).map_err(|error| failure(error, &disk))?;
+        let result = VirtioBlkUserDataRecoveryFfi {
+            partition_index: found.volume.partition_index,
+            fat_bits: found.volume.fat_bits,
+            repaired: u32::from(found.recovery.repaired),
+            freed_clusters: found.recovery.freed_clusters,
+            fat_sectors_fixed: found.recovery.fat_sectors_fixed,
+            reserved: 0,
+        };
+        // SAFETY: caller guarantees `result_out` is writable.
+        unsafe { result_out.write(result) };
+        Ok(())
+    };
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        blk_session(
+            mmio,
+            queue_page,
+            request_page,
+            capacity_out,
+            detail_out,
+            work,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +338,7 @@ mod tests {
     fn c_layout_is_stable() {
         assert_eq!(core::mem::size_of::<VirtioBlkUserDataFfi>(), 16);
         assert_eq!(core::mem::align_of::<VirtioBlkUserDataFfi>(), 4);
+        assert_eq!(core::mem::size_of::<VirtioBlkUserDataRecoveryFfi>(), 24);
     }
 
     #[test]

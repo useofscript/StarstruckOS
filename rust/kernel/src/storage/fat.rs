@@ -203,6 +203,24 @@ enum NewContent<'a> {
 /// The highest numeric tail (`~999`) tried for a short alias.
 const MAX_ALIAS_TAIL: u32 = 999;
 
+/// Folders nested deeper than this are not walked by
+/// [`FatFileSystem::recover`], which then refuses the volume.
+const RECOVER_MAX_DEPTH: usize = 16;
+
+/// What [`FatFileSystem::recover`] did.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Recovery {
+    /// False when the volume was already clean with matching FAT copies;
+    /// nothing was written then.
+    pub repaired: bool,
+    /// Clusters that were marked in use but that no directory entry
+    /// reaches (left by a change cut off part way), now free.
+    pub freed_clusters: u32,
+    /// FAT sectors where a mirror differed from the copy in use and was
+    /// made to match it.
+    pub fat_sectors_fixed: u32,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct EntryPlace {
     lba: u64,
@@ -567,6 +585,193 @@ impl<D: BlockDevice> FatFileSystem<D> {
         }
         self.writable = false;
         result
+    }
+
+    /// Bring a FAT16 or FAT32 volume that a change left dirty (cut off by a
+    /// crash or power cut) back to a clean state, without changing anything
+    /// a reader can see.
+    ///
+    /// Under the write ordering in `docs/architecture/storage-write-safety.md`
+    /// such a volume can only have leaked clusters (in use, but reached by
+    /// no directory entry) and FAT mirrors that lag behind the copy in use.
+    /// This walks every folder from the root with the copy in use, marking
+    /// each cluster a file or folder reaches in `reachable` (a bitmap the
+    /// caller lends, one bit per cluster); a cross-link, a broken or short
+    /// chain, or folders nested deeper than 16 refuses the volume with
+    /// nothing written. Then, one FAT sector at a time, it frees every
+    /// cluster that is in use but not reached (bad-cluster marks stay),
+    /// writes the result to every copy that differs, flushes, and only then
+    /// marks the volume clean. A crash during recovery leaves the volume
+    /// dirty, so it simply runs again; it never changes a reachable entry.
+    ///
+    /// A clean volume whose copies agree is left alone. A volume that
+    /// recorded an I/O error stays `NeedsCheck`: that is not a cut-off
+    /// change. FAT12 and FAT32 with mirroring off are `Unsupported`, as for
+    /// writes, and so is a `reachable` buffer shorter than one bit per
+    /// cluster.
+    pub fn recover(&mut self, reachable: &mut [u8]) -> Result<Recovery, FsError> {
+        if self.writable {
+            return Err(FsError::Unsupported);
+        }
+        let Some((clean, no_io_error)) = self.state_bits() else {
+            return Err(FsError::Unsupported);
+        };
+        if !self.mirrored {
+            return Err(FsError::Unsupported);
+        }
+        self.device.flush()?;
+        let state = self.fat_entry(1)?;
+        if state & no_io_error == 0 {
+            return Err(FsError::NeedsCheck);
+        }
+        if state & clean != 0 && self.fat_copies_agree()? {
+            return Ok(Recovery::default());
+        }
+        let bytes = (self.cluster_count as usize + 2).div_ceil(8);
+        let Some(reachable) = reachable.get_mut(..bytes) else {
+            return Err(FsError::Unsupported);
+        };
+        reachable.fill(0);
+        self.mark_reachable(reachable)?;
+
+        self.writable = true;
+        let result = self
+            .rewrite_fats(reachable)
+            .and_then(|recovery| self.mark_clean().map(|()| recovery));
+        if result.is_err() {
+            self.poison();
+        }
+        self.writable = false;
+        result
+    }
+
+    /// Mark every cluster a file or folder reaches, walking folders from
+    /// the root with an explicit stack.
+    fn mark_reachable(&mut self, reachable: &mut [u8]) -> Result<(), FsError> {
+        if self.fat_type == FatType::Fat32 {
+            self.mark_chain(self.root_cluster, 1, reachable)?;
+        }
+        let mut stack = [(self.root(), DirCursor::default()); RECOVER_MAX_DEPTH];
+        let mut depth = 1;
+        while depth > 0 {
+            let (dir, mut cursor) = stack[depth - 1];
+            let Some((entry, _)) = self.next_entry(&dir, &mut cursor)? else {
+                depth -= 1;
+                continue;
+            };
+            stack[depth - 1].1 = cursor;
+            let node = entry.node();
+            let first = u32::try_from(node.id).map_err(|_| FsError::Corrupt)?;
+            if node.kind == NodeKind::Directory {
+                self.mark_chain(first, 1, reachable)?;
+                if depth == RECOVER_MAX_DEPTH {
+                    return Err(FsError::Unsupported);
+                }
+                stack[depth] = (node, DirCursor::default());
+                depth += 1;
+            } else if first != 0 {
+                let needed = node.size.div_ceil(self.cluster_bytes());
+                self.mark_chain(first, needed, reachable)?;
+            } else if node.size != 0 {
+                return Err(FsError::Corrupt);
+            }
+        }
+        Ok(())
+    }
+
+    /// Mark the chain starting at `first`, which must have at least
+    /// `needed` clusters and share none with a chain marked before.
+    fn mark_chain(&mut self, first: u32, needed: u64, reachable: &mut [u8]) -> Result<(), FsError> {
+        if !valid_cluster(first, self.cluster_count) {
+            return Err(FsError::Corrupt);
+        }
+        let mut cluster = first;
+        let mut length = 0u64;
+        loop {
+            let (byte, bit) = (cluster as usize / 8, 1u8 << (cluster % 8));
+            if reachable[byte] & bit != 0 {
+                return Err(FsError::Corrupt);
+            }
+            reachable[byte] |= bit;
+            length += 1;
+            if length > u64::from(self.cluster_count) {
+                return Err(FsError::Corrupt);
+            }
+            match self.next_cluster(cluster)? {
+                Some(next) => cluster = next,
+                None => break,
+            }
+        }
+        if length < needed {
+            return Err(FsError::Corrupt);
+        }
+        Ok(())
+    }
+
+    /// Free unreached clusters in the copy in use and make every copy match
+    /// it, a sector at a time, then flush. Entry 1 (the volume state) is
+    /// copied as it is, still dirty.
+    fn rewrite_fats(&mut self, reachable: &[u8]) -> Result<Recovery, FsError> {
+        let (width, bad) = match self.fat_type {
+            FatType::Fat12 => return Err(FsError::Unsupported),
+            FatType::Fat16 => (2usize, 0xFFF7u32),
+            FatType::Fat32 => (4, 0x0FFF_FFF7),
+        };
+        self.invalidate_fsinfo()?;
+        self.write_back_fat()?;
+        self.fat_cache_lba = None;
+        let mut recovery = Recovery {
+            repaired: true,
+            ..Recovery::default()
+        };
+        let mut original = [0u8; SECTOR_SIZE];
+        let mut other = [0u8; SECTOR_SIZE];
+        let per_sector = (SECTOR_SIZE / width) as u64;
+        for sector in 0..self.fat_size {
+            let lba = self.fats_start + sector;
+            self.device.read_blocks(lba, 1, &mut original)?;
+            let mut desired = original;
+            for slot in 0..per_sector {
+                let cluster = sector * per_sector + slot;
+                if cluster < 2 || cluster >= u64::from(self.cluster_count) + 2 {
+                    continue;
+                }
+                let at = slot as usize * width;
+                let value = if width == 2 {
+                    u32::from(u16::from_le_bytes([desired[at], desired[at + 1]]))
+                } else {
+                    le_u32(&desired, at) & 0x0FFF_FFFF
+                };
+                let (byte, bit) = (cluster as usize / 8, 1u8 << (cluster % 8));
+                if value == 0 || value == bad || reachable[byte] & bit != 0 {
+                    continue;
+                }
+                if width == 2 {
+                    desired[at..at + 2].fill(0);
+                } else {
+                    // The top four bits are reserved and keep their value.
+                    let kept = le_u32(&desired, at) & 0xF000_0000;
+                    desired[at..at + 4].copy_from_slice(&kept.to_le_bytes());
+                }
+                recovery.freed_clusters += 1;
+            }
+            let mut mirror_differed = false;
+            for copy in 0..self.fat_count {
+                let at = lba + copy * self.fat_size;
+                if copy == 0 {
+                    other = original;
+                } else {
+                    self.device.read_blocks(at, 1, &mut other)?;
+                    mirror_differed |= other != original;
+                }
+                if other != desired {
+                    self.device.write_blocks(at, 1, &desired)?;
+                }
+            }
+            recovery.fat_sectors_fixed += u32::from(mirror_differed);
+        }
+        self.device.flush()?;
+        Ok(recovery)
     }
 
     /// Allocate `count` free clusters, link them into one chain in every FAT
@@ -1287,6 +1492,14 @@ impl<D: BlockDevice> FatFileSystem<D> {
     }
 
     fn check_fat_copies_agree(&mut self) -> Result<(), FsError> {
+        if self.fat_copies_agree()? {
+            Ok(())
+        } else {
+            Err(FsError::NeedsCheck)
+        }
+    }
+
+    fn fat_copies_agree(&mut self) -> Result<bool, FsError> {
         let mut other = [0u8; SECTOR_SIZE];
         for sector in 0..self.fat_size {
             let lba = self.fats_start + sector;
@@ -1295,11 +1508,11 @@ impl<D: BlockDevice> FatFileSystem<D> {
                 self.device
                     .read_blocks(lba + copy * self.fat_size, 1, &mut other)?;
                 if other != self.fat_cache {
-                    return Err(FsError::NeedsCheck);
+                    return Ok(false);
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn mark_dirty(&mut self, clean: u32) -> Result<(), FsError> {
@@ -3980,6 +4193,173 @@ pub(crate) mod tests {
             let bytes = device.image();
             assert_eq!(layout.copy(bytes, 0), layout.copy(bytes, 1));
             writable(bytes.to_vec());
+        }
+    }
+
+    // ---- Recovery after a cut-off change ----
+
+    /// A volume with a two-cluster file and a folder holding a one-cluster
+    /// file, as the tests below damage it.
+    fn recovery_image(kind: FatType) -> (Vec<u8>, Layout) {
+        let mut image = Image::new(kind);
+        let root = image.root();
+        let first = if kind == FatType::Fat32 { 3 } else { 2 };
+        image.add_file(root, b"KEEP    TXT", None, &[first, first + 1], &[7u8; 700]);
+        image.add_dir(root, b"DOCS       ", None, &[first + 2]);
+        image.add_file(first + 2, b"NOTE    TXT", None, &[first + 3], b"note");
+        let layout = image.layout();
+        (image.into_bytes(), layout)
+    }
+
+    fn set_raw(layout: &Layout, bytes: &mut [u8], copy: u64, cluster: u32, value: u32) {
+        let start = ((layout.reserved + copy * layout.fat_size) as usize) * SECTOR_SIZE
+            + cluster as usize * layout.width();
+        if layout.width() == 2 {
+            bytes[start..start + 2].copy_from_slice(&(value as u16).to_le_bytes());
+        } else {
+            bytes[start..start + 4].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+
+    fn make_dirty(layout: &Layout, bytes: &mut [u8]) {
+        for copy in 0..2 {
+            let state = layout.raw(bytes, copy, 1) & !layout.clean_bit();
+            set_raw(layout, bytes, copy, 1, state);
+        }
+    }
+
+    #[test]
+    fn recover_leaves_a_clean_volume_alone() {
+        for kind in WRITABLE {
+            let (bytes, _) = recovery_image(kind);
+            let mut fs = recording(bytes.clone());
+            let mut bitmap = [0u8; 16384];
+            assert_eq!(fs.recover(&mut bitmap), Ok(Recovery::default()));
+            assert_eq!(writes(fs.device.ops()), 0);
+        }
+    }
+
+    #[test]
+    fn recover_frees_leaked_clusters_and_fixes_mirrors() {
+        for kind in WRITABLE {
+            let (bytes, layout) = recovery_image(kind);
+            // A change cut off after allocating: a leaked three-cluster chain.
+            let mut fs = writable(bytes);
+            let leaked = fs.allocate_chain(nz(3)).unwrap();
+            let mut bytes = fs.into_device().image().to_vec();
+            // And a mirror that missed the last FAT write (a freed cluster).
+            set_raw(&layout, &mut bytes, 1, leaked + 10, layout.end_of_chain());
+            assert!(!layout.copies_agree_apart_from_state(&bytes));
+
+            let mut fs = recording(bytes);
+            let mut bitmap = [0u8; 16384];
+            let recovery = fs.recover(&mut bitmap).unwrap();
+            assert_eq!(
+                recovery,
+                Recovery {
+                    repaired: true,
+                    freed_clusters: 3,
+                    fat_sectors_fixed: 1,
+                }
+            );
+            let bytes = fs.into_device().image().to_vec();
+            assert_eq!(layout.copy(&bytes, 0), layout.copy(&bytes, 1));
+            assert_ne!(layout.entry(&bytes, 0, 1) & layout.clean_bit(), 0);
+            for cluster in [leaked, leaked + 1, leaked + 2, leaked + 10] {
+                assert_eq!(layout.entry(&bytes, 0, cluster), 0, "cluster {cluster}");
+            }
+            let mut fs = reader(&bytes);
+            assert_eq!(read_all(&mut fs, "/KEEP.TXT"), [7u8; 700]);
+            assert_eq!(read_all(&mut fs, "/DOCS/NOTE.TXT"), b"note");
+            // Writes work again, and a second recovery has nothing to do.
+            let mut fs = writable(bytes);
+            fs.create_file(b"/NEW.TXT", b"after").unwrap();
+            fs.end_writes().unwrap();
+            let mut bitmap = [0u8; 16384];
+            assert_eq!(fs.recover(&mut bitmap), Ok(Recovery::default()));
+        }
+    }
+
+    #[test]
+    fn recover_refuses_what_a_cut_off_change_cannot_leave() {
+        for kind in WRITABLE {
+            let (clean, layout) = recovery_image(kind);
+            let first = if kind == FatType::Fat32 { 3 } else { 2 };
+            let mut dirty = clean.clone();
+            make_dirty(&layout, &mut dirty);
+
+            // Two files sharing a cluster.
+            let mut crossed = dirty.clone();
+            for copy in 0..2 {
+                set_raw(&layout, &mut crossed, copy, first + 3, first + 1);
+            }
+            // A file whose chain is shorter than its size.
+            let mut short = dirty.clone();
+            for copy in 0..2 {
+                set_raw(&layout, &mut short, copy, first, layout.end_of_chain());
+            }
+            // A recorded I/O error is not a cut-off change.
+            let mut io_error = dirty.clone();
+            let io_bit = if kind == FatType::Fat16 {
+                FAT16_NO_IO_ERROR
+            } else {
+                FAT32_NO_IO_ERROR
+            };
+            for copy in 0..2 {
+                let state = layout.raw(&io_error, copy, 1) & !io_bit;
+                set_raw(&layout, &mut io_error, copy, 1, state);
+            }
+            let cases: [(&Vec<u8>, FsError); 3] = [
+                (&crossed, FsError::Corrupt),
+                (&short, FsError::Corrupt),
+                (&io_error, FsError::NeedsCheck),
+            ];
+            for (bytes, expected) in cases {
+                let mut fs = recording(bytes.clone());
+                let mut bitmap = [0u8; 16384];
+                assert_eq!(fs.recover(&mut bitmap), Err(expected), "{kind:?}");
+                assert_eq!(writes(fs.device.ops()), 0);
+            }
+            // Too small a bitmap.
+            let mut fs = recording(dirty.clone());
+            let mut bitmap = [0u8; 4];
+            assert_eq!(fs.recover(&mut bitmap), Err(FsError::Unsupported));
+            assert_eq!(writes(fs.device.ops()), 0);
+        }
+        // FAT12 has no clean bit to recover.
+        let mut fs = recording(Image::new(FatType::Fat12).into_bytes());
+        let mut bitmap = [0u8; 1024];
+        assert_eq!(fs.recover(&mut bitmap), Err(FsError::Unsupported));
+    }
+
+    #[test]
+    fn a_crash_during_recovery_leaves_a_volume_that_recovers() {
+        for kind in WRITABLE {
+            let (bytes, layout) = recovery_image(kind);
+            let mut fs = writable(bytes);
+            let leaked = fs.allocate_chain(nz(2)).unwrap();
+            let mut base = fs.into_device().image().to_vec();
+            set_raw(&layout, &mut base, 1, leaked + 5, 0x1234);
+
+            let mut fs = recording(base.clone());
+            let mut bitmap = [0u8; 16384];
+            fs.recover(&mut bitmap).unwrap();
+            let ops = fs.into_device().ops().to_vec();
+            let states = for_each_crash_state(&base, &ops, 1 << 12, |point, image| {
+                let mut fs = reader(image);
+                assert_eq!(read_all(&mut fs, "/KEEP.TXT"), [7u8; 700], "point {point}");
+                assert_eq!(read_all(&mut fs, "/DOCS/NOTE.TXT"), b"note");
+                let mut fs = recording(image.to_vec());
+                let mut bitmap = [0u8; 16384];
+                fs.recover(&mut bitmap).unwrap();
+                let after = fs.into_device().image().to_vec();
+                assert_eq!(layout.copy(&after, 0), layout.copy(&after, 1));
+                assert_ne!(layout.entry(&after, 0, 1) & layout.clean_bit(), 0);
+                for cluster in [leaked, leaked + 1, leaked + 5] {
+                    assert_eq!(layout.entry(&after, 0, cluster), 0);
+                }
+            });
+            assert!(states > 1);
         }
     }
 }

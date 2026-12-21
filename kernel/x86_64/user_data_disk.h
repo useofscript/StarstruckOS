@@ -34,6 +34,35 @@ struct starstruck_virtio_blk_user_data {
 
 _Static_assert(sizeof(struct starstruck_virtio_blk_user_data) == 16, "user data ABI");
 
+struct starstruck_virtio_blk_user_data_recovery {
+    uint32_t partition_index;
+    uint32_t fat_bits;
+    /* 1 if a cut-off save had left the volume dirty and it was repaired. */
+    uint32_t repaired;
+    uint32_t freed_clusters;
+    uint32_t fat_sectors_fixed;
+    uint32_t reserved;
+};
+
+_Static_assert(sizeof(struct starstruck_virtio_blk_user_data_recovery) == 24,
+               "user data recovery ABI");
+
+/*
+ * After a save was cut off (crash or power cut), frees the clusters no file
+ * or folder reaches, makes the FAT copies match and marks the volume clean,
+ * so saving can carry on; the last complete save is untouched. Leaves a
+ * volume that was not cut off alone. `scratch` holds one bit per cluster.
+ */
+uint32_t starstruck_rust_virtio_blk_user_data_recover(
+    const struct starstruck_virtio_blk_mmio *mmio,
+    const struct starstruck_virtio_dma_page *queue_page,
+    const struct starstruck_virtio_dma_page *request_page,
+    uint8_t *scratch,
+    size_t scratch_len,
+    struct starstruck_virtio_blk_user_data_recovery *result_out,
+    uint64_t *capacity_out,
+    uint32_t *detail_out);
+
 /* Reads the saved state into `buffer`. Never writes. */
 uint32_t starstruck_rust_virtio_blk_user_data_read(
     const struct starstruck_virtio_blk_mmio *mmio,
