@@ -24,6 +24,13 @@ enum starstruck_desktop_app {
 #define STARSTRUCK_DESKTOP_POWER_RESTART 2U
 #define STARSTRUCK_DESKTOP_POWER_SHUT_DOWN 3U
 
+/* The desktop's right-click menu rows, top to bottom. */
+#define STARSTRUCK_DESKTOP_CONTEXT_NONE 0U
+#define STARSTRUCK_DESKTOP_CONTEXT_TERMINAL 1U
+#define STARSTRUCK_DESKTOP_CONTEXT_PERSONALIZE 2U
+#define STARSTRUCK_DESKTOP_CONTEXT_DISPLAY 3U
+#define STARSTRUCK_DESKTOP_CONTEXT_ABOUT 4U
+
 /* The last app id. Slot N on the taskbar holds app N + 1 (apps 1 to 5). */
 #define STARSTRUCK_DESKTOP_APP_LAST STARSTRUCK_DESKTOP_APP_NOTEPAD
 
@@ -67,6 +74,12 @@ struct starstruck_desktop_manager {
      * the screen and the hardware) and sets it back to NONE.
      */
     uint8_t power_request;
+    /*
+     * A row of the desktop's right-click menu that was chosen and not yet
+     * acted on: one of STARSTRUCK_DESKTOP_CONTEXT_*; the kernel acts on it
+     * (it opens Settings at the right page) and sets it back to NONE.
+     */
+    uint8_t context_request;
     struct starstruck_desktop_rect window;
     struct starstruck_desktop_rect restore_window;
     int32_t drag_offset_x;

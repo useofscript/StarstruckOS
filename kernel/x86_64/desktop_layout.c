@@ -162,6 +162,10 @@ static int layout_init(
     layout->has_volume = 0U;
     layout->has_audio_menu = 0U;
     layout->audio_menu_open = 0U;
+    layout->context_menu_open = 0U;
+    layout->context_menu = (struct starstruck_desktop_rect){0};
+    for (i = 0U; i < STARSTRUCK_DESKTOP_CONTEXT_ITEMS; ++i)
+        layout->context_items[i] = (struct starstruck_desktop_rect){0};
     layout->volume_button = (struct starstruck_desktop_rect){0};
     layout->audio_menu = (struct starstruck_desktop_rect){0};
 
@@ -349,6 +353,17 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
     if (layout == 0)
         return STARSTRUCK_DESKTOP_HIT_NONE;
 
+    /* The right-click menu is the newest thing on screen: on top. */
+    if (layout->context_menu_open != 0U) {
+        for (i = 0U; i < STARSTRUCK_DESKTOP_CONTEXT_ITEMS; ++i) {
+            if (contains(&layout->context_items[i], x, y))
+                return (enum starstruck_desktop_hit)
+                    (STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0 + i);
+        }
+        if (contains(&layout->context_menu, x, y))
+            return STARSTRUCK_DESKTOP_HIT_CONTEXT_MENU;
+    }
+
     /* An open menu sits above everything, the window included. */
     if (layout->audio_menu_open != 0U && layout->has_audio_menu != 0U &&
         contains(&layout->audio_menu, x, y))
@@ -459,6 +474,10 @@ enum starstruck_desktop_hit starstruck_desktop_hover_target(
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE:
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE:
     case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:
+    case STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0:
+    case STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_1:
+    case STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_2:
+    case STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_3:
         return hit;
     default:
         return STARSTRUCK_DESKTOP_HIT_NONE;
@@ -812,4 +831,49 @@ uint32_t starstruck_desktop_start_search_choice(
     if (layout == 0 || layout->search.selected >= layout->search.count)
         return 0U;
     return layout->search.rows[layout->search.selected];
+}
+
+int starstruck_desktop_layout_open_context_menu(
+    struct starstruck_desktop_layout *layout, int32_t x, int32_t y)
+{
+    uint32_t height = STARSTRUCK_DESKTOP_CONTEXT_ROW *
+        STARSTRUCK_DESKTOP_CONTEXT_ITEMS + STARSTRUCK_DESKTOP_CONTEXT_PAD * 2U;
+    int64_t bottom_limit, right_limit;
+    uint32_t i;
+    if (layout == 0 || layout->width < STARSTRUCK_DESKTOP_CONTEXT_WIDTH ||
+        layout->height < height + STARSTRUCK_DESKTOP_SHELF_HEIGHT +
+            STARSTRUCK_DESKTOP_SHELF_MARGIN)
+        return 0;
+    right_limit = (int64_t)layout->width - STARSTRUCK_DESKTOP_CONTEXT_WIDTH;
+    bottom_limit = (int64_t)layout->height - STARSTRUCK_DESKTOP_SHELF_HEIGHT -
+        STARSTRUCK_DESKTOP_SHELF_MARGIN - height;
+    if (x > right_limit)
+        x = (int32_t)right_limit;
+    if (y > bottom_limit)
+        y = (int32_t)bottom_limit;
+    if (x < 0)
+        x = 0;
+    if (y < 0)
+        y = 0;
+    layout->context_menu.x = x;
+    layout->context_menu.y = y;
+    layout->context_menu.width = STARSTRUCK_DESKTOP_CONTEXT_WIDTH;
+    layout->context_menu.height = height;
+    for (i = 0U; i < STARSTRUCK_DESKTOP_CONTEXT_ITEMS; ++i) {
+        layout->context_items[i].x = x + (int32_t)STARSTRUCK_DESKTOP_CONTEXT_PAD;
+        layout->context_items[i].y = y + (int32_t)STARSTRUCK_DESKTOP_CONTEXT_PAD +
+            (int32_t)(i * STARSTRUCK_DESKTOP_CONTEXT_ROW);
+        layout->context_items[i].width = STARSTRUCK_DESKTOP_CONTEXT_WIDTH -
+            STARSTRUCK_DESKTOP_CONTEXT_PAD * 2U;
+        layout->context_items[i].height = STARSTRUCK_DESKTOP_CONTEXT_ROW;
+    }
+    layout->context_menu_open = 1U;
+    return 1;
+}
+
+void starstruck_desktop_layout_close_context_menu(
+    struct starstruck_desktop_layout *layout)
+{
+    if (layout != 0)
+        layout->context_menu_open = 0U;
 }

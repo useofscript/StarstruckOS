@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "desktop_manager.h"
+#include "desktop_apps.h"
 
 static struct starstruck_mouse_event click(void)
 {
@@ -577,6 +578,98 @@ int main(void)
         assert(!starstruck_desktop_manager_snap_rect(&l4,
                STARSTRUCK_DESKTOP_SNAP_NONE, &snap));
         assert(starstruck_desktop_manager_resize_edges_at(0, 0, 0) == 0U);
+    }
+
+    /* The desktop's right-click menu and the Welcome window's buttons. */
+    {
+        struct starstruck_desktop_layout l5;
+        struct starstruck_desktop_manager m5;
+        struct starstruck_desktop_rect link;
+        struct starstruck_pointer_state at = {0, 0, 1280U, 800U,
+            STARSTRUCK_MOUSE_BUTTON_RIGHT, 0U};
+        struct starstruck_mouse_event right = {0, 0,
+            STARSTRUCK_MOUSE_BUTTON_RIGHT, STARSTRUCK_MOUSE_BUTTON_RIGHT};
+        uint32_t k;
+
+        assert(starstruck_desktop_layout_init(&l5, 1280U, 800U));
+        assert(starstruck_desktop_manager_init(&m5, &l5));
+        assert(m5.context_request == STARSTRUCK_DESKTOP_CONTEXT_NONE);
+        /* The Welcome window's buttons start Files, Browser, Terminal,
+         * App Store; between buttons nothing happens. */
+        for (k = 0U; k < STARSTRUCK_DESKTOP_WELCOME_LINKS; ++k) {
+            struct starstruck_desktop_layout lw;
+            struct starstruck_desktop_manager mw;
+            assert(starstruck_desktop_layout_init(&lw, 1280U, 800U));
+            assert(starstruck_desktop_manager_init(&mw, &lw));
+            assert(starstruck_desktop_welcome_link(&mw.window, k, &link));
+            press_at(&mw, &lw, link.x + 4, link.y + 4);
+            assert(mw.active_app == (enum starstruck_desktop_app)(k + 1U));
+        }
+        assert(starstruck_desktop_welcome_link(&m5.window, 0U, &link));
+        {
+            struct starstruck_pointer_state gap = {link.x + (int32_t)link.width + 2,
+                link.y + 4, 1280U, 800U, STARSTRUCK_MOUSE_BUTTON_LEFT, 0U};
+            struct starstruck_mouse_event press = click();
+            assert(starstruck_desktop_manager_handle_pointer(&m5, &l5,
+                   &press, &gap) == 0);
+            assert(m5.active_app == STARSTRUCK_DESKTOP_APP_NONE);
+        }
+        assert(!starstruck_desktop_welcome_link(&m5.window, 4U, &link));
+        {
+            struct starstruck_desktop_rect tiny = {0, 0, 300U, 180U};
+            assert(!starstruck_desktop_welcome_link(&tiny, 0U, &link));
+        }
+
+        /* Right-click on the empty desktop opens the menu at the pointer. */
+        at.x = 40;
+        at.y = 60;
+        assert(starstruck_desktop_manager_handle_pointer(&m5, &l5, &right, &at));
+        assert(l5.context_menu_open == 1U);
+        assert(l5.context_menu.x == 40 && l5.context_menu.y == 60);
+        /* A press on the menu's edge, outside its rows, keeps it open. */
+        {
+            struct starstruck_pointer_state edge = {l5.context_menu.x + 1,
+                l5.context_menu.y + 1, 1280U, 800U,
+                STARSTRUCK_MOUSE_BUTTON_LEFT, 0U};
+            struct starstruck_mouse_event press = click();
+            assert(starstruck_desktop_manager_handle_pointer(&m5, &l5,
+                   &press, &edge) == 0);
+            assert(l5.context_menu_open == 1U);
+        }
+        starstruck_desktop_layout_close_context_menu(&l5);
+        /* Each row asks for its action; the kernel then clears it. */
+        for (k = 0U; k < STARSTRUCK_DESKTOP_CONTEXT_ITEMS; ++k) {
+            assert(starstruck_desktop_manager_handle_pointer(&m5, &l5, &right, &at));
+            press_at(&m5, &l5, l5.context_items[k].x + 10,
+                l5.context_items[k].y + 10);
+            assert(m5.context_request == STARSTRUCK_DESKTOP_CONTEXT_TERMINAL + k);
+            m5.context_request = STARSTRUCK_DESKTOP_CONTEXT_NONE;
+        }
+        /* A press outside closes it without acting. */
+        assert(starstruck_desktop_manager_handle_pointer(&m5, &l5, &right, &at));
+        press_at(&m5, &l5, 1000, 100);
+        assert(l5.context_menu_open == 0U &&
+               m5.context_request == STARSTRUCK_DESKTOP_CONTEXT_NONE);
+        /* Near the bottom-right it moves to stay on screen, above the shelf. */
+        at.x = 1275;
+        at.y = 795;
+        assert(starstruck_desktop_manager_handle_pointer(&m5, &l5, &right, &at));
+        assert(l5.context_menu.x + (int32_t)l5.context_menu.width <= 1280);
+        assert(l5.context_menu.y + (int32_t)l5.context_menu.height <=
+               800 - (int32_t)STARSTRUCK_DESKTOP_SHELF_HEIGHT -
+               (int32_t)STARSTRUCK_DESKTOP_SHELF_MARGIN);
+        /* Right-click on a window closes the menu and opens none. */
+        at.x = m5.window.x + 100;
+        at.y = m5.window.y + 100;
+        assert(starstruck_desktop_manager_handle_pointer(&m5, &l5, &right, &at));
+        assert(l5.context_menu_open == 0U);
+        assert(starstruck_desktop_manager_handle_pointer(&m5, &l5, &right, &at) == 0);
+        /* It closes the start menu too, and opens on the desktop again. */
+        assert(starstruck_desktop_manager_toggle_start(&m5, &l5));
+        at.x = 1000;
+        at.y = 100;
+        assert(starstruck_desktop_manager_handle_pointer(&m5, &l5, &right, &at));
+        assert(l5.start_menu_open == 0U && l5.context_menu_open == 1U);
     }
 
     puts("x86-64 Aero desktop window manager tests passed");

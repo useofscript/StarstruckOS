@@ -1,4 +1,5 @@
 #include "desktop_manager.h"
+#include "desktop_apps.h"
 
 static int set_window(
     struct starstruck_desktop_manager *manager,
@@ -213,6 +214,7 @@ int starstruck_desktop_manager_init(
     }
     manager->home_window = layout->window;
     manager->power_request = STARSTRUCK_DESKTOP_POWER_NONE;
+    manager->context_request = STARSTRUCK_DESKTOP_CONTEXT_NONE;
     refresh_taskbar(manager, 0);
     manager->window = layout->window;
     manager->restore_window = layout->window;
@@ -588,6 +590,31 @@ int starstruck_desktop_manager_handle_pointer(
         return 0;
     }
 
+    /*
+     * Right-click on the empty desktop opens its menu there; a right-click
+     * anywhere else closes menus that are open, as on Windows.
+     */
+    if ((event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_RIGHT) != 0U &&
+        (event->buttons & STARSTRUCK_MOUSE_BUTTON_RIGHT) != 0U) {
+        int was_menu = layout->context_menu_open != 0U ||
+            layout->start_menu_open != 0U || layout->audio_menu_open != 0U;
+        hit = starstruck_desktop_hit_test(layout, pointer->x, pointer->y);
+        starstruck_desktop_layout_close_context_menu(layout);
+        (void)starstruck_desktop_layout_set_start_menu_open(layout, 0U);
+        (void)starstruck_desktop_layout_set_audio_menu_open(layout, 0U);
+        if ((hit == STARSTRUCK_DESKTOP_HIT_NONE ||
+             hit == STARSTRUCK_DESKTOP_HIT_CONTEXT_MENU ||
+             (hit >= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0 &&
+              hit <= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_3)) &&
+            background_at(manager, pointer->x, pointer->y) ==
+                STARSTRUCK_DESKTOP_APP_NONE &&
+            starstruck_desktop_manager_resize_edges_at(manager, pointer->x,
+                pointer->y) == 0U)
+            return starstruck_desktop_layout_open_context_menu(layout,
+                pointer->x, pointer->y) || was_menu;
+        return was_menu;
+    }
+
     if ((event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) == 0U)
         return 0;
     if ((event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) == 0U)
@@ -595,6 +622,19 @@ int starstruck_desktop_manager_handle_pointer(
 
     hit = starstruck_desktop_hit_test(layout, pointer->x, pointer->y);
     app = app_for_hit(manager, layout, hit);
+
+    if (layout->context_menu_open != 0U) {
+        /* A row is chosen; a press anywhere else only closes the menu. */
+        if (hit == STARSTRUCK_DESKTOP_HIT_CONTEXT_MENU)
+            return 0;
+        starstruck_desktop_layout_close_context_menu(layout);
+        if (hit >= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0 &&
+            hit <= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_3)
+            manager->context_request = (uint8_t)(
+                STARSTRUCK_DESKTOP_CONTEXT_TERMINAL +
+                (hit - STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0));
+        return 1;
+    }
 
     if (layout->audio_menu_open != 0U) {
         /*
@@ -690,6 +730,23 @@ int starstruck_desktop_manager_handle_pointer(
             hit != STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE &&
             hit != STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE)
             return 1;
+    }
+
+    /* The Welcome window's app buttons start their app. */
+    if (hit == STARSTRUCK_DESKTOP_HIT_WINDOW_BODY &&
+        manager->active_app == STARSTRUCK_DESKTOP_APP_NONE) {
+        struct starstruck_desktop_rect link;
+        uint32_t i;
+        for (i = 0U; i < STARSTRUCK_DESKTOP_WELCOME_LINKS; ++i) {
+            if (starstruck_desktop_welcome_link(&manager->window, i, &link) &&
+                pointer->x >= link.x &&
+                pointer->x < link.x + (int32_t)link.width &&
+                pointer->y >= link.y &&
+                pointer->y < link.y + (int32_t)link.height)
+                return starstruck_desktop_manager_launch_app(manager, layout,
+                    (enum starstruck_desktop_app)(i + 1U));
+        }
+        return 0;
     }
 
     switch (hit) {

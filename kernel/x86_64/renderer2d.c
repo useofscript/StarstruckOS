@@ -167,6 +167,14 @@ void starstruck_renderer2d_clear_clip(struct starstruck_renderer2d *renderer)
     if (renderer != NULL) renderer->clip_active = 0U;
 }
 
+void starstruck_renderer2d_set_context_hover(
+    struct starstruck_renderer2d *renderer, uint32_t row)
+{
+    if (renderer != NULL)
+        renderer->hover_context = row <= STARSTRUCK_DESKTOP_CONTEXT_ITEMS ?
+            row : 0U;
+}
+
 void starstruck_renderer2d_set_hover_control(
     struct starstruck_renderer2d *renderer, uint32_t control)
 {
@@ -852,6 +860,8 @@ static void draw_window_chrome(
     }
 }
 
+static uint32_t app_colour(uint32_t app);
+
 /*
  * The welcome window with Fyxa, the mascot (docs/brand/FYXA.md): she waves
  * from the right and the words sit on the left. Her sprite is const data
@@ -868,12 +878,29 @@ static void welcome_fyxa(
     int32_t fx = x + (int32_t)width - (int32_t)fyxa->width - 26;
     int32_t fy = y + (int32_t)height - (int32_t)fyxa->height;
 
+    struct starstruck_desktop_rect window = {x, y, width, height}, link;
+    uint32_t i;
+
     starstruck_renderer2d_text(renderer, x + 20, y + 76,
         "Hi, I'm Fyxa, the StarstruckOS mascot.", 0x477B96U, 1U);
-    starstruck_renderer2d_round_rect(renderer, x + 20, y + 98,
-        258U, 36U, 8U, 0xC4E8F6U, 105U);
-    starstruck_renderer2d_text(renderer, x + 32, y + 112,
-        "File Explorer  Browser  Terminal  Store", 0x376E8BU, 1U);
+    /* Four buttons that start an app (desktop_apps.h has the places). */
+    for (i = 0U; i < STARSTRUCK_DESKTOP_WELCOME_LINKS; ++i) {
+        static const char *const names[STARSTRUCK_DESKTOP_WELCOME_LINKS] = {
+            "Files", "Browser", "Terminal", "Store"
+        };
+        if (!starstruck_desktop_welcome_link(&window, i, &link))
+            break;
+        starstruck_renderer2d_round_rect(renderer, link.x, link.y,
+            link.width, link.height, 8U, 0xC4E8F6U, 140U);
+        starstruck_renderer2d_round_rect(renderer, link.x, link.y,
+            link.width, 1U, 1U, 0xFFFFFFU, 200U);
+        /* The app's colour as a small glossy dot (the full icons are
+         * drawn for 32 px and get muddy smaller). */
+        circle(renderer, link.x + 15, link.y + 16, 7U, app_colour(i + 1U), 255U);
+        circle(renderer, link.x + 15, link.y + 14, 4U, 0xFFFFFFU, 60U);
+        starstruck_renderer2d_text(renderer, link.x + 28, link.y + 10,
+            names[i], 0x1F5576U, 1U);
+    }
     starstruck_renderer2d_text(renderer, x + 20, y + 152,
         "Everything stays on this PC. Nothing", 0x376E8BU, 1U);
     starstruck_renderer2d_text(renderer, x + 20, y + 164,
@@ -904,7 +931,7 @@ void starstruck_renderer2d_aero_window(
     if (width < 420U || height < 200U) {
         /* Too small for Fyxa: the plain welcome, as before. */
         starstruck_renderer2d_text(renderer, x + 20, y + 76,
-            "Aero glass desktop preview", 0x477B96U, 1U);
+            "A fast, private desktop that's all yours.", 0x477B96U, 1U);
         starstruck_renderer2d_round_rect(renderer, x + 20, y + 100,
             width - 40U, 36U, 8U, 0xC4E8F6U, 105U);
         starstruck_renderer2d_text(renderer, x + 32, y + 114,
@@ -1525,6 +1552,45 @@ void starstruck_renderer2d_snap_preview(
         0xFFFFFFU, 140U);
     starstruck_renderer2d_blend(renderer, x + (int32_t)width - 2, y + 2, 2U,
         height - 4U, 0xFFFFFFU, 140U);
+}
+
+void starstruck_renderer2d_context_menu(
+    struct starstruck_renderer2d *renderer,
+    const struct starstruck_desktop_layout *layout)
+{
+    static const char *const rows[STARSTRUCK_DESKTOP_CONTEXT_ITEMS] = {
+        "Open Terminal", "Personalize", "Display settings",
+        "About StarstruckOS"
+    };
+    const struct starstruck_desktop_rect *menu;
+    uint32_t i;
+    if (renderer == NULL || renderer->info == NULL || layout == NULL ||
+        layout->context_menu_open == 0U)
+        return;
+    menu = &layout->context_menu;
+    /*
+     * A light, nearly solid panel (no blur, so a partial redraw over it
+     * is always right): soft shadow, white body, a thin blue-grey rim.
+     */
+    starstruck_renderer2d_round_rect(renderer, menu->x + 3, menu->y + 4,
+        menu->width, menu->height, 8U, 0x0A2440U, 70U);
+    starstruck_renderer2d_round_rect(renderer, menu->x, menu->y,
+        menu->width, menu->height, 8U, 0x9DB6CCU, 255U);
+    starstruck_renderer2d_round_rect(renderer, menu->x + 1, menu->y + 1,
+        menu->width - 2U, menu->height - 2U, 7U, 0xF7FBFFU, 250U);
+    for (i = 0U; i < STARSTRUCK_DESKTOP_CONTEXT_ITEMS; ++i) {
+        const struct starstruck_desktop_rect *row = &layout->context_items[i];
+        if (renderer->hover_context == i + 1U)
+            starstruck_renderer2d_round_rect(renderer, row->x, row->y,
+                row->width, row->height, 5U, 0x3D8FD8U, 50U);
+        starstruck_renderer2d_text(renderer, row->x + 14, row->y + 7,
+            rows[i], 0x1B3A52U, 1U);
+        /* Thin lines group the rows: the app, the settings, About. */
+        if (i == 0U || i == 2U)
+            starstruck_renderer2d_blend(renderer, row->x + 8,
+                row->y + (int32_t)row->height, row->width - 16U, 1U,
+                0x9FC3DCU, 120U);
+    }
 }
 
 void starstruck_renderer2d_taskbar_tooltip(
