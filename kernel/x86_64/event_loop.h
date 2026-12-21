@@ -69,9 +69,13 @@ int starstruck_event_loop_set_pointer_handler(
  */
 /*
  * Keys that reach the desktop's keyboard handler even while the terminal
- * has focus: Ctrl+Shift+Esc for Task Manager.
+ * has focus: Ctrl+Shift+Esc for Task Manager and Alt+Tab to switch windows.
  */
 int starstruck_event_loop_is_system_shortcut(
+    const struct starstruck_keyboard_event *event);
+int starstruck_event_loop_is_task_manager_key(
+    const struct starstruck_keyboard_event *event);
+int starstruck_event_loop_is_alt_tab(
     const struct starstruck_keyboard_event *event);
 
 size_t starstruck_event_loop_step(

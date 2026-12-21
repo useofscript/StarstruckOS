@@ -2039,6 +2039,50 @@ static void desktop_draw_tray(struct starstruck_renderer2d *target)
 }
 
 /* Draw the whole desktop scene (wallpaper, taskbar, window, start menu). */
+/*
+ * Draw one app's window at `window`. The app bodies find their area with
+ * desktop_window_body(), which reads the focused window, so for a window
+ * under it that rectangle is swapped in while it is drawn and then put
+ * back. Each app has one window, so its own state draws it either way.
+ */
+static void desktop_draw_app_window(struct starstruck_renderer2d *target,
+    enum starstruck_desktop_app app, const struct starstruck_desktop_rect *window)
+{
+    struct starstruck_desktop_rect focused =
+        starstruck_desktop_manager_state.window;
+    starstruck_desktop_manager_state.window = *window;
+    starstruck_renderer2d_app_window(
+        target,
+        window->x, window->y, window->width, window->height,
+        (uint32_t)app,
+        starstruck_explorer_current_path,
+        starstruck_explorer_entries,
+        starstruck_explorer_entry_count,
+        starstruck_explorer_page,
+        starstruck_explorer_selected_row,
+        0U, "", "", 0U, 0U, /* text files open in Notepad now */
+        starstruck_explorer_status,
+        starstruck_terminal.line,
+        &starstruck_terminal_output_state,
+        starstruck_terminal_status,
+        starstruck_browser_address,
+        starstruck_browser_title,
+        starstruck_browser_content,
+        starstruck_browser_content_length,
+        starstruck_browser_address_focus);
+    if (app == STARSTRUCK_DESKTOP_APP_SETTINGS)
+        desktop_draw_settings(target);
+    else if (app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER)
+        desktop_draw_task_manager(target);
+    else if (app == STARSTRUCK_DESKTOP_APP_CALCULATOR)
+        desktop_draw_calculator(target);
+    else if (app == STARSTRUCK_DESKTOP_APP_NOTEPAD)
+        desktop_draw_notepad(target);
+    else if (app == STARSTRUCK_DESKTOP_APP_TERMINAL)
+        desktop_draw_terminal(target);
+    starstruck_desktop_manager_state.window = focused;
+}
+
 static void desktop_draw_scene(struct starstruck_renderer2d *target)
 {
     starstruck_renderer2d_set_hover_control(target,
@@ -2051,45 +2095,28 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
             &starstruck_desktop_manager_state),
         desktop_hover_dock_slot(starstruck_desktop_hover));
     desktop_draw_tray(target);
-    if (starstruck_desktop_manager_state.window_visible != 0U) {
-        starstruck_renderer2d_app_window(
-            target,
-            starstruck_desktop_manager_state.window.x,
-            starstruck_desktop_manager_state.window.y,
-            starstruck_desktop_manager_state.window.width,
-            starstruck_desktop_manager_state.window.height,
-            (uint32_t)starstruck_desktop_manager_state.active_app,
-            starstruck_explorer_current_path,
-            starstruck_explorer_entries,
-            starstruck_explorer_entry_count,
-            starstruck_explorer_page,
-            starstruck_explorer_selected_row,
-            0U, "", "", 0U, 0U, /* text files open in Notepad now */
-            starstruck_explorer_status,
-            starstruck_terminal.line,
-            &starstruck_terminal_output_state,
-            starstruck_terminal_status,
-            starstruck_browser_address,
-            starstruck_browser_title,
-            starstruck_browser_content,
-            starstruck_browser_content_length,
-            starstruck_browser_address_focus);
-        if (starstruck_desktop_manager_state.active_app ==
-            STARSTRUCK_DESKTOP_APP_SETTINGS)
-            desktop_draw_settings(target);
-        else if (starstruck_desktop_manager_state.active_app ==
-                 STARSTRUCK_DESKTOP_APP_TASK_MANAGER)
-            desktop_draw_task_manager(target);
-        else if (starstruck_desktop_manager_state.active_app ==
-                 STARSTRUCK_DESKTOP_APP_CALCULATOR)
-            desktop_draw_calculator(target);
-        else if (starstruck_desktop_manager_state.active_app ==
-                 STARSTRUCK_DESKTOP_APP_NOTEPAD)
-            desktop_draw_notepad(target);
-        else if (starstruck_desktop_manager_state.active_app ==
-                 STARSTRUCK_DESKTOP_APP_TERMINAL)
-            desktop_draw_terminal(target);
+    {
+        /*
+         * Windows under the focused one first, bottom of the pile first.
+         * Their caption buttons never glow: the pointer belongs to the
+         * focused window.
+         */
+        enum starstruck_desktop_app apps[STARSTRUCK_DESKTOP_APP_LAST];
+        struct starstruck_desktop_rect rects[STARSTRUCK_DESKTOP_APP_LAST];
+        uint32_t count = starstruck_desktop_manager_background(
+            &starstruck_desktop_manager_state, apps, rects,
+            STARSTRUCK_DESKTOP_APP_LAST), i;
+        starstruck_renderer2d_set_hover_control(target,
+            STARSTRUCK_RENDERER2D_HOVER_NONE);
+        for (i = 0U; i < count; ++i)
+            desktop_draw_app_window(target, apps[i], &rects[i]);
+        starstruck_renderer2d_set_hover_control(target,
+            desktop_hover_control(starstruck_desktop_hover));
     }
+    if (starstruck_desktop_manager_state.window_visible != 0U)
+        desktop_draw_app_window(target,
+            starstruck_desktop_manager_state.active_app,
+            &starstruck_desktop_manager_state.window);
     starstruck_renderer2d_start_menu(target,
         &starstruck_desktop_layout_state);
     if (starstruck_desktop_layout_state.audio_menu_open != 0U)
@@ -2291,6 +2318,13 @@ static void desktop_redraw_damage(void)
 {
     struct starstruck_renderer2d *back = &starstruck_desktop_back_renderer;
     struct starstruck_desktop_rect damage = starstruck_desktop_damage;
+    /* Title bars of the windows under the focused one are glass too. */
+    struct starstruck_desktop_rect bars[STARSTRUCK_DESKTOP_APP_LAST];
+    uint32_t bar_count = starstruck_desktop_manager_background(
+        &starstruck_desktop_manager_state, 0, bars,
+        STARSTRUCK_DESKTOP_APP_LAST), i;
+    for (i = 0U; i < bar_count; ++i)
+        bars[i].height = STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT;
 
     if (starstruck_desktop_damage_pending == 0U ||
         starstruck_renderer_ready == 0U ||
@@ -2300,8 +2334,8 @@ static void desktop_redraw_damage(void)
     if (starstruck_desktop_back_ready == 0U ||
         starstruck_desktop_back_painted == 0U ||
         starstruck_desktop_layout_ready == 0U ||
-        !starstruck_desktop_expand_damage(
-            &starstruck_desktop_layout_state, &damage)) {
+        !starstruck_desktop_expand_damage_with(
+            &starstruck_desktop_layout_state, &damage, bars, bar_count)) {
         desktop_redraw();
         return;
     }
@@ -2431,6 +2465,66 @@ static int desktop_audio_menu_pointer(
     }
     cursor_draw_at(state->x, state->y);
     return 1;
+}
+
+/*
+ * Another app's window got the focus (a click, the taskbar, Alt+Tab, a
+ * close): reset what belonged to the old one and set up the new one.
+ * `was_open` is the open-apps mask from before the change.
+ */
+static void desktop_focus_changed(uint32_t was_open)
+{
+    starstruck_explorer_rename_active = 0U;
+    starstruck_explorer_rename_buffer[0] = '\0';
+    starstruck_explorer_rename_length = 0U;
+    starstruck_explorer_delete_pending = 0U;
+    starstruck_explorer_status_hold = 0U;
+    if (starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_SETTINGS &&
+        starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SOUND)
+        desktop_sound_refresh();
+    if (starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_SETTINGS &&
+        starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_UPDATES)
+        desktop_updates_refresh();
+    if (starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_SETTINGS &&
+        starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SECURITY)
+        desktop_security_refresh();
+    if (starstruck_desktop_manager_state.active_app ==
+        STARSTRUCK_DESKTOP_APP_BROWSER) {
+        if (starstruck_browser_initialized == 0U) {
+            starstruck_browser_address[0] = '\0';
+            starstruck_browser_address_length = 0U;
+            starstruck_browser_address_focus = 1U;
+            browser_set_text_page(
+                "Start page",
+                "Enter about:starstruckos, about:help, or a file:///path address.");
+            starstruck_browser_initialized = 1U;
+        } else {
+            starstruck_browser_address_focus = 0U;
+        }
+    }
+    /*
+     * Start a fresh terminal only when it was not already open;
+     * switching back to an open terminal keeps what it showed.
+     */
+    if (starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_TERMINAL &&
+        (was_open & (1U << (STARSTRUCK_DESKTOP_APP_TERMINAL - 1U))) ==
+            0U) {
+        starstruck_tty_init(&starstruck_terminal);
+        starstruck_terminal_output_clear(
+            &starstruck_terminal_output_state);
+        set_terminal_status("Type help to see the commands.", 30U);
+    }
+    if (!starstruck_event_loop_set_terminal_focus(
+            &starstruck_event_loop_state,
+            starstruck_desktop_manager_state.active_app ==
+                STARSTRUCK_DESKTOP_APP_TERMINAL &&
+            starstruck_desktop_manager_state.window_visible != 0U))
+        kernel_panic("unable to update terminal keyboard focus");
+    debug_write("STARSTRUCKOS: active desktop app changed\r\n");
 }
 
 static void desktop_pointer_event(
@@ -2593,58 +2687,11 @@ static void desktop_pointer_event(
             /* The full redraw that is now queued draws the new hover too. */
             starstruck_desktop_hover = starstruck_desktop_hover_target(
                 &starstruck_desktop_layout_state, state->x, state->y);
-            if (previous_app != starstruck_desktop_manager_state.active_app) {
-                starstruck_explorer_rename_active = 0U;
-                starstruck_explorer_rename_buffer[0] = '\0';
-                starstruck_explorer_rename_length = 0U;
-                starstruck_explorer_delete_pending = 0U;
-                starstruck_explorer_status_hold = 0U;
-                if (starstruck_desktop_manager_state.active_app ==
-                        STARSTRUCK_DESKTOP_APP_SETTINGS &&
-                    starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SOUND)
-                    desktop_sound_refresh();
-                if (starstruck_desktop_manager_state.active_app ==
-                        STARSTRUCK_DESKTOP_APP_SETTINGS &&
-                    starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_UPDATES)
-                    desktop_updates_refresh();
-                if (starstruck_desktop_manager_state.active_app ==
-                        STARSTRUCK_DESKTOP_APP_SETTINGS &&
-                    starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SECURITY)
-                    desktop_security_refresh();
-                if (starstruck_desktop_manager_state.active_app ==
-                    STARSTRUCK_DESKTOP_APP_BROWSER) {
-                    if (starstruck_browser_initialized == 0U) {
-                        starstruck_browser_address[0] = '\0';
-                        starstruck_browser_address_length = 0U;
-                        starstruck_browser_address_focus = 1U;
-                        browser_set_text_page(
-                            "Start page",
-                            "Enter about:starstruckos, about:help, or a file:///path address.");
-                        starstruck_browser_initialized = 1U;
-                    } else {
-                        starstruck_browser_address_focus = 0U;
-                    }
-                }
-                /*
-                 * Start a fresh terminal only when it was not already open;
-                 * switching back to an open terminal keeps what it showed.
-                 */
-                if (starstruck_desktop_manager_state.active_app ==
-                        STARSTRUCK_DESKTOP_APP_TERMINAL &&
-                    (was_open & (1U << (STARSTRUCK_DESKTOP_APP_TERMINAL - 1U))) ==
-                        0U) {
-                    starstruck_tty_init(&starstruck_terminal);
-                    starstruck_terminal_output_clear(
-                        &starstruck_terminal_output_state);
-                    set_terminal_status("Type help to see the commands.", 30U);
-                }
-                if (!starstruck_event_loop_set_terminal_focus(
-                        &starstruck_event_loop_state,
-                        starstruck_desktop_manager_state.active_app ==
-                            STARSTRUCK_DESKTOP_APP_TERMINAL))
-                    kernel_panic("unable to update terminal keyboard focus");
-                debug_write("STARSTRUCKOS: active desktop app changed\\r\\n");
-            }
+            /* Minimizing or restoring the only window changes no app,
+             * but keyboard focus must still follow what is on screen. */
+            if (previous_app != starstruck_desktop_manager_state.active_app ||
+                was_visible != starstruck_desktop_manager_state.window_visible)
+                desktop_focus_changed(was_open);
             return;
         }
     }
@@ -2791,8 +2838,29 @@ static void desktop_keyboard_event(
     if (event == 0 || event->pressed == 0U)
         return;
 
+    /* Alt+Tab gives the focus to the window used before, as on Windows. */
+    if (starstruck_event_loop_is_alt_tab(event)) {
+        uint32_t was_open;
+        if (starstruck_desktop_manager_ready == 0U)
+            return;
+        was_open = starstruck_desktop_manager_open_apps(
+            &starstruck_desktop_manager_state);
+        if (starstruck_desktop_manager_switch(
+                &starstruck_desktop_manager_state,
+                &starstruck_desktop_layout_state)) {
+            (void)starstruck_desktop_layout_set_start_menu_open(
+                &starstruck_desktop_layout_state, 0U);
+            (void)starstruck_desktop_layout_set_audio_menu_open(
+                &starstruck_desktop_layout_state, 0U);
+            starstruck_audio_menu_state.dragging = 0U;
+            desktop_focus_changed(was_open);
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        return;
+    }
+
     /* Ctrl+Shift+Esc opens Task Manager from anywhere, as on Windows. */
-    if (starstruck_event_loop_is_system_shortcut(event)) {
+    if (starstruck_event_loop_is_task_manager_key(event)) {
         if (starstruck_desktop_manager_ready != 0U &&
             starstruck_desktop_manager_launch_app(
                 &starstruck_desktop_manager_state,

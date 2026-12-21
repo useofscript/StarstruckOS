@@ -222,4 +222,15 @@ int starstruck_desktop_expand_damage(
     const struct starstruck_desktop_layout *layout,
     struct starstruck_desktop_rect *damage);
 
+/*
+ * The same, with more glass surfaces to take in whole: the title bars of
+ * windows under the focused one, which the layout does not track. At most
+ * STARSTRUCK_DESKTOP_MAX_EXTRA_SURFACES of them; returns 0 for more.
+ */
+#define STARSTRUCK_DESKTOP_MAX_EXTRA_SURFACES 12U
+int starstruck_desktop_expand_damage_with(
+    const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *damage,
+    const struct starstruck_desktop_rect *extra, uint32_t extra_count);
+
 #endif

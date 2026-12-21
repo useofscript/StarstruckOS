@@ -42,17 +42,23 @@ static void hover_diff(const uint32_t *a, const uint32_t *b,
 }
 
 /* The desktop as the kernel draws it, with the window and menu from layout. */
+/*
+ * A window whose text changes as keys are typed: File Explorer's status
+ * line, as when renaming a file. (The Terminal draws its own text in
+ * terminal_app.c, so the shared window code cannot show it changing.)
+ */
 static void typed_scene(struct starstruck_renderer2d *r,
     const struct starstruck_desktop_layout *layout,
     const char *input, const char *output)
 {
-    starstruck_renderer2d_desktop_taskbar_hover(r, 1U << 2, 2U,
+    (void)output;
+    starstruck_renderer2d_desktop_taskbar_hover(r, 1U, 0U,
         STARSTRUCK_DESKTOP_DOCK_SLOTS);
     starstruck_renderer2d_app_window(
         r, layout->window.x, layout->window.y,
-        layout->window.width, layout->window.height, 3U,
+        layout->window.width, layout->window.height, 1U,
         "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
-        "HELP", input, 0, output,
+        input, "", 0, "",
         0, 0, 0, 0U, 0U);
     starstruck_renderer2d_start_menu(r, layout);
 }
@@ -60,12 +66,20 @@ static void typed_scene(struct starstruck_renderer2d *r,
 static void layout_scene(struct starstruck_renderer2d *r,
     const struct starstruck_desktop_layout *layout)
 {
-    typed_scene(r, layout, "", "HELP ABOUT CLEAR ECHO");
+    starstruck_renderer2d_desktop_taskbar_hover(r, 1U << 2, 2U,
+        STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    starstruck_renderer2d_app_window(
+        r, layout->window.x, layout->window.y,
+        layout->window.width, layout->window.height, 3U,
+        "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
+        "HELP", "", 0, "HELP ABOUT CLEAR ECHO",
+        0, 0, 0, 0U, 0U);
+    starstruck_renderer2d_start_menu(r, layout);
 }
 
 /*
  * Typing changes only what is inside the open window. Draw the window with
- * one terminal line, then redraw only the window's area (grown as the
+ * one line of text, then redraw only the window's area (grown as the
  * kernel grows it) with new text, and check that matches a full redraw.
  */
 static void check_window_typing(uint32_t *full, uint32_t *part,
@@ -81,18 +95,18 @@ static void check_window_typing(uint32_t *full, uint32_t *part,
     assert(starstruck_desktop_layout_init(&layout, fb->width, fb->height));
     assert(starstruck_desktop_layout_set_start_menu_open(&layout, menu_open));
     assert(starstruck_desktop_layout_set_window(&layout, x, y, width, height));
-    typed_scene(&rp, &layout, "ec", "HELP ABOUT CLEAR ECHO");
+    typed_scene(&rp, &layout, "Rename: no", "");
     damage = layout.window;
     assert(starstruck_desktop_expand_damage(&layout, &damage));
     starstruck_renderer2d_set_clip(&rp, damage.x, damage.y,
         damage.width, damage.height);
-    typed_scene(&rp, &layout, "echo hi", "hi");
+    typed_scene(&rp, &layout, "Rename: notes.txt", "");
     starstruck_renderer2d_clear_clip(&rp);
-    typed_scene(&rf, &layout, "ec", "HELP ABOUT CLEAR ECHO");
+    typed_scene(&rf, &layout, "Rename: no", "");
     for (i = 0U; i < fb->width * fb->height; ++i)
         if (part[i] != full[i]) ++differ;
     assert(differ != 0U); /* the new text really changed some pixels */
-    typed_scene(&rf, &layout, "echo hi", "hi");
+    typed_scene(&rf, &layout, "Rename: notes.txt", "");
     for (i = 0U; i < fb->width * fb->height; ++i) assert(part[i] == full[i]);
 }
 
@@ -191,6 +205,63 @@ static void test_text(void)
              x < STARSTRUCK_RENDERER2D_MONO_ADVANCE * 4U; ++x)
             if (pixels[y * 200U + x] != 0U) ++lit;
     assert(lit > 0U);
+}
+
+/* The desktop with a second window under the focused one. */
+static void stacked_scene(struct starstruck_renderer2d *r,
+    const struct starstruck_desktop_layout *layout,
+    const struct starstruck_desktop_rect *under)
+{
+    starstruck_renderer2d_desktop_taskbar_hover(r, (1U << 2) | 1U, 2U,
+        STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    starstruck_renderer2d_app_window(r, under->x, under->y,
+        under->width, under->height, 1U,
+        "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
+        "READY", "", 0, "", 0, 0, 0, 0U, 0U);
+    starstruck_renderer2d_app_window(
+        r, layout->window.x, layout->window.y,
+        layout->window.width, layout->window.height, 3U,
+        "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
+        "HELP", "", 0, "HELP ABOUT CLEAR ECHO",
+        0, 0, 0, 0U, 0U);
+}
+
+/*
+ * Drag the focused window across a window under it: redraw only where it
+ * was and is (16 px wider), grown to take in the lower window's glass
+ * title bar, and check that matches a full redraw.
+ */
+static void check_move_over(uint32_t *full, uint32_t *part,
+    const struct starstruck_framebuffer_info *fb,
+    int32_t ax, int32_t ay, int32_t bx, int32_t by)
+{
+    struct starstruck_renderer2d rf, rp;
+    struct starstruck_desktop_layout layout;
+    struct starstruck_desktop_rect under = {120, 60, 300U, 180U};
+    struct starstruck_desktop_rect bar = under, damage, a, b;
+    uint32_t i;
+    bar.height = STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT;
+    assert(starstruck_renderer2d_init(&rf, full, fb->byte_size, fb));
+    assert(starstruck_renderer2d_init(&rp, part, fb->byte_size, fb));
+    assert(starstruck_desktop_layout_init(&layout, fb->width, fb->height));
+    assert(starstruck_desktop_layout_set_window(&layout, ax, ay, 260U, 160U));
+    a = layout.window;
+    stacked_scene(&rp, &layout, &under);
+    assert(starstruck_desktop_layout_set_window(&layout, bx, by, 260U, 160U));
+    b = layout.window;
+    damage.x = (a.x < b.x ? a.x : b.x) - 16;
+    damage.y = (a.y < b.y ? a.y : b.y) - 16;
+    damage.width = (uint32_t)((a.x > b.x ? a.x : b.x) -
+        (a.x < b.x ? a.x : b.x)) + 260U + 32U;
+    damage.height = (uint32_t)((a.y > b.y ? a.y : b.y) -
+        (a.y < b.y ? a.y : b.y)) + 160U + 32U;
+    assert(starstruck_desktop_expand_damage_with(&layout, &damage, &bar, 1U));
+    starstruck_renderer2d_set_clip(&rp, damage.x, damage.y,
+        damage.width, damage.height);
+    stacked_scene(&rp, &layout, &under);
+    starstruck_renderer2d_clear_clip(&rp);
+    stacked_scene(&rf, &layout, &under);
+    for (i = 0U; i < fb->width * fb->height; ++i) assert(part[i] == full[i]);
 }
 
 int main(void)
@@ -884,6 +955,8 @@ int main(void)
         dfb.height = 400U;
         dfb.pixels_per_scanline = 640U;
         dfb.byte_size = sizeof(full);
+        check_move_over(full, part, &dfb, 300, 120, 240, 90);
+        check_move_over(full, part, &dfb, 200, 20, 260, 40);
         check_window_move(full, part, &dfb, 60, 40, 90, 70, 300U, 180U, 0U);
         check_window_move(full, part, &dfb, 90, 70, 60, 40, 300U, 180U, 0U);
         check_window_move(full, part, &dfb, 60, 40, 70, 140, 400U, 220U, 0U);

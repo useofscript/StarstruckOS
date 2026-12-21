@@ -153,6 +153,21 @@ int main(void)
         shortcut.extended = 1U;
         assert(!starstruck_event_loop_is_system_shortcut(&shortcut));
         assert(!starstruck_event_loop_is_system_shortcut(0));
+        /* Alt+Tab switches windows from anywhere; Tab and Ctrl+Alt+Tab do not. */
+        shortcut.scancode = 0x0FU;
+        shortcut.extended = 0U;
+        shortcut.ascii = '\t';
+        shortcut.modifiers = STARSTRUCK_KEYBOARD_MOD_ALT;
+        assert(starstruck_event_loop_is_alt_tab(&shortcut));
+        assert(starstruck_event_loop_is_system_shortcut(&shortcut));
+        assert(!starstruck_event_loop_is_task_manager_key(&shortcut));
+        shortcut.modifiers = STARSTRUCK_KEYBOARD_MOD_ALT | STARSTRUCK_KEYBOARD_MOD_SHIFT;
+        assert(starstruck_event_loop_is_alt_tab(&shortcut));
+        shortcut.modifiers = STARSTRUCK_KEYBOARD_MOD_ALT | STARSTRUCK_KEYBOARD_MOD_CTRL;
+        assert(!starstruck_event_loop_is_alt_tab(&shortcut));
+        shortcut.modifiers = 0U;
+        assert(!starstruck_event_loop_is_system_shortcut(&shortcut));
+        assert(!starstruck_event_loop_is_alt_tab(0));
     }
 
     /* Pointer events are applied by the foreground consumer under the same budget. */

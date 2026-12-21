@@ -22,14 +22,34 @@ enum starstruck_desktop_app {
 /* The last app id. Slot N on the taskbar holds app N + 1 (apps 1 to 5). */
 #define STARSTRUCK_DESKTOP_APP_LAST STARSTRUCK_DESKTOP_APP_NOTEPAD
 
+/* Where an open app's window is while another window has the focus. */
+struct starstruck_desktop_app_window {
+    struct starstruck_desktop_rect window;
+    struct starstruck_desktop_rect restore_window;
+    uint8_t minimized;
+    uint8_t maximized;
+};
+
+/*
+ * Several app windows can be on screen at once, stacked like paper. The
+ * fields below `open_apps` (window, minimized, maximized, ...) always
+ * describe the focused window, the one on top; the other open apps keep
+ * theirs in `apps` until they get the focus back.
+ */
 struct starstruck_desktop_manager {
     enum starstruck_desktop_app active_app;
     /*
      * Every app that is open, shown or not: bit N is app N + 1. Apps keep
-     * their place on the taskbar until they are closed or ended; only the
-     * active app's window is on screen.
+     * their place on the taskbar until they are closed or ended.
      */
     uint32_t open_apps;
+    /* Open apps from the bottom of the pile to the top; the top one is
+     * active_app whenever a window is on screen. */
+    uint8_t stack[STARSTRUCK_DESKTOP_APP_LAST];
+    uint32_t stack_count;
+    struct starstruck_desktop_app_window apps[STARSTRUCK_DESKTOP_APP_LAST];
+    /* Where a new window goes (the layout's default window). */
+    struct starstruck_desktop_rect home_window;
     struct starstruck_desktop_rect window;
     struct starstruck_desktop_rect restore_window;
     int32_t drag_offset_x;
@@ -64,6 +84,23 @@ int starstruck_desktop_manager_end_app(
     struct starstruck_desktop_manager *manager,
     struct starstruck_desktop_layout *layout,
     enum starstruck_desktop_app app);
+
+/*
+ * Alt+Tab: give the focus to the window used before the one on top (a
+ * minimized one comes back). Returns 1 when the focus changed.
+ */
+int starstruck_desktop_manager_switch(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout);
+
+/*
+ * The windows on screen under the focused one, bottom first: up to `max`
+ * app ids and rectangles. Returns how many there are.
+ */
+uint32_t starstruck_desktop_manager_background(
+    const struct starstruck_desktop_manager *manager,
+    enum starstruck_desktop_app *apps,
+    struct starstruck_desktop_rect *windows, uint32_t max);
 
 /* Bit N set when app N + 1 is open (see open_apps above). */
 uint32_t starstruck_desktop_manager_open_apps(

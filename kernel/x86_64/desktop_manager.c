@@ -12,15 +12,182 @@ static int set_window(
     return 1;
 }
 
+static uint32_t app_bit(enum starstruck_desktop_app app)
+{
+    return 1U << ((uint32_t)app - 1U);
+}
+
+static int valid_app(enum starstruck_desktop_app app)
+{
+    return app >= STARSTRUCK_DESKTOP_APP_FILE_EXPLORER &&
+        app <= STARSTRUCK_DESKTOP_APP_LAST;
+}
+
+/* Windows on screen now (not minimized), the focused one included. */
+static uint32_t visible_count(const struct starstruck_desktop_manager *manager)
+{
+    uint32_t i, count = 0U;
+    for (i = 0U; i < manager->stack_count; ++i) {
+        enum starstruck_desktop_app app =
+            (enum starstruck_desktop_app)manager->stack[i];
+        if (app == manager->active_app
+                ? manager->window_visible != 0U
+                : manager->apps[(uint32_t)app - 1U].minimized == 0U)
+            ++count;
+    }
+    return count;
+}
+
+/* Copy the focused window's state into its app's slot. */
+static void save_active(struct starstruck_desktop_manager *manager)
+{
+    struct starstruck_desktop_app_window *slot;
+    if (!valid_app(manager->active_app) ||
+        (manager->open_apps & app_bit(manager->active_app)) == 0U)
+        return;
+    slot = &manager->apps[(uint32_t)manager->active_app - 1U];
+    slot->window = manager->window;
+    slot->restore_window = manager->restore_window;
+    slot->minimized = manager->minimized;
+    slot->maximized = manager->maximized;
+}
+
+static void stack_remove(struct starstruck_desktop_manager *manager,
+    enum starstruck_desktop_app app)
+{
+    uint32_t i, j = 0U;
+    for (i = 0U; i < manager->stack_count; ++i)
+        if (manager->stack[i] != (uint8_t)app)
+            manager->stack[j++] = manager->stack[i];
+    manager->stack_count = j;
+}
+
+/* Put an app on top of the pile. */
+static void stack_raise(struct starstruck_desktop_manager *manager,
+    enum starstruck_desktop_app app)
+{
+    stack_remove(manager, app);
+    if (manager->stack_count < STARSTRUCK_DESKTOP_APP_LAST)
+        manager->stack[manager->stack_count++] = (uint8_t)app;
+}
+
+/* Make an app's saved window the focused one; it is shown unminimized. */
+static int load_app(struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout, enum starstruck_desktop_app app)
+{
+    struct starstruck_desktop_app_window *slot =
+        &manager->apps[(uint32_t)app - 1U];
+    if (!set_window(manager, layout, slot->window))
+        return 0;
+    manager->active_app = app;
+    manager->restore_window = slot->restore_window;
+    manager->maximized = slot->maximized;
+    manager->minimized = 0U;
+    slot->minimized = 0U;
+    manager->window_visible = 1U;
+    manager->dragging = 0U;
+    return 1;
+}
+
+/* Bring an open app's window to the top and give it the focus. */
+static int focus_app(struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout, enum starstruck_desktop_app app)
+{
+    if (app == manager->active_app && manager->window_visible != 0U) {
+        stack_raise(manager, app);
+        return 1;
+    }
+    save_active(manager);
+    stack_raise(manager, app);
+    return load_app(manager, layout, app);
+}
+
+/*
+ * The focused window went away (closed, ended or minimized): give the
+ * focus to the highest window still on screen. With none left, nothing
+ * has the focus and the desktop shows no window.
+ */
+static void focus_next(struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout)
+{
+    uint32_t i = manager->stack_count;
+    while (i > 0U) {
+        enum starstruck_desktop_app app =
+            (enum starstruck_desktop_app)manager->stack[--i];
+        if (app != manager->active_app &&
+            manager->apps[(uint32_t)app - 1U].minimized == 0U) {
+            save_active(manager);
+            stack_raise(manager, app);
+            (void)load_app(manager, layout, app);
+            return;
+        }
+    }
+    manager->window_visible = 0U;
+    manager->dragging = 0U;
+    starstruck_desktop_layout_hide_window(layout);
+}
+
+/* Close the focused app's window and take it off the taskbar. */
+static void close_active(struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout)
+{
+    enum starstruck_desktop_app closed = manager->active_app;
+    if (valid_app(closed)) {
+        manager->open_apps &= ~app_bit(closed);
+        stack_remove(manager, closed);
+    }
+    manager->minimized = 0U;
+    manager->maximized = 0U;
+    manager->dragging = 0U;
+    manager->active_app = STARSTRUCK_DESKTOP_APP_NONE;
+    focus_next(manager, layout);
+    if (manager->active_app == STARSTRUCK_DESKTOP_APP_NONE ||
+        manager->active_app == closed) {
+        manager->active_app = STARSTRUCK_DESKTOP_APP_NONE;
+        manager->window_visible = 0U;
+        starstruck_desktop_layout_hide_window(layout);
+    }
+}
+
+/* The topmost window under the focused one that holds (x, y), if any. */
+static enum starstruck_desktop_app background_at(
+    const struct starstruck_desktop_manager *manager, int32_t x, int32_t y)
+{
+    uint32_t i = manager->stack_count;
+    while (i > 0U) {
+        enum starstruck_desktop_app app =
+            (enum starstruck_desktop_app)manager->stack[--i];
+        const struct starstruck_desktop_app_window *slot =
+            &manager->apps[(uint32_t)app - 1U];
+        if (app == manager->active_app || slot->minimized != 0U)
+            continue;
+        if (x >= slot->window.x && y >= slot->window.y &&
+            (int64_t)x < (int64_t)slot->window.x + slot->window.width &&
+            (int64_t)y < (int64_t)slot->window.y + slot->window.height)
+            return app;
+    }
+    return STARSTRUCK_DESKTOP_APP_NONE;
+}
+
 int starstruck_desktop_manager_init(
     struct starstruck_desktop_manager *manager,
     const struct starstruck_desktop_layout *layout)
 {
+    uint32_t i;
     if (manager == 0 || layout == 0 || layout->has_window == 0U)
         return 0;
 
     manager->active_app = STARSTRUCK_DESKTOP_APP_NONE;
     manager->open_apps = 0U;
+    manager->stack_count = 0U;
+    for (i = 0U; i < STARSTRUCK_DESKTOP_APP_LAST; ++i) {
+        manager->stack[i] = 0U;
+        manager->apps[i].window = layout->window;
+        manager->apps[i].restore_window = layout->window;
+        manager->apps[i].minimized = 0U;
+        manager->apps[i].maximized = 0U;
+    }
+    manager->home_window = layout->window;
     manager->window = layout->window;
     manager->restore_window = layout->window;
     manager->drag_offset_x = 0;
@@ -41,15 +208,37 @@ int starstruck_desktop_manager_launch_app(
         app < STARSTRUCK_DESKTOP_APP_FILE_EXPLORER ||
         app > STARSTRUCK_DESKTOP_APP_LAST)
         return 0;
-    if (!set_window(manager, layout, manager->restore_window))
-        return 0;
-    manager->active_app = app;
-    manager->open_apps |= 1U << ((uint32_t)app - 1U);
-    manager->window_visible = 1U;
-    manager->minimized = 0U;
-    manager->maximized = 0U;
-    manager->dragging = 0U;
-    return 1;
+    if ((manager->open_apps & app_bit(app)) != 0U)
+        return focus_app(manager, layout, app);
+    {
+        /*
+         * A new window opens where the welcome window was, stepped down
+         * and right for each window already on screen so none hides
+         * another exactly, as Windows cascades them.
+         */
+        struct starstruck_desktop_app_window *slot =
+            &manager->apps[(uint32_t)app - 1U];
+        struct starstruck_desktop_rect window = manager->home_window;
+        uint32_t shown = visible_count(manager) % 6U;
+        int64_t x = (int64_t)window.x + (int64_t)shown * 28;
+        int64_t y = (int64_t)window.y + (int64_t)shown * 28;
+        if (x + window.width > layout->width)
+            x = (int64_t)layout->width - window.width;
+        if (y + window.height > layout->height)
+            y = (int64_t)layout->height - window.height;
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        window.x = (int32_t)x;
+        window.y = (int32_t)y;
+        slot->window = window;
+        slot->restore_window = window;
+        slot->minimized = 0U;
+        slot->maximized = 0U;
+    }
+    save_active(manager);
+    manager->open_apps |= app_bit(app);
+    stack_raise(manager, app);
+    return load_app(manager, layout, app);
 }
 
 static enum starstruck_desktop_app app_for_hit(enum starstruck_desktop_hit hit)
@@ -192,26 +381,45 @@ int starstruck_desktop_manager_handle_pointer(
     if (hit == STARSTRUCK_DESKTOP_HIT_VOLUME)
         return starstruck_desktop_layout_set_audio_menu_open(layout, 1U);
 
-    if (app != STARSTRUCK_DESKTOP_APP_NONE)
-        return starstruck_desktop_manager_launch_app(manager, layout, app);
+    if (app != STARSTRUCK_DESKTOP_APP_NONE) {
+        /* As on Windows, the focused app's taskbar button minimizes it. */
+        if (hit >= STARSTRUCK_DESKTOP_HIT_DOCK_0 &&
+            hit <= STARSTRUCK_DESKTOP_HIT_DOCK_4 &&
+            app == manager->active_app && manager->window_visible != 0U)
+            hit = STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE;
+        else
+            return starstruck_desktop_manager_launch_app(manager, layout, app);
+    }
+
+    /*
+     * A press on a window under the focused one brings it to the top and
+     * gives it the focus. A press on its title bar or buttons then counts
+     * on the raised window, so one press can raise and start a drag.
+     */
+    if (hit == STARSTRUCK_DESKTOP_HIT_NONE) {
+        enum starstruck_desktop_app under =
+            background_at(manager, pointer->x, pointer->y);
+        if (under == STARSTRUCK_DESKTOP_APP_NONE)
+            return 0;
+        if (!focus_app(manager, layout, under))
+            return 0;
+        hit = starstruck_desktop_hit_test(layout, pointer->x, pointer->y);
+        if (hit != STARSTRUCK_DESKTOP_HIT_WINDOW_TITLEBAR &&
+            hit != STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE &&
+            hit != STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE &&
+            hit != STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE)
+            return 1;
+    }
 
     switch (hit) {
     case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:
-        if (manager->active_app >= STARSTRUCK_DESKTOP_APP_FILE_EXPLORER &&
-            manager->active_app <= STARSTRUCK_DESKTOP_APP_LAST)
-            manager->open_apps &= ~(1U << ((uint32_t)manager->active_app - 1U));
-        manager->window_visible = 0U;
-        manager->minimized = 0U;
-        manager->active_app = STARSTRUCK_DESKTOP_APP_NONE;
-        manager->maximized = 0U;
-        manager->dragging = 0U;
-        starstruck_desktop_layout_hide_window(layout);
+        close_active(manager, layout);
         return 1;
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE:
-        manager->window_visible = 0U;
         manager->minimized = 1U;
         manager->dragging = 0U;
-        starstruck_desktop_layout_hide_window(layout);
+        save_active(manager);
+        focus_next(manager, layout);
         return 1;
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE:
         if (manager->maximized != 0U) {
@@ -252,16 +460,64 @@ int starstruck_desktop_manager_end_app(
     bit = 1U << ((uint32_t)app - 1U);
     if ((manager->open_apps & bit) == 0U)
         return 0;
-    manager->open_apps &= ~bit;
     if (manager->active_app == app) {
-        manager->window_visible = 0U;
-        manager->minimized = 0U;
-        manager->active_app = STARSTRUCK_DESKTOP_APP_NONE;
-        manager->maximized = 0U;
-        manager->dragging = 0U;
-        starstruck_desktop_layout_hide_window(layout);
+        close_active(manager, layout);
+        return 1;
     }
+    manager->open_apps &= ~bit;
+    stack_remove(manager, app);
     return 1;
+}
+
+int starstruck_desktop_manager_switch(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout)
+{
+    uint32_t i;
+    if (manager == 0 || layout == 0 || manager->stack_count == 0U)
+        return 0;
+    /* One app, minimized or not focused: bring it back. */
+    if (manager->stack_count == 1U) {
+        enum starstruck_desktop_app only =
+            (enum starstruck_desktop_app)manager->stack[0];
+        if (only == manager->active_app && manager->window_visible != 0U)
+            return 0;
+        return focus_app(manager, layout, only);
+    }
+    /* The one just under the focused app in the pile was used last. */
+    i = manager->stack_count;
+    while (i > 0U) {
+        enum starstruck_desktop_app app =
+            (enum starstruck_desktop_app)manager->stack[--i];
+        if (app == manager->active_app && manager->window_visible != 0U)
+            continue;
+        return focus_app(manager, layout, app);
+    }
+    return 0;
+}
+
+uint32_t starstruck_desktop_manager_background(
+    const struct starstruck_desktop_manager *manager,
+    enum starstruck_desktop_app *apps,
+    struct starstruck_desktop_rect *windows, uint32_t max)
+{
+    uint32_t i, count = 0U;
+    if (manager == 0)
+        return 0U;
+    for (i = 0U; i < manager->stack_count; ++i) {
+        enum starstruck_desktop_app app =
+            (enum starstruck_desktop_app)manager->stack[i];
+        const struct starstruck_desktop_app_window *slot =
+            &manager->apps[(uint32_t)app - 1U];
+        if (app == manager->active_app || slot->minimized != 0U)
+            continue;
+        if (count < max) {
+            if (apps != 0) apps[count] = app;
+            if (windows != 0) windows[count] = slot->window;
+        }
+        ++count;
+    }
+    return count < max ? count : max;
 }
 
 uint32_t starstruck_desktop_manager_open_apps(
