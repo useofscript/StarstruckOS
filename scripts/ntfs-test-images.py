@@ -18,16 +18,18 @@ STARSTRUCK_NTFS_IMAGES variable names OUTDIR.
 The images cover the cluster and sector sizes Windows formats with, and a
 directory big enough that its index is a B-tree several levels deep.
 
-One image, "fragmented", needs the ntfs-3g driver mounted through FUSE,
-which needs root: the script uses `sudo -n` for it and skips it with a
-message when sudo is not allowed. It holds files in hundreds of pieces, too
-many for one MFT record, so NTFS keeps their maps in several records tied
-together by an attribute list.
+Two images need the ntfs-3g driver mounted through FUSE, which needs root:
+the script uses `sudo -n` for them and skips them with a message when sudo
+is not allowed. "fragmented" holds a file in hundreds of pieces, too many
+for one MFT record, so NTFS keeps its map in several records tied together
+by an attribute list. "compressed" holds files in a folder marked for
+compression, which ntfs-3g compresses with LZNT1 the way Windows does.
 """
 
 import contextlib
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -63,7 +65,19 @@ IMAGES = [
 
 
 def contents(name, size):
-    """The bytes of a test file: a pattern seeded from its UTF-8 name."""
+    """The bytes of a test file: a pattern seeded from its UTF-8 name, or
+    numbered lines of text (which compress well) when the name starts with
+    "text"."""
+    if name.startswith("text"):
+        lines = []
+        total = 0
+        line = 0
+        while total < size:
+            piece = f"{line:05} StarstruckOS reads compressed NTFS files\n".encode()
+            lines.append(piece)
+            total += len(piece)
+            line += 1
+        return b"".join(lines)[:size]
     seed = sum(name.encode()) % 251
     return bytes((seed + i * 7 + (i >> 8)) & 0xFF for i in range(size))
 
@@ -182,6 +196,40 @@ def make_fragmented(outdir, scratch):
     print(f"{name}: {len(kept)} files, two of them in {pieces} pieces each")
 
 
+# Text that compresses, bytes that do not (stored whole), sizes that end
+# inside a chunk and inside a compression unit, a file too small to leave
+# the MFT record, and an empty one.
+COMPRESSED_FILES = [
+    ("text small.txt", 300),
+    ("text one chunk.txt", 4096),
+    ("text medium.txt", 70_001),
+    ("text large.txt", 1_000_000),
+    ("pattern.bin", 200_000),
+    ("empty", 0),
+]
+
+
+def make_compressed(outdir, scratch):
+    """A volume whose root is marked for compression, so ntfs-3g stores
+    every new file in it LZNT1-compressed."""
+    name = "compressed"
+    image = new_volume(outdir, name, 16 * MIB)
+    with mounted(image, os.path.join(scratch, "mnt"), ",compression") as mount:
+        # Mark the root folder compressed (FILE_ATTRIBUTE_COMPRESSED).
+        attrib = struct.unpack(">I", os.getxattr(mount, "system.ntfs_attrib_be"))[0]
+        os.setxattr(mount, "system.ntfs_attrib_be", struct.pack(">I", attrib | 0x800))
+        for file_name, size in COMPRESSED_FILES:
+            with open(os.path.join(mount, file_name), "wb") as handle:
+                handle.write(contents(file_name, size))
+        for file_name, size in COMPRESSED_FILES:
+            if file_name.startswith("text") and size > 8192:
+                used = os.stat(os.path.join(mount, file_name)).st_blocks * 512
+                if used >= size:
+                    sys.exit(f"{name}: ntfs-3g did not compress {file_name}")
+    write_manifest(outdir, name, COMPRESSED_FILES)
+    print(f"{name}: {len(COMPRESSED_FILES)} files")
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -193,8 +241,9 @@ def main():
             print(f"{name}: {len(files)} files")
         if can_mount():
             make_fragmented(outdir, scratch)
+            make_compressed(outdir, scratch)
         else:
-            print("fragmented: skipped, needs sudo to mount with ntfs-3g")
+            print("fragmented, compressed: skipped, need sudo to mount with ntfs-3g")
         shutil.rmtree(os.path.join(scratch, "mnt"), ignore_errors=True)
 
 

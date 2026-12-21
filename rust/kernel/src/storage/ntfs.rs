@@ -44,10 +44,22 @@
 //! its extension record, which must name the file as its base, and the
 //! pieces must cover the stream in order with no gaps or overlaps. Nothing is
 //! cached for this; a read walks the list again, so memory stays the same
-//! however many pieces a file has. Refused as [`FsError::Unsupported`]
-//! rather than misread: compressed and encrypted files and files with
-//! reparse points (symbolic links, junctions, and Windows' system-compressed
-//! files). Such files are still listed.
+//! however many pieces a file has.
+//!
+//! Compressed files (LZNT1, what Explorer's "compress contents" and
+//! `compact` write) are decompressed as they are read: NTFS compresses in
+//! units of 16 clusters, each all holes, stored whole, or a run of chunks
+//! that each decompress to 4 KiB. A read decompresses only the chunks it
+//! covers, from a 512-byte window of compressed bytes into a one-chunk
+//! cache, so memory stays fixed and reading a file in small pieces does not
+//! decompress a chunk twice. Back references, chunk lengths and output size
+//! are all checked; anything out of range is [`FsError::Corrupt`].
+//!
+//! Refused as [`FsError::Unsupported`] rather than misread: encrypted (EFS)
+//! files, compression on clusters over 4 KiB or with another unit size
+//! (Windows writes neither), and files with reparse points (symbolic links,
+//! junctions, and Windows' system-compressed files). Such files are still
+//! listed.
 //!
 //! The volume's dirty flag is reported ([`NtfsFileSystem::is_dirty`]) but
 //! does not stop reading. The journal (`$LogFile`) is not replayed, and the
@@ -102,6 +114,8 @@ const AT_REPARSE_POINT: u32 = 0xC0;
 const AT_END: u32 = 0xFFFF_FFFF;
 
 const ATTR_COMPRESSION_MASK: u16 = 0x00FF;
+/// The one compression method NTFS has: LZNT1.
+const ATTR_LZNT1: u16 = 0x0001;
 const ATTR_ENCRYPTED: u16 = 0x4000;
 const ATTR_SPARSE: u16 = 0x8000;
 
@@ -124,6 +138,15 @@ const FILE_NAME_HEADER_LEN: usize = 66;
 
 const SPARSE_LCN: u64 = u64::MAX;
 
+/// Bytes one LZNT1 chunk decompresses to.
+const LZNT1_CHUNK: usize = 4096;
+/// log2 of the clusters in a compression unit. Windows writes no other
+/// size, and compresses only volumes with clusters up to 4 KiB.
+const COMPRESSION_UNIT_SHIFT: u16 = 4;
+const MAX_COMPRESSED_CLUSTER_SHIFT: u32 = 12;
+/// Compressed bytes read from disk at a time while decompressing.
+const LZNT1_WINDOW: usize = 512;
+
 // An `$ATTRIBUTE_LIST` entry: which record holds which attribute (or which
 // piece of one, from which VCN).
 const LIST_ENTRY_HEADER_LEN: usize = 0x1A;
@@ -142,6 +165,27 @@ pub struct NtfsFileSystem<D: BlockDevice> {
     dirty: bool,
     version: (u8, u8),
     index: IndexCache,
+    chunk: ChunkCache,
+}
+
+/// The last LZNT1 chunk decompressed, so reading a compressed file a few
+/// bytes at a time does not decompress each chunk again.
+struct ChunkCache {
+    /// File reference and chunk number of `data`.
+    key: Option<(u64, u64)>,
+    data: [u8; LZNT1_CHUNK],
+}
+
+/// Compressed bytes being read from a stream, a window at a time.
+struct Lznt1Input {
+    /// Stream offset of the first byte.
+    start: u64,
+    len: usize,
+    pos: usize,
+    /// `window` holds the bytes from `window_at`, `window_len` of them.
+    window_at: usize,
+    window_len: usize,
+    window: [u8; LZNT1_WINDOW],
 }
 
 /// The device and the volume's geometry: everything needed to read records
@@ -545,8 +589,10 @@ impl<'a> Attr<'a> {
         !packed && !unit
     }
 
+    /// Compressed streams leave the unused clusters of each compression
+    /// unit as holes, sparse flag or not.
     fn allows_sparse(&self) -> bool {
-        self.flags & ATTR_SPARSE != 0
+        self.flags & (ATTR_SPARSE | ATTR_COMPRESSION_MASK) != 0
     }
 }
 
@@ -599,6 +645,39 @@ impl Stream<'_> {
         match self {
             Self::Here(attr) => matches!(attr.value, Value::Resident(_)),
             Self::Listed(listed) => listed.resident,
+        }
+    }
+
+    fn flags(&self) -> u16 {
+        match self {
+            Self::Here(attr) => attr.flags,
+            Self::Listed(listed) => listed.flags,
+        }
+    }
+
+    fn compression_unit(&self) -> u16 {
+        match self {
+            Self::Here(Attr {
+                value: Value::NonResident(nr),
+                ..
+            }) => nr.compression_unit,
+            Self::Here(_) => 0,
+            Self::Listed(listed) => listed.compression_unit,
+        }
+    }
+
+    /// Allocated and initialized size of a non-resident stream.
+    fn extent(&self) -> (u64, u64) {
+        match self {
+            Self::Here(Attr {
+                value: Value::NonResident(nr),
+                ..
+            }) => (nr.allocated, nr.initialized),
+            Self::Here(Attr {
+                value: Value::Resident(value),
+                ..
+            }) => (value.len() as u64, value.len() as u64),
+            Self::Listed(listed) => (listed.allocated, listed.initialized),
         }
     }
 
@@ -995,9 +1074,9 @@ impl<D: BlockDevice> Volume<D> {
         if end > listed.size {
             return Err(FsError::Corrupt);
         }
-        let mut buf = [0u8; MAX_RECORD_SIZE];
-        let record_size = self.record_size;
         if listed.resident {
+            let mut buf = [0u8; MAX_RECORD_SIZE];
+            let record_size = self.record_size;
             let (reference, _) = self.find_piece(listed, 0)?.ok_or(FsError::Corrupt)?;
             let holder = self.extension_record(reference, listed.base, &mut buf[..record_size])?;
             let Value::Resident(value) = piece(&holder, listed.kind, listed.name, 0)?.value else {
@@ -1016,7 +1095,29 @@ impl<D: BlockDevice> Volume<D> {
             .saturating_sub(offset)
             .min(out.len() as u64) as usize;
         out[from_disk..].fill(0);
+        self.read_listed_runs(listed, offset, &mut out[..from_disk])
+    }
+
+    /// Read bytes of a non-resident stream kept through an attribute list
+    /// as they are on disk, up to its allocated size, through the runs of
+    /// each piece.
+    fn read_listed_runs(
+        &mut self,
+        listed: &Listed<'_>,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<(), FsError> {
+        if listed.resident
+            || offset
+                .checked_add(out.len() as u64)
+                .is_none_or(|end| end > listed.allocated)
+        {
+            return Err(FsError::Corrupt);
+        }
+        let mut buf = [0u8; MAX_RECORD_SIZE];
+        let record_size = self.record_size;
         let clusters = listed.allocated >> self.cluster_shift;
+        let from_disk = out.len();
         let mut done = 0;
         while done < from_disk {
             let position = offset + done as u64;
@@ -1032,12 +1133,253 @@ impl<D: BlockDevice> Volume<D> {
             }
             let piece_end = (nr.highest_vcn + 1) << self.cluster_shift;
             let take = (piece_end - position).min((from_disk - done) as u64) as usize;
-            let sparse = listed.flags & ATTR_SPARSE != 0;
+            let sparse = listed.flags & (ATTR_SPARSE | ATTR_COMPRESSION_MASK) != 0;
             let pairs = Pairs::new_at(nr.pairs, self.cluster_count, sparse, start);
             self.read_runs(pairs, position, &mut out[done..done + take])?;
             done += take;
         }
         Ok(())
+    }
+
+    /// Read bytes of a non-resident stream as they are on disk, up to its
+    /// allocated size, ignoring compression and the initialized size.
+    fn read_raw(
+        &mut self,
+        stream: &Stream<'_>,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<(), FsError> {
+        match stream {
+            Stream::Here(attr) => {
+                let Value::NonResident(nr) = attr.value else {
+                    return Err(FsError::Corrupt);
+                };
+                if offset
+                    .checked_add(out.len() as u64)
+                    .is_none_or(|end| end > nr.allocated)
+                {
+                    return Err(FsError::Corrupt);
+                }
+                let pairs = self.pairs(attr, &nr);
+                self.read_runs(pairs, offset, out)
+            }
+            Stream::Listed(listed) => self.read_listed_runs(listed, offset, out),
+        }
+    }
+
+    /// Whether virtual cluster `vcn` of a non-resident stream is a hole.
+    fn is_hole(&mut self, stream: &Stream<'_>, vcn: u64) -> Result<bool, FsError> {
+        let find = |pairs: Pairs<'_>| {
+            for run in pairs {
+                let run = run?;
+                if vcn >= run.vcn && vcn - run.vcn < run.len {
+                    return Ok(run.lcn == SPARSE_LCN);
+                }
+            }
+            Err(FsError::Corrupt)
+        };
+        match stream {
+            Stream::Here(attr) => {
+                let Value::NonResident(nr) = attr.value else {
+                    return Err(FsError::Corrupt);
+                };
+                find(self.pairs(attr, &nr))
+            }
+            Stream::Listed(listed) => {
+                let (reference, start) = self.find_piece(listed, vcn)?.ok_or(FsError::Corrupt)?;
+                let mut buf = [0u8; MAX_RECORD_SIZE];
+                let record_size = self.record_size;
+                let holder =
+                    self.extension_record(reference, listed.base, &mut buf[..record_size])?;
+                let attr = piece(&holder, listed.kind, listed.name, start)?;
+                let Value::NonResident(nr) = attr.value else {
+                    return Err(FsError::Corrupt);
+                };
+                find(Pairs::new_at(nr.pairs, self.cluster_count, true, start))
+            }
+        }
+    }
+
+    /// Read bytes of an LZNT1-compressed stream. `key` names the stream in
+    /// `cache`.
+    ///
+    /// NTFS compresses a stream in units of 16 clusters. A unit is either
+    /// all holes (zeros), stored whole (its last cluster is not a hole), or
+    /// compressed: its first clusters hold LZNT1 chunks, each of which
+    /// decompresses to 4 KiB, and the rest are holes.
+    fn read_compressed(
+        &mut self,
+        stream: &Stream<'_>,
+        key: u64,
+        cache: &mut ChunkCache,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<(), FsError> {
+        if stream.flags() & ATTR_COMPRESSION_MASK != ATTR_LZNT1
+            || stream.compression_unit() != COMPRESSION_UNIT_SHIFT
+            || self.cluster_shift > MAX_COMPRESSED_CLUSTER_SHIFT
+        {
+            return Err(FsError::Unsupported);
+        }
+        let unit_shift = self.cluster_shift + u32::from(COMPRESSION_UNIT_SHIFT);
+        let unit_bytes = 1u64 << unit_shift;
+        let (allocated, initialized) = stream.extent();
+        if !allocated.is_multiple_of(unit_bytes) {
+            return Err(FsError::Corrupt);
+        }
+        let chunk_bytes = LZNT1_CHUNK as u64;
+        let mut done = 0;
+        while done < out.len() {
+            let position = offset + done as u64;
+            let within = (position % chunk_bytes) as usize;
+            let take = (LZNT1_CHUNK - within).min(out.len() - done);
+            let piece = &mut out[done..done + take];
+            done += take;
+            let from_disk = initialized.saturating_sub(position).min(take as u64) as usize;
+            piece[from_disk..].fill(0);
+            if from_disk == 0 {
+                continue;
+            }
+            let piece = &mut piece[..from_disk];
+            let chunk = position / chunk_bytes;
+            if cache.key == Some((key, chunk)) {
+                piece.copy_from_slice(&cache.data[within..within + from_disk]);
+                continue;
+            }
+            let unit = position >> unit_shift;
+            let first = unit << COMPRESSION_UNIT_SHIFT;
+            if self.is_hole(stream, first)? {
+                piece.fill(0);
+            } else if !self.is_hole(stream, first + (1 << COMPRESSION_UNIT_SHIFT) - 1)? {
+                self.read_raw(stream, position, piece)?;
+            } else {
+                cache.key = None;
+                let unit_start = unit << unit_shift;
+                let index = (position - unit_start) / chunk_bytes;
+                self.decompress_chunk(stream, unit_start, unit_bytes, index, &mut cache.data)?;
+                cache.key = Some((key, chunk));
+                piece.copy_from_slice(&cache.data[within..within + from_disk]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Decompress chunk `index` of the compressed unit at stream offset
+    /// `unit_start` into `out`. Chunks are found by walking the chunk
+    /// headers from the start of the unit; a zero header ends the unit, and
+    /// the chunks after it (and the bytes a chunk does not fill) are zeros.
+    fn decompress_chunk(
+        &mut self,
+        stream: &Stream<'_>,
+        unit_start: u64,
+        unit_bytes: u64,
+        index: u64,
+        out: &mut [u8; LZNT1_CHUNK],
+    ) -> Result<(), FsError> {
+        let mut pos = 0u64;
+        let mut chunk = 0;
+        let header = loop {
+            if pos + 2 > unit_bytes {
+                return Err(FsError::Corrupt);
+            }
+            let mut raw = [0u8; 2];
+            self.read_raw(stream, unit_start + pos, &mut raw)?;
+            let header = u16::from_le_bytes(raw);
+            if header == 0 {
+                out.fill(0);
+                return Ok(());
+            }
+            if chunk == index {
+                break header;
+            }
+            pos += u64::from(header & 0x0FFF) + 3;
+            chunk += 1;
+        };
+        let len = usize::from(header & 0x0FFF) + 1;
+        if pos + 2 + len as u64 > unit_bytes {
+            return Err(FsError::Corrupt);
+        }
+        let start = unit_start + pos + 2;
+        if header & 0x8000 == 0 {
+            // Stored as is.
+            self.read_raw(stream, start, &mut out[..len])?;
+            out[len..].fill(0);
+            return Ok(());
+        }
+        let mut input = Lznt1Input {
+            start,
+            len,
+            pos: 0,
+            window_at: 0,
+            window_len: 0,
+            window: [0; LZNT1_WINDOW],
+        };
+        let mut written = 0;
+        while let Some(tag) = self.lznt1_byte(stream, &mut input)? {
+            for bit in 0..8 {
+                if input.pos == input.len {
+                    break;
+                }
+                if tag & (1 << bit) == 0 {
+                    let byte = self
+                        .lznt1_byte(stream, &mut input)?
+                        .ok_or(FsError::Corrupt)?;
+                    *out.get_mut(written).ok_or(FsError::Corrupt)? = byte;
+                    written += 1;
+                    continue;
+                }
+                let low = self
+                    .lznt1_byte(stream, &mut input)?
+                    .ok_or(FsError::Corrupt)?;
+                let high = self
+                    .lznt1_byte(stream, &mut input)?
+                    .ok_or(FsError::Corrupt)?;
+                let token = u16::from_le_bytes([low, high]);
+                if written == 0 {
+                    return Err(FsError::Corrupt);
+                }
+                // The further into the chunk, the more bits go to the
+                // distance back and the fewer to the length.
+                let mut length_bits = 12;
+                let mut reach = written - 1;
+                while reach >= 0x10 {
+                    length_bits -= 1;
+                    reach >>= 1;
+                }
+                let distance = usize::from(token >> length_bits) + 1;
+                let length = usize::from(token & ((1 << length_bits) - 1)) + 3;
+                if distance > written || written + length > LZNT1_CHUNK {
+                    return Err(FsError::Corrupt);
+                }
+                for _ in 0..length {
+                    out[written] = out[written - distance];
+                    written += 1;
+                }
+            }
+        }
+        out[written..].fill(0);
+        Ok(())
+    }
+
+    /// The next compressed byte of `input`, or `None` at its end.
+    fn lznt1_byte(
+        &mut self,
+        stream: &Stream<'_>,
+        input: &mut Lznt1Input,
+    ) -> Result<Option<u8>, FsError> {
+        if input.pos == input.len {
+            return Ok(None);
+        }
+        if input.pos >= input.window_at + input.window_len {
+            let len = (input.len - input.pos).min(LZNT1_WINDOW);
+            let start = input.start + input.pos as u64;
+            self.read_raw(stream, start, &mut input.window[..len])?;
+            input.window_at = input.pos;
+            input.window_len = len;
+        }
+        let byte = input.window[input.pos - input.window_at];
+        input.pos += 1;
+        Ok(Some(byte))
     }
 
     /// Read MFT record `number` into `buf` and apply its update sequence.
@@ -1419,6 +1761,10 @@ impl<D: BlockDevice> NtfsFileSystem<D> {
                 key: None,
                 data: [0; MAX_RECORD_SIZE],
             },
+            chunk: ChunkCache {
+                key: None,
+                data: [0; LZNT1_CHUNK],
+            },
         })
     }
 
@@ -1685,17 +2031,25 @@ impl<D: BlockDevice> FileSystem for NtfsFileSystem<D> {
             .vol
             .stream(&record, file.id, AT_DATA, &[])?
             .ok_or(FsError::Corrupt)?;
-        if !stream.is_plain() {
-            return Err(FsError::Unsupported);
-        }
         if stream.size() != file.size {
             return Err(FsError::Corrupt);
         }
         let wanted = buffer
             .len()
             .min((file.size - offset).min(usize::MAX as u64) as usize);
-        self.vol
-            .read_stream(&stream, offset, &mut buffer[..wanted])?;
+        let out = &mut buffer[..wanted];
+        if stream.is_plain() {
+            self.vol.read_stream(&stream, offset, out)?;
+        } else if stream.flags() & ATTR_ENCRYPTED != 0 {
+            return Err(FsError::Unsupported);
+        } else if stream.is_resident() {
+            // A small file in a compressed folder: kept in the record
+            // uncompressed.
+            self.vol.read_stream(&stream, offset, out)?;
+        } else {
+            self.vol
+                .read_compressed(&stream, file.id, &mut self.chunk, offset, out)?;
+        }
         Ok(wanted)
     }
 
@@ -2529,6 +2883,57 @@ pub(crate) mod tests {
             }
         }
 
+        /// Store `data` compressed the way Windows does: in units of 16
+        /// clusters, each one all holes when it is all zeros, stored whole
+        /// when LZNT1 does not save a cluster, or else its chunks followed
+        /// by holes. `fragmented` puts each compressed cluster in its own
+        /// run.
+        fn store_compressed(&mut self, data: &[u8], fragmented: bool) -> Stream {
+            let unit = 16 * self.cluster;
+            let mut runs: Runs = Vec::new();
+            for part in data.chunks(unit) {
+                if part.iter().all(|&byte| byte == 0) {
+                    runs.push((None, 16));
+                    continue;
+                }
+                let packed: Vec<u8> = part.chunks(LZNT1_CHUNK).flat_map(lznt1_chunk).collect();
+                let clusters = packed.len().div_ceil(self.cluster) as u64;
+                if clusters >= 16 {
+                    let stored = self.alloc(16, false);
+                    self.write_stream(&stored, 0, part);
+                    runs.extend(stored);
+                } else {
+                    runs.extend(self.place(&packed, fragmented));
+                    runs.push((None, 16 - clusters));
+                }
+            }
+            if runs.is_empty() {
+                runs.push((None, 16));
+            }
+            let mut stream = Stream::new(runs, data.len() as u64);
+            stream.compression_unit = 4;
+            stream
+        }
+
+        /// Store `bytes` in newly allocated clusters and return the runs.
+        fn place(&mut self, bytes: &[u8], fragmented: bool) -> Runs {
+            let clusters = bytes.len().div_ceil(self.cluster) as u64;
+            let runs = self.alloc(clusters, fragmented);
+            self.write_stream(&runs, 0, bytes);
+            runs
+        }
+
+        /// Add a compressed file whose first unit holds `packed` (hand-made
+        /// chunks) and holes, `size` bytes long.
+        fn add_packed(&mut self, name: &str, packed: &[u8], size: u64) -> u64 {
+            let mut runs = self.place(packed, false);
+            let used: u64 = runs.iter().map(|run| run.1).sum();
+            runs.push((None, 16 - used));
+            let mut stream = Stream::new(runs, size);
+            stream.compression_unit = 4;
+            self.add_stream(ROOT, name, stream, ATTR_LZNT1)
+        }
+
         /// Store `data` in newly allocated clusters.
         fn store(&mut self, data: &[u8], fragmented: bool) -> Stream {
             let clusters = data.len().div_ceil(self.cluster).max(1) as u64;
@@ -2646,6 +3051,7 @@ pub(crate) mod tests {
                 let mut part = Stream::new(runs.to_vec(), 0);
                 part.lowest_vcn = vcn;
                 part.allocated = Some(0);
+                part.compression_unit = stream.compression_unit;
                 if index == 0 {
                     part.size = stream.size;
                     part.initialized = stream.initialized;
@@ -2743,6 +3149,30 @@ pub(crate) mod tests {
             list_resident: bool,
         ) -> u64 {
             let stream = self.store(data, true);
+            self.add_listed_stream(
+                parent,
+                name,
+                stream,
+                0,
+                per_piece,
+                first_here,
+                list_resident,
+            )
+        }
+
+        /// Add a file whose `$DATA` is `stream`, split over records as
+        /// [`spread`](Self::spread) does.
+        #[allow(clippy::too_many_arguments)]
+        fn add_listed_stream(
+            &mut self,
+            parent: u64,
+            name: &str,
+            stream: Stream,
+            flags: u16,
+            per_piece: usize,
+            first_here: bool,
+            list_resident: bool,
+        ) -> u64 {
             let size = stream.size;
             let number =
                 self.add_file_attr(parent, name, AttrSpec::resident(0x40, vec![0; 16]), size);
@@ -2751,7 +3181,7 @@ pub(crate) mod tests {
             let attr = AttrSpec {
                 kind: AT_DATA,
                 name: Vec::new(),
-                flags: 0,
+                flags,
                 body: Body::NonResident(stream),
             };
             self.spread(
@@ -3123,6 +3553,80 @@ pub(crate) mod tests {
             }
             pos += len;
         }
+    }
+
+    /// Compress one chunk (at most 4 KiB) with LZNT1, greedily, looking
+    /// back at most `reach` bytes. Returns the chunk with its header,
+    /// stored as is when compressing does not make it smaller.
+    fn lznt1_chunk_with(data: &[u8], reach: usize) -> Vec<u8> {
+        assert!(!data.is_empty() && data.len() <= LZNT1_CHUNK);
+        let mut out = vec![0, 0];
+        let mut pos = 0;
+        while pos < data.len() {
+            let tag = out.len();
+            out.push(0);
+            for bit in 0..8 {
+                if pos == data.len() {
+                    break;
+                }
+                let mut length_bits = 12;
+                let mut p = pos.saturating_sub(1);
+                while p >= 0x10 {
+                    length_bits -= 1;
+                    p >>= 1;
+                }
+                let max_len = (1 << length_bits) + 2;
+                let max_distance = (1 << (16 - length_bits)).min(pos).min(reach);
+                let mut best = (0, 0);
+                for distance in 1..=max_distance {
+                    let mut len = 0;
+                    while len < max_len
+                        && pos + len < data.len()
+                        && data[pos + len] == data[pos + len - distance]
+                    {
+                        len += 1;
+                    }
+                    if len > best.0 {
+                        best = (len, distance);
+                    }
+                }
+                if best.0 >= 3 {
+                    let token = ((best.1 - 1) << length_bits) | (best.0 - 3);
+                    out.extend((token as u16).to_le_bytes());
+                    out[tag] |= 1 << bit;
+                    pos += best.0;
+                } else {
+                    out.push(data[pos]);
+                    pos += 1;
+                }
+            }
+        }
+        if out.len() - 2 >= data.len() {
+            let mut stored = (((data.len() - 1) as u16) | 0x3000).to_le_bytes().to_vec();
+            stored.extend(data);
+            return stored;
+        }
+        let header = ((out.len() - 3) as u16) | 0xB000;
+        out[..2].copy_from_slice(&header.to_le_bytes());
+        out
+    }
+
+    fn lznt1_chunk(data: &[u8]) -> Vec<u8> {
+        lznt1_chunk_with(data, 1100)
+    }
+
+    /// Text that compresses well but not to nothing.
+    fn text(len: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut line = 0;
+        while out.len() < len {
+            out.extend(
+                std::format!("{line:05} StarstruckOS reads compressed NTFS files\n").bytes(),
+            );
+            line += 1;
+        }
+        out.truncate(len);
+        out
     }
 
     fn pattern(len: usize, seed: u8) -> Vec<u8> {
@@ -3832,6 +4336,173 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reads_compressed_files() {
+        for cluster in [512, 1024, 4096] {
+            let unit = 16 * cluster;
+            let mut image = Image::with(512, cluster, 4096, 128, 1);
+            // Text that compresses, a unit of zeros (holes on disk), bytes
+            // that do not compress (stored whole), and a short last unit.
+            let mut data = text(unit + 777);
+            data.resize(2 * unit, 0);
+            data.extend(pattern(unit, 7));
+            data.extend(text(5000));
+            let stream = image.store_compressed(&data, false);
+            assert!(stream.runs.iter().any(|run| run.0.is_none()));
+            image.add_stream(ROOT, "mixed.bin", stream, ATTR_LZNT1);
+            let small = text(3 * unit + 10);
+            let stream = image.store_compressed(&small, true);
+            image.add_stream(ROOT, "scattered.txt", stream, ATTR_LZNT1);
+            let record = image.add_file(ROOT, "tiny.txt", b"kept in the record");
+            image
+                .records
+                .get_mut(&record)
+                .unwrap()
+                .attrs
+                .last_mut()
+                .unwrap()
+                .flags = ATTR_LZNT1;
+            let mut fs = image.mount();
+
+            assert_eq!(read_all(&mut fs, b"/mixed.bin"), data, "{cluster}");
+            assert_eq!(read_all(&mut fs, b"/scattered.txt"), small, "{cluster}");
+            assert_eq!(read_all(&mut fs, b"/tiny.txt"), b"kept in the record");
+            // Reads that start inside a chunk, cross chunk and unit edges,
+            // and switch between files.
+            let mixed = fs.lookup(b"/mixed.bin").unwrap();
+            let scattered = fs.lookup(b"/scattered.txt").unwrap();
+            for (node, whole, offset, len) in [
+                (&mixed, &data, 4090, 20),
+                (&scattered, &small, 4090, 9000),
+                (&mixed, &data, unit as u64 - 3, 10),
+                (&mixed, &data, 3 * unit as u64 - 100, 300),
+                (&scattered, &small, 3 * unit as u64 - 5, 100),
+            ] {
+                let mut out = vec![0xEE; len];
+                let read = fs.read(node, offset, &mut out).unwrap();
+                let start = offset as usize;
+                let end = (start + len).min(whole.len());
+                assert_eq!(read, end - start);
+                assert_eq!(out[..read], whole[start..end], "{cluster} {offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn reads_compressed_files_with_far_matches_and_partial_initialization() {
+        let mut image = Image::new();
+        // A chunk whose second half repeats its first, 2048 bytes back.
+        let mut chunk = pattern(2048, 3);
+        chunk.extend(pattern(2048, 3));
+        let packed = lznt1_chunk_with(&chunk, LZNT1_CHUNK);
+        assert!(packed.len() < 2200);
+        image.add_packed("far.bin", &packed, 4096);
+        let data = text(40_000);
+        let mut stream = image.store_compressed(&data, false);
+        stream.initialized = 10_000;
+        image.add_stream(ROOT, "partial.txt", stream, ATTR_LZNT1);
+        let listed = text(9 * 65_536 + 3);
+        let stream = image.store_compressed(&listed, true);
+        image.add_listed_stream(ROOT, "listed.txt", stream, ATTR_LZNT1, 3, true, false);
+        let mut fs = image.mount();
+        assert_eq!(read_all(&mut fs, b"/far.bin"), chunk);
+        let partial = read_all(&mut fs, b"/partial.txt");
+        assert_eq!(partial[..10_000], data[..10_000]);
+        assert!(partial[10_000..].iter().all(|&byte| byte == 0));
+        assert_eq!(read_all(&mut fs, b"/listed.txt"), listed);
+    }
+
+    #[test]
+    fn refuses_compressed_files_it_cannot_read() {
+        // 64 KiB clusters: Windows never compresses those.
+        let mut image = Image::with(512, 65536, 4096, 64, 1);
+        let stream = image.store_compressed(&text(70_000), false);
+        image.add_stream(ROOT, "big.txt", stream, ATTR_LZNT1);
+        assert_eq!(
+            read_err(&mut image.mount(), b"/big.txt"),
+            Some(FsError::Unsupported)
+        );
+
+        let mut image = Image::new();
+        let stream = image.store_compressed(&text(70_000), false);
+        image.add_stream(ROOT, "other method.txt", stream, 0x0002);
+        let mut stream = image.store_compressed(&text(70_000), false);
+        stream.compression_unit = 3;
+        image.add_stream(ROOT, "other unit.txt", stream, ATTR_LZNT1);
+        let mut fs = image.mount();
+        for name in ["/other method.txt", "/other unit.txt"] {
+            assert_eq!(
+                read_err(&mut fs, name.as_bytes()),
+                Some(FsError::Unsupported),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_damaged_compressed_data() {
+        let token =
+            |distance: u16, length: u16| ((distance - 1) << 12 | (length - 3)).to_le_bytes();
+        let chunk = |body: &[u8]| {
+            let mut out = (((body.len() + 2 - 3) as u16) | 0xB000)
+                .to_le_bytes()
+                .to_vec();
+            out.extend(body);
+            out
+        };
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            // A match before any byte was written.
+            (
+                "a match at the start",
+                chunk(&[0x01, token(1, 3)[0], token(1, 3)[1]]),
+            ),
+            // A match further back than the chunk goes.
+            (
+                "a match too far back",
+                chunk(&[0x02, b'a', token(2, 3)[0], token(2, 3)[1]]),
+            ),
+            // A match cut short at the end of the chunk.
+            ("half a match", chunk(&[0x02, b'a', 0x00])),
+            // More than 4 KiB of output: eight literals, then matches of
+            // three bytes one byte back.
+            ("too much output", {
+                let mut body = vec![0x00];
+                body.extend(b"aaaaaaaa");
+                for _ in 0..175 {
+                    body.push(0xFF);
+                    body.extend([0u8; 16]);
+                }
+                chunk(&body)
+            }),
+        ];
+        for (what, packed) in cases {
+            let mut image = Image::new();
+            image.add_packed("bad.bin", &packed, 4096);
+            let mut fs = image.mount();
+            assert_eq!(
+                read_err(&mut fs, b"/bad.bin"),
+                Some(FsError::Corrupt),
+                "{what}"
+            );
+        }
+        // With 512-byte clusters a unit is 8 KiB: two full stored chunks
+        // run 4 bytes past it.
+        let mut image = Image::with(512, 512, 4096, 64, 1);
+        let mut packed = Vec::new();
+        for _ in 0..2 {
+            packed.extend((0x0FFFu16 | 0x3000).to_le_bytes());
+            packed.extend(text(4096));
+        }
+        packed.truncate(15 * 512);
+        image.add_packed("past.bin", &packed, 8192);
+        let mut fs = image.mount();
+        let node = fs.lookup(b"/past.bin").unwrap();
+        let mut out = [0u8; 100];
+        assert_eq!(fs.read(&node, 0, &mut out).unwrap(), 100);
+        assert_eq!(out[..], text(100)[..]);
+        assert_eq!(fs.read(&node, 4096, &mut out), Err(FsError::Corrupt));
+    }
+
+    #[test]
     fn refuses_files_it_cannot_read_but_still_lists_them() {
         let mut image = sample();
         for (name, flags) in [("packed.bin", 0x0001), ("secret.bin", ATTR_ENCRYPTED)] {
@@ -4007,6 +4678,9 @@ pub(crate) mod tests {
 
     /// The bytes `scripts/ntfs-test-images.py` puts in a file.
     fn script_contents(name: &str, size: usize) -> Vec<u8> {
+        if name.starts_with("text") {
+            return text(size);
+        }
         let seed = name.bytes().map(usize::from).sum::<usize>() % 251;
         (0..size).map(|i| (seed + i * 7 + (i >> 8)) as u8).collect()
     }
