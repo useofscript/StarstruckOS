@@ -191,6 +191,16 @@ void starstruck_renderer2d_app_window(
     const char *browser_content,
     size_t browser_content_length,
     uint8_t browser_address_focus);
+/*
+ * The name of the app on taskbar button `slot`, in a small dark label just
+ * above the button, as Windows shows while the pointer rests on it. Draw it
+ * last so nothing covers it; a slot with no button draws nothing.
+ */
+void starstruck_renderer2d_taskbar_tooltip(
+    struct starstruck_renderer2d *renderer,
+    const struct starstruck_desktop_layout *layout, uint32_t slot);
+/* The name the taskbar shows for an app id (1-8), or "" for another id. */
+const char *starstruck_renderer2d_app_name(uint32_t app);
 /* Draws the open start menu at the layout's rectangles; no-op when closed. */
 void starstruck_renderer2d_start_menu(
     struct starstruck_renderer2d *renderer,

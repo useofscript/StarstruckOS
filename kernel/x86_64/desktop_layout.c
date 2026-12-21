@@ -430,6 +430,20 @@ enum starstruck_desktop_hit starstruck_desktop_hover_target(
 /* The orb's hover halo reaches a few pixels above the shelf. */
 #define STARSTRUCK_DESKTOP_ORB_HALO_REACH 4U
 
+/* The taskbar's glass: the shelf, the orb's halo above it, the shadow below. */
+static int taskbar_glass(const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *glass)
+{
+    if (layout == 0 || glass == 0 || layout->has_shelf == 0U ||
+        layout->shelf.width == 0U || layout->shelf.height == 0U)
+        return 0;
+    *glass = layout->shelf;
+    glass->y -= (int32_t)STARSTRUCK_DESKTOP_ORB_HALO_REACH;
+    glass->height += STARSTRUCK_DESKTOP_ORB_HALO_REACH +
+        STARSTRUCK_DESKTOP_SHELF_MARGIN;
+    return 1;
+}
+
 int starstruck_desktop_taskbar_damage(
     const struct starstruck_desktop_layout *layout,
     struct starstruck_desktop_rect *damage)
@@ -438,8 +452,10 @@ int starstruck_desktop_taskbar_damage(
         layout->shelf.width == 0U || layout->shelf.height == 0U)
         return 0;
     *damage = layout->shelf;
-    damage->y -= (int32_t)STARSTRUCK_DESKTOP_ORB_HALO_REACH;
-    damage->height += STARSTRUCK_DESKTOP_ORB_HALO_REACH +
+    /* The name label reaches higher than the orb's halo, so it sets the
+     * top. The label is not glass, so taskbar_glass leaves it out. */
+    damage->y -= (int32_t)STARSTRUCK_DESKTOP_TOOLTIP_REACH;
+    damage->height += STARSTRUCK_DESKTOP_TOOLTIP_REACH +
         STARSTRUCK_DESKTOP_SHELF_MARGIN;
     return 1;
 }
@@ -594,7 +610,7 @@ int starstruck_desktop_expand_damage_with(
         if (keep_on_screen(layout, &surfaces[count]))
             ++count;
     }
-    if (starstruck_desktop_taskbar_damage(layout, &surfaces[count]) &&
+    if (taskbar_glass(layout, &surfaces[count]) &&
         keep_on_screen(layout, &surfaces[count]))
         ++count;
     if (layout->start_menu_open != 0U && layout->has_start_menu != 0U) {

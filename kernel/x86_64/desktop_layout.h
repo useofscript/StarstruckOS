@@ -65,6 +65,16 @@
 #define STARSTRUCK_DESKTOP_START_LINK_HEIGHT 18U
 
 /*
+ * A taskbar button's name label (tooltip) sits above the shelf while the
+ * pointer rests on the button: TOOLTIP_HEIGHT tall, TOOLTIP_GAP above the
+ * glass, so it reaches TOOLTIP_REACH pixels above the shelf.
+ */
+#define STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT 22U
+#define STARSTRUCK_DESKTOP_TOOLTIP_GAP 6U
+#define STARSTRUCK_DESKTOP_TOOLTIP_REACH \
+    (STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT + STARSTRUCK_DESKTOP_TOOLTIP_GAP + 2U)
+
+/*
  * The tray: a strip added to the right end of the shelf (only when the orb
  * is shown and it fits) holding the speaker button. The icons stay centred
  * on the screen; the glass grows to the right.
@@ -205,7 +215,7 @@ enum starstruck_desktop_hit starstruck_desktop_hover_target(
 
 /*
  * The area a taskbar-only redraw must cover: the glass shelf, the shadow
- * under it and the orb's hover halo just above it. Returns 0 when the
+ * under it, and above it the orb's hover halo and a button's name label. Returns 0 when the
  * screen has no taskbar.
  */
 int starstruck_desktop_taskbar_damage(

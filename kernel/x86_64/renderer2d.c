@@ -1500,6 +1500,53 @@ void starstruck_renderer2d_desktop_taskbar_hover(
     draw_aero_background(renderer, 0, running_mask, focused_slot, hover_slot);
 }
 
+const char *starstruck_renderer2d_app_name(uint32_t app)
+{
+    static const char *const names[STARSTRUCK_RENDERER2D_TASKBAR_APPS] = {
+        "Files", "Browser", "Terminal", "App Store",
+        "Settings", "Task Manager", "Calculator", "Notepad"
+    };
+    return app >= 1U && app <= STARSTRUCK_RENDERER2D_TASKBAR_APPS ?
+        names[app - 1U] : "";
+}
+
+void starstruck_renderer2d_taskbar_tooltip(
+    struct starstruck_renderer2d *renderer,
+    const struct starstruck_desktop_layout *layout, uint32_t slot)
+{
+    const struct starstruck_desktop_rect *button;
+    const char *name;
+    uint32_t width;
+    int64_t x, y;
+    if (renderer == NULL || renderer->info == NULL || layout == NULL ||
+        slot >= layout->dock_count || slot >= renderer->taskbar_count ||
+        layout->has_shelf == 0U)
+        return;
+    button = &layout->dock[slot];
+    name = starstruck_renderer2d_app_name(renderer->taskbar_apps[slot]);
+    if (button->width == 0U || name[0] == '\0')
+        return;
+    width = starstruck_renderer2d_text_width(name, 1U) + 20U;
+    /* Centred over the button, kept on screen. */
+    x = (int64_t)button->x + (int64_t)button->width / 2 - (int64_t)width / 2;
+    if (x + width > (int64_t)renderer->info->width - 4)
+        x = (int64_t)renderer->info->width - 4 - width;
+    if (x < 4) x = 4;
+    y = (int64_t)layout->shelf.y - STARSTRUCK_DESKTOP_TOOLTIP_GAP -
+        STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT;
+    if (y < 0) return;
+    /* A dark, nearly solid label with a light rim: readable over anything,
+     * and not glass, so a partial redraw needs nothing behind it. */
+    starstruck_renderer2d_round_rect(renderer, (int32_t)x + 1, (int32_t)y + 2,
+        width, STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT, 6U, 0x000000U, 70U);
+    starstruck_renderer2d_round_rect(renderer, (int32_t)x, (int32_t)y,
+        width, STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT, 6U, 0xBFE3FAU, 230U);
+    starstruck_renderer2d_round_rect(renderer, (int32_t)x + 1, (int32_t)y + 1,
+        width - 2U, STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT - 2U, 5U, 0x102A40U, 240U);
+    starstruck_renderer2d_text(renderer, (int32_t)x + 10, (int32_t)y + 6,
+        name, 0xFFFFFFU, 1U);
+}
+
 void starstruck_renderer2d_start_menu(
     struct starstruck_renderer2d *renderer,
     const struct starstruck_desktop_layout *layout)
