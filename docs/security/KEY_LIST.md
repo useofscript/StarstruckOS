@@ -87,6 +87,29 @@ starstruck-boot-sign verify-update root.pub update-100 --installed 95 --key-list
 - an update by a withdrawn key, and a definitions bundle by a key without that use;
 - a key whose own window has ended.
 
+## Replacing the root key
+
+The root key can be replaced on purpose, for example when it gets old or a safer algorithm comes along. Code: `boot/state/root_rotation.{h,c}`, tests `boot/tests/root_rotation_test.c` (`make test-root-rotation`, part of `make test`). Done Dec 21, 2026.
+
+A **rotation record** ("SSRR", 208 bytes, little-endian) says "root number N is replaced by this new key":
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | magic | `"SSRR"` (0x52525353) |
+| 4 | 2 | version | 1 |
+| 6 | 2 | size | 208 |
+| 8 | 8 | number | 1 or more; only goes up |
+| 16 | 8 | issued_at | seconds since 1970; for people, never checked |
+| 24 | 8 | old_root_key_id | the root being replaced |
+| 32 | 32 | new_root_public_key | not the old root |
+| 64 | 16 | reserved | zeros |
+| 80 | 64 | old root's signature | over bytes 0 to 79 |
+| 144 | 64 | new root's signature | over bytes 0 to 79 |
+
+`starstruck_root_rotation_verify(record, current_root, stored_number)` accepts it only if it names the machine's current root, its number is above the stored one, and **both** signatures are right: the old root names its successor, and the new root shows it really holds its private half. The machine then pins the new root in place of the old one and stores the number, in one commit with the key list ([STORAGE_NEEDS.md](STORAGE_NEEDS.md)). Key lists signed by the old root are refused from then on. A machine that missed several rotations applies them in order, each naming the root before it. No time rule applies, so a wrong clock never blocks a rotation; the number stops replays.
+
+What this does not do: it can't protect against a **stolen** root key, because whoever holds it could sign a rotation to a key of their own. That is why the root lives on a machine that is never online and is used only a few times a year. If it were ever stolen, the way back is a fresh install from trusted media.
+
 ## Choices made (and why)
 
 - **Root signs keys, release keys sign releases.** A leaked release key can be withdrawn without touching any machine's pinned key. The root stays offline because it's used only a few times a year.
@@ -99,4 +122,4 @@ starstruck-boot-sign verify-update root.pub update-100 --installed 95 --key-list
 ## Still to do
 
 - Wiring: loader and updater take their keys from the stored list; the protected state area stores the list and its highest sequence (needs Storage, [STORAGE_NEEDS.md](STORAGE_NEEDS.md)).
-- Root rotation: a release that pins the new root next to the old one, signed under the old chain, so later lists can be signed by the new root (SECURITY_DESIGN.md §5.2).
+- Signing tool commands for root rotation.
