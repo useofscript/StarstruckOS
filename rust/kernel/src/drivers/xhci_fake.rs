@@ -755,6 +755,33 @@ impl FakeXhci {
         }
     }
 
+    /// The device at `port` fails its waiting transfer on `dci` (a USB
+    /// transaction error); the endpoint halts.
+    pub fn fail_transfer(&mut self, port: u8, dci: u8) {
+        let device_index = self.devices.iter().position(|d| d.port == port).unwrap();
+        let Some(slot_index) = self
+            .slots
+            .iter()
+            .position(|s| s.device == Some(device_index))
+        else {
+            return;
+        };
+        let slot = self.slots[slot_index].id;
+        let Some(position) = self.slots[slot_index]
+            .endpoints
+            .iter()
+            .position(|e| e.dci == dci)
+        else {
+            return;
+        };
+        if let Some((address, _, length, _, _)) =
+            self.slots[slot_index].endpoints[position].pending.take()
+        {
+            self.slots[slot_index].endpoints[position].halted = true;
+            self.transfer_event(address, 4, length, slot, dci);
+        }
+    }
+
     /// A key press or mouse move on the device at `port` (interrupt IN
     /// endpoint `dci`).
     pub fn send_report(&mut self, port: u8, dci: u8, report: &[u8]) {

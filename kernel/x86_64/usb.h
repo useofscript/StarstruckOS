@@ -14,7 +14,15 @@
  * and usb_device.rs): the controller is taken from the firmware, reset and
  * started with interrupts off, and every device on its own ports is
  * described. HID boot keyboards and mice are kept with their slots.
+ *
+ * Step 3, input (rust/kernel/src/drivers/usb_hid.rs): keyboards and mice are
+ * put into boot protocol and each has one transfer waiting. The idle loop
+ * calls starstruck_rust_usb_poll(), which turns finished transfers into
+ * Set-1 scancodes and mouse events in the same queues the PS/2 drivers use.
  */
+
+struct starstruck_keyboard;
+struct starstruck_pointer_queue;
 
 #define STARSTRUCK_XHCI_PROBE_NOT_XHCI 0U
 #define STARSTRUCK_XHCI_PROBE_OK 1U
@@ -133,6 +141,33 @@ struct starstruck_usb_report {
 };
 
 _Static_assert(sizeof(struct starstruck_usb_report) == 372, "USB report ABI");
+
+/* What one poll did. */
+struct starstruck_usb_poll_result {
+    uint32_t key_events;
+    uint32_t mouse_events;
+    /* Lost because a queue was full. */
+    uint32_t dropped;
+    /* Endpoints that stopped after a failed transfer. */
+    uint32_t stopped;
+    /* For the QEMU boot test's log only: the last key press's Set-1 code
+     * and the last mouse move. */
+    uint8_t last_key;
+    uint8_t last_buttons;
+    uint16_t reserved;
+    int16_t last_dx;
+    int16_t last_dy;
+};
+
+_Static_assert(sizeof(struct starstruck_usb_poll_result) == 24, "USB poll ABI");
+
+/*
+ * Call with interrupts off (the PS/2 interrupt handlers fill the same
+ * queues). Returns 1 when anything was queued; 0 when USB is not running.
+ */
+uint32_t starstruck_rust_usb_poll(struct starstruck_keyboard *keyboard,
+                                  struct starstruck_pointer_queue *pointer,
+                                  struct starstruck_usb_poll_result *result);
 
 /* Start the controller once; returns report->status. */
 uint32_t starstruck_rust_usb_start(const struct starstruck_usb_mmio *mmio,
