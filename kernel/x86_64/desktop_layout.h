@@ -48,7 +48,16 @@
 #define STARSTRUCK_DESKTOP_CAPTION_TOP 5
 #define STARSTRUCK_DESKTOP_START_ITEMS 4U
 #define STARSTRUCK_DESKTOP_START_MENU_WIDTH 360U
-#define STARSTRUCK_DESKTOP_START_MENU_HEIGHT 240U
+#define STARSTRUCK_DESKTOP_START_MENU_HEIGHT 272U
+/*
+ * The power strip along the bottom of the start menu: Lock, Restart and
+ * Shut down, right-aligned, as Windows has them by its power button.
+ * Rectangles in start_power[] in that order; widths below.
+ */
+#define STARSTRUCK_DESKTOP_START_POWER 3U
+#define STARSTRUCK_DESKTOP_START_POWER_STRIP 32U
+#define STARSTRUCK_DESKTOP_START_POWER_HEIGHT 22U
+#define STARSTRUCK_DESKTOP_START_POWER_GAP 6U
 /* Start menu rows: left pane, below the search pill and the PINNED label. */
 #define STARSTRUCK_DESKTOP_START_ITEM_X 18
 #define STARSTRUCK_DESKTOP_START_ITEM_Y 66
@@ -117,7 +126,11 @@ enum starstruck_desktop_hit {
      * values above do not change). Use starstruck_desktop_hit_dock_slot. */
     STARSTRUCK_DESKTOP_HIT_DOCK_5,
     STARSTRUCK_DESKTOP_HIT_DOCK_6,
-    STARSTRUCK_DESKTOP_HIT_DOCK_7
+    STARSTRUCK_DESKTOP_HIT_DOCK_7,
+    /* The start menu's power strip. */
+    STARSTRUCK_DESKTOP_HIT_POWER_LOCK,
+    STARSTRUCK_DESKTOP_HIT_POWER_RESTART,
+    STARSTRUCK_DESKTOP_HIT_POWER_SHUT_DOWN
 };
 
 struct starstruck_desktop_rect {
@@ -146,6 +159,8 @@ struct starstruck_desktop_layout {
     struct starstruck_desktop_rect start_menu;
     struct starstruck_desktop_rect start_items[STARSTRUCK_DESKTOP_START_ITEMS];
     struct starstruck_desktop_rect start_links[STARSTRUCK_DESKTOP_START_LINKS];
+    /* Lock, Restart, Shut down; zero-sized when the menu is too short. */
+    struct starstruck_desktop_rect start_power[STARSTRUCK_DESKTOP_START_POWER];
     uint8_t has_volume;
     uint8_t has_audio_menu;
     uint8_t audio_menu_open;

@@ -220,6 +220,8 @@ static uint8_t starstruck_desktop_redraw_pending;
  * (where a dragged window was and now is), grown as more moves come in.
  */
 static uint8_t starstruck_desktop_damage_pending;
+/* The lock screen is up (start menu > Lock); a key or a click ends it. */
+static uint8_t starstruck_desktop_locked;
 static struct starstruck_desktop_rect starstruck_desktop_damage;
 /* Dock slot under the pointer (DOCK_SLOTS for none), and whether the back
  * buffer holds a whole frame, so a taskbar-only redraw can build on it. */
@@ -278,6 +280,11 @@ static inline uint8_t port_in8(uint16_t port)
 static inline void port_out8(uint16_t port, uint8_t value)
 {
     __asm__ __volatile__("outb %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static inline void port_out16(uint16_t port, uint16_t value)
+{
+    __asm__ __volatile__("outw %0, %1" : : "a"(value), "Nd"(port));
 }
 
 static int ps2_read_status(void *context, uint8_t *value)
@@ -2177,6 +2184,11 @@ static void desktop_draw_app_window(struct starstruck_renderer2d *target,
 
 static void desktop_draw_scene(struct starstruck_renderer2d *target)
 {
+    /* Locked: the lock screen is all there is, whatever is redrawn. */
+    if (starstruck_desktop_locked != 0U) {
+        starstruck_renderer2d_lock_screen(target, "Script");
+        return;
+    }
     starstruck_renderer2d_set_hover_control(target,
         desktop_hover_control(starstruck_desktop_hover));
     {
@@ -2634,6 +2646,146 @@ static void desktop_focus_changed(uint32_t was_open)
     debug_write("STARSTRUCKOS: active desktop app changed\r\n");
 }
 
+/*
+ * Power: what the start menu's Lock, Restart and Shut down buttons do.
+ * The kernel has no ACPI power-off yet (Kernel core: read the FADT and
+ * the DSDT's _S5 sleep type); until then Shut down powers off only under
+ * QEMU, and otherwise shows that it is safe to switch the PC off.
+ */
+
+static void desktop_unlock(void)
+{
+    starstruck_desktop_locked = 0U;
+    /* Keys go back to the Terminal if it is the window in front. */
+    (void)starstruck_event_loop_set_terminal_focus(&starstruck_event_loop_state,
+        starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_TERMINAL &&
+        starstruck_desktop_manager_state.window_visible != 0U);
+    starstruck_desktop_redraw_pending = 1U;
+    debug_write("STARSTRUCKOS: desktop unlocked\r\n");
+}
+
+static void desktop_lock(void)
+{
+    starstruck_desktop_locked = 1U;
+    (void)starstruck_desktop_layout_set_start_menu_open(
+        &starstruck_desktop_layout_state, 0U);
+    (void)starstruck_desktop_layout_set_audio_menu_open(
+        &starstruck_desktop_layout_state, 0U);
+    starstruck_audio_menu_state.dragging = 0U;
+    starstruck_desktop_manager_state.dragging = 0U;
+    /* Nothing typed on the lock screen may reach the Terminal. */
+    (void)starstruck_event_loop_set_terminal_focus(&starstruck_event_loop_state, 0);
+    starstruck_desktop_redraw_pending = 1U;
+    debug_write("STARSTRUCKOS: desktop locked\r\n");
+}
+
+/* Fill the whole screen with a message card and show it at once. */
+static void desktop_show_message(const char *title, const char *line)
+{
+    struct starstruck_renderer2d *target = starstruck_desktop_back_ready != 0U ?
+        &starstruck_desktop_back_renderer : &starstruck_desktop_renderer;
+    if (starstruck_renderer_ready == 0U)
+        return;
+    starstruck_renderer2d_clear_clip(target);
+    starstruck_renderer2d_message_screen(target, title, line);
+    if (target != &starstruck_desktop_renderer)
+        (void)starstruck_renderer2d_present_rows(&starstruck_desktop_renderer,
+            target, 0U, starstruck_desktop_renderer.info->height);
+    screen_show_all();
+}
+
+/*
+ * QEMU (or KVM under QEMU): the CPU names the hypervisor, and QEMU's
+ * firmware configuration device answers "QEMU". Its ports are read only
+ * once the CPU has said so, so a real PC never sees them touched.
+ */
+static int power_running_in_qemu(void)
+{
+    uint32_t a, b, c, d, i;
+    char vendor[12], signature[4];
+    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                         : "a"(1U), "c"(0U));
+    if ((c & (1U << 31)) == 0U)
+        return 0;
+    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                         : "a"(0x40000000U), "c"(0U));
+    for (i = 0U; i < 4U; ++i) {
+        vendor[i] = (char)(b >> (i * 8U));
+        vendor[4U + i] = (char)(c >> (i * 8U));
+        vendor[8U + i] = (char)(d >> (i * 8U));
+    }
+    {
+        static const char tcg[12] = {'T','C','G','T','C','G','T','C','G','T','C','G'};
+        static const char kvm[12] = {'K','V','M','K','V','M','K','V','M',0,0,0};
+        int is_tcg = 1, is_kvm = 1;
+        for (i = 0U; i < 12U; ++i) {
+            if (vendor[i] != tcg[i]) is_tcg = 0;
+            if (vendor[i] != kvm[i]) is_kvm = 0;
+        }
+        if (!is_tcg && !is_kvm)
+            return 0;
+    }
+    port_out16(0x510U, 0x0000U); /* fw_cfg: select the signature */
+    for (i = 0U; i < 4U; ++i)
+        signature[i] = (char)port_in8(0x511U);
+    return signature[0] == 'Q' && signature[1] == 'E' &&
+        signature[2] == 'M' && signature[3] == 'U';
+}
+
+static __attribute__((noreturn)) void power_halt_forever(void)
+{
+    for (;;)
+        __asm__ __volatile__("cli; hlt" : : : "memory");
+}
+
+static __attribute__((noreturn)) void desktop_restart(void)
+{
+    uint32_t i;
+    struct __attribute__((packed)) { uint16_t limit; uint64_t base; } no_idt = {0U, 0U};
+    desktop_show_message("Restarting", "See you in a moment.");
+    debug_write("STARSTRUCKOS: restarting\r\n");
+    __asm__ __volatile__("cli" : : : "memory");
+    /* The keyboard controller's reset line, as PCs have had since the AT. */
+    for (i = 0U; i < 100000U && (port_in8(0x64U) & 0x02U) != 0U; ++i)
+        __asm__ __volatile__("pause");
+    port_out8(0x64U, 0xFEU);
+    for (i = 0U; i < 10000000U; ++i)
+        __asm__ __volatile__("pause");
+    /* Still here: an empty interrupt table turns a breakpoint into a reset. */
+    __asm__ __volatile__("lidt %0; int3" : : "m"(no_idt) : "memory");
+    power_halt_forever();
+}
+
+static __attribute__((noreturn)) void desktop_shut_down(void)
+{
+    desktop_show_message("Shutting down", "");
+    debug_write("STARSTRUCKOS: shutting down\r\n");
+    if (power_running_in_qemu()) {
+        /* QEMU's ACPI power-management control: sleep type 0 (S5) and
+         * the enable bit, at the q35 and the older PC machine's ports. */
+        port_out16(0x604U, 0x2000U);
+        port_out16(0xB004U, 0x2000U);
+    }
+    desktop_show_message("It's now safe to turn off your PC",
+        "StarstruckOS can't switch this PC off by itself yet.");
+    debug_write("STARSTRUCKOS: safe to turn off\r\n");
+    power_halt_forever();
+}
+
+/* Act on a power button the window manager saw pressed. */
+static void desktop_power_request(void)
+{
+    uint8_t request = starstruck_desktop_manager_state.power_request;
+    starstruck_desktop_manager_state.power_request = STARSTRUCK_DESKTOP_POWER_NONE;
+    if (request == STARSTRUCK_DESKTOP_POWER_LOCK)
+        desktop_lock();
+    else if (request == STARSTRUCK_DESKTOP_POWER_RESTART)
+        desktop_restart();
+    else if (request == STARSTRUCK_DESKTOP_POWER_SHUT_DOWN)
+        desktop_shut_down();
+}
+
 static void desktop_pointer_event(
     void *context,
     const struct starstruck_mouse_event *event,
@@ -2645,6 +2797,13 @@ static void desktop_pointer_event(
     uint32_t was_open = 0U;
     int changed = 0;
     (void)context;
+
+    /* Locked: only a press counts, and it unlocks. */
+    if (starstruck_desktop_locked != 0U) {
+        if ((event->changed_buttons & event->buttons) != 0U)
+            desktop_unlock();
+        return;
+    }
 
     if (starstruck_desktop_manager_ready != 0U &&
         desktop_audio_menu_pointer(event, state))
@@ -2967,6 +3126,12 @@ static void desktop_keyboard_event(
     (void)context;
     if (event == 0 || event->pressed == 0U)
         return;
+
+    /* Locked: any key unlocks, and does nothing else. */
+    if (starstruck_desktop_locked != 0U) {
+        desktop_unlock();
+        return;
+    }
 
     /* Alt+Tab gives the focus to the window used before, as on Windows. */
     if (starstruck_event_loop_is_alt_tab(event)) {
@@ -3413,6 +3578,9 @@ static uint64_t desktop_event_task(void *context)
          * command can do that), the taskbar and desktop change too: redraw
          * everything. Moving the window alone is handled by the drag code.
          */
+        if (starstruck_desktop_manager_state.power_request !=
+            STARSTRUCK_DESKTOP_POWER_NONE)
+            desktop_power_request();
         desktop_window_shape_read(&after);
         if (!desktop_window_shape_same(&before, &after))
             starstruck_desktop_redraw_pending = 1U;
