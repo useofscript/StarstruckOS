@@ -4591,6 +4591,9 @@ static void run_spawn_syscall_smoke(void)
                 &starstruck_spawner_state));
             debug_write(", last spawn step ");
             debug_write_u64(starstruck_spawner_state.last_failure_step);
+            debug_write(", launch result ");
+            debug_write_u64((uint64_t)(uint32_t)
+                starstruck_spawner_state.last_launch_result);
             debug_write("\r\n");
             kernel_panic("spawn system call smoke did not finish");
         }
