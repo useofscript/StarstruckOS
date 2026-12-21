@@ -68,8 +68,8 @@ int starstruck_x64_user_process_launch_elf(
     if (!starstruck_x64_user_process_prepare_with_allocated_stack(
             process, address_space, entry_point,
             argv, argc, envp, envc, requested_rflags)) {
-        if (!starstruck_x64_user_elf_unload(
-                address_space, image, image_size))
+        if (starstruck_x64_user_elf_unload(
+                address_space, image, image_size) != STARSTRUCK_X64_USER_ELF_OK)
             return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_CLEANUP;
         return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_PROCESS;
     }
@@ -77,11 +77,13 @@ int starstruck_x64_user_process_launch_elf(
     /* Give the program its own empty handle table before it can run. */
     if (handles != NULL &&
         (starstruck_rust_handle_table_init(handles) != STARSTRUCK_HANDLE_OK ||
-         !insert_initial_handles(handles, initial_handles, initial_handle_count) ||
-         !starstruck_x64_user_process_attach_handles(process, handles))) {
+         /* attach takes only an empty table; the process cannot run yet. */
+         !starstruck_x64_user_process_attach_handles(process, handles) ||
+         !insert_initial_handles(handles, initial_handles, initial_handle_count))) {
         return_initial_handles(handles, initial_handle_count);
         if (!starstruck_x64_user_process_destroy(process) ||
-            !starstruck_x64_user_elf_unload(address_space, image, image_size))
+            starstruck_x64_user_elf_unload(
+                address_space, image, image_size) != STARSTRUCK_X64_USER_ELF_OK)
             return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_CLEANUP;
         return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_HANDLES;
     }
@@ -92,8 +94,8 @@ int starstruck_x64_user_process_launch_elf(
         if (starstruck_x64_user_process_is_prepared(process) &&
             !starstruck_x64_user_process_destroy(process))
             return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_CLEANUP;
-        if (!starstruck_x64_user_elf_unload(
-                address_space, image, image_size))
+        if (starstruck_x64_user_elf_unload(
+                address_space, image, image_size) != STARSTRUCK_X64_USER_ELF_OK)
             return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_CLEANUP;
         return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_SCHEDULE;
     }

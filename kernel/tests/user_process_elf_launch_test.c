@@ -47,7 +47,7 @@ int32_t starstruck_rust_handle_insert(struct starstruck_handle_table *table,
     uint32_t kind, uint32_t rights, uint32_t object, uint32_t *handle_out)
 {
     assert(table == &fake_handles);
-    assert(table_init_calls == 1U && attach_calls == 0U && schedule_calls == 0U);
+    assert(table_init_calls == 1U && attach_calls == 1U && schedule_calls == 0U);
     assert(kind == 1U && rights == 3U);
     if (insert_fail_at != 0U && insert_calls + 1U == insert_fail_at)
         return STARSTRUCK_HANDLE_EMFILE;
@@ -99,7 +99,9 @@ int starstruck_x64_user_elf_unload(
     assert(image != NULL);
     assert(image_size != 0U);
     ++unload_calls;
-    return unload_result;
+    /* The real unload returns STARSTRUCK_X64_USER_ELF_OK (0) on success. */
+    return unload_result ? STARSTRUCK_X64_USER_ELF_OK
+                         : STARSTRUCK_X64_USER_ELF_ERROR_MEMORY;
 }
 
 int starstruck_x64_user_process_prepare_with_allocated_stack(
@@ -293,6 +295,21 @@ static void test_cleanup_failure_preserves_image_mappings(void)
     assert(destroy_calls == 1U && unload_calls == 0U);
 }
 
+static void test_unload_result_is_read_correctly(void)
+{
+    uint64_t task_id = 7U;
+    /* A successful unload (ELF_OK, which is 0) is not a cleanup failure. */
+    reset_fixture();
+    prepare_result = 0;
+    assert(launch(&task_id) == STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_PROCESS);
+    /* A failed unload is. */
+    reset_fixture();
+    prepare_result = 0;
+    unload_result = 0;
+    assert(launch(&task_id) == STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_CLEANUP);
+    assert(unload_calls == 1U);
+}
+
 static void test_load_failure_does_not_prepare_or_unload(void)
 {
     uint64_t task_id = 7U;
@@ -303,7 +320,7 @@ static void test_load_failure_does_not_prepare_or_unload(void)
     assert(prepare_calls == 0U && schedule_calls == 0U && unload_calls == 0U);
 }
 
-static void test_initial_handles_inserted_in_order_before_attach(void)
+static void test_initial_handles_inserted_in_order_after_attach(void)
 {
     uint64_t task_id = UINT64_MAX;
     reset_fixture();
@@ -322,7 +339,7 @@ static void test_initial_handle_failures_give_references_back(void)
     insert_fail_at = 2U;
     assert(launch_with_initial(&task_id) == STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_HANDLES);
     assert(table_init_calls == 2U && insert_calls == 0U);
-    assert(attach_calls == 0U && destroy_calls == 1U && unload_calls == 1U);
+    assert(attach_calls == 1U && destroy_calls == 1U && unload_calls == 1U);
 
     /* So does a schedule failure after the handles went in. */
     reset_fixture();
@@ -343,13 +360,14 @@ static void test_initial_handle_failures_give_references_back(void)
 
 int main(void)
 {
-    test_initial_handles_inserted_in_order_before_attach();
+    test_initial_handles_inserted_in_order_after_attach();
     test_initial_handle_failures_give_references_back();
     test_success_schedules_process_without_unloading();
     test_prepare_failure_unloads_image();
     test_schedule_failure_destroys_process_then_unloads();
     test_cleanup_failure_preserves_image_mappings();
     test_load_failure_does_not_prepare_or_unload();
+    test_unload_result_is_read_correctly();
     test_handles_attached_before_schedule();
     test_no_handles_skips_table();
     test_handle_setup_failure_destroys_then_unloads();

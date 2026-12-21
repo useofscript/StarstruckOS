@@ -45,8 +45,8 @@ struct starstruck_x64_launch_handle {
  * starstruck_x64_user_process_reap. If the table cannot be set up, the process
  * is destroyed and the image unloaded (HANDLES), or CLEANUP if that fails.
  *
- * `initial_handles` (with `handles` not NULL) are inserted in order before the
- * process can run, so the program finds them at its first handles
+ * `initial_handles` (with `handles` not NULL) are inserted in order, after the
+ * empty table is attached and before the process is scheduled, so the program finds them at its first handles
  * (STARSTRUCK_HANDLE_FIRST, then the next slots). Each entry carries one
  * object reference that the caller hands over: on success the new table owns
  * it; on any failure the table is emptied again without releasing anything,
