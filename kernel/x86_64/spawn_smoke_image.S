@@ -90,9 +90,12 @@ starstruck_spawn_smoke_image_end:
  * A parent program for the spawn system call smoke. The kernel maps the ELF
  * image above, unchanged, read-only at SPAWN_PARENT_IMAGE_VA in the parent's
  * memory. The parent makes a channel, starts the image with spawn (system
- * call 8), passing one end, checks that the end left its own table, sends
- * "ping", waits for "pong" and exits with 0x53. Anything else exits 0xE5.
- * 0(%rsp) holds the channel's two handles; 16(%rsp) is a 64-byte buffer.
+ * call 8), passing one end, and gets a process handle for the child back. It
+ * checks that the passed end left its own table, sends "ping", waits for
+ * "pong", then waits for the child to end (process_wait, system call 9),
+ * checks its exit status 0x52, closes the process handle and exits with
+ * 0x53. Anything else exits 0xE5. 0(%rsp) holds the channel's two handles,
+ * 16(%rsp) is a 64-byte buffer and 80(%rsp) receives the exit status.
  */
 .set SPAWN_PARENT_IMAGE_VA, 0x700000003000
 
@@ -119,7 +122,8 @@ starstruck_spawn_parent_start:
     movl $1, %r10d
     int $0x80
     testq %rax, %rax
-    jne .Lparent_failed
+    jle .Lparent_failed
+    movq %rax, %r15
 
     /* The passed end moved to the child: closing it here must fail. */
     movl $3, %eax
@@ -156,6 +160,39 @@ starstruck_spawn_parent_start:
     jne .Lparent_failed
     cmpl $0x676E6F70, 16(%rsp)
     jne .Lparent_failed
+
+    /* process_wait(child, &status): yield while the child still runs. */
+    movl $64, %r14d
+.Lparent_reap:
+    movl $9, %eax
+    movq %r15, %rdi
+    leaq 80(%rsp), %rsi
+    int $0x80
+    cmpq $-11, %rax
+    jne .Lparent_ended
+    movl $2, %eax
+    int $0x80
+    decl %r14d
+    jnz .Lparent_reap
+    jmp .Lparent_failed
+.Lparent_ended:
+    testq %rax, %rax
+    jne .Lparent_failed
+    cmpq $0x52, 80(%rsp)
+    jne .Lparent_failed
+    /* Close the process handle; waiting on it again then fails. */
+    movl $3, %eax
+    movq %r15, %rdi
+    int $0x80
+    testq %rax, %rax
+    jne .Lparent_failed
+    movl $9, %eax
+    movq %r15, %rdi
+    leaq 80(%rsp), %rsi
+    int $0x80
+    cmpq $-9, %rax
+    jne .Lparent_failed
+
     movl $0, %eax
     movl $0x53, %edi
     int $0x80

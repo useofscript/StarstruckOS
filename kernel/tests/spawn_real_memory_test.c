@@ -149,7 +149,7 @@ static void test_spawn_run_reap_gives_every_page_back(void)
         STARSTRUCK_HANDLE_OK);
 
     assert(starstruck_x64_spawn(&spawner, starstruck_spawn_smoke_image_start,
-        image_size(), &parent, &handle, 1U, &task_id) == 0);
+        image_size(), &parent, &handle, 1U, &task_id, NULL) == 0);
     assert(starstruck_rust_handle_describe(&parent, handle, &kind, &rights,
         &object) == STARSTRUCK_HANDLE_EBADF);
     /* Record, address space, its table pool, code page and stack used pages. */
@@ -183,7 +183,7 @@ static void test_failed_spawns_give_every_page_back(void)
     /* The program loads but cannot be scheduled. */
     schedule_ok = 0;
     assert(starstruck_x64_spawn(&spawner, starstruck_spawn_smoke_image_start,
-        image_size(), &parent, &handle, 1U, &task_id) ==
+        image_size(), &parent, &handle, 1U, &task_id, NULL) ==
         STARSTRUCK_X64_SPAWN_ENOMEM);
     assert(pmm.free_pages == free_before);
 
@@ -193,7 +193,7 @@ static void test_failed_spawns_give_every_page_back(void)
     memcpy(broken, starstruck_spawn_smoke_image_start, image_size());
     broken[16] = 3U; /* e_type: ET_DYN */
     assert(starstruck_x64_spawn(&spawner, broken, image_size(), &parent,
-        &handle, 1U, &task_id) == STARSTRUCK_X64_SPAWN_ENOEXEC);
+        &handle, 1U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_ENOEXEC);
     assert(pmm.free_pages == free_before);
 
     /* The parent still has its handle, and nothing was released. */
@@ -235,7 +235,7 @@ static void test_spawn_from_a_programs_memory(void)
     free_before = pmm.free_pages;
 
     assert(starstruck_x64_spawn_from_user(&spawner, &parent_space, &parent,
-        image_va, image_size(), list_va, 1U, &task_id) == 0);
+        image_va, image_size(), list_va, 1U, &task_id, NULL) == 0);
     assert(starstruck_rust_handle_table_validate(&parent) == 0);
     /* The image buffer is already back; the child's pages are not. */
     assert(pmm.free_pages < free_before);
@@ -244,7 +244,7 @@ static void test_spawn_from_a_programs_memory(void)
     {
         uint64_t unused = 0U;
         assert(starstruck_x64_spawn_from_user(&spawner, &parent_space, &parent,
-            image_va, image_size(), list_va + 0x1000U, 1U, &unused) ==
+            image_va, image_size(), list_va + 0x1000U, 1U, &unused, NULL) ==
             STARSTRUCK_X64_SPAWN_EFAULT);
     }
 
@@ -257,11 +257,38 @@ static void test_spawn_from_a_programs_memory(void)
     assert(starstruck_pmm_validate(&pmm));
 }
 
+static void test_wait_through_a_process_object(void)
+{
+    struct starstruck_x64_spawner spawner;
+    uint64_t free_before = pmm.free_pages;
+    uint64_t task_id = 0U, status = 0U;
+    uint32_t object = 0U;
+
+    schedule_ok = 1;
+    released = 0U;
+    assert(starstruck_x64_spawner_init(&spawner, &fake_scheduler, &kernel_vmm,
+        &pmm, count_release, &released));
+    assert(starstruck_x64_spawn(&spawner, starstruck_spawn_smoke_image_start,
+        image_size(), NULL, NULL, 0U, &task_id, &object) == 0);
+    assert(starstruck_x64_spawn_object_wait(&spawner, object, &status) ==
+        STARSTRUCK_X64_SPAWN_EAGAIN_WAIT);
+    exited_task = task_id;
+    assert(starstruck_x64_spawn_object_wait(&spawner, object, &status) == 0);
+    assert(status == 0x52U);
+    /* Reaped: only the two record pages stay, until the handle goes. */
+    assert(pmm.free_pages == free_before - 2U);
+    starstruck_x64_spawn_object_release(&spawner, object);
+    assert(pmm.free_pages == free_before);
+    assert(starstruck_x64_spawn_live_children(&spawner) == 0U);
+    assert(starstruck_pmm_validate(&pmm));
+}
+
 int main(void)
 {
     initialize_memory();
     test_spawn_run_reap_gives_every_page_back();
     test_failed_spawns_give_every_page_back();
     test_spawn_from_a_programs_memory();
+    test_wait_through_a_process_object();
     return 0;
 }

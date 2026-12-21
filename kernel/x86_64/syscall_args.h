@@ -21,6 +21,7 @@
 #define STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_SEND 6U
 #define STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_RECEIVE 7U
 #define STARSTRUCK_X64_SYSCALL_KIND_SPAWN 8U
+#define STARSTRUCK_X64_SYSCALL_KIND_PROCESS_WAIT 9U
 #define STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN 0xFFFFFFFFU
 
 /* Map a raw RAX value to one of the STARSTRUCK_X64_SYSCALL_KIND_* values. */
@@ -69,5 +70,9 @@ int64_t starstruck_rust_syscall_channel_receive_check(
  */
 int64_t starstruck_rust_syscall_spawn_check(
     uint64_t image, uint64_t image_size, uint64_t handles, uint64_t handle_count);
+
+/* process_wait(handle, status_out): the handle, or -EBADF or -EFAULT. */
+int64_t starstruck_rust_syscall_process_wait_check(
+    uint64_t handle, uint64_t status_out);
 
 #endif

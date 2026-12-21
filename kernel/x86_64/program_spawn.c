@@ -18,9 +18,18 @@ struct starstruck_x64_spawned_program {
     struct starstruck_handle_table handles;
     uint64_t task_id;
     uint64_t record_physical;
+    uint64_t exit_status;
+    /* Process handles that name this child. */
+    uint32_t handle_references;
+    /* Set once the task is reaped and the address space destroyed. */
+    uint32_t reaped;
     /* Set when cleanup failed: the record is kept back and never reused. */
     uint32_t broken;
 };
+
+#define SPAWN_OBJECT_SLOT_MASK 0xFFU
+#define SPAWN_OBJECT_GENERATION_SHIFT 8U
+#define SPAWN_OBJECT_GENERATION_MASK 0x00FFFFFFU
 
 _Static_assert(sizeof(struct starstruck_x64_spawned_program) <=
     SPAWN_RECORD_PAGES * STARSTRUCK_VMM_PAGE_SIZE,
@@ -118,8 +127,10 @@ int starstruck_x64_spawner_init(
     spawner->pmm = pmm;
     spawner->release = release;
     spawner->release_context = release_context;
-    for (i = 0U; i < STARSTRUCK_X64_SPAWN_MAX_CHILDREN; ++i)
+    for (i = 0U; i < STARSTRUCK_X64_SPAWN_MAX_CHILDREN; ++i) {
         spawner->children[i] = NULL;
+        spawner->generations[i] = 1U;
+    }
     spawner->last_failure_step = STARSTRUCK_X64_SPAWN_STEP_NONE;
     spawner->last_launch_result = 0;
     spawner->initialized = 1U;
@@ -147,7 +158,8 @@ static int32_t spawn_in_kernel_root(
     struct starstruck_handle_table *parent_handles,
     const uint32_t handles[],
     size_t handle_count,
-    uint64_t *task_id_out);
+    uint64_t *task_id_out,
+    uint32_t *process_object_out);
 
 int32_t starstruck_x64_spawn(
     struct starstruck_x64_spawner *spawner,
@@ -156,20 +168,23 @@ int32_t starstruck_x64_spawn(
     struct starstruck_handle_table *parent_handles,
     const uint32_t handles[],
     size_t handle_count,
-    uint64_t *task_id_out)
+    uint64_t *task_id_out,
+    uint32_t *process_object_out)
 {
     struct starstruck_x64_kernel_root_section section;
     int32_t result;
 
     if (task_id_out != NULL)
         *task_id_out = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
+    if (process_object_out != NULL)
+        *process_object_out = 0U;
     if (spawner == NULL || spawner->initialized != 1U)
         return STARSTRUCK_X64_SPAWN_EINVAL;
     /* The loader writes the child's pages: run under the kernel's root. */
     if (!starstruck_x64_scheduler_enter_kernel_root(spawner->scheduler, &section))
         return STARSTRUCK_X64_SPAWN_EINVAL;
     result = spawn_in_kernel_root(spawner, image, image_size, parent_handles,
-        handles, handle_count, task_id_out);
+        handles, handle_count, task_id_out, process_object_out);
     starstruck_x64_scheduler_leave_kernel_root(spawner->scheduler, &section);
     return result;
 }
@@ -181,7 +196,8 @@ static int32_t spawn_in_kernel_root(
     struct starstruck_handle_table *parent_handles,
     const uint32_t handles[],
     size_t handle_count,
-    uint64_t *task_id_out)
+    uint64_t *task_id_out,
+    uint32_t *process_object_out)
 {
     struct starstruck_x64_launch_handle moved[STARSTRUCK_X64_SPAWN_MAX_HANDLES];
     struct starstruck_x64_spawned_program *record;
@@ -255,6 +271,11 @@ static int32_t spawn_in_kernel_root(
     }
 
     record->task_id = task_id;
+    if (process_object_out != NULL) {
+        record->handle_references = 1U;
+        *process_object_out = (spawner->generations[slot] <<
+            SPAWN_OBJECT_GENERATION_SHIFT) | (slot + 1U);
+    }
     spawner->children[slot] = record;
     spawner->last_failure_step = STARSTRUCK_X64_SPAWN_STEP_NONE;
     *task_id_out = task_id;
@@ -269,7 +290,8 @@ int32_t starstruck_x64_spawn_from_user(
     size_t image_size,
     uint64_t handles,
     size_t handle_count,
-    uint64_t *task_id_out)
+    uint64_t *task_id_out,
+    uint32_t *process_object_out)
 {
     uint32_t handle_values[STARSTRUCK_X64_SPAWN_MAX_HANDLES];
     uint64_t buffer;
@@ -279,6 +301,8 @@ int32_t starstruck_x64_spawn_from_user(
 
     if (task_id_out != NULL)
         *task_id_out = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
+    if (process_object_out != NULL)
+        *process_object_out = 0U;
     if (spawner == NULL || spawner->initialized != 1U || user_space == NULL ||
         task_id_out == NULL || image_size == 0U ||
         handle_count > STARSTRUCK_X64_SPAWN_MAX_HANDLES)
@@ -301,7 +325,7 @@ int32_t starstruck_x64_spawn_from_user(
     else
         result = starstruck_x64_spawn(spawner, (const void *)(uintptr_t)buffer,
             image_size, parent_handles, handle_values, handle_count,
-            task_id_out);
+            task_id_out, process_object_out);
 
     /* Leave nothing of the image behind in pages that go back to the pool. */
     for (i = 0U; i < image_size; ++i)
@@ -312,6 +336,120 @@ int32_t starstruck_x64_spawn_from_user(
      */
     (void)kernel_pages_free(spawner, buffer, pages);
     return result;
+}
+
+/* Reap an exited child's task and destroy its address space. */
+static int finish_child(
+    struct starstruck_x64_spawner *spawner,
+    struct starstruck_x64_spawned_program *record)
+{
+    struct starstruck_x64_kernel_root_section section;
+    uint64_t status = 0U;
+    int status_valid = 0;
+    int ok;
+
+    if (!starstruck_x64_scheduler_enter_kernel_root(spawner->scheduler, &section))
+        return 0;
+    ok = starstruck_x64_user_process_reap(spawner->scheduler,
+            &record->process, record->task_id, spawner->release,
+            spawner->release_context, &status, &status_valid) ==
+            STARSTRUCK_X64_USER_PROCESS_REAP_OK &&
+        status_valid == 1 &&
+        starstruck_address_space_destroy(&record->space);
+    starstruck_x64_scheduler_leave_kernel_root(spawner->scheduler, &section);
+    if (!ok) {
+        record->broken = 1U;
+        return 0;
+    }
+    record->exit_status = status;
+    record->reaped = 1U;
+    return 1;
+}
+
+/* Free a reaped record nobody holds a handle to; old ids stop working. */
+static int free_if_done(struct starstruck_x64_spawner *spawner, uint32_t slot)
+{
+    struct starstruck_x64_spawned_program *record = spawner->children[slot];
+
+    if (record == NULL || record->reaped == 0U ||
+        record->handle_references != 0U)
+        return 1;
+    spawner->children[slot] = NULL;
+    spawner->generations[slot] = (spawner->generations[slot] + 1U) &
+        SPAWN_OBJECT_GENERATION_MASK;
+    if (spawner->generations[slot] == 0U)
+        spawner->generations[slot] = 1U;
+    return record_free(spawner, record);
+}
+
+static struct starstruck_x64_spawned_program *object_record(
+    struct starstruck_x64_spawner *spawner, uint32_t object, uint32_t *slot_out)
+{
+    uint32_t slot = (object & SPAWN_OBJECT_SLOT_MASK) - 1U;
+    struct starstruck_x64_spawned_program *record;
+
+    if (spawner == NULL || spawner->initialized != 1U ||
+        slot >= STARSTRUCK_X64_SPAWN_MAX_CHILDREN ||
+        (object >> SPAWN_OBJECT_GENERATION_SHIFT) != spawner->generations[slot])
+        return NULL;
+    record = spawner->children[slot];
+    if (record == NULL || record->handle_references == 0U)
+        return NULL;
+    *slot_out = slot;
+    return record;
+}
+
+int starstruck_x64_spawn_object_retain(
+    struct starstruck_x64_spawner *spawner, uint32_t object)
+{
+    uint32_t slot = 0U;
+    struct starstruck_x64_spawned_program *record =
+        object_record(spawner, object, &slot);
+
+    if (record == NULL || record->handle_references == UINT32_MAX)
+        return 0;
+    ++record->handle_references;
+    return 1;
+}
+
+void starstruck_x64_spawn_object_release(
+    struct starstruck_x64_spawner *spawner, uint32_t object)
+{
+    uint32_t slot = 0U;
+    struct starstruck_x64_spawned_program *record =
+        object_record(spawner, object, &slot);
+
+    if (record == NULL)
+        return;
+    /* A child nobody holds runs on; the kernel frees it once reaped. */
+    --record->handle_references;
+    (void)free_if_done(spawner, slot);
+}
+
+int32_t starstruck_x64_spawn_object_wait(
+    struct starstruck_x64_spawner *spawner, uint32_t object,
+    uint64_t *status_out)
+{
+    uint32_t slot = 0U;
+    uint64_t status = 0U;
+    struct starstruck_x64_spawned_program *record =
+        object_record(spawner, object, &slot);
+
+    if (status_out != NULL)
+        *status_out = 0U;
+    if (record == NULL || status_out == NULL)
+        return STARSTRUCK_X64_SPAWN_EBADF;
+    if (record->reaped == 0U) {
+        if (record->broken != 0U)
+            return STARSTRUCK_X64_SPAWN_EIO;
+        if (!starstruck_x64_scheduler_get_exit_status(
+                spawner->scheduler, record->task_id, &status))
+            return STARSTRUCK_X64_SPAWN_EAGAIN_WAIT;
+        if (!finish_child(spawner, record))
+            return STARSTRUCK_X64_SPAWN_EIO;
+    }
+    *status_out = record->exit_status;
+    return 0;
 }
 
 int32_t starstruck_x64_spawn_reap_exited(
@@ -332,26 +470,16 @@ int32_t starstruck_x64_spawn_reap_exited(
     for (i = 0U; i < STARSTRUCK_X64_SPAWN_MAX_CHILDREN; ++i) {
         struct starstruck_x64_spawned_program *record = spawner->children[i];
         uint64_t status = 0U;
-        int status_valid = 0;
 
-        if (record == NULL || record->broken != 0U ||
+        if (record == NULL || record->broken != 0U || record->reaped != 0U ||
             !starstruck_x64_scheduler_get_exit_status(
                 spawner->scheduler, record->task_id, &status))
             continue;
-
-        if (starstruck_x64_user_process_reap(spawner->scheduler,
-                &record->process, record->task_id, spawner->release,
-                spawner->release_context, &status, &status_valid) !=
-                STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
-            status_valid != 1 ||
-            !starstruck_address_space_destroy(&record->space)) {
-            record->broken = 1U;
+        if (!finish_child(spawner, record))
             return STARSTRUCK_X64_SPAWN_EIO;
-        }
         *task_id_out = record->task_id;
-        *status_out = status;
-        spawner->children[i] = NULL;
-        if (!record_free(spawner, record))
+        *status_out = record->exit_status;
+        if (!free_if_done(spawner, i))
             return STARSTRUCK_X64_SPAWN_EIO;
         return 1;
     }

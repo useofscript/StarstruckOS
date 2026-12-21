@@ -23,20 +23,30 @@ _Static_assert(STARSTRUCK_X64_CHANNEL_RIGHTS <= 0xFFU,
 int starstruck_x64_kernel_object_retain(
     void *context, uint32_t kind, uint32_t object)
 {
-    if (context == NULL || kind != STARSTRUCK_X64_OBJECT_KIND_CHANNEL)
+    const struct starstruck_x64_kernel_objects *objects = context;
+
+    if (objects == NULL)
         return 0;
-    return starstruck_rust_channel_retain(
-        (struct starstruck_channel_pool *)context, object) ==
-        STARSTRUCK_CHANNEL_OK;
+    if (kind == STARSTRUCK_X64_OBJECT_KIND_CHANNEL && objects->channels != NULL)
+        return starstruck_rust_channel_retain(objects->channels, object) ==
+            STARSTRUCK_CHANNEL_OK;
+    if (kind == STARSTRUCK_X64_OBJECT_KIND_PROCESS && objects->spawner != NULL)
+        return starstruck_x64_spawn_object_retain(objects->spawner, object);
+    return 0;
 }
 
 void starstruck_x64_kernel_object_release(
     void *context, uint32_t kind, uint32_t object)
 {
-    if (context == NULL || kind != STARSTRUCK_X64_OBJECT_KIND_CHANNEL)
+    const struct starstruck_x64_kernel_objects *objects = context;
+
+    if (objects == NULL)
         return;
-    (void)starstruck_rust_channel_release(
-        (struct starstruck_channel_pool *)context, object);
+    if (kind == STARSTRUCK_X64_OBJECT_KIND_CHANNEL && objects->channels != NULL)
+        (void)starstruck_rust_channel_release(objects->channels, object);
+    else if (kind == STARSTRUCK_X64_OBJECT_KIND_PROCESS &&
+             objects->spawner != NULL)
+        starstruck_x64_spawn_object_release(objects->spawner, object);
 }
 
 static int syscall_current_process_valid(
@@ -251,11 +261,37 @@ static int64_t syscall_duplicate(
     return (int64_t)new_handle;
 }
 
+/*
+ * The kernel's own object callbacks are set, with a context whose part for
+ * this kind is the object store the call works on, so a later close drops
+ * the reference in the store the handle came from.
+ */
+static const struct starstruck_x64_kernel_objects *syscall_kernel_objects(
+    const struct starstruck_x64_syscall_context *context)
+{
+    if (!syscall_object_ops_ready(context) ||
+        context->retain_object != starstruck_x64_kernel_object_retain ||
+        context->release_object != starstruck_x64_kernel_object_release)
+        return NULL;
+    return (const struct starstruck_x64_kernel_objects *)context->object_context;
+}
+
 static int syscall_channels_ready(
     const struct starstruck_x64_syscall_context *context)
 {
-    return syscall_object_ops_ready(context) && context->channels != NULL &&
-        context->object_context == (void *)context->channels;
+    const struct starstruck_x64_kernel_objects *objects =
+        syscall_kernel_objects(context);
+    return objects != NULL && context->channels != NULL &&
+        objects->channels == context->channels;
+}
+
+static int syscall_processes_ready(
+    const struct starstruck_x64_syscall_context *context)
+{
+    const struct starstruck_x64_kernel_objects *objects =
+        syscall_kernel_objects(context);
+    return objects != NULL && context->spawner != NULL &&
+        objects->spawner == context->spawner;
 }
 
 static int64_t syscall_channel_create(
@@ -407,20 +443,81 @@ static int64_t syscall_spawn(
 {
     struct starstruck_handle_table *table;
     uint64_t task_id = 0U;
+    uint32_t object = 0U;
+    uint32_t handle = 0U;
     int64_t checked;
+    int32_t live;
+    int32_t result;
 
-    if (context->spawner == NULL)
+    if (!syscall_processes_ready(context))
         return -STARSTRUCK_SYSCALL_ENOSYS;
     checked = starstruck_rust_syscall_spawn_check(
         image, image_size, handles, handle_count);
     if (checked != 0)
         return checked;
     table = starstruck_x64_user_process_handles(process);
-    if (handle_count != 0U && table == NULL)
-        return -STARSTRUCK_SYSCALL_EBADF;
-    return starstruck_x64_spawn_from_user(context->spawner,
+    if (table == NULL)
+        return -STARSTRUCK_SYSCALL_EMFILE;
+    /* The new process handle needs a free slot once the passed ones leave. */
+    live = starstruck_rust_handle_table_validate(table);
+    if (live < 0)
+        return -STARSTRUCK_SYSCALL_EINVAL;
+    if (handle_count == 0U && live >= (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS)
+        return -STARSTRUCK_SYSCALL_EMFILE;
+
+    result = starstruck_x64_spawn_from_user(context->spawner,
         starstruck_x64_user_process_address_space(process), table,
-        image, (size_t)image_size, handles, (size_t)handle_count, &task_id);
+        image, (size_t)image_size, handles, (size_t)handle_count, &task_id,
+        &object);
+    if (result != 0)
+        return result;
+    if (starstruck_rust_handle_insert(table, STARSTRUCK_X64_OBJECT_KIND_PROCESS,
+            STARSTRUCK_X64_PROCESS_RIGHTS, object, &handle) != STARSTRUCK_HANDLE_OK) {
+        /* Checked above, so not expected: the child runs on, unheld. */
+        starstruck_x64_spawn_object_release(context->spawner, object);
+        return -STARSTRUCK_SYSCALL_EMFILE;
+    }
+    return (int64_t)handle;
+}
+
+static int64_t syscall_process_wait(
+    struct starstruck_x64_syscall_context *context,
+    struct starstruck_x64_user_process *process,
+    uint64_t user_handle,
+    uint64_t status_out)
+{
+    struct starstruck_address_space *space;
+    struct starstruck_handle_table *table;
+    uint64_t status = 0U;
+    uint32_t object = 0U;
+    int64_t checked;
+    int32_t result;
+
+    if (!syscall_processes_ready(context))
+        return -STARSTRUCK_SYSCALL_ENOSYS;
+    checked = starstruck_rust_syscall_process_wait_check(user_handle, status_out);
+    if (checked < 0)
+        return checked;
+    space = starstruck_x64_user_process_address_space(process);
+    /* Check the status buffer first so a bad one never loses the status. */
+    if (!starstruck_address_space_user_range_accessible(
+            space, status_out, sizeof(status), STARSTRUCK_VMM_USER_ACCESS_WRITE))
+        return -STARSTRUCK_SYSCALL_EFAULT;
+    table = starstruck_x64_user_process_handles(process);
+    if (table == NULL)
+        return -STARSTRUCK_SYSCALL_EBADF;
+    result = starstruck_rust_handle_lookup(table, (uint32_t)checked,
+        STARSTRUCK_X64_OBJECT_KIND_PROCESS, STARSTRUCK_X64_PROCESS_RIGHT_WAIT,
+        &object);
+    if (result != STARSTRUCK_HANDLE_OK)
+        return result;
+    result = starstruck_x64_spawn_object_wait(context->spawner, object, &status);
+    if (result != 0)
+        return result;
+    if (!starstruck_address_space_copy_to_user(
+            space, status_out, &status, sizeof(status)))
+        return -STARSTRUCK_SYSCALL_EFAULT;
+    return 0;
 }
 
 int starstruck_x64_syscall_dispatch(
@@ -468,6 +565,9 @@ int starstruck_x64_syscall_dispatch(
     case STARSTRUCK_X64_SYSCALL_KIND_SPAWN:
         result = syscall_spawn(context, process,
             frame->rdi, frame->rsi, frame->rdx, frame->r10);
+        break;
+    case STARSTRUCK_X64_SYSCALL_KIND_PROCESS_WAIT:
+        result = syscall_process_wait(context, process, frame->rdi, frame->rsi);
         break;
     default:
         result = -STARSTRUCK_SYSCALL_ENOSYS;

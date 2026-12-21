@@ -17,6 +17,7 @@
 #define STARSTRUCK_X64_SYSCALL_CHANNEL_SEND 6U
 #define STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE 7U
 #define STARSTRUCK_X64_SYSCALL_SPAWN 8U
+#define STARSTRUCK_X64_SYSCALL_PROCESS_WAIT 9U
 #define STARSTRUCK_X64_SYSCALL_MAX_WRITE 4096U
 
 /* Kernel object kinds held in handles, and the rights of a channel handle. */
@@ -25,10 +26,24 @@
 #define STARSTRUCK_X64_CHANNEL_RIGHT_RECEIVE 0x2U
 #define STARSTRUCK_X64_CHANNEL_RIGHTS \
     (STARSTRUCK_X64_CHANNEL_RIGHT_SEND | STARSTRUCK_X64_CHANNEL_RIGHT_RECEIVE)
+/* A child program, as its parent sees it after spawn. */
+#define STARSTRUCK_X64_OBJECT_KIND_PROCESS 2U
+#define STARSTRUCK_X64_PROCESS_RIGHT_WAIT 0x1U
+#define STARSTRUCK_X64_PROCESS_RIGHTS STARSTRUCK_X64_PROCESS_RIGHT_WAIT
 
 struct starstruck_channel_pool;
 struct starstruck_handle_table;
 struct starstruck_x64_spawner;
+
+/*
+ * The kernel objects a handle can name, as one context for the kernel's
+ * object callbacks: channels live in the pool, child programs in the
+ * spawner. Either may be NULL; handles of that kind are then refused.
+ */
+struct starstruck_x64_kernel_objects {
+    struct starstruck_channel_pool *channels;
+    struct starstruck_x64_spawner *spawner;
+};
 
 typedef int (*starstruck_x64_syscall_write_fn)(
     void *context, const char *bytes, size_t length);
@@ -65,10 +80,10 @@ struct starstruck_x64_syscall_context {
 };
 
 /*
- * The kernel's object callbacks: context is the channel pool. retain returns
- * non-zero on success; unknown kinds are refused. Use these as
- * retain_object/release_object, and release also as the process-teardown
- * callback.
+ * The kernel's object callbacks: context is a struct
+ * starstruck_x64_kernel_objects. retain returns non-zero on success; unknown
+ * kinds are refused. Use these as retain_object/release_object, and release
+ * also as the process-teardown callback.
  */
 int starstruck_x64_kernel_object_retain(
     void *context, uint32_t kind, uint32_t object);

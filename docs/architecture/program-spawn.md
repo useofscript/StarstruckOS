@@ -58,9 +58,21 @@ keep interrupts off and the scheduler's record of the active root correct,
 and switch back before the call returns. The image and handle list are
 copied out of the caller's memory before the switch.
 
-The child's task id stays inside the kernel; the program only learns
-whether the start worked. Talking to the child goes through the channels
-it was given. For now the kernel reaps exited children itself.
+`spawn` returns a process handle (kind 2, right `WAIT`) for the child.
+`process_wait(handle, status_out)` (system call 9) stores the child's exit
+status (a u64) and returns 0 once the child has ended, reaping it then if
+the kernel has not yet; while it runs it returns `-EAGAIN` (there is no
+sleeping wait yet, so a program yields and asks again). The status buffer
+is checked before the child is touched, so a bad buffer never loses the
+status. The child's task id stays inside the kernel.
+
+A child record stays until both have happened: the child has been reaped
+(by the parent's wait or by the kernel's reaper) and the last handle to it
+is closed. Until then it holds only its two record pages; the child's
+address space and stack are already gone. A child whose handles are all
+closed while it runs keeps running and is freed when the kernel reaps it.
+Process object ids carry the slot's generation, so an old handle can never
+reach a later child in the same slot.
 
 ## Memory
 
@@ -72,8 +84,10 @@ spawner and about 3.4 KB of code.
 
 ## Next steps
 
-1. Reap exited children automatically while the system runs (today the
-   boot smokes reap them), and let a parent learn when its child exits (for
-   example through a channel or a wait call).
-2. Start programs from files on disk once Storage can hand the kernel a
+1. Run programs after boot, not only in boot tests: the kernel's idle loop
+   should run ready programs and reap exited children, and a timer should
+   stop a program that never yields.
+2. A sleeping `process_wait` (and channel receive) once the scheduler can
+   put a task to sleep until something happens.
+3. Start programs from files on disk once Storage can hand the kernel a
    file, instead of only from an image in memory.
