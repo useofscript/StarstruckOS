@@ -816,7 +816,7 @@ $(BUILD)/kernel64-desktop-layout.o: kernel/x86_64/desktop_layout.c kernel/x86_64
 $(BUILD)/kernel64-explorer-paging.o: kernel/x86_64/explorer_paging.c kernel/x86_64/explorer_paging.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/kernel64-desktop-manager.o: kernel/x86_64/desktop_manager.c kernel/x86_64/desktop_manager.h kernel/x86_64/desktop_layout.h kernel/x86_64/pointer.h | $(BUILD)
+$(BUILD)/kernel64-desktop-manager.o: kernel/x86_64/desktop_manager.c kernel/x86_64/desktop_apps.h kernel/x86_64/desktop_manager.h kernel/x86_64/desktop_layout.h kernel/x86_64/pointer.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
 $(BUILD)/kernel64-settings-app.o: kernel/x86_64/settings_app.c kernel/x86_64/settings_app.h kernel/x86_64/mascot.h kernel/x86_64/renderer2d.h kernel/x86_64/desktop_layout.h boot/include/boot_info.h | $(BUILD)

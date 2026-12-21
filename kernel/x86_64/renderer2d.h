@@ -40,6 +40,8 @@ struct starstruck_renderer2d {
      */
     uint8_t taskbar_apps[STARSTRUCK_DESKTOP_DOCK_SLOTS];
     uint32_t taskbar_count;
+    /* Right-click menu row under the pointer (1-4), or 0. */
+    uint32_t hover_context;
 };
 
 /* App ids the taskbar can show: Files 1 to Notepad 8 (desktop_manager.h). */
@@ -191,6 +193,23 @@ void starstruck_renderer2d_app_window(
     const char *browser_content,
     size_t browser_content_length,
     uint8_t browser_address_focus);
+/*
+ * The desktop's right-click menu at the layout's rectangles; nothing when
+ * it is closed. The row under the pointer (set_context_hover) is lit.
+ */
+void starstruck_renderer2d_context_menu(
+    struct starstruck_renderer2d *renderer,
+    const struct starstruck_desktop_layout *layout);
+/* Row 1-4 of the right-click menu under the pointer, or 0 for none. */
+void starstruck_renderer2d_set_context_hover(
+    struct starstruck_renderer2d *renderer, uint32_t row);
+/*
+ * Aero Snap's see-through preview of where a dragged window will land if
+ * it is let go now. Drawn under the dragged window.
+ */
+void starstruck_renderer2d_snap_preview(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height);
 /*
  * The name of the app on taskbar button `slot`, in a small dark label just
  * above the button, as Windows shows while the pointer rests on it. Draw it

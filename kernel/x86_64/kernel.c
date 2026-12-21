@@ -2329,6 +2329,15 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
         starstruck_renderer2d_set_hover_control(target,
             desktop_hover_control(starstruck_desktop_hover));
     }
+    /* Aero Snap: where the dragged window lands if it is let go now. */
+    if (starstruck_desktop_manager_state.dragging != 0U) {
+        struct starstruck_desktop_rect snap;
+        if (starstruck_desktop_manager_snap_rect(
+                &starstruck_desktop_layout_state,
+                starstruck_desktop_manager_state.snap, &snap))
+            starstruck_renderer2d_snap_preview(target, snap.x, snap.y,
+                snap.width, snap.height);
+    }
     if (starstruck_desktop_manager_state.window_visible != 0U)
         desktop_draw_app_window(target,
             starstruck_desktop_manager_state.active_app,
@@ -2340,6 +2349,13 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
             starstruck_desktop_layout_state.audio_menu.x,
             starstruck_desktop_layout_state.audio_menu.y,
             &starstruck_audio_menu_state);
+    /* The right-click menu, with the row under the pointer lit. */
+    starstruck_renderer2d_set_context_hover(target,
+        starstruck_desktop_hover >= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0 &&
+        starstruck_desktop_hover <= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_3 ?
+            (uint32_t)(starstruck_desktop_hover -
+                STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0) + 1U : 0U);
+    starstruck_renderer2d_context_menu(target, &starstruck_desktop_layout_state);
     /* The name of the taskbar button under the pointer, on top of it all. */
     starstruck_renderer2d_taskbar_tooltip(target,
         &starstruck_desktop_layout_state,
@@ -2388,6 +2404,8 @@ static void desktop_redraw(void)
  * already queued, or another glass surface reaching into that area), queue
  * a full redraw instead.
  */
+static void desktop_add_damage(const struct starstruck_desktop_rect *area);
+
 static void desktop_redraw_hover_area(enum starstruck_desktop_hit target)
 {
     struct starstruck_renderer2d *back = &starstruck_desktop_back_renderer;
@@ -2401,6 +2419,13 @@ static void desktop_redraw_hover_area(enum starstruck_desktop_hit target)
         starstruck_desktop_manager_ready == 0U ||
         starstruck_desktop_redraw_pending != 0U)
         return;
+    /* A right-click menu row: redraw the (solid) menu alone. */
+    if (target >= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0 &&
+        target <= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_3) {
+        if (layout->context_menu_open != 0U)
+            desktop_add_damage(&layout->context_menu);
+        return;
+    }
     if (target == STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE ||
         target == STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE ||
         target == STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE)
@@ -2503,7 +2528,7 @@ struct desktop_window_shape {
     enum starstruck_desktop_app active_app;
     uint32_t open_apps;
     uint32_t width, height;
-    uint8_t visible, minimized, maximized;
+    uint8_t visible, minimized, maximized, resizing;
 };
 
 static void desktop_window_shape_read(struct desktop_window_shape *shape)
@@ -2517,13 +2542,17 @@ static void desktop_window_shape_read(struct desktop_window_shape *shape)
     shape->visible = m->window_visible;
     shape->minimized = m->minimized;
     shape->maximized = m->maximized;
+    shape->resizing = m->resizing;
 }
 
 static int desktop_window_shape_same(
     const struct desktop_window_shape *a, const struct desktop_window_shape *b)
 {
+    /* A resize in progress changes the size on purpose; the pointer
+     * code queues the area it needs. */
     return a->active_app == b->active_app && a->open_apps == b->open_apps &&
-        a->width == b->width && a->height == b->height &&
+        ((a->width == b->width && a->height == b->height) ||
+         (a->resizing != 0U && b->resizing != 0U)) &&
         a->visible == b->visible && a->minimized == b->minimized &&
         a->maximized == b->maximized;
 }
@@ -2894,7 +2923,8 @@ static void desktop_pointer_event(
 {
     enum starstruck_desktop_app previous_app;
     struct starstruck_desktop_rect window_before;
-    uint8_t was_dragging, was_visible;
+    uint8_t was_dragging, was_resizing = 0U, was_visible;
+    uint8_t snap_before = STARSTRUCK_DESKTOP_SNAP_NONE;
     uint32_t was_open = 0U;
     int changed = 0;
     (void)context;
@@ -2915,6 +2945,8 @@ static void desktop_pointer_event(
         previous_app = starstruck_desktop_manager_state.active_app;
         window_before = starstruck_desktop_manager_state.window;
         was_dragging = starstruck_desktop_manager_state.dragging;
+        was_resizing = starstruck_desktop_manager_state.resizing;
+        snap_before = starstruck_desktop_manager_state.snap;
         was_visible = starstruck_desktop_manager_state.window_visible;
         was_open = starstruck_desktop_manager_open_apps(
             &starstruck_desktop_manager_state);
@@ -3030,9 +3062,22 @@ static void desktop_pointer_event(
          * and where it is now (a full redraw costs far more on slow
          * machines). Ending the drag still does a full redraw.
          */
+        /*
+         * A resize step: the same, since the window only grows or shrinks
+         * inside the area of both rectangles.
+         */
+        if (changed != 0 && was_resizing != 0U && was_visible != 0U &&
+            starstruck_desktop_manager_state.resizing != 0U &&
+            starstruck_desktop_manager_state.window_visible != 0U &&
+            previous_app == starstruck_desktop_manager_state.active_app) {
+            desktop_add_window_move_damage(&window_before,
+                &starstruck_desktop_manager_state.window);
+            return;
+        }
         if (changed != 0 && was_dragging != 0U && was_visible != 0U &&
             starstruck_desktop_manager_state.dragging != 0U &&
             starstruck_desktop_manager_state.window_visible != 0U &&
+            starstruck_desktop_manager_state.snap == snap_before &&
             previous_app == starstruck_desktop_manager_state.active_app &&
             window_before.width ==
                 starstruck_desktop_manager_state.window.width &&
@@ -3357,10 +3402,13 @@ static void desktop_keyboard_event(
         return;
     }
 
-    /* Esc closes an open start menu or sound menu before anything else. */
+    /* Esc closes an open menu (start, sound, right-click) before anything. */
     if (event->scancode == 0x01U && event->extended == 0U &&
         (starstruck_desktop_layout_state.audio_menu_open != 0U ||
-         starstruck_desktop_layout_state.start_menu_open != 0U)) {
+         starstruck_desktop_layout_state.start_menu_open != 0U ||
+         starstruck_desktop_layout_state.context_menu_open != 0U)) {
+        starstruck_desktop_layout_close_context_menu(
+            &starstruck_desktop_layout_state);
         (void)starstruck_desktop_layout_set_audio_menu_open(
             &starstruck_desktop_layout_state, 0U);
         (void)starstruck_desktop_layout_set_start_menu_open(
@@ -3806,6 +3854,34 @@ static void desktop_sync_terminal_focus(void)
             &starstruck_event_loop_state, want);
 }
 
+/*
+ * Act on a row of the desktop's right-click menu: open the Terminal, or
+ * Settings at Personalization, System (the display) or About.
+ */
+static void desktop_context_request(void)
+{
+    uint8_t request = starstruck_desktop_manager_state.context_request;
+    uint32_t was_open = starstruck_desktop_manager_open_apps(
+        &starstruck_desktop_manager_state);
+    enum starstruck_desktop_app app = STARSTRUCK_DESKTOP_APP_SETTINGS;
+    starstruck_desktop_manager_state.context_request =
+        STARSTRUCK_DESKTOP_CONTEXT_NONE;
+    if (request == STARSTRUCK_DESKTOP_CONTEXT_TERMINAL)
+        app = STARSTRUCK_DESKTOP_APP_TERMINAL;
+    else if (request == STARSTRUCK_DESKTOP_CONTEXT_PERSONALIZE)
+        starstruck_settings_app.page = STARSTRUCK_SETTINGS_PAGE_PERSONALIZATION;
+    else if (request == STARSTRUCK_DESKTOP_CONTEXT_DISPLAY)
+        starstruck_settings_app.page = STARSTRUCK_SETTINGS_PAGE_SYSTEM;
+    else if (request == STARSTRUCK_DESKTOP_CONTEXT_ABOUT)
+        starstruck_settings_app.page = STARSTRUCK_SETTINGS_PAGE_ABOUT;
+    else
+        return;
+    if (starstruck_desktop_manager_launch_app(&starstruck_desktop_manager_state,
+            &starstruck_desktop_layout_state, app))
+        desktop_focus_changed(was_open);
+    starstruck_desktop_redraw_pending = 1U;
+}
+
 static uint64_t desktop_event_task(void *context)
 {
     size_t processed;
@@ -3833,6 +3909,9 @@ static uint64_t desktop_event_task(void *context)
         if (starstruck_desktop_manager_state.power_request !=
             STARSTRUCK_DESKTOP_POWER_NONE)
             desktop_power_request();
+        if (starstruck_desktop_manager_state.context_request !=
+            STARSTRUCK_DESKTOP_CONTEXT_NONE)
+            desktop_context_request();
         desktop_window_shape_read(&after);
         if (!desktop_window_shape_same(&before, &after))
             starstruck_desktop_redraw_pending = 1U;

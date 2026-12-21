@@ -1,4 +1,5 @@
 #include "desktop_manager.h"
+#include "desktop_apps.h"
 
 static int set_window(
     struct starstruck_desktop_manager *manager,
@@ -103,6 +104,8 @@ static int load_app(struct starstruck_desktop_manager *manager,
     slot->minimized = 0U;
     manager->window_visible = 1U;
     manager->dragging = 0U;
+    manager->resizing = 0U;
+    manager->snap = STARSTRUCK_DESKTOP_SNAP_NONE;
     return 1;
 }
 
@@ -141,6 +144,8 @@ static void focus_next(struct starstruck_desktop_manager *manager,
     }
     manager->window_visible = 0U;
     manager->dragging = 0U;
+    manager->resizing = 0U;
+    manager->snap = STARSTRUCK_DESKTOP_SNAP_NONE;
     starstruck_desktop_layout_hide_window(layout);
 }
 
@@ -157,6 +162,8 @@ static void close_active(struct starstruck_desktop_manager *manager,
     manager->minimized = 0U;
     manager->maximized = 0U;
     manager->dragging = 0U;
+    manager->resizing = 0U;
+    manager->snap = STARSTRUCK_DESKTOP_SNAP_NONE;
     manager->active_app = STARSTRUCK_DESKTOP_APP_NONE;
     focus_next(manager, layout);
     if (manager->active_app == STARSTRUCK_DESKTOP_APP_NONE ||
@@ -207,6 +214,7 @@ int starstruck_desktop_manager_init(
     }
     manager->home_window = layout->window;
     manager->power_request = STARSTRUCK_DESKTOP_POWER_NONE;
+    manager->context_request = STARSTRUCK_DESKTOP_CONTEXT_NONE;
     refresh_taskbar(manager, 0);
     manager->window = layout->window;
     manager->restore_window = layout->window;
@@ -217,10 +225,18 @@ int starstruck_desktop_manager_init(
     manager->title_press_x = 0;
     manager->title_press_y = 0;
     manager->title_press_valid = 0U;
+    manager->resizing = 0U;
+    manager->resize_edges = 0U;
+    manager->resize_start = manager->window;
+    manager->resize_press_x = 0;
+    manager->resize_press_y = 0;
+    manager->snap = STARSTRUCK_DESKTOP_SNAP_NONE;
     manager->window_visible = 1U;
     manager->minimized = 0U;
     manager->maximized = 0U;
     manager->dragging = 0U;
+    manager->resizing = 0U;
+    manager->snap = STARSTRUCK_DESKTOP_SNAP_NONE;
     return 1;
 }
 
@@ -329,6 +345,146 @@ static int move_window(
         manager->window.width, manager->window.height);
 }
 
+/* The maximized window's place: the screen, 16 px in, above the shelf. */
+static struct starstruck_desktop_rect work_area(
+    const struct starstruck_desktop_layout *layout)
+{
+    struct starstruck_desktop_rect area = {
+        16, 16, layout->width - 32U,
+        layout->height - 32U - STARSTRUCK_DESKTOP_SHELF_HEIGHT -
+            STARSTRUCK_DESKTOP_SHELF_MARGIN
+    };
+    return area;
+}
+
+int starstruck_desktop_manager_snap_rect(
+    const struct starstruck_desktop_layout *layout, uint32_t snap,
+    struct starstruck_desktop_rect *out)
+{
+    struct starstruck_desktop_rect area;
+    uint32_t half;
+    if (layout == 0 || out == 0 || snap == STARSTRUCK_DESKTOP_SNAP_NONE ||
+        snap > STARSTRUCK_DESKTOP_SNAP_MAXIMIZE || layout->width < 160U ||
+        layout->height < 160U)
+        return 0;
+    area = work_area(layout);
+    if (snap == STARSTRUCK_DESKTOP_SNAP_MAXIMIZE) {
+        *out = area;
+        return 1;
+    }
+    /* Two halves with the same 16 px gap between them as at the sides. */
+    half = (area.width - 16U) / 2U;
+    out->x = snap == STARSTRUCK_DESKTOP_SNAP_LEFT ? area.x :
+        area.x + (int32_t)area.width - (int32_t)half;
+    out->y = area.y;
+    out->width = half;
+    out->height = area.height;
+    return 1;
+}
+
+uint32_t starstruck_desktop_manager_resize_edges_at(
+    const struct starstruck_desktop_manager *manager, int32_t x, int32_t y)
+{
+    const struct starstruck_desktop_rect *w;
+    int64_t left, right, top, bottom;
+    uint32_t edges = 0U;
+    if (manager == 0 || manager->window_visible == 0U ||
+        manager->minimized != 0U || manager->maximized != 0U)
+        return 0U;
+    w = &manager->window;
+    left = w->x;
+    top = w->y;
+    right = (int64_t)w->x + w->width;
+    bottom = (int64_t)w->y + w->height;
+    /* Outside the band entirely: nothing to grab. */
+    if (x < left - STARSTRUCK_DESKTOP_RESIZE_OUTSIDE ||
+        x >= right + STARSTRUCK_DESKTOP_RESIZE_OUTSIDE ||
+        y < top - STARSTRUCK_DESKTOP_RESIZE_OUTSIDE ||
+        y >= bottom + STARSTRUCK_DESKTOP_RESIZE_OUTSIDE)
+        return 0U;
+    if (x < left + STARSTRUCK_DESKTOP_RESIZE_INSIDE)
+        edges |= STARSTRUCK_DESKTOP_RESIZE_LEFT;
+    else if (x >= right - STARSTRUCK_DESKTOP_RESIZE_INSIDE)
+        edges |= STARSTRUCK_DESKTOP_RESIZE_RIGHT;
+    if (y < top)
+        edges |= STARSTRUCK_DESKTOP_RESIZE_TOP;
+    else if (y >= bottom - STARSTRUCK_DESKTOP_RESIZE_INSIDE)
+        edges |= STARSTRUCK_DESKTOP_RESIZE_BOTTOM;
+    return edges;
+}
+
+static int resize_window(struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout,
+    const struct starstruck_pointer_state *pointer)
+{
+    const struct starstruck_desktop_rect *start = &manager->resize_start;
+    int64_t dx = (int64_t)pointer->x - manager->resize_press_x;
+    int64_t dy = (int64_t)pointer->y - manager->resize_press_y;
+    int64_t left = start->x, top = start->y;
+    int64_t right = (int64_t)start->x + start->width;
+    int64_t bottom = (int64_t)start->y + start->height;
+    struct starstruck_desktop_rect next;
+    uint8_t edges = manager->resize_edges;
+
+    if ((edges & STARSTRUCK_DESKTOP_RESIZE_LEFT) != 0U) {
+        left += dx;
+        if (left < 0)
+            left = 0;
+        if (right - left < STARSTRUCK_DESKTOP_MIN_WINDOW_WIDTH)
+            left = right - STARSTRUCK_DESKTOP_MIN_WINDOW_WIDTH;
+    }
+    if ((edges & STARSTRUCK_DESKTOP_RESIZE_RIGHT) != 0U) {
+        right += dx;
+        if (right > (int64_t)layout->width)
+            right = layout->width;
+        if (right - left < STARSTRUCK_DESKTOP_MIN_WINDOW_WIDTH)
+            right = left + STARSTRUCK_DESKTOP_MIN_WINDOW_WIDTH;
+    }
+    if ((edges & STARSTRUCK_DESKTOP_RESIZE_TOP) != 0U) {
+        top += dy;
+        if (top < 0)
+            top = 0;
+        if (bottom - top < STARSTRUCK_DESKTOP_MIN_WINDOW_HEIGHT)
+            top = bottom - STARSTRUCK_DESKTOP_MIN_WINDOW_HEIGHT;
+    }
+    if ((edges & STARSTRUCK_DESKTOP_RESIZE_BOTTOM) != 0U) {
+        bottom += dy;
+        if (bottom > (int64_t)layout->height)
+            bottom = layout->height;
+        if (bottom - top < STARSTRUCK_DESKTOP_MIN_WINDOW_HEIGHT)
+            bottom = top + STARSTRUCK_DESKTOP_MIN_WINDOW_HEIGHT;
+    }
+    /* A window that started smaller than the minimum keeps its size. */
+    if (left < 0 || top < 0 || right > (int64_t)layout->width ||
+        bottom > (int64_t)layout->height)
+        return 0;
+    next.x = (int32_t)left;
+    next.y = (int32_t)top;
+    next.width = (uint32_t)(right - left);
+    next.height = (uint32_t)(bottom - top);
+    if (next.x == manager->window.x && next.y == manager->window.y &&
+        next.width == manager->window.width &&
+        next.height == manager->window.height)
+        return 0;
+    if (!set_window(manager, layout, next))
+        return 0;
+    manager->restore_window = next;
+    return 1;
+}
+
+/* Which snap a title-bar drag with the pointer here would end in. */
+static uint8_t snap_at(const struct starstruck_desktop_layout *layout,
+    const struct starstruck_pointer_state *pointer)
+{
+    if (pointer->y <= 0)
+        return STARSTRUCK_DESKTOP_SNAP_MAXIMIZE;
+    if (pointer->x <= 0)
+        return STARSTRUCK_DESKTOP_SNAP_LEFT;
+    if (pointer->x >= (int32_t)layout->width - 1)
+        return STARSTRUCK_DESKTOP_SNAP_RIGHT;
+    return STARSTRUCK_DESKTOP_SNAP_NONE;
+}
+
 static int toggle_maximize(struct starstruck_desktop_manager *manager,
     struct starstruck_desktop_layout *layout)
 {
@@ -340,15 +496,7 @@ static int toggle_maximize(struct starstruck_desktop_manager *manager,
     }
     manager->restore_window = manager->window;
     manager->maximized = 1U;
-    {
-        struct starstruck_desktop_rect maximized = {
-            /* Fill the screen down to 16 pixels above the shelf. */
-            16, 16, layout->width - 32U,
-            layout->height - 32U - STARSTRUCK_DESKTOP_SHELF_HEIGHT -
-                STARSTRUCK_DESKTOP_SHELF_MARGIN
-        };
-        return set_window(manager, layout, maximized);
-    }
+    return set_window(manager, layout, work_area(layout));
 }
 
 int starstruck_desktop_manager_toggle_maximize(
@@ -358,6 +506,8 @@ int starstruck_desktop_manager_toggle_maximize(
     if (manager == 0 || layout == 0)
         return 0;
     manager->dragging = 0U;
+    manager->resizing = 0U;
+    manager->snap = STARSTRUCK_DESKTOP_SNAP_NONE;
     return toggle_maximize(manager, layout);
 }
 
@@ -379,6 +529,8 @@ int starstruck_desktop_manager_toggle_start(
     if (manager == 0 || layout == 0)
         return 0;
     manager->dragging = 0U;
+    manager->resizing = 0U;
+    manager->snap = STARSTRUCK_DESKTOP_SNAP_NONE;
     (void)starstruck_desktop_layout_set_audio_menu_open(layout, 0U);
     (void)starstruck_desktop_layout_set_start_menu_open(layout,
         layout->start_menu_open == 0U ? 1U : 0U);
@@ -397,14 +549,70 @@ int starstruck_desktop_manager_handle_pointer(
     if (manager == 0 || layout == 0 || event == 0 || pointer == 0)
         return 0;
 
-    if (manager->dragging != 0U) {
+    if (manager->resizing != 0U) {
         if ((event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) == 0U) {
-            manager->dragging = 0U;
+            manager->resizing = 0U;
             return 1;
         }
         if (event->delta_x != 0 || event->delta_y != 0)
-            return move_window(manager, layout, pointer);
+            return resize_window(manager, layout, pointer);
         return 0;
+    }
+
+    if (manager->dragging != 0U) {
+        if ((event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) == 0U) {
+            uint8_t snap = manager->snap;
+            struct starstruck_desktop_rect place;
+            manager->dragging = 0U;
+            manager->snap = STARSTRUCK_DESKTOP_SNAP_NONE;
+            /* Let go at an edge: snap to that half, or maximize. */
+            if (snap == STARSTRUCK_DESKTOP_SNAP_MAXIMIZE) {
+                if (manager->maximized == 0U)
+                    (void)toggle_maximize(manager, layout);
+            } else if (snap != STARSTRUCK_DESKTOP_SNAP_NONE &&
+                       starstruck_desktop_manager_snap_rect(layout, snap,
+                           &place) &&
+                       set_window(manager, layout, place)) {
+                manager->maximized = 0U;
+                manager->restore_window = place;
+            }
+            return 1;
+        }
+        if (event->delta_x != 0 || event->delta_y != 0) {
+            uint8_t snap = snap_at(layout, pointer);
+            int moved = move_window(manager, layout, pointer);
+            if (snap != manager->snap) {
+                manager->snap = snap;
+                return 1;
+            }
+            return moved;
+        }
+        return 0;
+    }
+
+    /*
+     * Right-click on the empty desktop opens its menu there; a right-click
+     * anywhere else closes menus that are open, as on Windows.
+     */
+    if ((event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_RIGHT) != 0U &&
+        (event->buttons & STARSTRUCK_MOUSE_BUTTON_RIGHT) != 0U) {
+        int was_menu = layout->context_menu_open != 0U ||
+            layout->start_menu_open != 0U || layout->audio_menu_open != 0U;
+        hit = starstruck_desktop_hit_test(layout, pointer->x, pointer->y);
+        starstruck_desktop_layout_close_context_menu(layout);
+        (void)starstruck_desktop_layout_set_start_menu_open(layout, 0U);
+        (void)starstruck_desktop_layout_set_audio_menu_open(layout, 0U);
+        if ((hit == STARSTRUCK_DESKTOP_HIT_NONE ||
+             hit == STARSTRUCK_DESKTOP_HIT_CONTEXT_MENU ||
+             (hit >= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0 &&
+              hit <= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_3)) &&
+            background_at(manager, pointer->x, pointer->y) ==
+                STARSTRUCK_DESKTOP_APP_NONE &&
+            starstruck_desktop_manager_resize_edges_at(manager, pointer->x,
+                pointer->y) == 0U)
+            return starstruck_desktop_layout_open_context_menu(layout,
+                pointer->x, pointer->y) || was_menu;
+        return was_menu;
     }
 
     if ((event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) == 0U)
@@ -414,6 +622,19 @@ int starstruck_desktop_manager_handle_pointer(
 
     hit = starstruck_desktop_hit_test(layout, pointer->x, pointer->y);
     app = app_for_hit(manager, layout, hit);
+
+    if (layout->context_menu_open != 0U) {
+        /* A row is chosen; a press anywhere else only closes the menu. */
+        if (hit == STARSTRUCK_DESKTOP_HIT_CONTEXT_MENU)
+            return 0;
+        starstruck_desktop_layout_close_context_menu(layout);
+        if (hit >= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0 &&
+            hit <= STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_3)
+            manager->context_request = (uint8_t)(
+                STARSTRUCK_DESKTOP_CONTEXT_TERMINAL +
+                (hit - STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0));
+        return 1;
+    }
 
     if (layout->audio_menu_open != 0U) {
         /*
@@ -472,6 +693,26 @@ int starstruck_desktop_manager_handle_pointer(
     }
 
     /*
+     * A press on the focused window's edge or corner (or just outside it)
+     * starts a resize, as on Windows.
+     */
+    if (hit == STARSTRUCK_DESKTOP_HIT_NONE ||
+        hit == STARSTRUCK_DESKTOP_HIT_WINDOW_BODY ||
+        hit == STARSTRUCK_DESKTOP_HIT_WINDOW_TITLEBAR) {
+        uint32_t edges = starstruck_desktop_manager_resize_edges_at(
+            manager, pointer->x, pointer->y);
+        if (edges != 0U) {
+            manager->resizing = 1U;
+            manager->resize_edges = (uint8_t)edges;
+            manager->resize_start = manager->window;
+            manager->resize_press_x = pointer->x;
+            manager->resize_press_y = pointer->y;
+            manager->title_press_valid = 0U;
+            return 1;
+        }
+    }
+
+    /*
      * A press on a window under the focused one brings it to the top and
      * gives it the focus. A press on its title bar or buttons then counts
      * on the raised window, so one press can raise and start a drag.
@@ -491,6 +732,23 @@ int starstruck_desktop_manager_handle_pointer(
             return 1;
     }
 
+    /* The Welcome window's app buttons start their app. */
+    if (hit == STARSTRUCK_DESKTOP_HIT_WINDOW_BODY &&
+        manager->active_app == STARSTRUCK_DESKTOP_APP_NONE) {
+        struct starstruck_desktop_rect link;
+        uint32_t i;
+        for (i = 0U; i < STARSTRUCK_DESKTOP_WELCOME_LINKS; ++i) {
+            if (starstruck_desktop_welcome_link(&manager->window, i, &link) &&
+                pointer->x >= link.x &&
+                pointer->x < link.x + (int32_t)link.width &&
+                pointer->y >= link.y &&
+                pointer->y < link.y + (int32_t)link.height)
+                return starstruck_desktop_manager_launch_app(manager, layout,
+                    (enum starstruck_desktop_app)(i + 1U));
+        }
+        return 0;
+    }
+
     switch (hit) {
     case STARSTRUCK_DESKTOP_HIT_WINDOW_CLOSE:
         close_active(manager, layout);
@@ -498,6 +756,8 @@ int starstruck_desktop_manager_handle_pointer(
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE:
         manager->minimized = 1U;
         manager->dragging = 0U;
+        manager->resizing = 0U;
+        manager->snap = STARSTRUCK_DESKTOP_SNAP_NONE;
         save_active(manager);
         focus_next(manager, layout);
         return 1;

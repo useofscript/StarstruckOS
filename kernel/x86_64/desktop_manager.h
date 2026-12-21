@@ -24,6 +24,13 @@ enum starstruck_desktop_app {
 #define STARSTRUCK_DESKTOP_POWER_RESTART 2U
 #define STARSTRUCK_DESKTOP_POWER_SHUT_DOWN 3U
 
+/* The desktop's right-click menu rows, top to bottom. */
+#define STARSTRUCK_DESKTOP_CONTEXT_NONE 0U
+#define STARSTRUCK_DESKTOP_CONTEXT_TERMINAL 1U
+#define STARSTRUCK_DESKTOP_CONTEXT_PERSONALIZE 2U
+#define STARSTRUCK_DESKTOP_CONTEXT_DISPLAY 3U
+#define STARSTRUCK_DESKTOP_CONTEXT_ABOUT 4U
+
 /* The last app id. Slot N on the taskbar holds app N + 1 (apps 1 to 5). */
 #define STARSTRUCK_DESKTOP_APP_LAST STARSTRUCK_DESKTOP_APP_NOTEPAD
 
@@ -67,6 +74,12 @@ struct starstruck_desktop_manager {
      * the screen and the hardware) and sets it back to NONE.
      */
     uint8_t power_request;
+    /*
+     * A row of the desktop's right-click menu that was chosen and not yet
+     * acted on: one of STARSTRUCK_DESKTOP_CONTEXT_*; the kernel acts on it
+     * (it opens Settings at the right page) and sets it back to NONE.
+     */
+    uint8_t context_request;
     struct starstruck_desktop_rect window;
     struct starstruck_desktop_rect restore_window;
     int32_t drag_offset_x;
@@ -85,7 +98,39 @@ struct starstruck_desktop_manager {
     int32_t title_press_x;
     int32_t title_press_y;
     uint8_t title_press_valid;
+    /*
+     * Resizing by an edge or corner: which edges move (RESIZE_* bits), the
+     * window and the pointer where the press began.
+     */
+    uint8_t resizing;
+    uint8_t resize_edges;
+    struct starstruck_desktop_rect resize_start;
+    int32_t resize_press_x;
+    int32_t resize_press_y;
+    /* Where the window snaps if the title-bar drag ends now (SNAP_*). */
+    uint8_t snap;
 };
+
+/* Edges of a window being resized (bits of resize_edges). */
+#define STARSTRUCK_DESKTOP_RESIZE_LEFT 1U
+#define STARSTRUCK_DESKTOP_RESIZE_RIGHT 2U
+#define STARSTRUCK_DESKTOP_RESIZE_TOP 4U
+#define STARSTRUCK_DESKTOP_RESIZE_BOTTOM 8U
+/*
+ * The grab band around the focused window: this far outside its edges,
+ * and this far inside the left, right and bottom ones (the top inside is
+ * the title bar). Windows do not get smaller than the minimum size.
+ */
+#define STARSTRUCK_DESKTOP_RESIZE_OUTSIDE 5
+#define STARSTRUCK_DESKTOP_RESIZE_INSIDE 3
+#define STARSTRUCK_DESKTOP_MIN_WINDOW_WIDTH 320U
+#define STARSTRUCK_DESKTOP_MIN_WINDOW_HEIGHT 200U
+
+/* Aero Snap: drag a title bar to the left or right edge, or the top. */
+#define STARSTRUCK_DESKTOP_SNAP_NONE 0U
+#define STARSTRUCK_DESKTOP_SNAP_LEFT 1U
+#define STARSTRUCK_DESKTOP_SNAP_RIGHT 2U
+#define STARSTRUCK_DESKTOP_SNAP_MAXIMIZE 3U
 
 /* Two title-bar presses this close (ticks, pixels) are a double-click. */
 #define STARSTRUCK_DESKTOP_DOUBLE_CLICK_TICKS 50U
@@ -124,6 +169,21 @@ int starstruck_desktop_manager_end_app(
 int starstruck_desktop_manager_toggle_maximize(
     struct starstruck_desktop_manager *manager,
     struct starstruck_desktop_layout *layout);
+
+/*
+ * Which edges of the focused window a press at (x, y) would grab (RESIZE_*
+ * bits), or 0. A maximized or hidden window has none.
+ */
+uint32_t starstruck_desktop_manager_resize_edges_at(
+    const struct starstruck_desktop_manager *manager, int32_t x, int32_t y);
+
+/*
+ * Where the dragged window would land for `snap` (SNAP_LEFT, SNAP_RIGHT or
+ * SNAP_MAXIMIZE), for the see-through preview. Returns 0 for SNAP_NONE.
+ */
+int starstruck_desktop_manager_snap_rect(
+    const struct starstruck_desktop_layout *layout, uint32_t snap,
+    struct starstruck_desktop_rect *out);
 
 /*
  * Alt+F4: close the focused window, as its close button does. Returns 1

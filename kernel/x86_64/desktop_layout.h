@@ -130,8 +130,33 @@ enum starstruck_desktop_hit {
     /* The start menu's power strip. */
     STARSTRUCK_DESKTOP_HIT_POWER_LOCK,
     STARSTRUCK_DESKTOP_HIT_POWER_RESTART,
-    STARSTRUCK_DESKTOP_HIT_POWER_SHUT_DOWN
+    STARSTRUCK_DESKTOP_HIT_POWER_SHUT_DOWN,
+    /* The desktop's right-click menu and its rows. */
+    STARSTRUCK_DESKTOP_HIT_CONTEXT_MENU,
+    STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_0,
+    STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_1,
+    STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_2,
+    STARSTRUCK_DESKTOP_HIT_CONTEXT_ITEM_3
 };
+
+/*
+ * The desktop's right-click menu: a light panel at the pointer with four
+ * rows (Open Terminal, Personalize, Display settings, About), kept on the
+ * screen above the taskbar.
+ */
+#define STARSTRUCK_DESKTOP_CONTEXT_ITEMS 4U
+#define STARSTRUCK_DESKTOP_CONTEXT_WIDTH 190U
+#define STARSTRUCK_DESKTOP_CONTEXT_ROW 26U
+#define STARSTRUCK_DESKTOP_CONTEXT_PAD 4U
+
+/*
+ * The Welcome window's four app buttons (Files, Browser, Terminal, App
+ * Store), relative to the window; they exist when the window is at least
+ * this big, the size that has room for Fyxa beside them.
+ */
+#define STARSTRUCK_DESKTOP_WELCOME_LINKS 4U
+#define STARSTRUCK_DESKTOP_WELCOME_MIN_WIDTH 420U
+#define STARSTRUCK_DESKTOP_WELCOME_MIN_HEIGHT 200U
 
 struct starstruck_desktop_rect {
     int32_t x;
@@ -178,6 +203,9 @@ struct starstruck_desktop_layout {
     /* Lock, Restart, Shut down; zero-sized when the menu is too short. */
     struct starstruck_desktop_rect start_power[STARSTRUCK_DESKTOP_START_POWER];
     struct starstruck_desktop_start_search search;
+    uint8_t context_menu_open;
+    struct starstruck_desktop_rect context_menu;
+    struct starstruck_desktop_rect context_items[STARSTRUCK_DESKTOP_CONTEXT_ITEMS];
     uint8_t has_volume;
     uint8_t has_audio_menu;
     uint8_t audio_menu_open;
@@ -207,6 +235,16 @@ int starstruck_desktop_layout_set_audio_menu_open(
 int starstruck_desktop_layout_set_start_menu_open(
     struct starstruck_desktop_layout *layout,
     uint8_t open);
+
+/*
+ * Open the right-click menu with its top-left corner at (x, y), moved left
+ * or up as needed to stay on screen above the taskbar. Returns 1 when it
+ * opened.
+ */
+int starstruck_desktop_layout_open_context_menu(
+    struct starstruck_desktop_layout *layout, int32_t x, int32_t y);
+void starstruck_desktop_layout_close_context_menu(
+    struct starstruck_desktop_layout *layout);
 
 /* Empty the query: the pinned apps come back and nothing is selected. */
 void starstruck_desktop_start_search_reset(
