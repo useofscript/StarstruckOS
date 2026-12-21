@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "desktop_layout.h"
+#include "desktop_apps.h"
 
 int main(void)
 {
@@ -420,6 +421,92 @@ int main(void)
         assert(t.shelf.width == five_wide && t.orb.x == five_orb);
         assert(starstruck_desktop_hit_test(&t, t.dock[4].x + 50, t.dock[4].y + 4) !=
                STARSTRUCK_DESKTOP_HIT_DOCK_5);
+    }
+
+    /* Start menu search: type, match, move, choose, start over. */
+    {
+        struct starstruck_desktop_layout t;
+        struct starstruck_desktop_start_search *q = &t.search;
+        const char *word;
+        assert(starstruck_desktop_layout_init(&t, 1280U, 800U));
+        /* Empty query: the four pinned apps, nothing selected. */
+        assert(q->count == 4U && q->rows[0] == 1U && q->rows[3] == 4U);
+        assert(q->selected == STARSTRUCK_DESKTOP_SEARCH_NONE);
+        assert(starstruck_desktop_start_search_choice(&t) == 0U);
+        /* Down picks the first pinned app, Up stops at the top. */
+        assert(starstruck_desktop_start_search_move(&t, 1));
+        assert(starstruck_desktop_start_search_choice(&t) == 1U);
+        assert(!starstruck_desktop_start_search_move(&t, -1));
+        assert(starstruck_desktop_layout_set_start_menu_open(&t, 1U));
+        assert(q->selected == STARSTRUCK_DESKTOP_SEARCH_NONE);
+
+        /* "no" matches Notepad by name; it is selected at once. */
+        assert(starstruck_desktop_start_search_type(&t, 'N'));
+        assert(starstruck_desktop_start_search_type(&t, 'o'));
+        assert(q->count == 1U && q->rows[0] == 8U && q->rows[1] == 0U);
+        assert(starstruck_desktop_start_search_choice(&t) == 8U);
+        /* Empty rows cannot be clicked. */
+        assert(starstruck_desktop_hit_test(&t, t.start_items[1].x + 4,
+               t.start_items[1].y + 4) == STARSTRUCK_DESKTOP_HIT_START_MENU);
+        assert(starstruck_desktop_hit_test(&t, t.start_items[0].x + 4,
+               t.start_items[0].y + 4) == STARSTRUCK_DESKTOP_HIT_START_ITEM_0);
+
+        /* "s": names that start with s, then names with a word that does
+         * (App Store, Task Manager has none), then inside a name. */
+        starstruck_desktop_start_search_reset(&t);
+        assert(starstruck_desktop_start_search_type(&t, 's'));
+        assert(q->rows[0] == 5U); /* Settings */
+        assert(q->rows[1] == 4U); /* App Store */
+        assert(q->count == 4U);
+        assert(starstruck_desktop_start_search_move(&t, 1));
+        assert(starstruck_desktop_start_search_move(&t, 1));
+        assert(starstruck_desktop_start_search_move(&t, 1));
+        assert(!starstruck_desktop_start_search_move(&t, 1));
+        assert(q->selected == 3U);
+
+        /* Other words: Windows and Linux names find the right app. */
+        starstruck_desktop_start_search_reset(&t);
+        for (word = "cmd"; *word != '\0'; ++word)
+            assert(starstruck_desktop_start_search_type(&t, *word));
+        assert(q->count == 1U && q->rows[0] == 3U);
+        starstruck_desktop_start_search_reset(&t);
+        for (word = "control"; *word != '\0'; ++word)
+            assert(starstruck_desktop_start_search_type(&t, *word));
+        assert(q->count == 1U && q->rows[0] == 5U);
+
+        /* No match: no rows, nothing to start; Backspace brings them back. */
+        starstruck_desktop_start_search_reset(&t);
+        assert(starstruck_desktop_start_search_type(&t, 'z'));
+        assert(starstruck_desktop_start_search_type(&t, 'q'));
+        assert(q->count == 0U && starstruck_desktop_start_search_choice(&t) == 0U);
+        assert(!starstruck_desktop_start_search_move(&t, 1));
+        assert(starstruck_desktop_start_search_erase(&t));
+        assert(starstruck_desktop_start_search_erase(&t));
+        assert(!starstruck_desktop_start_search_erase(&t));
+        assert(q->count == 4U && q->length == 0U);
+
+        /* No leading space, no control keys, and a full box stops. */
+        assert(!starstruck_desktop_start_search_type(&t, ' '));
+        assert(!starstruck_desktop_start_search_type(&t, '\n'));
+        {
+            uint32_t n;
+            for (n = 0U; n < STARSTRUCK_DESKTOP_SEARCH_MAX; ++n)
+                assert(starstruck_desktop_start_search_type(&t, 'x'));
+            assert(!starstruck_desktop_start_search_type(&t, 'x'));
+            assert(q->length == STARSTRUCK_DESKTOP_SEARCH_MAX);
+            assert(q->query[STARSTRUCK_DESKTOP_SEARCH_MAX] == '\0');
+        }
+        /* The query survives a new taskbar button, and closing clears it. */
+        assert(starstruck_desktop_layout_set_dock_count(&t, 6U));
+        assert(q->length == STARSTRUCK_DESKTOP_SEARCH_MAX);
+        assert(starstruck_desktop_layout_set_start_menu_open(&t, 0U));
+        assert(q->length == 0U && q->count == 4U);
+
+        assert(starstruck_desktop_app_title(6U)[0] == 'T');
+        assert(starstruck_desktop_app_title(9U)[0] == '\0');
+        assert(starstruck_desktop_app_note(0U)[0] == '\0');
+        assert(!starstruck_desktop_start_search_type(0, 'a'));
+        assert(starstruck_desktop_start_search_choice(0) == 0U);
     }
 
     puts("x86-64 desktop layout and hit-test tests passed");

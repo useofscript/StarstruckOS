@@ -1,4 +1,5 @@
 #include "desktop_layout.h"
+#include "desktop_apps.h"
 
 static int contains(
     const struct starstruck_desktop_rect *rect,
@@ -89,6 +90,7 @@ int starstruck_desktop_layout_set_dock_count(
     struct starstruck_desktop_layout *layout, uint32_t count)
 {
     struct starstruck_desktop_rect window;
+    struct starstruck_desktop_start_search search;
     uint8_t has_window, start_open, audio_open;
     if (layout == 0 || count < STARSTRUCK_DESKTOP_PINNED_SLOTS ||
         count > STARSTRUCK_DESKTOP_DOCK_SLOTS)
@@ -96,6 +98,7 @@ int starstruck_desktop_layout_set_dock_count(
     if (count == layout->dock_count)
         return 1;
     window = layout->window;
+    search = layout->search;
     has_window = layout->has_window;
     start_open = layout->start_menu_open;
     audio_open = layout->audio_menu_open;
@@ -109,6 +112,7 @@ int starstruck_desktop_layout_set_dock_count(
     }
     layout->start_menu_open = start_open != 0U && layout->has_start_menu != 0U;
     layout->audio_menu_open = audio_open != 0U && layout->has_audio_menu != 0U;
+    layout->search = search;
     return 1;
 }
 
@@ -133,6 +137,7 @@ static int layout_init(
 
     layout->width = width;
     layout->height = height;
+    starstruck_desktop_start_search_reset(layout);
     layout->dock_count = dock_count;
     layout->has_shelf = 0U;
     layout->has_window = 0U;
@@ -316,6 +321,8 @@ int starstruck_desktop_layout_set_start_menu_open(
         return 0;
     if (open != 0U && layout->has_start_menu == 0U)
         return 0;
+    if ((open != 0U) != (layout->start_menu_open != 0U))
+        starstruck_desktop_start_search_reset(layout);
     layout->start_menu_open = open != 0U ? 1U : 0U;
     return 1;
 }
@@ -348,7 +355,8 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
         return STARSTRUCK_DESKTOP_HIT_AUDIO_MENU;
     if (layout->start_menu_open != 0U && layout->has_start_menu != 0U) {
         for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i) {
-            if (contains(&layout->start_items[i], x, y))
+            if (layout->search.rows[i] != 0U &&
+                contains(&layout->start_items[i], x, y))
                 return (enum starstruck_desktop_hit)
                     (STARSTRUCK_DESKTOP_HIT_START_ITEM_0 + i);
         }
@@ -667,4 +675,141 @@ int starstruck_desktop_expand_damage_with(
             break;
     }
     return 1;
+}
+
+/*
+ * Start menu search. Apps are matched on their name first, then on a few
+ * other words people use for them (a Windows or Linux switcher may type
+ * "explorer", "cmd" or "control panel"), case does not matter.
+ */
+/* Each app's other words; names and notes are in desktop_apps.h. */
+static const char *const app_words[STARSTRUCK_DESKTOP_APPS] = {
+    "file explorer folders documents finder",
+    "web internet",
+    "command prompt cmd shell console powershell",
+    "store install software",
+    "control panel options preferences system",
+    "processes memory activity monitor",
+    "math numbers",
+    "text editor notes"
+};
+
+static char lower(char c)
+{
+    return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+
+/* Where `query` starts in `text` (case ignored): 0 for at the very start,
+ * 1 for at the start of a later word, 2 for inside a word, 3 for not. */
+static uint32_t match_rank(const char *text, const char *query, uint32_t length)
+{
+    uint32_t i, j, best = 3U;
+    for (i = 0U; text[i] != '\0'; ++i) {
+        for (j = 0U; j < length && text[i + j] != '\0' &&
+             lower(text[i + j]) == lower(query[j]); ++j) {
+        }
+        if (j == length) {
+            uint32_t rank = i == 0U ? 0U : text[i - 1U] == ' ' ? 1U : 2U;
+            if (rank < best)
+                best = rank;
+        }
+    }
+    return best;
+}
+
+static void search_update(struct starstruck_desktop_layout *layout)
+{
+    struct starstruck_desktop_start_search *search = &layout->search;
+    uint32_t rank, app, i;
+    for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i)
+        search->rows[i] = 0U;
+    search->count = 0U;
+    if (search->length == 0U) {
+        /* The pinned apps are apps 1 to 4. */
+        for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i)
+            search->rows[i] = (uint8_t)(i + 1U);
+        search->count = STARSTRUCK_DESKTOP_START_ITEMS;
+        search->selected = STARSTRUCK_DESKTOP_SEARCH_NONE;
+        return;
+    }
+    /* Name at its start, name at a word, name anywhere, other words. */
+    for (rank = 0U; rank < 4U; ++rank) {
+        for (app = 1U; app <= STARSTRUCK_DESKTOP_APPS &&
+             search->count < STARSTRUCK_DESKTOP_START_ITEMS; ++app) {
+            uint32_t name_rank = match_rank(starstruck_desktop_app_title(app),
+                search->query, search->length);
+            uint32_t mine = name_rank < 3U ? name_rank :
+                match_rank(app_words[app - 1U], search->query,
+                    search->length) < 3U ? 3U : 4U;
+            if (mine == rank)
+                search->rows[search->count++] = (uint8_t)app;
+        }
+    }
+    search->selected = search->count != 0U ? 0U :
+        STARSTRUCK_DESKTOP_SEARCH_NONE;
+}
+
+void starstruck_desktop_start_search_reset(
+    struct starstruck_desktop_layout *layout)
+{
+    if (layout == 0)
+        return;
+    layout->search.query[0] = '\0';
+    layout->search.length = 0U;
+    search_update(layout);
+}
+
+int starstruck_desktop_start_search_type(
+    struct starstruck_desktop_layout *layout, char c)
+{
+    struct starstruck_desktop_start_search *search;
+    if (layout == 0 || c < ' ' || c > '~')
+        return 0;
+    search = &layout->search;
+    /* No leading space, and no room past the box. */
+    if ((c == ' ' && search->length == 0U) ||
+        search->length >= STARSTRUCK_DESKTOP_SEARCH_MAX)
+        return 0;
+    search->query[search->length++] = c;
+    search->query[search->length] = '\0';
+    search_update(layout);
+    return 1;
+}
+
+int starstruck_desktop_start_search_erase(
+    struct starstruck_desktop_layout *layout)
+{
+    if (layout == 0 || layout->search.length == 0U)
+        return 0;
+    layout->search.query[--layout->search.length] = '\0';
+    search_update(layout);
+    return 1;
+}
+
+int starstruck_desktop_start_search_move(
+    struct starstruck_desktop_layout *layout, int32_t delta)
+{
+    struct starstruck_desktop_start_search *search;
+    int32_t row;
+    if (layout == 0 || layout->search.count == 0U || delta == 0)
+        return 0;
+    search = &layout->search;
+    if (search->selected == STARSTRUCK_DESKTOP_SEARCH_NONE) {
+        /* Down starts at the top, Up at the bottom. */
+        search->selected = delta > 0 ? 0U : (uint8_t)(search->count - 1U);
+        return 1;
+    }
+    row = (int32_t)search->selected + (delta > 0 ? 1 : -1);
+    if (row < 0 || row >= (int32_t)search->count)
+        return 0;
+    search->selected = (uint8_t)row;
+    return 1;
+}
+
+uint32_t starstruck_desktop_start_search_choice(
+    const struct starstruck_desktop_layout *layout)
+{
+    if (layout == 0 || layout->search.selected >= layout->search.count)
+        return 0U;
+    return layout->search.rows[layout->search.selected];
 }

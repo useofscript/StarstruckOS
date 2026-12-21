@@ -269,21 +269,18 @@ int starstruck_desktop_manager_launch_app(
 
 static enum starstruck_desktop_app app_for_hit(
     const struct starstruck_desktop_manager *manager,
+    const struct starstruck_desktop_layout *layout,
     enum starstruck_desktop_hit hit)
 {
     uint32_t slot = starstruck_desktop_hit_dock_slot(hit);
     if (slot < manager->taskbar_count)
         return (enum starstruck_desktop_app)manager->taskbar[slot];
+    /* The start menu's rows show the pinned apps or the search results. */
+    if (hit >= STARSTRUCK_DESKTOP_HIT_START_ITEM_0 &&
+        hit <= STARSTRUCK_DESKTOP_HIT_START_ITEM_3)
+        return (enum starstruck_desktop_app)
+            layout->search.rows[hit - STARSTRUCK_DESKTOP_HIT_START_ITEM_0];
     switch (hit) {
-    /* The start menu lists the same four apps, in the same order. */
-    case STARSTRUCK_DESKTOP_HIT_START_ITEM_0:
-        return STARSTRUCK_DESKTOP_APP_FILE_EXPLORER;
-    case STARSTRUCK_DESKTOP_HIT_START_ITEM_1:
-        return STARSTRUCK_DESKTOP_APP_BROWSER;
-    case STARSTRUCK_DESKTOP_HIT_START_ITEM_2:
-        return STARSTRUCK_DESKTOP_APP_TERMINAL;
-    case STARSTRUCK_DESKTOP_HIT_START_ITEM_3:
-        return STARSTRUCK_DESKTOP_APP_STORE;
     case STARSTRUCK_DESKTOP_HIT_START_LINK_0:
         return STARSTRUCK_DESKTOP_APP_SETTINGS;
     case STARSTRUCK_DESKTOP_HIT_START_LINK_1:
@@ -416,7 +413,7 @@ int starstruck_desktop_manager_handle_pointer(
         return 0;
 
     hit = starstruck_desktop_hit_test(layout, pointer->x, pointer->y);
-    app = app_for_hit(manager, hit);
+    app = app_for_hit(manager, layout, hit);
 
     if (layout->audio_menu_open != 0U) {
         /*

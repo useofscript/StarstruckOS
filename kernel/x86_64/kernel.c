@@ -3260,6 +3260,44 @@ static void desktop_keyboard_event(
     }
 
     /*
+     * With the start menu open, typing searches it: letters go in the
+     * search box, Up and Down pick a row and Enter starts it. No key
+     * reaches the window behind the menu.
+     */
+    if (starstruck_desktop_layout_state.start_menu_open != 0U &&
+        starstruck_desktop_manager_ready != 0U) {
+        struct starstruck_desktop_layout *layout = &starstruck_desktop_layout_state;
+        int changed = 0;
+        if (event->extended != 0U && event->scancode == 0x48U)
+            changed = starstruck_desktop_start_search_move(layout, -1);
+        else if (event->extended != 0U && event->scancode == 0x50U)
+            changed = starstruck_desktop_start_search_move(layout, 1);
+        else if (event->scancode == 0x1CU) {
+            uint32_t app = starstruck_desktop_start_search_choice(layout);
+            uint32_t was_open = starstruck_desktop_manager_open_apps(
+                &starstruck_desktop_manager_state);
+            if (app != 0U) {
+                (void)starstruck_desktop_layout_set_start_menu_open(layout, 0U);
+                (void)starstruck_desktop_manager_launch_app(
+                    &starstruck_desktop_manager_state, layout,
+                    (enum starstruck_desktop_app)app);
+                desktop_focus_changed(was_open);
+                starstruck_desktop_redraw_pending = 1U;
+            }
+            return;
+        } else if (event->extended == 0U && event->scancode == 0x0EU)
+            changed = starstruck_desktop_start_search_erase(layout);
+        else if (event->extended == 0U && event->ascii != 0U &&
+                 (event->modifiers & (STARSTRUCK_KEYBOARD_MOD_CTRL |
+                                      STARSTRUCK_KEYBOARD_MOD_ALT)) == 0U)
+            changed = starstruck_desktop_start_search_type(layout,
+                (char)event->ascii);
+        if (changed)
+            desktop_add_damage(&layout->start_menu);
+        return;
+    }
+
+    /*
      * Calculator: number keys, + - * / = Enter and Backspace work as on its
      * buttons; Esc starts over and Delete clears the number being typed.
      */
@@ -3630,6 +3668,25 @@ static int desktop_input_pending(void)
              starstruck_timer_ticks / 100U));
 }
 
+/*
+ * Keys go to the Terminal only while it is the window in front and no
+ * start menu is open over it (the start menu's search takes them then).
+ */
+static void desktop_sync_terminal_focus(void)
+{
+    uint8_t want;
+    if (starstruck_desktop_manager_ready == 0U)
+        return;
+    want = starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_TERMINAL &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_layout_state.start_menu_open == 0U &&
+        starstruck_desktop_locked == 0U;
+    if (want != starstruck_event_loop_state.terminal_focused)
+        (void)starstruck_event_loop_set_terminal_focus(
+            &starstruck_event_loop_state, want);
+}
+
 static uint64_t desktop_event_task(void *context)
 {
     size_t processed;
@@ -3646,6 +3703,7 @@ static uint64_t desktop_event_task(void *context)
             0);
         /* Anything the events changed in Files or Settings goes to disk. */
         user_data_sync();
+        desktop_sync_terminal_focus();
         /*
          * Typing only changes what is inside the open window, so keys queue
          * a partial redraw of that window. If this step opened, closed or
