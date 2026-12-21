@@ -191,6 +191,36 @@ test-update-manifest: | $(BUILD)
 		nm -u $(BUILD)/update_manifest_combined.o; \
 		echo "update manifest checks must not depend on outside symbols"; exit 1; fi
 
+# Signed key list: which release keys the offline root key allows
+# (docs/security/KEY_LIST.md, SECURITY_DESIGN.md §5.2).
+.PHONY: test-key-list
+test: test-key-list
+test-key-list: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -Iboot/state -Iboot/tools -Ithird_party/monocypher \
+		boot/state/key_list.c boot/state/boot_manifest.c boot/state/boot_verify.c \
+		boot/state/update_manifest.c boot/tools/key_list_writer.c \
+		boot/tools/boot_manifest_writer.c boot/tools/update_manifest_writer.c \
+		$(MONOCYPHER_SRCS) boot/tests/key_list_test.c -o $(BUILD)/key_list_test
+	$(BUILD)/key_list_test
+	$(CC) $(UEFI_CFLAGS) -Iboot/state -Ithird_party/monocypher -c boot/state/key_list.c \
+		-o $(BUILD)/key_list_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -Ithird_party/monocypher -c boot/state/boot_verify.c \
+		-o $(BUILD)/key_list_boot_verify_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -c third_party/monocypher/monocypher.c \
+		-o $(BUILD)/key_list_monocypher_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -c third_party/monocypher/monocypher-ed25519.c \
+		-o $(BUILD)/key_list_monocypher_ed25519_freestanding.o
+	$(CC) $(UEFI_CFLAGS) -c boot/state/boot_manifest.c \
+		-o $(BUILD)/key_list_boot_manifest_freestanding.o
+	$(LD) -r -o $(BUILD)/key_list_combined.o $(BUILD)/key_list_freestanding.o \
+		$(BUILD)/key_list_boot_verify_freestanding.o $(BUILD)/key_list_monocypher_freestanding.o \
+		$(BUILD)/key_list_monocypher_ed25519_freestanding.o \
+		$(BUILD)/key_list_boot_manifest_freestanding.o
+	@if nm -u $(BUILD)/key_list_combined.o | grep -q .; then \
+		nm -u $(BUILD)/key_list_combined.o; \
+		echo "key list checks must not depend on outside symbols"; exit 1; fi
+
 $(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/frame_metadata.h boot/uefi/boot_signature.h boot/uefi/trusted_keys.h boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -Iboot/state -c $< -o $@
 
