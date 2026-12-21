@@ -5500,6 +5500,7 @@ struct virtio_blk_file_job {
     uint8_t *buffer; /* user data read only */
     size_t capacity;
     struct starstruck_virtio_blk_user_data user_data;
+    struct starstruck_virtio_blk_user_data_recovery recovery;
 };
 
 static size_t virtio_blk_string_length(const char *text)
@@ -5519,6 +5520,7 @@ enum virtio_blk_operation {
     VIRTIO_BLK_FILE_WRITE,
     VIRTIO_BLK_USER_DATA_READ,
     VIRTIO_BLK_USER_DATA_WRITE,
+    VIRTIO_BLK_USER_DATA_RECOVER,
 };
 
 /*
@@ -5609,6 +5611,9 @@ static int run_virtio_blk_operation(
     else if (operation == VIRTIO_BLK_USER_DATA_WRITE)
         *status = starstruck_rust_virtio_blk_user_data_write(&mmio, &queue_page, &request_page,
             file_job->data, file_job->data_length, &file_job->user_data, capacity, detail);
+    else if (operation == VIRTIO_BLK_USER_DATA_RECOVER)
+        *status = starstruck_rust_virtio_blk_user_data_recover(&mmio, &queue_page, &request_page,
+            file_job->buffer, file_job->capacity, &file_job->recovery, capacity, detail);
     else
         *status = starstruck_rust_virtio_blk_read_sector(
             &mmio, &queue_page, &request_page, 0U, sector, capacity, detail);
@@ -6066,6 +6071,53 @@ static void user_data_test_report(void)
 }
 
 /*
+ * Desktop start, before loading: if a save was cut off (crash or power cut),
+ * the user data volume is still marked dirty and every save would be
+ * refused. Repair it: free the space the cut-off save left in use and make
+ * the FAT copies match, keeping the last complete save as it is
+ * (storage/user_data.rs, recover_user_data). Returns 1 when the volume is
+ * clean afterwards (or was already), 0 if it could not be repaired; then
+ * saving stays off and nothing was written.
+ */
+static int user_data_recover(void)
+{
+    struct virtio_blk_file_job job;
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+
+    job.target = 0;
+    job.data = 0;
+    job.data_length = 0U;
+    /* The load buffer is free until the read below: lend it as the bitmap. */
+    job.buffer = starstruck_user_data_buffer;
+    job.capacity = sizeof(starstruck_user_data_buffer);
+    job.recovery.partition_index = 0U;
+    job.recovery.fat_bits = 0U;
+    job.recovery.repaired = 0U;
+    job.recovery.freed_clusters = 0U;
+    job.recovery.fat_sectors_fixed = 0U;
+    job.recovery.reserved = 0U;
+    if (!run_virtio_blk_operation(&starstruck_user_data_function, &starstruck_user_data_layout,
+            VIRTIO_BLK_USER_DATA_RECOVER, 0, 0, &job, &capacity, &detail, &status))
+        return 0;
+    if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure("user data check", status, detail);
+        debug_write("STARSTRUCKOS: user data disk needs a check that could not be done "
+                    "automatically; nothing was changed\r\n");
+        return 0;
+    }
+    if (job.recovery.repaired != 0U) {
+        debug_write("STARSTRUCKOS: user data disk recovered after a cut-off save: freed ");
+        debug_write_u64(job.recovery.freed_clusters);
+        debug_write(" clusters; fixed ");
+        debug_write_u64(job.recovery.fat_sectors_fixed);
+        debug_write(" FAT sectors; last full save kept\r\n");
+    }
+    return 1;
+}
+
+/*
  * Desktop start: replace the starting files and settings with the saved
  * ones. A damaged or unreadable save is left on the disk unchanged and
  * saving stays off, so nothing on it is lost; the desktop starts with its
@@ -6079,12 +6131,16 @@ static void user_data_load(void)
     uint32_t detail = 0U;
     uint32_t status = 0U;
 
+    uint8_t saving;
+
     user_data_settings_from_app(&settings);
     if (starstruck_user_data_have_disk == 0U) {
         debug_write("STARSTRUCKOS: no user data disk; files and settings last until restart\r\n");
         user_data_set_state(STARSTRUCK_USER_DATA_NO_DISK);
         return;
     }
+    /* Saving turns on only on a clean volume; loading works either way. */
+    saving = user_data_recover() != 0 ? STARSTRUCK_USER_DATA_ON : STARSTRUCK_USER_DATA_PAUSED;
     job.target = 0;
     job.data = 0;
     job.data_length = 0U;
@@ -6105,7 +6161,7 @@ static void user_data_load(void)
         debug_write("STARSTRUCKOS: user data disk");
         user_data_write_volume(&job.user_data);
         debug_write(": nothing saved yet\r\n");
-        user_data_set_state(STARSTRUCK_USER_DATA_ON);
+        user_data_set_state(saving);
     } else if (!starstruck_user_data_decode(starstruck_user_data_buffer, job.user_data.bytes,
                    &starstruck_vfs_state, &settings)) {
         debug_write("STARSTRUCKOS: saved user data is not valid; left unchanged on disk; "
@@ -6124,8 +6180,10 @@ static void user_data_load(void)
         debug_write(" bytes; ");
         debug_write_u64(items);
         debug_write(" items; settings restored\r\n");
-        user_data_set_state(STARSTRUCK_USER_DATA_ON);
+        user_data_set_state(saving);
     }
+    if (starstruck_user_data_state == STARSTRUCK_USER_DATA_PAUSED)
+        debug_write("STARSTRUCKOS: user data saving is off\r\n");
     starstruck_user_data_saved_generation = starstruck_vfs_state.generation;
     user_data_settings_from_app(&starstruck_user_data_saved_settings);
     if (starstruck_user_data_test == USER_DATA_TEST_REPORT)

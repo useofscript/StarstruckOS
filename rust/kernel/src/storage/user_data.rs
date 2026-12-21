@@ -21,7 +21,7 @@
 //! blocks of the volume it picked.
 
 use super::block::BlockDevice;
-use super::fat::{FatFileSystem, FatType};
+use super::fat::{FatFileSystem, FatType, Recovery};
 use super::fs::{FileSystem, FsError, NodeKind};
 use super::partition::{Partition, PartitionDevice, PartitionError, read_partition_table};
 
@@ -57,6 +57,13 @@ pub struct UserDataWrite {
     pub volume: UserDataVolume,
     /// True when this was the first save on the volume.
     pub created: bool,
+}
+
+/// What a recovery found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UserDataRecovery {
+    pub volume: UserDataVolume,
+    pub recovery: Recovery,
 }
 
 /// Why the store could not be read or written.
@@ -178,6 +185,34 @@ pub fn write_user_data<D: BlockDevice + ?Sized>(
         .map_err(UserDataError::Partition)?;
     verify(FatFileSystem::mount(device)?, data)?;
     Ok(UserDataWrite { volume, created })
+}
+
+/// Bring the store's volume back after a save was cut off part way.
+///
+/// A cut-off save leaves the volume marked dirty, which keeps every later
+/// save refused (`NeedsCheck`). The FAT write order guarantees that such a
+/// volume still holds the complete previous save or the complete new one,
+/// and that the only other damage is leaked clusters and FAT mirrors that
+/// lag behind; [`FatFileSystem::recover`] frees the first, fixes the second
+/// and marks the volume clean, without changing anything a reader sees, so
+/// saving can carry on. A volume that was not cut off is left alone
+/// (`repaired: false`, nothing written). `scratch` is lent for the
+/// recovery's bitmap of reachable clusters (one bit per cluster).
+///
+/// This runs only on the user data disk, whose one writer is this store,
+/// so a dirty volume there can only mean a cut-off save. Anything a cut-off
+/// save cannot leave (cross-linked or broken chains, a recorded I/O error)
+/// is refused with nothing written, and the volume stays read-only.
+pub fn recover_user_data<D: BlockDevice + ?Sized>(
+    disk: &mut D,
+    scratch: &mut [u8],
+) -> Result<UserDataRecovery, UserDataError> {
+    let (partition, volume) = find_volume(disk)?;
+    let device =
+        PartitionDevice::new_writable(&mut *disk, &partition).map_err(UserDataError::Partition)?;
+    let mut fs = FatFileSystem::mount(device)?;
+    let recovery = fs.recover(scratch)?;
+    Ok(UserDataRecovery { volume, recovery })
 }
 
 /// The change itself, on a volume open for writes. Returns whether the
@@ -449,6 +484,121 @@ mod tests {
         write_user_data(&mut disk, &old).unwrap();
         let new = pattern(600, 7);
         check_crash_states(&disk.bytes, &new, &[Some(&old), Some(&new)]);
+    }
+
+    /// After recovery: the volume reads as `allowed`, is clean, has no
+    /// leaked clusters left (a second recovery of it, forced by marking it
+    /// dirty again, frees nothing) and takes a new save.
+    fn check_recovered(image: &[u8], allowed: &[Option<&[u8]>], point: usize) {
+        let mut disk = Gpt::new(DISK_BLOCKS).build();
+        disk.bytes = image.to_vec();
+        disk.allow_writes();
+        let mut scratch = vec![0u8; 4096];
+        recover_user_data(&mut disk, &mut scratch)
+            .unwrap_or_else(|error| panic!("crash point {point}: recovery failed: {error:?}"));
+        let got = read_all(&mut disk);
+        assert!(allowed.contains(&got.as_deref()), "crash point {point}");
+        let fat = (FAT16_START + 1) * SECTOR;
+        assert_eq!(
+            &disk.bytes[fat + 2..fat + 4],
+            &[0xFF, 0xFF],
+            "crash point {point}"
+        );
+        let mut again = disk.bytes.clone();
+        // Entry 1 in both FAT copies (the test volume's FATs are 32 sectors).
+        again[fat + 3] &= 0x7F;
+        again[fat + 32 * SECTOR + 3] &= 0x7F;
+        let mut check = Gpt::new(DISK_BLOCKS).build();
+        check.bytes = again;
+        check.allow_writes();
+        let second = recover_user_data(&mut check, &mut scratch).unwrap();
+        assert!(second.recovery.repaired);
+        assert_eq!(
+            second.recovery.freed_clusters, 0,
+            "crash point {point}: leak left"
+        );
+        assert_eq!(second.recovery.fat_sectors_fixed, 0, "crash point {point}");
+        let next = pattern(300, 42);
+        write_user_data(&mut disk, &next).unwrap();
+        assert_eq!(read_all(&mut disk), Some(next));
+    }
+
+    #[test]
+    fn every_crash_state_of_a_save_recovers_and_saving_carries_on() {
+        // A first save, then a later one.
+        let blank = blank_bytes();
+        let first = pattern(900, 11);
+        let mut later_base = blank_disk();
+        let old = pattern(1000, 12);
+        write_user_data(&mut later_base, &old).unwrap();
+        let new = pattern(600, 13);
+        type Case<'a> = (&'a [u8], &'a [u8], [Option<&'a [u8]>; 2]);
+        let cases: [Case<'_>; 2] = [
+            (&blank, &first, [None, Some(&first)]),
+            (&later_base.bytes, &new, [Some(&old), Some(&new)]),
+        ];
+        for (base, data, allowed) in cases {
+            let mut device = RecordingDevice::new(base.to_vec());
+            write_user_data(&mut device, data).unwrap();
+            let mut dirty_states = 0;
+            for_each_crash_state(base, device.ops(), 1 << 14, |point, image| {
+                let fat = (FAT16_START + 1) * SECTOR;
+                dirty_states += usize::from(image[fat + 3] & 0x80 == 0);
+                check_recovered(image, &allowed, point);
+            });
+            assert!(dirty_states > 0);
+        }
+    }
+
+    #[test]
+    fn a_crash_during_recovery_still_recovers() {
+        let mut disk = blank_disk();
+        let old = pattern(1000, 21);
+        write_user_data(&mut disk, &old).unwrap();
+        let new = pattern(700, 22);
+        let mut device = RecordingDevice::new(disk.bytes.clone());
+        write_user_data(&mut device, &new).unwrap();
+        // Cut the save off at each flush, so the volume is dirty with work
+        // in flight; then cut the recovery off at every point.
+        let flushes: Vec<usize> = device
+            .ops()
+            .iter()
+            .enumerate()
+            .filter(|(_, op)| matches!(op, crate::storage::crash::Op::Flush))
+            .map(|(i, _)| i + 1)
+            .collect();
+        let allowed = [Some(old.as_slice()), Some(new.as_slice())];
+        let mut checked = 0;
+        for &cut in &flushes[1..flushes.len() - 1] {
+            let mut cut_image = disk.bytes.clone();
+            for op in &device.ops()[..cut] {
+                if let crate::storage::crash::Op::Write { sector, data } = op {
+                    let start = *sector as usize * SECTOR;
+                    cut_image[start..start + SECTOR].copy_from_slice(data);
+                }
+            }
+            let mut recording = RecordingDevice::new(cut_image.clone());
+            let mut scratch = vec![0u8; 4096];
+            recover_user_data(&mut recording, &mut scratch).unwrap();
+            for_each_crash_state(&cut_image, recording.ops(), 1 << 12, |point, image| {
+                check_recovered(image, &allowed, point);
+                checked += 1;
+            });
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn a_clean_volume_is_not_touched_by_recovery() {
+        let mut disk = blank_disk();
+        write_user_data(&mut disk, b"kept").unwrap();
+        let before = disk.bytes.clone();
+        let writes = disk.writes;
+        let mut scratch = vec![0u8; 4096];
+        let found = recover_user_data(&mut disk, &mut scratch).unwrap();
+        assert!(!found.recovery.repaired);
+        assert_eq!(disk.writes, writes);
+        assert!(disk.bytes == before);
     }
 
     #[test]

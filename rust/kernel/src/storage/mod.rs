@@ -16,7 +16,7 @@ pub use block::{BlockDevice, BlockError, BlockRange, validate_transfer};
 pub use exfat::ExfatFileSystem;
 pub use ext2::Ext2FileSystem;
 pub use ext4::Ext4FileSystem;
-pub use fat::{FatFileSystem, FatType};
+pub use fat::{FatFileSystem, FatType, Recovery};
 pub use fs::{DirCursor, DirEntry, FileSystem, FsError, Node, NodeKind};
 pub use ntfs::NtfsFileSystem;
 pub use partition::{
@@ -24,6 +24,6 @@ pub use partition::{
     check_gpt_backup, read_partition_table,
 };
 pub use user_data::{
-    USER_DATA_MAX, UserDataError, UserDataRead, UserDataVolume, UserDataWrite, read_user_data,
-    write_user_data,
+    USER_DATA_MAX, UserDataError, UserDataRead, UserDataRecovery, UserDataVolume, UserDataWrite,
+    read_user_data, recover_user_data, write_user_data,
 };

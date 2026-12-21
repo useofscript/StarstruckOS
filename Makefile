@@ -1400,7 +1400,10 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@# Saved work survives a restart: boot 1 makes a folder, a file, a note and
 	@# a settings change (the disk's sector 0 says TEST SAVE) and saves them to
 	@# the user data disk; the host checks the volume and the saved file; boot 2
-	@# (TEST REPORT) must load and list them and write nothing.
+	@# (TEST REPORT) must load and list them and write nothing. Then the host
+	@# makes the disk look like a later save was cut off (dirty volume, a
+	@# leaked cluster, a lagging FAT mirror); boot 3 must repair it, load the
+	@# same save, keep saving on, and leave a volume fsck.fat finds clean.
 	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
 	rm -f $(BUILD)/user-data-test.img; \
@@ -1408,7 +1411,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	printf 'label: gpt\nfirst-lba: 34\nstart=2048, size=12000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-user-data"\n' | sfdisk -q $(BUILD)/user-data-test.img; \
 	mkfs.vfat -F 16 -s 1 -i 53545233 -n USERDATA --offset 2048 $(BUILD)/user-data-test.img 6000 >/dev/null; \
 	printf 'STARSTRUCK USER DATA DISK\nTEST SAVE' | dd of=$(BUILD)/user-data-test.img conv=notrunc status=none; \
-	for boot in save report; do \
+	for boot in save report repair; do \
 		cp $(BUILD)/OVMF_VARS.fd $(BUILD)/OVMF_VARS_USER_DATA.fd; \
 		set +e; timeout 20s qemu-system-x86_64 -cpu max -machine q35 -m 256 \
 			-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
@@ -1440,7 +1443,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 			done; \
 			printf 'STARSTRUCK USER DATA DISK\nTEST REPORT' | dd of=$(BUILD)/user-data-test.img conv=notrunc status=none; \
 			sha256sum $(BUILD)/user-data-test.img > $(BUILD)/user-data-test.img.sha256; \
-		else \
+		elif [ "$$boot" = report ]; then \
 			for marker in \
 				"STARSTRUCKOS: user data loaded from partition 1 (FAT16): " \
 				"STARSTRUCKOS: user data item: /home/Projects folder" \
@@ -1451,6 +1454,21 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 			done; \
 			! grep -q "user data saved\|saving is off" $(BUILD)/uefi-user-data-report.log || { cat $(BUILD)/uefi-user-data-report.log; echo "The restart with no changes saved or stopped saving"; exit 1; }; \
 			sha256sum --quiet -c $(BUILD)/user-data-test.img.sha256 || { echo "user data disk changed during a restart with no changes"; exit 1; }; \
+			python3 -I scripts/damage-user-data.py $(BUILD)/user-data-test.img 2048 >/dev/null || exit 1; \
+		else \
+			for marker in \
+				"STARSTRUCKOS: user data disk recovered after a cut-off save: freed 1 clusters; fixed 1 FAT sectors; last full save kept" \
+				"STARSTRUCKOS: user data loaded from partition 1 (FAT16): " \
+				"STARSTRUCKOS: user data item: /home/Projects/plan.txt file: Plan: keep my work" \
+				"STARSTRUCKOS: user data item: /note1.txt file: Hello from before the restart" \
+				"STARSTRUCKOS: user data settings: privacy 0 1 "; do \
+				grep -qF "$$marker" $(BUILD)/uefi-user-data-repair.log || { cat $(BUILD)/uefi-user-data-repair.log; echo "Missing kernel marker after a cut-off save: $$marker"; exit 1; }; \
+			done; \
+			! grep -q "saving is off\|user data check failed" $(BUILD)/uefi-user-data-repair.log || { cat $(BUILD)/uefi-user-data-repair.log; echo "Saving stayed off after the repair"; exit 1; }; \
+			dd if=$(BUILD)/user-data-test.img of=$(BUILD)/user-data-test-fat16.img bs=512 skip=2048 count=12000 status=none; \
+			fsck.fat -n $(BUILD)/user-data-test-fat16.img >$(BUILD)/user-data-fsck.log 2>&1 || { cat $(BUILD)/user-data-fsck.log; echo "fsck.fat found problems after the repair"; exit 1; }; \
+			rm -f $(BUILD)/user-data-repaired.bin; LC_ALL=C.UTF-8 mcopy -n -i $(BUILD)/user-data-test-fat16.img ::/STARSTRUCK/USERDATA.BIN $(BUILD)/user-data-repaired.bin || { echo "mtools could not read the user data after the repair"; exit 1; }; \
+			cmp -s $(BUILD)/user-data-saved.bin $(BUILD)/user-data-repaired.bin || { echo "The repair changed the saved user data"; exit 1; }; \
 		fi; \
 	done
 	@echo "QEMU user data restart test passed."
