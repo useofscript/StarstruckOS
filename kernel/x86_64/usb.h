@@ -9,6 +9,11 @@
  *
  * Step 1, discovery (rust/kernel/src/drivers/xhci.rs): read-only,
  * configuration space is only read.
+ *
+ * Step 2, start-up (rust/kernel/src/drivers/usb_host.rs, xhci_controller.rs
+ * and usb_device.rs): the controller is taken from the firmware, reset and
+ * started with interrupts off, and every device on its own ports is
+ * described. HID boot keyboards and mice are kept with their slots.
  */
 
 #define STARSTRUCK_XHCI_PROBE_NOT_XHCI 0U
@@ -47,5 +52,90 @@ uint32_t starstruck_rust_xhci_pci_probe(
     starstruck_xhci_config_read read,
     void *context,
     struct starstruck_xhci_probe_result *output);
+
+/* How many bytes of the register window to map, read from its first page. */
+uint32_t starstruck_rust_xhci_register_bytes(uint64_t registers, uint32_t limit);
+
+#define STARSTRUCK_USB_MAX_PAGES 6U
+#define STARSTRUCK_USB_MAX_LISTED 8U
+#define STARSTRUCK_USB_NAME_MAX 32U
+
+/* Start-up status (struct starstruck_usb_report.status). */
+#define STARSTRUCK_USB_START_OK 0U
+#define STARSTRUCK_USB_START_BAD_ARGUMENT 1U
+#define STARSTRUCK_USB_START_BAD_REGISTERS 2U
+#define STARSTRUCK_USB_START_RESET_STUCK 3U
+#define STARSTRUCK_USB_START_PAGE_SIZE_UNSUPPORTED 4U
+#define STARSTRUCK_USB_START_SCRATCHPAD_UNSUPPORTED 5U
+#define STARSTRUCK_USB_START_DMA_OUT_OF_REACH 6U
+#define STARSTRUCK_USB_START_NOT_ENOUGH_PAGES 7U
+#define STARSTRUCK_USB_START_RUN_STUCK 8U
+#define STARSTRUCK_USB_START_ALREADY_STARTED 9U
+
+/* What a device is (struct starstruck_usb_report_device.kind). */
+#define STARSTRUCK_USB_KIND_OTHER 0U
+#define STARSTRUCK_USB_KIND_KEYBOARD 1U
+#define STARSTRUCK_USB_KIND_MOUSE 2U
+#define STARSTRUCK_USB_KIND_KEYBOARD_AND_MOUSE 3U
+#define STARSTRUCK_USB_KIND_HUB 4U
+#define STARSTRUCK_USB_KIND_STORAGE 5U
+#define STARSTRUCK_USB_KIND_INPUT_OTHER 6U
+#define STARSTRUCK_USB_KIND_AUDIO 7U
+
+/* What the kernel lends: the mapped register window and zeroed DMA pages. */
+struct starstruck_usb_mmio {
+    uint64_t registers;
+    uint32_t register_bytes;
+    uint32_t page_count;
+    uint64_t page_virtual[STARSTRUCK_USB_MAX_PAGES];
+    uint64_t page_physical[STARSTRUCK_USB_MAX_PAGES];
+};
+
+_Static_assert(sizeof(struct starstruck_usb_mmio) == 112, "USB mmio ABI");
+
+struct starstruck_usb_report_device {
+    uint8_t port;
+    /* 1 full, 2 low, 3 high, 4 SuperSpeed. */
+    uint8_t speed;
+    uint8_t kind;
+    /* Device list state (STARSTRUCK_DEVICE_*). */
+    uint8_t state;
+    uint16_t vendor_id;
+    uint16_t product_id;
+    uint8_t class_code;
+    uint8_t reserved[3];
+    /* Plain uppercase ASCII, NUL-terminated. */
+    char name[STARSTRUCK_USB_NAME_MAX];
+};
+
+_Static_assert(sizeof(struct starstruck_usb_report_device) == 44, "USB report device ABI");
+
+struct starstruck_usb_report {
+    uint32_t status;
+    /* The last port error: 1 timeout, 2 port not enabled, 3 stalled,
+     * 4 bad answer, 0x100 + code for a controller completion code. */
+    uint32_t detail;
+    /* xHCI version, BCD (0x0100 = 1.0). */
+    uint16_t version;
+    uint8_t max_ports;
+    uint8_t max_slots;
+    uint8_t connected;
+    uint8_t listed;
+    uint8_t hid_devices;
+    /* The first `pages_used` lent pages must stay lent; free the rest. */
+    uint8_t pages_used;
+    uint8_t failed_ports;
+    uint8_t firmware_handoff;
+    /* 1: the controller keeps running (bus mastering and registers stay on). */
+    uint8_t running;
+    uint8_t reserved;
+    struct starstruck_usb_report_device devices[STARSTRUCK_USB_MAX_LISTED];
+};
+
+_Static_assert(sizeof(struct starstruck_usb_report) == 372, "USB report ABI");
+
+/* Start the controller once; returns report->status. */
+uint32_t starstruck_rust_usb_start(const struct starstruck_usb_mmio *mmio,
+                                   struct starstruck_usb_report *report);
 
 #endif
