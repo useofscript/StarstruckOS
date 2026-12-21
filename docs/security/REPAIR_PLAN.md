@@ -111,7 +111,7 @@ one meaning.
 
 ## Still to do
 
-- The repair journal record (what ran, its backup, result and roll-back
-  result) and what to do after a power cut halfway through a plan.
+- ~~The repair journal record and what to do after a power cut~~: done,
+  see [REPAIR_JOURNAL.md](REPAIR_JOURNAL.md).
 - The executor itself. It needs the recovery runtime and Storage's protected
   area ([STORAGE_NEEDS.md](STORAGE_NEEDS.md)).

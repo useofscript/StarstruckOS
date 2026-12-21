@@ -41,7 +41,7 @@ Not read by the loader; written only through the privileged broker.
 | WRAITH quarantine area | grows with use | not executable, not readable by apps, never emptied by age | [WRAITH.md §6](WRAITH.md) |
 | Protected system store (accounts, policy, privacy settings) | small | dual-slot records and a multi-record atomic commit, or ordered writes with flush and one commit record | [FIRST_BOOT_SETUP.md](FIRST_BOOT_SETUP.md) |
 | Update settings, state and history | under 2 KiB | settings and state saved when `apply` says so; history is 32 entries | [UPDATE_SETTINGS.md](UPDATE_SETTINGS.md) |
-| Repair and audit journal | append-only | never rewrites old entries; never holds passwords, keys or file contents | [SECURITY_DESIGN.md §6](SECURITY_DESIGN.md) |
+| Repair journal ("SSRJ") | 64 bytes per entry; 64 KiB (1,024 entries) is plenty | append only, in order, flushed after every entry before the next step goes on; unused space reads as zero; old finished plans may be trimmed from the start; readable and writable by Sentinel recovery only | [REPAIR_JOURNAL.md](REPAIR_JOURNAL.md) |
 
 ## 4. File facts for WRAITH
 

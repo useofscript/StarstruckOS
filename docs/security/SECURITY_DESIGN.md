@@ -198,7 +198,7 @@ Sentinel must diagnose and run every supported repair with **no model at all**. 
 ### 6.4 Records
 
 - Boot-state and crash records are inputs from a possibly broken system: validate size, version, checksum, and memory location before use (helpers exist today in `boot/state/`).
-- The repair journal is append-only and records operation, target, preconditions, backup reference, result, and rollback result. It never stores passwords, keys, or file contents.
+- The repair journal is append-only and records operation, target, preconditions, backup reference, result, and rollback result. It never stores passwords, keys, or file contents. The format and the power-cut rules are in [REPAIR_JOURNAL.md](REPAIR_JOURNAL.md) (`rust/kernel/src/repair_journal.rs`).
 
 ## 7. What other areas need to provide
 
