@@ -1197,7 +1197,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	mmd -i $(BUILD)/virtio-blk-writable.img@@$$((2048 * 512)) ::/STARSTRUCK; \
 	printf 'STARSTRUCK BOOT WRITE MARKER\nboot count: 1\n' > $(BUILD)/virtio-blk-boot-expected.txt; \
 	printf 'STARSTRUCK BOOT WRITE MARKER\nboot count: 2\n' > $(BUILD)/virtio-blk-reboot-expected.txt; \
-	set +e; timeout 15s qemu-system-x86_64 -cpu max -machine q35 -m 256 \
+	set +e; timeout 25s qemu-system-x86_64 -cpu max -machine q35 -m 256 \
 		-drive if=pflash,format=raw,readonly=on,file="$$OVMF_CODE" \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS.fd \
 		-drive format=raw,file=$(BUILD)/uefi-esp.img \
@@ -1259,9 +1259,14 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: device: system | PROGRAMMABLE INTERVAL TIMER | built in | driver PIT | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the timer"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: display | BOOT DISPLAY (UEFI GOP) | built in | driver GOP FRAMEBUFFER | " $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the boot display"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device list: [0-9]* devices; dropped 0" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list summary"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: startup sound playing: 240000 frames at 48000 Hz on codec 0 converter [0-9]* from a 64 KiB ring" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: startup sound playing"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: startup sound finished: 240000 frames in [0-9]* ms; underruns: [0-9]*; stream stopped, 68 KiB freed, microphone untouched" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: startup sound finished"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep "STARSTRUCKOS: startup sound finished" $(BUILD)/uefi-debug.log
 	@test -s $(BUILD)/hda-tone.wav || { echo "QEMU recorded no sound file"; exit 1; }
 	@test "$$(tail -c +45 $(BUILD)/hda-tone.wav | tr -d '\000' | wc -c)" -gt 10000 || { echo "the test tone recording is silent"; exit 1; }
-	@od -An -v -t d2 -j 44 $(BUILD)/hda-tone.wav | awk '{ for (i = 1; i <= NF; i++) { v = $$i < 0 ? -$$i : $$i; if (n++ % 2 == 0) l += v; else r += v } } END { print "test tone levels through virtual surround: left " l ", right " r; exit !(r > 0 && l * 10 > r * 13) }' || { echo "the test tone did not come through virtual surround (left should be louder than right)"; exit 1; }
+	@od -An -v -t d2 -j 44 -N 32000 $(BUILD)/hda-tone.wav | awk '{ for (i = 1; i <= NF; i++) { v = $$i < 0 ? -$$i : $$i; if (n++ % 2 == 0) l += v; else r += v } } END { print "test tone levels through virtual surround: left " l ", right " r; exit !(r > 0 && l * 10 > r * 13) }' || { echo "the test tone did not come through virtual surround (left should be louder than right)"; exit 1; }
+	@test "$$(stat -c %s $(BUILD)/hda-tone.wav)" -gt 900000 || { echo "the startup sound was not recorded: QEMU's sound file holds less than 4.5 seconds after the test tone"; exit 1; }
+	@od -An -v -t d2 -j 200000 $(BUILD)/hda-tone.wav | awk '{ for (i = 1; i <= NF; i++) { v = $$i < 0 ? -$$i : $$i; if (v > peak) peak = v } } END { print "startup sound peak level: " peak; exit !(peak > 1000) }' || { echo "the startup sound is silent in QEMU's sound file"; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 12288; scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk partition table: GPT; partitions: 6; first: LBA 34, sectors 1000; partition marker verified; backup GPT verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk partition scan"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk FAT12 volume on partition 2; read /STARSTRUCK/HELLO.TXT: 64 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk FAT read"; cat $(BUILD)/uefi-debug.log; exit 1; }

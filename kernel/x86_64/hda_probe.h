@@ -291,4 +291,82 @@ uint32_t starstruck_rust_hda_check_volume(
 uint32_t starstruck_rust_hda_check_restart(
     struct starstruck_audio_engine *engine, struct starstruck_hda_volume_check *out);
 
+/*
+ * Step 8, the startup theme (rust/kernel/src/drivers/hda_player.rs): plays
+ * the theme built into the kernel (audio/boot/startup.ssbs) on the output
+ * kept on, by refilling a ring of 16 pages the controller loops over. Only
+ * QEMU's virtual codec keeps an output on, so real sound cards stay silent.
+ * Nothing is recorded and no input is touched.
+ */
+#define STARSTRUCK_HDA_PLAYER_RING_PAGES 16U
+
+/* What the player is doing (struct starstruck_hda_player.status). */
+#define STARSTRUCK_HDA_PLAYER_IDLE 0U
+#define STARSTRUCK_HDA_PLAYER_PLAYING 1U
+#define STARSTRUCK_HDA_PLAYER_FINISHED 2U
+#define STARSTRUCK_HDA_PLAYER_FAILED 3U
+
+/* Why it failed (struct starstruck_hda_player.reason). */
+#define STARSTRUCK_HDA_PLAYER_REASON_NONE 0U
+#define STARSTRUCK_HDA_PLAYER_REASON_BAD_ARGUMENT 1U
+#define STARSTRUCK_HDA_PLAYER_REASON_BAD_SOUND 2U
+#define STARSTRUCK_HDA_PLAYER_REASON_CODEC_FAILED 3U
+#define STARSTRUCK_HDA_PLAYER_REASON_STREAM_STUCK 4U
+#define STARSTRUCK_HDA_PLAYER_REASON_STALLED 5U
+#define STARSTRUCK_HDA_PLAYER_REASON_TOO_SLOW 6U
+/* The stream would not stop: keep the ring and BDL pages out of circulation. */
+#define STARSTRUCK_HDA_PLAYER_REASON_STOP_FAILED 7U
+
+struct starstruck_hda_player_config {
+    /* Register window, still mapped. */
+    uint64_t registers;
+    /* One zeroed page for the BDL. */
+    uint64_t bdl_virtual;
+    uint64_t bdl_physical;
+    /* First of 16 consecutive virtual pages, and each page's physical address. */
+    uint64_t ring_virtual;
+    uint64_t ring_physical[STARSTRUCK_HDA_PLAYER_RING_PAGES];
+    /* The output kept on (report.live) and the report's stream counts. */
+    uint8_t codec;
+    uint8_t converter;
+    uint8_t input_streams;
+    uint8_t output_streams;
+    uint32_t reserved;
+};
+
+_Static_assert(sizeof(struct starstruck_hda_player_config) == 168, "HD Audio player config ABI");
+
+#define STARSTRUCK_HDA_PLAYER_STORAGE_WORDS 192U
+
+struct starstruck_hda_player {
+    uint32_t status;
+    uint32_t reason;
+    uint32_t frames_written;
+    uint32_t total_frames;
+    uint32_t underruns;
+    uint32_t ms;
+    /* Rust's own state while playing: C leaves it alone. */
+    uint64_t storage[STARSTRUCK_HDA_PLAYER_STORAGE_WORDS];
+};
+
+_Static_assert(sizeof(struct starstruck_hda_player) == 24U + 8U * STARSTRUCK_HDA_PLAYER_STORAGE_WORDS,
+    "HD Audio player ABI");
+
+/*
+ * Starts the theme. Bus mastering must be on and the pages mapped. Returns
+ * PLAYING, or FAILED with nothing running (unless reason is STOP_FAILED).
+ * now_ms is any millisecond clock.
+ */
+uint32_t starstruck_rust_hda_player_start(struct starstruck_hda_player *player,
+    const struct starstruck_hda_player_config *config,
+    const struct starstruck_audio_engine *engine, uint64_t now_ms);
+
+/*
+ * Refills the ring; call it from the idle loop while it returns PLAYING.
+ * Once it returns anything else the stream is stopped (unless reason is
+ * STOP_FAILED): turn bus mastering off and free the pages.
+ */
+uint32_t starstruck_rust_hda_player_pump(struct starstruck_hda_player *player,
+    const struct starstruck_audio_engine *engine, uint64_t now_ms);
+
 #endif

@@ -118,11 +118,27 @@ starts QEMU with `-fw_cfg name=opt/starstruck/selftest,string=1`
 (`rust/kernel/src/drivers/qemu_fw_cfg.rs`; QEMU's fw_cfg ports are only
 touched when the CPU reports QEMU's or KVM's hypervisor). A normal boot, in
 QEMU or on a real PC, plays no test tone and never opens the microphone; the
-log says "HD Audio boot self-checks off". The real StarstruckOS startup
-theme (`audio/source`, built by `scripts/build-audio.sh`) is not played at
-boot yet: it needs the sound file in the boot image or on disk and a player
-that streams more than one 4 KiB page, so for now a normal boot plays
-nothing.
+log says "HD Audio boot self-checks off".
+
+**Startup theme (step 9, Dec 21, 2026).** Once the desktop is first idle,
+the kernel plays the StarstruckOS startup theme on the output kept on for
+the volume slider. The theme is built into the kernel image as
+`audio/boot/startup.ssbs`: five seconds at 24 kHz stereo in 4-bit IMA
+ADPCM, 117 KB (`scripts/encode-boot-sound.py` makes it from the full theme;
+`audio/boot/README.md` says how to refresh it). Decoded whole it would be
+about 1 MB, so it never is. `rust/kernel/src/audio/boot_sound.rs` decodes
+it bit by bit back to 48 kHz, and `rust/kernel/src/drivers/hda_player.rs`
+keeps a ring of 16 pages (64 KiB, about a third of a second) that the
+controller loops over. The kernel's idle loop, which wakes 100 times a
+second, calls the player, and it refills each page after the controller
+has played it. The samples go through the playback path (section 3), so
+surround, volume and mute apply. When the theme is over, or if the stream
+stalls, runs too slowly or will not start, the stream is stopped and reset,
+the converter's tag goes back to 0, bus mastering goes off and all 17 pages
+(68 KiB with the buffer list) are freed. It starts after the idle report,
+so boot time and the idle memory figure are measured without it. Only
+QEMU's virtual codec keeps an output on, so real sound cards stay silent
+until they are tested. No input is touched.
 
 Test tone (step 4, Dec 15, 2026): when the codec is QEMU's virtual one
 (vendor 0x1AF4), the kernel also lends a 4 KiB sample page and Rust plays a
@@ -337,6 +353,7 @@ and come with signed updates.
 | 6b | Playback path (surround, mix-down, software volume); the QEMU test tone goes through surround | Done (Dec 21, 2026) |
 | 7 | Whole-system device list (read-only), see `device-list.md` | Done (Dec 21, 2026) |
 | 8a | Microphone recording through HD Audio, checked once at boot in QEMU | Done (Dec 21, 2026), QEMU's codec only |
+| 9 | Startup theme at boot, streamed through a 16-page ring | Done (Dec 21, 2026), QEMU's codec only |
 | 8b | Programs recording through the engine, virtio-sound | Later |
 
 ## 9. Tests
@@ -355,4 +372,9 @@ and come with signed updates.
   silent and that its left channel is louder than its right (the tone
   comes from the side-left virtual speaker through surround). The log also
   shows the microphone check: bytes recorded from codec 1's microphone,
-  the recording wiped, and the microphone off. Without a sound card, boot finishes the same as before.
+  the recording wiped, and the microphone off. Then the startup theme:
+the log shows it playing and finished (240 000 frames, pages freed,
+microphone untouched), and the WAV file holds more than 4.5 seconds of
+sound with the theme in it. The tone's left-louder check looks only at the
+first 8000 frames, which are the tone. Without a sound card, boot finishes
+the same as before and the log says the startup sound was skipped.
