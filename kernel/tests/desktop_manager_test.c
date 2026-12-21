@@ -69,19 +69,37 @@ int main(void)
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
 
     /*
-     * Task Manager has no taskbar slot: it is open, but the taskbar marks
-     * and highlights only the apps that have a slot.
+     * Task Manager is not pinned, so while it is open it gets a sixth
+     * taskbar button after the five pinned ones; the glass grows to fit.
      */
-    assert(starstruck_desktop_manager_launch_app(&manager, &layout,
-           STARSTRUCK_DESKTOP_APP_TASK_MANAGER));
-    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
-    assert((starstruck_desktop_manager_open_apps(&manager) & (1U << 5)) != 0U);
-    assert(starstruck_desktop_manager_running_mask(&manager) ==
-           ((1U << 2) | (1U << 3) | (1U << 4)));
-    assert(starstruck_desktop_manager_focused_slot(&manager) ==
-           STARSTRUCK_DESKTOP_DOCK_SLOTS);
-    assert(starstruck_desktop_manager_end_app(&manager, &layout,
-           STARSTRUCK_DESKTOP_APP_TASK_MANAGER));
+    {
+        const uint32_t five_wide = layout.shelf.width;
+        enum starstruck_desktop_app bar[STARSTRUCK_DESKTOP_DOCK_SLOTS];
+        assert(layout.dock_count == STARSTRUCK_DESKTOP_PINNED_SLOTS);
+        assert(starstruck_desktop_manager_launch_app(&manager, &layout,
+               STARSTRUCK_DESKTOP_APP_TASK_MANAGER));
+        assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
+        assert((starstruck_desktop_manager_open_apps(&manager) & (1U << 5)) != 0U);
+        assert(starstruck_desktop_manager_taskbar(&manager, bar,
+               STARSTRUCK_DESKTOP_DOCK_SLOTS) == 6U);
+        assert(bar[5] == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
+        assert(layout.dock_count == 6U && layout.shelf.width > five_wide);
+        assert(starstruck_desktop_manager_running_mask(&manager) ==
+               ((1U << 2) | (1U << 3) | (1U << 4) | (1U << 5)));
+        assert(starstruck_desktop_manager_focused_slot(&manager) == 5U);
+        /* Its button works like any other: here it minimizes it. */
+        press_at(&manager, &layout, layout.dock[5].x + 4, layout.dock[5].y + 4);
+        assert(manager.apps[STARSTRUCK_DESKTOP_APP_TASK_MANAGER - 1].minimized == 1U);
+        press_at(&manager, &layout, layout.dock[5].x + 4, layout.dock[5].y + 4);
+        assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
+        assert(manager.window_visible == 1U);
+        assert(starstruck_desktop_manager_end_app(&manager, &layout,
+               STARSTRUCK_DESKTOP_APP_TASK_MANAGER));
+        /* Once it ends, its button goes and the glass shrinks back. */
+        assert(layout.dock_count == STARSTRUCK_DESKTOP_PINNED_SLOTS);
+        assert(layout.shelf.width == five_wide);
+        assert(starstruck_desktop_manager_taskbar(0, bar, 8U) == 0U);
+    }
     /* Several windows stay on screen: the one under it gets the focus. */
     assert(manager.window_visible == 1U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
@@ -161,20 +179,20 @@ int main(void)
     assert(manager.window_visible == 1U && manager.minimized == 0U);
 
     /* The orb opens the start menu; a second press closes it again. */
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     assert(layout.start_menu_open == 1U);
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     assert(layout.start_menu_open == 0U);
 
     /* A start menu row launches its app and closes the menu. */
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, 540, 650);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
     assert(manager.window_visible == 1U);
 
     /* Empty menu space keeps it open; a click outside only closes it. */
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, 800, 600);
     assert(layout.start_menu_open == 1U);
     press_at(&manager, &layout, 660, 760);
@@ -239,29 +257,29 @@ int main(void)
     assert(!starstruck_desktop_manager_init(0, &layout));
 
     /* The start menu's right-column links open Settings and Task Manager. */
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     assert(layout.start_menu_open == 1U);
     press_at(&manager, &layout, layout.start_links[0].x + 4,
              layout.start_links[0].y + 4);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, layout.start_links[1].x + 4,
              layout.start_links[1].y + 4);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
     assert(manager.window_visible == 1U);
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, layout.start_links[2].x + 4,
              layout.start_links[2].y + 4);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_CALCULATOR);
     assert(manager.window_visible == 1U);
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, layout.start_links[3].x + 4,
              layout.start_links[3].y + 4);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NOTEPAD);
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, layout.start_links[1].x + 4,
              layout.start_links[1].y + 4);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
@@ -287,7 +305,7 @@ int main(void)
         assert(layout.audio_menu_open == 0U);
         /* The orb closes it and opens the start menu in one press. */
         press_at(&manager, &layout, vx, vy);
-        press_at(&manager, &layout, 530, 760);
+        press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
         assert(layout.audio_menu_open == 0U && layout.start_menu_open == 1U);
         /* The speaker closes the start menu and opens the sound menu. */
         press_at(&manager, &layout, vx, vy);

@@ -23,6 +23,23 @@ static int valid_app(enum starstruck_desktop_app app)
         app <= STARSTRUCK_DESKTOP_APP_LAST;
 }
 
+/* Pinned apps on buttons 0-4, then each other open app; tell the layout. */
+static void refresh_taskbar(struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout)
+{
+    uint32_t app, count = 0U;
+    for (app = STARSTRUCK_DESKTOP_APP_FILE_EXPLORER;
+         app <= STARSTRUCK_DESKTOP_APP_LAST &&
+         count < STARSTRUCK_DESKTOP_DOCK_SLOTS; ++app) {
+        if (count < STARSTRUCK_DESKTOP_PINNED_SLOTS ||
+            (manager->open_apps & (1U << (app - 1U))) != 0U)
+            manager->taskbar[count++] = (uint8_t)app;
+    }
+    manager->taskbar_count = count;
+    if (layout != 0)
+        (void)starstruck_desktop_layout_set_dock_count(layout, count);
+}
+
 /* Windows on screen now (not minimized), the focused one included. */
 static uint32_t visible_count(const struct starstruck_desktop_manager *manager)
 {
@@ -135,6 +152,7 @@ static void close_active(struct starstruck_desktop_manager *manager,
     if (valid_app(closed)) {
         manager->open_apps &= ~app_bit(closed);
         stack_remove(manager, closed);
+        refresh_taskbar(manager, layout);
     }
     manager->minimized = 0U;
     manager->maximized = 0U;
@@ -188,6 +206,7 @@ int starstruck_desktop_manager_init(
         manager->apps[i].maximized = 0U;
     }
     manager->home_window = layout->window;
+    refresh_taskbar(manager, 0);
     manager->window = layout->window;
     manager->restore_window = layout->window;
     manager->drag_offset_x = 0;
@@ -237,23 +256,19 @@ int starstruck_desktop_manager_launch_app(
     }
     save_active(manager);
     manager->open_apps |= app_bit(app);
+    refresh_taskbar(manager, layout);
     stack_raise(manager, app);
     return load_app(manager, layout, app);
 }
 
-static enum starstruck_desktop_app app_for_hit(enum starstruck_desktop_hit hit)
+static enum starstruck_desktop_app app_for_hit(
+    const struct starstruck_desktop_manager *manager,
+    enum starstruck_desktop_hit hit)
 {
+    uint32_t slot = starstruck_desktop_hit_dock_slot(hit);
+    if (slot < manager->taskbar_count)
+        return (enum starstruck_desktop_app)manager->taskbar[slot];
     switch (hit) {
-    case STARSTRUCK_DESKTOP_HIT_DOCK_0:
-        return STARSTRUCK_DESKTOP_APP_FILE_EXPLORER;
-    case STARSTRUCK_DESKTOP_HIT_DOCK_1:
-        return STARSTRUCK_DESKTOP_APP_BROWSER;
-    case STARSTRUCK_DESKTOP_HIT_DOCK_2:
-        return STARSTRUCK_DESKTOP_APP_TERMINAL;
-    case STARSTRUCK_DESKTOP_HIT_DOCK_3:
-        return STARSTRUCK_DESKTOP_APP_STORE;
-    case STARSTRUCK_DESKTOP_HIT_DOCK_4:
-        return STARSTRUCK_DESKTOP_APP_SETTINGS;
     /* The start menu lists the same four apps, in the same order. */
     case STARSTRUCK_DESKTOP_HIT_START_ITEM_0:
         return STARSTRUCK_DESKTOP_APP_FILE_EXPLORER;
@@ -339,7 +354,7 @@ int starstruck_desktop_manager_handle_pointer(
         return 0;
 
     hit = starstruck_desktop_hit_test(layout, pointer->x, pointer->y);
-    app = app_for_hit(hit);
+    app = app_for_hit(manager, hit);
 
     if (layout->audio_menu_open != 0U) {
         /*
@@ -383,8 +398,8 @@ int starstruck_desktop_manager_handle_pointer(
 
     if (app != STARSTRUCK_DESKTOP_APP_NONE) {
         /* As on Windows, the focused app's taskbar button minimizes it. */
-        if (hit >= STARSTRUCK_DESKTOP_HIT_DOCK_0 &&
-            hit <= STARSTRUCK_DESKTOP_HIT_DOCK_4 &&
+        if (starstruck_desktop_hit_dock_slot(hit) <
+                STARSTRUCK_DESKTOP_DOCK_SLOTS &&
             app == manager->active_app && manager->window_visible != 0U)
             hit = STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE;
         else
@@ -466,6 +481,7 @@ int starstruck_desktop_manager_end_app(
     }
     manager->open_apps &= ~bit;
     stack_remove(manager, app);
+    refresh_taskbar(manager, layout);
     return 1;
 }
 
@@ -526,24 +542,41 @@ uint32_t starstruck_desktop_manager_open_apps(
     return manager != 0 ? manager->open_apps : 0U;
 }
 
+uint32_t starstruck_desktop_manager_taskbar(
+    const struct starstruck_desktop_manager *manager,
+    enum starstruck_desktop_app *apps, uint32_t max)
+{
+    uint32_t i;
+    if (manager == 0)
+        return 0U;
+    for (i = 0U; i < manager->taskbar_count && i < max; ++i)
+        if (apps != 0)
+            apps[i] = (enum starstruck_desktop_app)manager->taskbar[i];
+    return i;
+}
+
 uint32_t starstruck_desktop_manager_running_mask(
     const struct starstruck_desktop_manager *manager)
 {
+    uint32_t i, mask = 0U;
     if (manager == 0)
         return 0U;
-    return manager->open_apps & ((1U << STARSTRUCK_DESKTOP_DOCK_SLOTS) - 1U);
+    for (i = 0U; i < manager->taskbar_count; ++i)
+        if ((manager->open_apps & (1U << (manager->taskbar[i] - 1U))) != 0U)
+            mask |= 1U << i;
+    return mask;
 }
 
 uint32_t starstruck_desktop_manager_focused_slot(
     const struct starstruck_desktop_manager *manager)
 {
-    uint32_t slot;
+    uint32_t i;
     if (manager == 0 || manager->window_visible == 0U ||
-        manager->active_app < STARSTRUCK_DESKTOP_APP_FILE_EXPLORER)
+        !valid_app(manager->active_app) ||
+        (manager->open_apps & app_bit(manager->active_app)) == 0U)
         return STARSTRUCK_DESKTOP_DOCK_SLOTS;
-    slot = (uint32_t)manager->active_app - 1U;
-    if (slot >= STARSTRUCK_DESKTOP_DOCK_SLOTS ||
-        (starstruck_desktop_manager_running_mask(manager) & (1U << slot)) == 0U)
-        return STARSTRUCK_DESKTOP_DOCK_SLOTS;
-    return slot;
+    for (i = 0U; i < manager->taskbar_count; ++i)
+        if (manager->taskbar[i] == (uint8_t)manager->active_app)
+            return i;
+    return STARSTRUCK_DESKTOP_DOCK_SLOTS;
 }

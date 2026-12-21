@@ -1792,10 +1792,7 @@ static void browser_navigate(void)
 /* The dock slot to light up for a hover target, or the slot count for none. */
 static uint32_t desktop_hover_dock_slot(enum starstruck_desktop_hit target)
 {
-    if (target >= STARSTRUCK_DESKTOP_HIT_DOCK_0 &&
-        target <= STARSTRUCK_DESKTOP_HIT_DOCK_4)
-        return (uint32_t)(target - STARSTRUCK_DESKTOP_HIT_DOCK_0);
-    return STARSTRUCK_DESKTOP_DOCK_SLOTS;
+    return starstruck_desktop_hit_dock_slot(target);
 }
 
 /* The renderer's name for a hovered orb or caption button. */
@@ -2087,6 +2084,17 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
 {
     starstruck_renderer2d_set_hover_control(target,
         desktop_hover_control(starstruck_desktop_hover));
+    {
+        /* A button for each pinned app, then each other open app. */
+        enum starstruck_desktop_app apps[STARSTRUCK_DESKTOP_DOCK_SLOTS];
+        uint8_t ids[STARSTRUCK_DESKTOP_DOCK_SLOTS];
+        uint32_t count = starstruck_desktop_manager_taskbar(
+            &starstruck_desktop_manager_state, apps,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS), i;
+        for (i = 0U; i < count; ++i)
+            ids[i] = (uint8_t)apps[i];
+        (void)starstruck_renderer2d_set_taskbar(target, ids, count);
+    }
     starstruck_renderer2d_desktop_taskbar_hover(
         target,
         starstruck_desktop_manager_running_mask(

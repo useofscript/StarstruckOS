@@ -50,6 +50,12 @@ struct starstruck_desktop_manager {
     struct starstruck_desktop_app_window apps[STARSTRUCK_DESKTOP_APP_LAST];
     /* Where a new window goes (the layout's default window). */
     struct starstruck_desktop_rect home_window;
+    /*
+     * The app on each taskbar button: the five pinned apps first, then
+     * each other open app in app order. The layout gets the same count.
+     */
+    uint8_t taskbar[STARSTRUCK_DESKTOP_DOCK_SLOTS];
+    uint32_t taskbar_count;
     struct starstruck_desktop_rect window;
     struct starstruck_desktop_rect restore_window;
     int32_t drag_offset_x;
@@ -107,11 +113,14 @@ uint32_t starstruck_desktop_manager_open_apps(
     const struct starstruck_desktop_manager *manager);
 
 /*
- * Taskbar state for the renderer. Dock slot N holds app N + 1 (the same
- * mapping as clicks). The running mask has a bit set for every open app
- * with a taskbar slot, shown or not; the focused slot is the app whose
- * window is on screen, or STARSTRUCK_DESKTOP_DOCK_SLOTS for none.
+ * Taskbar state for the renderer, by button (see `taskbar` above). The
+ * running mask has bit N set when button N's app is open, shown or not;
+ * the focused slot is the button of the app whose window has the focus,
+ * or STARSTRUCK_DESKTOP_DOCK_SLOTS for none.
  */
+uint32_t starstruck_desktop_manager_taskbar(
+    const struct starstruck_desktop_manager *manager,
+    enum starstruck_desktop_app *apps, uint32_t max);
 uint32_t starstruck_desktop_manager_running_mask(
     const struct starstruck_desktop_manager *manager);
 uint32_t starstruck_desktop_manager_focused_slot(

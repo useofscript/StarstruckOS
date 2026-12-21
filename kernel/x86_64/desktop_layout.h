@@ -3,7 +3,14 @@
 
 #include <stdint.h>
 
-#define STARSTRUCK_DESKTOP_DOCK_SLOTS 5U
+/*
+ * Taskbar buttons: the five pinned apps always have one (slots 0-4), and
+ * each other open app (Task Manager, Calculator, Notepad) gets one after
+ * them while it is open, so the taskbar has 5 to 8 buttons. DOCK_SLOTS is
+ * also the "no button" value.
+ */
+#define STARSTRUCK_DESKTOP_PINNED_SLOTS 5U
+#define STARSTRUCK_DESKTOP_DOCK_SLOTS 8U
 
 /*
  * Shared taskbar and start menu geometry. The renderer draws with the same
@@ -95,7 +102,12 @@ enum starstruck_desktop_hit {
     STARSTRUCK_DESKTOP_HIT_START_LINK_3,
     /* The speaker button in the tray, and anywhere on the open audio menu. */
     STARSTRUCK_DESKTOP_HIT_VOLUME,
-    STARSTRUCK_DESKTOP_HIT_AUDIO_MENU
+    STARSTRUCK_DESKTOP_HIT_AUDIO_MENU,
+    /* Buttons 5-7 for open apps that are not pinned (kept last so the
+     * values above do not change). Use starstruck_desktop_hit_dock_slot. */
+    STARSTRUCK_DESKTOP_HIT_DOCK_5,
+    STARSTRUCK_DESKTOP_HIT_DOCK_6,
+    STARSTRUCK_DESKTOP_HIT_DOCK_7
 };
 
 struct starstruck_desktop_rect {
@@ -112,6 +124,8 @@ struct starstruck_desktop_layout {
     uint8_t has_window;
     struct starstruck_desktop_rect shelf;
     struct starstruck_desktop_rect dock[STARSTRUCK_DESKTOP_DOCK_SLOTS];
+    /* How many taskbar buttons there are now (PINNED_SLOTS to DOCK_SLOTS). */
+    uint32_t dock_count;
     struct starstruck_desktop_rect window;
     struct starstruck_desktop_rect controls[3];
     struct starstruck_desktop_rect titlebar;
@@ -152,6 +166,17 @@ int starstruck_desktop_layout_set_start_menu_open(
 void starstruck_desktop_layout_hide_window(
     struct starstruck_desktop_layout *layout);
 
+/*
+ * Set how many taskbar buttons there are (5 to 8). The glass, the orb, the
+ * buttons, the speaker and the menus above them move to stay centred; an
+ * open window and open menus stay as they were. Returns 0 for a bad count.
+ */
+int starstruck_desktop_layout_set_dock_count(
+    struct starstruck_desktop_layout *layout, uint32_t count);
+
+/* The taskbar button a hit is on, or STARSTRUCK_DESKTOP_DOCK_SLOTS. */
+uint32_t starstruck_desktop_hit_dock_slot(enum starstruck_desktop_hit hit);
+
 enum starstruck_desktop_hit starstruck_desktop_hit_test(
     const struct starstruck_desktop_layout *layout,
     int32_t x,
@@ -169,7 +194,7 @@ uint32_t starstruck_desktop_hover_slot(
 
 /*
  * What the pointer rests on, for hover highlights: a dock icon
- * (HIT_DOCK_0..4), the start orb, or a window's minimize, maximize or close
+ * (see starstruck_desktop_hit_dock_slot), the start orb, or a window's minimize, maximize or close
  * button; HIT_NONE for anything else (including spots that a window or the
  * open start menu covers).
  */

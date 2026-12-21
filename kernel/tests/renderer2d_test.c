@@ -971,6 +971,45 @@ int main(void)
             probe.start_menu.x + 40, 20, 300U, 180U, 1U);
     }
 
+    /*
+     * A button for every open app: with Task Manager open the taskbar has
+     * six buttons, and the drawn sixth icon sits where the layout's sixth
+     * button is, so clicks land on what is drawn.
+     */
+    {
+        static uint32_t five[640U * 400U], six[640U * 400U];
+        struct starstruck_framebuffer_info tfb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_renderer2d r5, r6;
+        struct starstruck_desktop_layout l6;
+        const uint8_t apps[6] = {1U, 2U, 3U, 4U, 5U, 6U};
+        const uint8_t bad[5] = {1U, 2U, 3U, 9U, 5U};
+        int32_t cx, cy;
+        tfb.width = 640U; tfb.height = 400U; tfb.pixels_per_scanline = 640U;
+        tfb.byte_size = sizeof(five);
+        assert(starstruck_renderer2d_init(&r5, five, sizeof(five), &tfb));
+        assert(starstruck_renderer2d_init(&r6, six, sizeof(six), &tfb));
+        assert(r5.taskbar_count == 5U && r5.taskbar_apps[4] == 5U);
+        assert(!starstruck_renderer2d_set_taskbar(&r6, apps, 4U));
+        assert(!starstruck_renderer2d_set_taskbar(&r6, apps, 9U));
+        assert(!starstruck_renderer2d_set_taskbar(&r6, bad, 5U));
+        assert(!starstruck_renderer2d_set_taskbar(&r6, 0, 6U));
+        assert(!starstruck_renderer2d_set_taskbar(0, apps, 6U));
+        assert(r6.taskbar_count == 5U);
+        assert(starstruck_renderer2d_set_taskbar(&r6, apps, 6U));
+        assert(starstruck_desktop_layout_init(&l6, 640U, 400U));
+        assert(starstruck_desktop_layout_set_dock_count(&l6, 6U));
+        starstruck_renderer2d_desktop_background_taskbar(&r5, 0U, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_renderer2d_desktop_background_taskbar(&r6, 1U << 5, 5U);
+        /* The icon's white rim at the layout's sixth button. */
+        cx = l6.dock[5].x + 1;
+        cy = l6.dock[5].y + (int32_t)l6.dock[5].height / 2;
+        assert((six[cy * 640 + cx] & 0xFFU) > 0xC0U);
+        assert(six[cy * 640 + cx] != five[cy * 640 + cx]);
+        /* Teal tile inside it (Task Manager), not the wallpaper. */
+        cx = l6.dock[5].x + 5; cy = l6.dock[5].y + 24;
+        assert(six[cy * 640 + cx] != five[cy * 640 + cx]);
+    }
+
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
     assert(!starstruck_renderer2d_init(&renderer, buffer, 16U, &fb));
     assert(!starstruck_renderer2d_init(&renderer, buffer, sizeof(buffer), 0));
