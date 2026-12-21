@@ -16,6 +16,7 @@ pub mod loading;
 pub mod matcher;
 pub mod quarantine;
 pub mod scan;
+pub mod settings;
 pub mod sha256;
 
 /// The product name shown to people. Kept in this one place so it can be
