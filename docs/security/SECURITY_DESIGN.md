@@ -208,7 +208,7 @@ These are the dependencies this design has on work outside security and recovery
 |---|---|---|
 | Kernel core | §2, §3 | SMEP, SMAP, UMIP; Meltdown decision; stack protector; credential field on processes; per-process handle table with rights; IPC with kernel-stamped sender; resource limits; a defined **health checkpoint** call that user space can trigger once |
 | Kernel core | §5.3 | A way for the kernel or early user space to request a boot-state write after the checkpoint |
-| Storage | §4.4, §5.3, §6.4 | A small **protected boot-state area** with dual-slot atomic writes and flush (the format exists; the write path does not); an **A/B system slot** layout; read-only mounting for recovery diagnosis; an append-only journal file or area. Exact needs for the update slots: [UPDATE_SLOTS.md](UPDATE_SLOTS.md#what-this-needs-from-storage) |
+| Storage | §4.4, §5.3, §6.4 | A small **protected boot-state area** with dual-slot atomic writes and flush (the format exists; the write path does not); an **A/B system slot** layout; read-only mounting for recovery diagnosis; an append-only journal file or area. Everything this area needs from Storage, in one list: [STORAGE_NEEDS.md](STORAGE_NEEDS.md) |
 | Storage | Future | Disk encryption design (not started) |
 | Drivers | §7 of threat model | IOMMU support before untrusted or hot-plug DMA devices; keep bus mastering limited to owned devices; bounded completion validation (already the pattern in virtio) |
 | Desktop | §2.6 | A **trusted path** for permission and password prompts that apps cannot draw over; clear "unverified boot" and "update pending" indicators |
