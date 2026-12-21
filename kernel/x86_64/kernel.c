@@ -58,6 +58,7 @@
 #include "virtio_probe.h"
 #include "hda_probe.h"
 #include "device_list.h"
+#include "usb.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
@@ -4245,6 +4246,11 @@ struct virtio_probe_summary {
     uint32_t hda_have_first;
     struct virtio_probe_function hda_function;
     uint64_t hda_register_base;
+    /* USB xHCI controllers found (docs/architecture/usb.md). */
+    uint32_t xhci_controllers;
+    uint32_t xhci_have_first;
+    struct virtio_probe_function xhci_function;
+    uint64_t xhci_register_base;
     /* The first virtio-blk functions found, for the read/write smoke tests. */
     struct virtio_probe_function block_functions[VIRTIO_BLK_MAX_DEVICES];
     struct starstruck_virtio_probe_result block_layouts[VIRTIO_BLK_MAX_DEVICES];
@@ -4325,6 +4331,50 @@ static void probe_hda_controller(struct virtio_probe_summary *summary,
     debug_write("\r\n");
 }
 
+/*
+ * USB xHCI discovery (docs/architecture/usb.md, step 1). Read-only: the
+ * controller is named and its register window found. A missing or unusable
+ * controller only means no USB input; the PS/2 drivers carry on.
+ */
+static void probe_xhci_controller(struct virtio_probe_summary *summary,
+                                  struct virtio_probe_function *function,
+                                  const struct starstruck_pci_device *found)
+{
+    struct starstruck_xhci_probe_result result;
+    uint32_t status = starstruck_rust_xhci_pci_probe(
+        found->class_code, found->subclass, found->programming_interface,
+        found->vendor_id, found->device_id, virtio_probe_read_config, function, &result);
+
+    if (status == STARSTRUCK_XHCI_PROBE_NOT_XHCI || status == STARSTRUCK_XHCI_PROBE_BAD_ARGUMENT)
+        return;
+    result.name[STARSTRUCK_XHCI_NAME_MAX - 1U] = '\0';
+    if (status != STARSTRUCK_XHCI_PROBE_OK) {
+        debug_write("STARSTRUCKOS: USB xHCI controller at ");
+        debug_write_pci_location(found);
+        debug_write(" has no usable register window (error ");
+        debug_write_u64(result.error);
+        debug_write("); USB stays off\r\n");
+        (void)starstruck_device_list_bind(&starstruck_device_list_state, found->bus,
+            found->device, found->function, "XHCI", STARSTRUCK_DEVICE_ERROR);
+        return;
+    }
+    summary->xhci_controllers += 1U;
+    if (!summary->xhci_have_first) {
+        summary->xhci_have_first = 1U;
+        summary->xhci_function = *function;
+        summary->xhci_register_base = result.register_base;
+    }
+    (void)starstruck_device_list_bind(&starstruck_device_list_state, found->bus,
+        found->device, found->function, "XHCI", STARSTRUCK_DEVICE_READY);
+    debug_write("STARSTRUCKOS: USB xHCI controller discovered at ");
+    debug_write_pci_location(found);
+    debug_write(": ");
+    debug_write(result.name);
+    debug_write("; registers at ");
+    debug_write_hex_u64(result.register_base);
+    debug_write("\r\n");
+}
+
 static int visit_pci_function_for_virtio(void *context, const struct starstruck_pci_device *found)
 {
     struct virtio_probe_summary *summary = context;
@@ -4341,6 +4391,7 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
     function.device = found->device;
     function.function = found->function;
     probe_hda_controller(summary, &function, found);
+    probe_xhci_controller(summary, &function, found);
     status = starstruck_rust_virtio_pci_probe(
         found->vendor_id, found->device_id, virtio_probe_read_config, &function, &result);
     if (status == STARSTRUCK_VIRTIO_PROBE_NOT_VIRTIO)
@@ -5693,6 +5744,9 @@ static void probe_virtio_devices(void)
     } else {
         debug_write("STARSTRUCKOS: no HD Audio controller found; sound stays off\r\n");
     }
+    debug_write("STARSTRUCKOS: USB xHCI controllers: ");
+    debug_write_u64(summary.xhci_controllers);
+    debug_write("\r\n");
     if (summary.virtio_gpu_devices != 0U) {
         debug_write("STARSTRUCKOS: virtio-gpu devices: ");
         debug_write_u64(summary.virtio_gpu_devices);

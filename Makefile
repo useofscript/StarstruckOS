@@ -1088,6 +1088,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 		-device ich9-intel-hda -device hda-duplex,audiodev=snd0,cad=0 -audiodev wav,id=snd0,path=$(BUILD)/hda-tone.wav \
 		-device hda-micro,audiodev=snd1,cad=1 -audiodev none,id=snd1 \
 		-fw_cfg name=opt/starstruck/selftest,string=1 \
+		-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0 \
 		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-debug.log \
 		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-debug.log; echo "QEMU UEFI run exited unexpectedly: $$result"; exit 1; fi
@@ -1123,6 +1124,9 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: sound card volume follows the menu: full 74, half 56, muted 128" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: sound card volume follows the menu"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: sound driver restart works: full 74, half 56, muted 128" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: sound driver restart works"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: sound | INTEL ICH9 HD AUDIO | PCI [0-9A-F:.]* | driver HD AUDIO | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the sound card"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: USB xHCI controller discovered at [0-9A-F:.]*: QEMU XHCI USB CONTROLLER; registers at 0x[0-9A-F]*" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB xHCI controller discovered"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: USB xHCI controllers: 1" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB xHCI controller count"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: usb | QEMU XHCI USB CONTROLLER | PCI [0-9A-F:.]* | driver XHCI | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the USB controller"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: storage | VIRTIO BLOCK DEVICE | PCI [0-9A-F:.]* | driver VIRTIO-BLK | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the virtio disks"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: bridge | Q35 HOST BRIDGE | PCI 00:00.00 | driver none | no driver" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the host bridge"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: system | PROGRAMMABLE INTERVAL TIMER | built in | driver PIT | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the timer"; cat $(BUILD)/uefi-debug.log; exit 1; }
