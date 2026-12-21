@@ -2132,6 +2132,10 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
             starstruck_desktop_layout_state.audio_menu.x,
             starstruck_desktop_layout_state.audio_menu.y,
             &starstruck_audio_menu_state);
+    /* The name of the taskbar button under the pointer, on top of it all. */
+    starstruck_renderer2d_taskbar_tooltip(target,
+        &starstruck_desktop_layout_state,
+        desktop_hover_dock_slot(starstruck_desktop_hover));
 }
 
 static void desktop_redraw(void)
