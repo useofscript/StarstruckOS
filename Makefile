@@ -250,6 +250,20 @@ test-root-rotation: | $(BUILD)
 		nm -u $(BUILD)/root_rotation_combined.o; \
 		echo "root rotation checks must not depend on outside symbols"; exit 1; fi
 
+# Recovery loop guard (docs/security/RECOVERY_GUARD.md).
+.PHONY: test-recovery-guard
+test: test-recovery-guard
+test-recovery-guard: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-fno-sanitize-recover=all -Iboot/state \
+		boot/state/recovery_guard.c boot/tests/recovery_guard_test.c -o $(BUILD)/recovery_guard_test
+	$(BUILD)/recovery_guard_test
+	$(CC) $(UEFI_CFLAGS) -Iboot/state -c boot/state/recovery_guard.c \
+		-o $(BUILD)/recovery_guard_freestanding.o
+	@if nm -u $(BUILD)/recovery_guard_freestanding.o | grep -q .; then \
+		nm -u $(BUILD)/recovery_guard_freestanding.o; \
+		echo "recovery guard must not depend on outside symbols"; exit 1; fi
+
 $(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/boot_menu.h boot/uefi/frame_metadata.h boot/uefi/boot_signature.h boot/uefi/trusted_keys.h boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -Iboot/state -c $< -o $@
 
