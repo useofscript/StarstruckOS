@@ -1,0 +1,60 @@
+name: Live disc image
+
+# Builds the StarstruckOS live disc image (one hybrid .iso for DVD-R and USB
+# sticks), boots it under QEMU + OVMF as a DVD and as a USB stick, and checks
+# it reaches the idle desktop. See docs/architecture/live-image.md.
+
+on:
+  push:
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**"]
+  pull_request:
+    branches: [main, "bootloader/**", "kernel/**", "input/**", "graphics/**", "desktop/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  live-iso:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Initialize SHA-256 repository and fetch source
+        env:
+          SOURCE_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        run: |
+          git init --object-format=sha256 "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git -C "$GITHUB_WORKSPACE" fetch --depth=1 origin "refs/heads/${SOURCE_REF}"
+          git -C "$GITHUB_WORKSPACE" checkout --detach FETCH_HEAD
+      - name: Remove unrelated Microsoft package feed from hosted runner
+        run: |
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && grep -q 'packages.microsoft.com' "$source"; then
+              if [ "$source" = /etc/apt/sources.list ]; then
+                sudo sed -i '/packages.microsoft.com/d' "$source"
+              else
+                sudo rm -f "$source"
+              fi
+            fi
+          done
+      - name: Install UEFI toolchain, ISO tools and emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnu-efi gcc nasm make qemu-system-x86 ovmf dosfstools mtools xorriso
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-none
+      - name: Build the live disc image
+        run: make iso
+      - name: Boot the image as a DVD and as a USB stick
+        run: make test-iso
+      - name: Show the image's boot entries
+        run: xorriso -indev build/starstruckos-live.iso -report_el_torito plain -report_system_area plain
+      - name: Keep the image for download
+        uses: actions/upload-artifact@v4
+        with:
+          name: starstruckos-live-iso
+          path: |
+            build/starstruckos-live.iso
+            build/live-iso/live-iso-report.json
+          retention-days: 14
+          if-no-files-found: error

@@ -1601,3 +1601,27 @@ test-x64-mascot: | $(BUILD)
 		kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c \
 		boot/uefi/framebuffer.c kernel/tests/mascot_test.c -o $(BUILD)/x64_mascot_test
 	$(BUILD)/x64_mascot_test
+
+# Live disc image: one hybrid .iso that starts in UEFI mode from a DVD-R or
+# from a USB stick written with dd. Live mode only for now; the installer
+# entry in its boot menu is a placeholder. See docs/architecture/live-image.md.
+ISO := $(BUILD)/starstruckos-live.iso
+
+.PHONY: iso test-iso
+iso: $(ISO)
+
+$(ISO): $(BUILD)/BOOTX64.EFI $(BUILD)/uefi-test-kernel.elf boot/live/starstruck-live.conf boot/live/README.TXT scripts/build-iso.sh
+	sh scripts/build-iso.sh $(BUILD)/BOOTX64.EFI boot/live/starstruck-live.conf \
+		$(BUILD)/uefi-test-kernel.elf boot/live/README.TXT $@ $(BUILD)/iso-work
+
+# Boots the ISO under OVMF as a DVD drive and as a USB stick, with no other
+# disks, and checks it reaches the idle desktop without changing the image.
+test-iso: $(ISO)
+	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
+	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
+	OVMF_VARS=""; \
+	case "$$OVMF_CODE" in *4M*) OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_VARS_4M.fd' | sort | head -n 1)" ;; esac; \
+	if [ -z "$$OVMF_VARS" ]; then OVMF_VARS="$$(find /usr/share/OVMF -maxdepth 1 -type f -name 'OVMF_VARS.fd' | sort | head -n 1)"; fi; \
+	if [ -z "$$OVMF_VARS" ]; then echo "OVMF variables image not found"; exit 1; fi; \
+	python3 -I scripts/test-iso-boot.py --iso $(ISO) --ovmf-code "$$OVMF_CODE" \
+		--ovmf-vars "$$OVMF_VARS" --log-dir $(BUILD)/live-iso

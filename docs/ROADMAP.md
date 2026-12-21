@@ -171,6 +171,16 @@ Goal: a headless build of StarstruckOS for rack servers, starting with Dell Powe
 
 **Exit criteria (first milestone, S6):** in a QEMU server machine with several cores and two NUMA nodes, StarstruckOS boots headless to a serial console and runs `GutsAndBoltsServer`, built from source, as an unprivileged service that accepts TCP connections from the test harness.
 
+### P9 — Live disc image and installer
+
+Goal: one `.iso` file that starts StarstruckOS from a DVD-R or a USB stick, offers "Try it now" (live mode that leaves nothing behind on the PC, like Tails) or "Install to this PC", and later installs it. Design: `docs/architecture/live-image.md`.
+
+- Done (Dec 21, 2026): L1 `make iso` builds a hybrid UEFI image (El Torito for discs, GPT with an EFI System Partition for USB sticks) with a try/install boot menu; `make test-iso` boots it under OVMF as a DVD and as a USB stick and checks it reaches the idle desktop without changing the image. No extra RAM.
+- Next: L2 live flag passed from loader to kernel; L3 no disk writes in live mode and a capped RAM folder; L4 RAM wipe at power-off and on media removal; L5 signed manifest and Secure Boot for the image; L6 opt-in encrypted saved work; L7 installer (QEMU scratch images only in tests).
+- Not amnesic yet: today it is only safe on real PCs because the kernel has no drivers for their disks; in VMs with virtio disks it still writes saved-work and test disks. The design note lists the honest limits (firmware, cold boot, power cuts) and what each area must supply.
+
+**Exit criteria (first milestone, L4):** in QEMU, a live boot with writable virtio, SATA and USB disks attached leaves every disk byte-identical, and pulling the boot USB stick wipes the kernel's RAM and powers off.
+
 ## 4. Immediate implementation sequence
 
 The next storage milestone is **P1: exercise the existing ext2 write path through the real QEMU UEFI boot flow**. FAT16/FAT32 already have a controlled write path with flush ordering, crash-injection host tests, and a two-boot persistence check on a disposable QEMU disk. The ext2 write implementation has host-side crash tests; the remaining integration step is to prove it against the QEMU virtio-blk path without weakening the existing FAT and read-only filesystem checks.
