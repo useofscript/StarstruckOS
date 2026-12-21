@@ -185,7 +185,8 @@ pub fn string_to_name(descriptor: &[u8], name: &mut [u8; NAME_MAX]) -> usize {
     }
     let length = usize::from(descriptor[0]).min(descriptor.len());
     let mut written = 0;
-    for unit in descriptor[2..length].chunks_exact(2) {
+    let (units, _) = descriptor[2..length].as_chunks::<2>();
+    for unit in units {
         if written == NAME_MAX - 1 {
             break;
         }
