@@ -56,6 +56,7 @@
 #include "pci_native.h"
 #include "virtio_probe.h"
 #include "hda_probe.h"
+#include "device_list.h"
 
 #define STARSTRUCK_KERNEL_PAGE_SIZE 4096ULL
 #define STARSTRUCK_X64_TASK_CONTEXT_ADDRESS_LIMIT 0x0000800000000000ULL
@@ -141,6 +142,8 @@ static struct starstruck_notepad_state starstruck_notepad_app;
  */
 /* The real sound backend: drivers add devices, the sound menu reads it. */
 static struct starstruck_audio_engine starstruck_audio_engine_state;
+/* Every device found and its driver, like Device Manager (device_list.h). */
+struct starstruck_device_list starstruck_device_list_state;
 static struct starstruck_audio_backend starstruck_audio_backend_state;
 static struct starstruck_audio_menu starstruck_audio_menu_state;
 /* Settings > Sound: the devices and their drivers. */
@@ -4140,6 +4143,9 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
     uint32_t status;
 
     summary->pci_functions += 1U;
+    (void)starstruck_device_list_add_pci(&starstruck_device_list_state, found->bus, found->device,
+        found->function, found->vendor_id, found->device_id, found->class_code, found->subclass,
+        found->programming_interface);
     function.io = summary->io;
     function.bus = found->bus;
     function.device = found->device;
@@ -4164,6 +4170,8 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
             summary->block_layouts[summary->virtio_block_devices] = result;
         }
         summary->virtio_block_devices += 1U;
+        (void)starstruck_device_list_bind(&starstruck_device_list_state, found->bus,
+            found->device, found->function, "VIRTIO-BLK", STARSTRUCK_DEVICE_READY);
         debug_write("STARSTRUCKOS: virtio-blk modern device discovered at ");
         debug_write_hex_byte(found->bus);
         debug_write(":");
@@ -4183,6 +4191,8 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
             summary->gpu_layout = result;
         }
         summary->virtio_gpu_devices += 1U;
+        (void)starstruck_device_list_bind(&starstruck_device_list_state, found->bus,
+            found->device, found->function, "VIRTIO-GPU", STARSTRUCK_DEVICE_READY);
         debug_write("STARSTRUCKOS: virtio-gpu modern device discovered at ");
         debug_write_hex_byte(found->bus);
         debug_write(":");
@@ -4194,6 +4204,57 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
         debug_write(" (read-only probe)\r\n");
     }
     return 1;
+}
+
+static const char *device_category_word(uint8_t category)
+{
+    static const char *const words[] = {
+        "sound", "display", "input", "storage", "usb", "network", "bridge", "system", "other",
+    };
+
+    return category < sizeof(words) / sizeof(words[0]) ? words[category] : "other";
+}
+
+static const char *device_state_word(uint8_t state)
+{
+    static const char *const words[] = { "no driver", "ready", "running", "error" };
+
+    return state < sizeof(words) / sizeof(words[0]) ? words[state] : "error";
+}
+
+/* Logs the device list, one line per device (docs/architecture/device-list.md). */
+static void report_device_list(void)
+{
+    const struct starstruck_device_list *list = &starstruck_device_list_state;
+    struct starstruck_device_entry entry;
+    uint32_t i;
+
+    for (i = 0U; starstruck_device_list_get(list, i, &entry); ++i) {
+        debug_write("STARSTRUCKOS: device: ");
+        debug_write(device_category_word(entry.category));
+        debug_write(" | ");
+        debug_write(entry.name);
+        if (entry.bus_kind == STARSTRUCK_DEVICE_BUS_PCI) {
+            debug_write(" | PCI ");
+            debug_write_hex_byte(entry.bus);
+            debug_write(":");
+            debug_write_hex_byte(entry.device);
+            debug_write(".");
+            debug_write_hex_byte(entry.function);
+        } else {
+            debug_write(" | built in");
+        }
+        debug_write(" | driver ");
+        debug_write(entry.driver[0] != '\0' ? entry.driver : "none");
+        debug_write(" | ");
+        debug_write(device_state_word(entry.state));
+        debug_write("\r\n");
+    }
+    debug_write("STARSTRUCKOS: device list: ");
+    debug_write_u64(list->count);
+    debug_write(" devices; dropped ");
+    debug_write_u64(list->dropped);
+    debug_write("\r\n");
 }
 
 #define VIRTIO_BLK_MMIO_SLOT_SIZE 0x10000ULL
@@ -5079,6 +5140,10 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
     if (!keep_on)
         unmap_virtio_region(&registers);
 
+    (void)starstruck_device_list_bind(&starstruck_device_list_state, function->bus,
+        function->device, function->function, "HD AUDIO",
+        status != STARSTRUCK_HDA_START_OK ? STARSTRUCK_DEVICE_ERROR
+        : keep_on ? STARSTRUCK_DEVICE_RUNNING : STARSTRUCK_DEVICE_READY);
     if (status == STARSTRUCK_HDA_START_OK) {
         report_hda_jacks(&report);
         report_hda_tone(&report);
@@ -5383,6 +5448,23 @@ static void move_screen_to_virtio_gpu(const struct virtio_probe_summary *summary
     debug_write("; GOP framebuffer kept as fallback\r\n");
 }
 
+/* Devices that are not on PCI, after their boot checks ran. */
+static void add_built_in_devices(void)
+{
+    struct starstruck_device_list *list = &starstruck_device_list_state;
+
+    (void)starstruck_device_list_add_built_in(list, STARSTRUCK_DEVICE_SYSTEM,
+        "PROGRAMMABLE INTERRUPT CONTROLLER", "PIC", STARSTRUCK_DEVICE_RUNNING);
+    (void)starstruck_device_list_add_built_in(list, STARSTRUCK_DEVICE_SYSTEM,
+        "PROGRAMMABLE INTERVAL TIMER", "PIT", STARSTRUCK_DEVICE_RUNNING);
+    if (starstruck_keyboard_ready != 0U)
+        (void)starstruck_device_list_add_built_in(list, STARSTRUCK_DEVICE_INPUT,
+            "PS/2 KEYBOARD", "PS/2 KEYBOARD", STARSTRUCK_DEVICE_RUNNING);
+    if (starstruck_mouse_ready != 0U)
+        (void)starstruck_device_list_add_built_in(list, STARSTRUCK_DEVICE_INPUT,
+            "PS/2 MOUSE", "PS/2 MOUSE", STARSTRUCK_DEVICE_RUNNING);
+}
+
 static void probe_virtio_devices(void)
 {
     const struct starstruck_pci_io io = starstruck_pci_native_io();
@@ -5416,6 +5498,10 @@ static void probe_virtio_devices(void)
         debug_write_u64(summary.virtio_gpu_devices);
         debug_write("\r\n");
         move_screen_to_virtio_gpu(&summary);
+        if (starstruck_screen_on_virtio_gpu != 0U)
+            (void)starstruck_device_list_bind(&starstruck_device_list_state,
+                summary.gpu_function.bus, summary.gpu_function.device,
+                summary.gpu_function.function, "VIRTIO-GPU", STARSTRUCK_DEVICE_RUNNING);
     }
     exercise_virtio_blk_devices(&summary);
 }
@@ -5466,7 +5552,17 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     /* Before the drivers, which add the devices they find to it. */
     if (!starstruck_audio_engine_init(&starstruck_audio_engine_state))
         kernel_panic("unable to set up the audio engine");
+    if (!starstruck_device_list_init(&starstruck_device_list_state))
+        kernel_panic("unable to set up the device list");
+    add_built_in_devices();
     probe_virtio_devices();
+    /* The boot display: in use unless the desktop moved to virtio-gpu. */
+    if ((info->flags & STARSTRUCK_BOOT_FLAG_FRAMEBUFFER) != 0U)
+        (void)starstruck_device_list_add_built_in(&starstruck_device_list_state,
+            STARSTRUCK_DEVICE_DISPLAY, "BOOT DISPLAY (UEFI GOP)", "GOP FRAMEBUFFER",
+            starstruck_screen_on_virtio_gpu != 0U ? STARSTRUCK_DEVICE_READY
+                                                  : STARSTRUCK_DEVICE_RUNNING);
+    report_device_list();
     debug_write("STARSTRUCKOS: boot-info v4, frame metadata, and bootstrap stack validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);

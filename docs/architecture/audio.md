@@ -69,7 +69,7 @@ Code:
 | Virtual surround | `rust/kernel/src/audio/surround.rs`, table made by `scripts/surround-coefficients.py` |
 | Playback path: surround or mix-down, then software volume | `rust/kernel/src/audio/playback.rs` |
 | Intel HD Audio driver | `rust/kernel/src/drivers/hda.rs` (finding it), `hda_controller.rs` (starting it), `hda_codec.rs` (reading its jacks, routing a converter to a jack), `hda_stream.rs` (playing a stream); PIT clock in `pic_pit.rs`; C header `kernel/x86_64/hda_probe.h` |
-| Whole-system device list | `rust/kernel/src/drivers/device_list.rs` (planned) |
+| Whole-system device list | `rust/kernel/src/drivers/device_list.rs`, C header `kernel/x86_64/device_list.h`; plan in `device-list.md` |
 
 ## 4. Drivers
 
@@ -278,6 +278,9 @@ works best with headphones and varies by person. It is off by default.
 
 ## 7. Driver management (like Device Manager)
 
+The read-only list is built (Dec 21, 2026): see `device-list.md`. Turning
+devices off, described below, is not built.
+
 For sound devices, the menu's interface already covers this: `driver_info`,
 `set_enabled` and `restart_driver` (section 5). A later page can list all
 hardware, not only sound, the way Windows' Device Manager does. It would be
@@ -319,7 +322,7 @@ and come with signed updates.
 | 5c | "Restart driver" for the HD Audio output, checked at every QEMU boot | Done (Dec 16, 2026), QEMU's codec only |
 | 6 | Virtual surround engine with host tests | Done (Dec 15, 2026) |
 | 6b | Playback path (surround, mix-down, software volume); the QEMU test tone goes through surround | Done (Dec 21, 2026) |
-| 7 | Whole-system device list, if the Desktop work wants that page | Planned |
+| 7 | Whole-system device list (read-only), see `device-list.md` | Done (Dec 21, 2026) |
 | 8a | Microphone recording through HD Audio, checked once at boot in QEMU | Done (Dec 21, 2026), QEMU's codec only |
 | 8b | Programs recording through the engine, virtio-sound | Later |
 
