@@ -707,7 +707,8 @@ int starstruck_x64_scheduler_run(
 
 static int scheduler_switch_from_current(
     struct starstruck_x64_scheduler *scheduler,
-    int block)
+    int block,
+    int to_bootstrap)
 {
     struct starstruck_x64_scheduler_task *outgoing, *next_task = NULL;
     struct starstruck_x64_task_context *next_context = NULL;
@@ -729,7 +730,8 @@ static int scheduler_switch_from_current(
     }
 
     scheduler->pending_outgoing_id = outgoing->id;
-    if (scheduler_select_task(scheduler, &next_context, &next_task)) {
+    if (!to_bootstrap &&
+        scheduler_select_task(scheduler, &next_context, &next_task)) {
         if (!scheduler_apply_context(
                 scheduler, next_context, next_task->address_space) ||
             !starstruck_x64_task_context_switch(
@@ -755,7 +757,7 @@ static int scheduler_switch_from_current(
 int starstruck_x64_scheduler_yield_current(
     struct starstruck_x64_scheduler *scheduler)
 {
-    return scheduler_switch_from_current(scheduler, 0);
+    return scheduler_switch_from_current(scheduler, 0, 0);
 }
 
 int starstruck_x64_scheduler_timer_tick(
@@ -782,13 +784,18 @@ int starstruck_x64_scheduler_timer_tick(
     scheduler->slice_ticks = 0U;
     scheduler->slice_task_id = STARSTRUCK_TASK_INVALID_ID;
     ++scheduler->preemptions;
-    return scheduler_switch_from_current(scheduler, 0);
+    /*
+     * Back to the bootstrap (idle) context rather than straight to another
+     * task: it polls input, wakes the desktop and runs the next ready task in
+     * turn, so it gets the processor at least once per slice.
+     */
+    return scheduler_switch_from_current(scheduler, 0, 1);
 }
 
 int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler)
 {
-    return scheduler_switch_from_current(scheduler, 1);
+    return scheduler_switch_from_current(scheduler, 1, 0);
 }
 
 int starstruck_x64_scheduler_wake(
