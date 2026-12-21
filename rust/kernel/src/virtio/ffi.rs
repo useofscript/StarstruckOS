@@ -385,7 +385,7 @@ pub struct VirtioBlkFileWriteFfi {
 const DMA_PAGE_SIZE: usize = 4096;
 const POLL_LIMIT: u32 = 10_000_000;
 
-const fn blk_error_code(error: BlkError) -> u32 {
+pub(super) const fn blk_error_code(error: BlkError) -> u32 {
     match error {
         BlkError::Transport(_) => 1,
         BlkError::Queue(_) => 2,
@@ -408,10 +408,10 @@ const fn blk_error_code(error: BlkError) -> u32 {
 /// Detail code for a scratch check refused because it named sector 0.
 const DETAIL_PROTECTED_SECTOR: u32 = 15;
 /// Detail code for a transfer the block layer refused before any request.
-const DETAIL_BLOCK_LAYER: u32 = 16;
+pub(super) const DETAIL_BLOCK_LAYER: u32 = 16;
 
 /// Detail code for `BLK_PARTITION_INVALID`.
-const fn partition_error_code(error: PartitionError) -> u32 {
+pub(super) const fn partition_error_code(error: PartitionError) -> u32 {
     match error {
         PartitionError::Io(_) => 1,
         PartitionError::UnsupportedBlockSize => 2,
@@ -438,7 +438,7 @@ const fn partition_error_code(error: PartitionError) -> u32 {
 }
 
 /// Detail code for `BLK_FS_INVALID` and `BLK_FS_NOT_FOUND`.
-const fn fs_error_code(error: FsError) -> u32 {
+pub(super) const fn fs_error_code(error: FsError) -> u32 {
     match error {
         FsError::Io(_) => 1,
         FsError::NotThisFormat => 2,
@@ -781,7 +781,7 @@ fn dma_region(page: &VirtioDmaPageFfi) -> Option<DmaRegion> {
 /// # Safety
 ///
 /// As for [`starstruck_rust_virtio_blk_read_sector`].
-unsafe fn blk_session(
+pub(super) unsafe fn blk_session(
     mmio: *const VirtioBlkMmioFfi,
     queue_page: *const VirtioDmaPageFfi,
     request_page: *const VirtioDmaPageFfi,

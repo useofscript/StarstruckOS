@@ -10,6 +10,7 @@ pub mod fat;
 pub mod fs;
 pub mod ntfs;
 pub mod partition;
+pub mod user_data;
 
 pub use block::{BlockDevice, BlockError, BlockRange, validate_transfer};
 pub use exfat::ExfatFileSystem;
@@ -21,4 +22,8 @@ pub use ntfs::NtfsFileSystem;
 pub use partition::{
     Partition, PartitionDevice, PartitionError, PartitionTable, PartitionType, TableKind,
     check_gpt_backup, read_partition_table,
+};
+pub use user_data::{
+    USER_DATA_MAX, UserDataError, UserDataRead, UserDataVolume, UserDataWrite, read_user_data,
+    write_user_data,
 };
