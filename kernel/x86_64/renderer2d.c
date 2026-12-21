@@ -1574,149 +1574,18 @@ void starstruck_renderer2d_app_window(
         6U, 0xEAF5FAU, 238U);
 
     if (app_id == 1U) {
-        starstruck_renderer2d_round_rect(
-            renderer, body_x + 8, body_y + 8, 116U,
-            body_height > 16U ? body_height - 16U : 1U,
-            6U, 0xC8E2F0U, 220U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 16, body_y + 18,
-            "Quick access", 0x23445AU, 1U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 140, body_y + 10,
-            explorer_editor_open != 0U ? "File:" : "Path:",
-            0x23445AU, 1U);
-        if (explorer_editor_open != 0U && explorer_editor_path != 0)
-            starstruck_renderer2d_text(
-                renderer, body_x + 176, body_y + 10,
-                explorer_editor_path, 0x23445AU, 1U);
-        else if (explorer_path != 0)
-            starstruck_renderer2d_text(
-                renderer, body_x + 176, body_y + 10,
-                explorer_path, 0x23445AU, 1U);
-        if (explorer_editor_open == 0U) {
-            starstruck_renderer2d_text(
-                renderer, body_x + 140, body_y + 34,
-                "Up one level", 0x45677AU, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 260, body_y + 34,
-                "New folder", 0x45677AU, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 370, body_y + 34,
-                "New file", 0x45677AU, 1U);
-        } else {
-            starstruck_renderer2d_text(
-                renderer, body_x + 140, body_y + 34,
-                "Text editor", 0x45677AU, 1U);
-        }
-        if (explorer_editor_open != 0U) {
-            size_t offset = 0U;
-            size_t line_number = 0U;
-            if (explorer_editor_content != 0 && explorer_editor_length == 0U)
-                starstruck_renderer2d_text(
-                    renderer, body_x + 140, body_y + 62,
-                    "Empty file", 0x45677AU, 1U);
-            while (explorer_editor_content != 0 &&
-                   offset < explorer_editor_length && line_number < 6U) {
-                char line[43];
-                size_t length = 0U;
-                while (offset < explorer_editor_length &&
-                       explorer_editor_content[offset] != '\n' &&
-                       length < sizeof(line) - 1U)
-                    line[length++] = explorer_editor_content[offset++];
-                if (offset < explorer_editor_length &&
-                    explorer_editor_content[offset] == '\n')
-                    ++offset;
-                line[length] = '\0';
-                starstruck_renderer2d_text_fit(
-                    renderer, body_x + 140,
-                    body_y + 62 + (int32_t)line_number * 18,
-                    line, 0x23445AU, 1U,
-                    body_width > 156U ? body_width - 156U : 0U);
-                ++line_number;
-            }
-            if (offset < explorer_editor_length)
-                starstruck_renderer2d_text(
-                    renderer, body_x + 140, body_y + 170,
-                    "More text not shown", 0x45677AU, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 140,
-                body_y + (int32_t)body_height - 18,
-                explorer_editor_dirty != 0U ?
-                    "Unsaved - Ctrl+S save" : "Ctrl+S save - Esc close",
-                explorer_editor_dirty != 0U ? 0xA04B36U : 0x45677AU, 1U);
-        } else {
-        {
-            size_t pages = starstruck_explorer_page_count(explorer_entry_count);
-            size_t page = starstruck_explorer_page_clamp(
-                explorer_page, explorer_entry_count);
-            char page_label[6] = "00/00";
-            if (pages != 0U) {
-                size_t current = page + 1U;
-                page_label[0] = (char)('0' + (current / 10U));
-                page_label[1] = (char)('0' + (current % 10U));
-                page_label[3] = (char)('0' + (pages / 10U));
-                page_label[4] = (char)('0' + (pages % 10U));
-            }
-            if (explorer_entries != 0) {
-                size_t i;
-                size_t start = page * STARSTRUCK_EXPLORER_PAGE_SIZE;
-                size_t shown = start < explorer_entry_count ?
-                    explorer_entry_count - start : 0U;
-                if (shown > 7U)
-                    shown = 7U;
-                for (i = 0U; i < shown; ++i) {
-                    char label[STARSTRUCK_VFS_NAME_CAPACITY + 6U];
-                    const struct starstruck_vfs_entry *entry =
-                        &explorer_entries[start + i];
-                    const char *prefix =
-                        entry->type == STARSTRUCK_VFS_DIRECTORY ?
-                        "Dir " : "File ";
-                    size_t j = 0U;
-                    size_t p = 0U;
-                    size_t n = 0U;
-                    while (prefix[p] != '\0')
-                        label[j++] = prefix[p++];
-                    while (entry->name[n] != '\0' &&
-                           j + 1U < sizeof(label))
-                        label[j++] = entry->name[n++];
-                    label[j] = '\0';
-                    if (i == explorer_selected_row)
-                        starstruck_renderer2d_round_rect(
-                            renderer, body_x + 134,
-                            body_y + 50 + (int32_t)i * 18,
-                            body_width > 146U ? body_width - 146U : 1U,
-                            17U, 3U, 0x75BDE8U, 100U);
-                    starstruck_renderer2d_text(
-                        renderer, body_x + 140, body_y + 54 + (int32_t)i * 18,
-                        label, 0x23445AU, 1U);
-                }
-            }
-            if (explorer_status != 0)
-                starstruck_renderer2d_text(
-                    renderer, body_x + 140,
-                    body_y + (int32_t)body_height - 18,
-                    explorer_status, 0x45677AU, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 330,
-                body_y + (int32_t)body_height - 18,
-                page > 0U ? "Prev" : "    ",
-                page > 0U ? 0x23445AU : 0xA0B5C0U, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 385,
-                body_y + (int32_t)body_height - 18,
-                page_label, 0x45677AU, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 440,
-                body_y + (int32_t)body_height - 18,
-                page + 1U < pages ? "Next" : "    ",
-                page + 1U < pages ? 0x23445AU : 0xA0B5C0U, 1U);
-        }
-        if (explorer_status != 0 && explorer_entries == 0)
-            starstruck_renderer2d_text(
-                renderer, body_x + 140,
-                body_y + (int32_t)body_height - 18,
-                explorer_status, 0x45677AU, 1U);
-        }
+        /* File Explorer draws itself (explorer_app.c), over this body. */
+        (void)explorer_path;
+        (void)explorer_entries;
+        (void)explorer_entry_count;
+        (void)explorer_page;
+        (void)explorer_selected_row;
+        (void)explorer_editor_open;
+        (void)explorer_editor_path;
+        (void)explorer_editor_content;
+        (void)explorer_editor_length;
+        (void)explorer_editor_dirty;
+        (void)explorer_status;
     } else if (app_id == 2U) {
         size_t offset = 0U;
         size_t line_number = 0U;

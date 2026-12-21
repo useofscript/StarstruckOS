@@ -82,14 +82,23 @@ Opened with Ctrl+Shift+Esc and from the start menu's right column.
 
 ### 2.3 File Explorer improvements
 
-The current Explorer lists folders and makes files and folders. Opening a
-text file (click it, or select it and press Enter) now opens it in Notepad,
-which saves back to the same file; Explorer's old built-in editor is gone.
-If Notepad holds unsaved text from another note, Explorer says to save it
-first instead of throwing it away. Next, in small steps: a left pane of places (Home,
-Documents, Downloads, Pictures), size and type columns, Back and Forward,
-breadcrumb path, and a status bar with the item count. Search waits for
-storage indexing to exist.
+Built: File Explorer looks and works like Windows Explorer
+(`kernel/x86_64/explorer_app.c`). Quick access on the left lists This PC
+and the folders at the top of the disk, and marks where you are. A
+toolbar has Up, New folder, New file, Rename and Delete; buttons that
+cannot be used right now are greyed out. The path shows in a white bar.
+Items have folder and file icons, a type (Folder, Text file, File) and a
+size. One click selects, a second click on the same item opens it (a
+folder opens, a text file opens in Notepad); Enter and Backspace work
+too. New folder and New file make "New-folder" / "New-file.txt" (then
+"-2" and so on: names cannot hold spaces yet) and start renaming it at
+once. Delete asks first: press Delete again or Enter. The status bar
+shows how many items there are, the last message, and Prev / "Page 1 of
+2" / Next only when there is more than one page.
+
+Next, in small steps: a right-click menu (Open, Rename, Delete), Back and
+Forward, and a breadcrumb path. Search waits for storage indexing to
+exist. Names with spaces and bigger files wait for Storage.
 
 ### 2.4 Updates and Security screens
 
