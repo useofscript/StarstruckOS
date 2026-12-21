@@ -115,6 +115,8 @@ When the service starts, or a new slot becomes active, WRAITH maps `wraith.defs`
 
 WRAITH stores the highest definitions version it has accepted, and a copy of that definitions file, in its protected state area. A file with a lower version is refused, even though it is signed, so old definitions cannot be replayed to hide a newer detection. If the system is rolled back to the previous slot, that slot's older definitions are refused and WRAITH keeps using its stored copy of the newer ones.
 
+In code (`rust/wraith/src/loading.rs`): `choose_at_start` takes the running release's file, the stored copy and the stored highest version, and returns which file to use, whether to save the release's file as the new copy, and what the screen should say (nothing, "kept newer definitions after a roll back", one copy damaged, or no usable definitions). It only uses files that pass the whole-file check and are at or above the highest version, so a lost copy never lowers the floor. `accept_update` repeats the update checker's rules for a definitions-only update (whole-file check, version equals the signed one, newer than the floor) so WRAITH never depends on another component for its own floor. `age` reports definitions older than 30 days.
+
 ### 5.4 Not owned here
 
 How often the system looks for updates, whether it downloads on its own, and on which networks are **update settings** decisions. WRAITH only reports how old its definitions are, and says so on its screen after 30 days, matching the offline reminder from first-boot setup.
@@ -218,5 +220,5 @@ Each step is a small PR with host tests; steps 1 to 4 need nothing from other ar
 5. Whole-file scan function (hash + patterns in one pass) over a caller's reader, with the SHA-256 implementation passed in by the caller. **Done** (`rust/wraith/src/scan.rs`).
 5a. SHA-256 library decision added to CRYPTO_DECISION.md. **Done** (RustCrypto `sha2`, `rust/wraith/src/sha256.rs`).
 6. Definitions-only update bundle kind. **Done** (update manifest kind 1, `pack-definitions`).
-6a. Loading rule from §5.2 and §5.3 as tested logic: accept a new file only if it is newer, keep the stored copy after a roll back.
+6a. Loading rule from §5.2 to §5.4 as tested logic: accept a new file only if it is newer, keep the stored copy after a roll back, report damage and age. **Done** (`rust/wraith/src/loading.rs`).
 7. The WRAITH service and scanner worker, once processes, IPC, the broker and Storage exist.
