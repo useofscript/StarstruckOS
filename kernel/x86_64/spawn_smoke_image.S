@@ -1,0 +1,89 @@
+/*
+ * A complete, tiny static ELF program for the spawn boot smoke. It is built
+ * by hand (one read+execute PT_LOAD segment covering the whole file) so the
+ * kernel can start it with the same ELF loader that real programs will use.
+ *
+ * The program: the kernel hands it one channel end as its first handle
+ * (0x10001). It waits for "ping" (yielding while nothing has arrived, at most
+ * 64 times), answers "pong" and exits with 0x52. Anything unexpected exits
+ * with 0xE4.
+ */
+.set SPAWN_IMAGE_BASE, 0x700000400000
+
+.section .rodata
+.balign 16
+.global starstruck_spawn_smoke_image_start
+.global starstruck_spawn_smoke_image_end
+.type starstruck_spawn_smoke_image_start, @object
+starstruck_spawn_smoke_image_start:
+.Lelf:
+    /* ELF header (64 bytes) */
+    .byte 0x7f, 'E', 'L', 'F', 2, 1, 1, 0
+    .quad 0
+    .word 2                     /* e_type: ET_EXEC */
+    .word 62                    /* e_machine: x86-64 */
+    .long 1                     /* e_version */
+    .quad SPAWN_IMAGE_BASE + (.Lcode - .Lelf)   /* e_entry */
+    .quad .Lphdr - .Lelf        /* e_phoff */
+    .quad 0                     /* e_shoff */
+    .long 0                     /* e_flags */
+    .word 64                    /* e_ehsize */
+    .word 56                    /* e_phentsize */
+    .word 1                     /* e_phnum */
+    .word 0, 0, 0               /* e_shentsize, e_shnum, e_shstrndx */
+.Lphdr:
+    .long 1                     /* p_type: PT_LOAD */
+    .long 5                     /* p_flags: R + X */
+    .quad 0                     /* p_offset */
+    .quad SPAWN_IMAGE_BASE      /* p_vaddr */
+    .quad SPAWN_IMAGE_BASE      /* p_paddr */
+    .quad .Lend - .Lelf         /* p_filesz */
+    .quad .Lend - .Lelf         /* p_memsz */
+    .quad 0x1000                /* p_align */
+.Lcode:
+    subq $80, %rsp
+    movl $0x10001, %r12d
+    movl $64, %r13d
+.Lwait:
+    /* channel_receive(first handle, buffer, 64) */
+    movl $7, %eax
+    movq %r12, %rdi
+    leaq 16(%rsp), %rsi
+    movl $64, %edx
+    int $0x80
+    cmpq $-11, %rax
+    jne .Lgot
+    movl $2, %eax
+    int $0x80
+    decl %r13d
+    jnz .Lwait
+    jmp .Lfailed
+.Lgot:
+    cmpq $4, %rax
+    jne .Lfailed
+    cmpl $0x676E6970, 16(%rsp)
+    jne .Lfailed
+    /* channel_send(first handle, "pong", 4) */
+    movl $6, %eax
+    movq %r12, %rdi
+    leaq .Lpong(%rip), %rsi
+    movl $4, %edx
+    int $0x80
+    testq %rax, %rax
+    jne .Lfailed
+    movl $0, %eax
+    movl $0x52, %edi
+    int $0x80
+    ud2
+.Lfailed:
+    movl $0, %eax
+    movl $0xE4, %edi
+    int $0x80
+    ud2
+.Lpong:
+    .ascii "pong"
+.Lend:
+starstruck_spawn_smoke_image_end:
+.size starstruck_spawn_smoke_image_start, starstruck_spawn_smoke_image_end - starstruck_spawn_smoke_image_start
+
+.section .note.GNU-stack,"",@progbits

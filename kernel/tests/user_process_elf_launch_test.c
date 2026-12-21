@@ -25,12 +25,36 @@ static int attach_result;
 static struct starstruck_handle_table fake_handles;
 static struct starstruck_handle_table *attached_handles;
 
+static unsigned insert_calls;
+static unsigned insert_fail_at;
+static uint32_t inserted_objects[8];
+
 int32_t starstruck_rust_handle_table_init(struct starstruck_handle_table *table)
 {
     assert(table == &fake_handles);
-    assert(prepare_calls == 1U && schedule_calls == 0U);
+    assert(prepare_calls == 1U);
     ++table_init_calls;
+    /* A second init is the failure path emptying the table again. */
+    if (table_init_calls > 1U) {
+        insert_calls = 0U;
+        return STARSTRUCK_HANDLE_OK;
+    }
+    assert(schedule_calls == 0U);
     return table_init_result ? STARSTRUCK_HANDLE_OK : STARSTRUCK_HANDLE_EINVAL;
+}
+
+int32_t starstruck_rust_handle_insert(struct starstruck_handle_table *table,
+    uint32_t kind, uint32_t rights, uint32_t object, uint32_t *handle_out)
+{
+    assert(table == &fake_handles);
+    assert(table_init_calls == 1U && attach_calls == 0U && schedule_calls == 0U);
+    assert(kind == 1U && rights == 3U);
+    if (insert_fail_at != 0U && insert_calls + 1U == insert_fail_at)
+        return STARSTRUCK_HANDLE_EMFILE;
+    inserted_objects[insert_calls] = object;
+    ++insert_calls;
+    *handle_out = STARSTRUCK_HANDLE_FIRST + insert_calls - 1U;
+    return STARSTRUCK_HANDLE_OK;
 }
 
 int starstruck_x64_user_process_attach_handles(
@@ -152,6 +176,9 @@ static void reset_fixture(void)
     table_init_result = 1;
     attach_result = 1;
     attached_handles = NULL;
+    insert_calls = 0U;
+    insert_fail_at = 0U;
+    memset(inserted_objects, 0, sizeof(inserted_objects));
 }
 
 static int launch_with(struct starstruck_handle_table *handles, uint64_t *task_id_out)
@@ -160,7 +187,20 @@ static int launch_with(struct starstruck_handle_table *handles, uint64_t *task_i
     return starstruck_x64_user_process_launch_elf(
         (struct starstruck_x64_scheduler *)(uintptr_t)1U,
         &fake_process, handles, &fake_space, image, sizeof(image),
-        NULL, 0U, NULL, 0U, 0x202U, task_id_out);
+        NULL, 0U, NULL, 0U, 0x202U, NULL, 0U, task_id_out);
+}
+
+static const struct starstruck_x64_launch_handle two_handles[2] = {
+    {1U, 3U, 0x10101U}, {1U, 3U, 0x10202U}
+};
+
+static int launch_with_initial(uint64_t *task_id_out)
+{
+    static const uint8_t image[64] = {0U};
+    return starstruck_x64_user_process_launch_elf(
+        (struct starstruck_x64_scheduler *)(uintptr_t)1U,
+        &fake_process, &fake_handles, &fake_space, image, sizeof(image),
+        NULL, 0U, NULL, 0U, 0x202U, two_handles, 2U, task_id_out);
 }
 
 static int launch(uint64_t *task_id_out)
@@ -263,8 +303,48 @@ static void test_load_failure_does_not_prepare_or_unload(void)
     assert(prepare_calls == 0U && schedule_calls == 0U && unload_calls == 0U);
 }
 
+static void test_initial_handles_inserted_in_order_before_attach(void)
+{
+    uint64_t task_id = UINT64_MAX;
+    reset_fixture();
+    assert(launch_with_initial(&task_id) == STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_OK);
+    assert(insert_calls == 2U && attach_calls == 1U && schedule_calls == 1U);
+    assert(inserted_objects[0] == 0x10101U && inserted_objects[1] == 0x10202U);
+}
+
+static void test_initial_handle_failures_give_references_back(void)
+{
+    static const uint8_t image[64] = {0U};
+    uint64_t task_id = 7U;
+
+    /* A failed insert empties the table again; nothing stays inside. */
+    reset_fixture();
+    insert_fail_at = 2U;
+    assert(launch_with_initial(&task_id) == STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_HANDLES);
+    assert(table_init_calls == 2U && insert_calls == 0U);
+    assert(attach_calls == 0U && destroy_calls == 1U && unload_calls == 1U);
+
+    /* So does a schedule failure after the handles went in. */
+    reset_fixture();
+    schedule_result = 0;
+    assert(launch_with_initial(&task_id) == STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_SCHEDULE);
+    assert(table_init_calls == 2U && insert_calls == 0U);
+    assert(destroy_calls == 1U && unload_calls == 1U);
+
+    /* Handles to pass need a table to put them in. */
+    reset_fixture();
+    assert(starstruck_x64_user_process_launch_elf(
+        (struct starstruck_x64_scheduler *)(uintptr_t)1U,
+        &fake_process, NULL, &fake_space, image, sizeof(image),
+        NULL, 0U, NULL, 0U, 0x202U, two_handles, 2U, &task_id) ==
+        STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_ARGUMENT);
+    assert(load_calls == 0U);
+}
+
 int main(void)
 {
+    test_initial_handles_inserted_in_order_before_attach();
+    test_initial_handle_failures_give_references_back();
     test_success_schedules_process_without_unloading();
     test_prepare_failure_unloads_image();
     test_schedule_failure_destroys_process_then_unloads();
