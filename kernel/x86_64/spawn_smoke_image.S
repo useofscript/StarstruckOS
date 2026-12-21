@@ -133,11 +133,16 @@ starstruck_spawn_parent_start:
     testq %rax, %rax
     jne .Lparent_failed
 
-    /* channel_receive sleeps until "pong" arrives; -EAGAIN is a failure. */
+    /*
+     * channel_receive sleeps until "pong" arrives; -EAGAIN is a failure.
+     * R10 still holds spawn's handle count, and a receive reads it as its
+     * flags (1 would mean "do not wait"), so clear it.
+     */
     movl $7, %eax
     movq %r12, %rdi
     leaq 16(%rsp), %rsi
     movl $64, %edx
+    xorl %r10d, %r10d
     int $0x80
     cmpq $4, %rax
     jne .Lparent_failed

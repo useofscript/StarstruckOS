@@ -219,6 +219,28 @@ pub const fn receive_window(capacity: u64) -> u64 {
     }
 }
 
+/// `channel_receive` flag (R10): return `EAGAIN` at once instead of sleeping
+/// while the inbox is empty and the other end is open.
+pub const CHANNEL_RECEIVE_NO_WAIT: u64 = 1;
+
+/// Check `channel_receive`'s flags: only [`CHANNEL_RECEIVE_NO_WAIT`] is
+/// known; any other bit is `EINVAL`.
+pub const fn check_channel_receive_flags(flags: u64) -> Result<(), i64> {
+    if flags & !CHANNEL_RECEIVE_NO_WAIT != 0 {
+        return Err(EINVAL);
+    }
+    Ok(())
+}
+
+/// C ABI: check `channel_receive`'s flags. Returns 0 or `-EINVAL`.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_syscall_channel_receive_flags_check(flags: u64) -> i64 {
+    match check_channel_receive_flags(flags) {
+        Ok(()) => 0,
+        Err(errno) => -errno,
+    }
+}
+
 /// Check `channel_receive(handle, buffer, capacity)`: handle (`EBADF`), then
 /// the buffer's usable window (`EFAULT`). Returns the handle and the window.
 pub const fn check_channel_receive(
@@ -402,6 +424,19 @@ pub extern "C" fn starstruck_rust_syscall_process_wait_check(handle: u64, status
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn receive_flags_know_only_no_wait() {
+        assert_eq!(check_channel_receive_flags(0), Ok(()));
+        assert_eq!(check_channel_receive_flags(CHANNEL_RECEIVE_NO_WAIT), Ok(()));
+        assert_eq!(check_channel_receive_flags(2), Err(EINVAL));
+        assert_eq!(check_channel_receive_flags(u64::MAX), Err(EINVAL));
+        assert_eq!(starstruck_rust_syscall_channel_receive_flags_check(1), 0);
+        assert_eq!(
+            starstruck_rust_syscall_channel_receive_flags_check(3),
+            -EINVAL
+        );
+    }
 
     const BUFFER: u64 = USER_BASE + 0x2000;
 

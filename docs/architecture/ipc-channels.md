@@ -55,7 +55,7 @@ kernel use more memory.
 |---:|---|---|
 | 5 | `channel_create(pair_out)` | 0 after storing two u32 handles at `pair_out`, or `-EFAULT` (not 8 writable user bytes), `-EMFILE` (fewer than two free handle slots), `-ENFILE` (all 8 channels in use) |
 | 6 | `channel_send(handle, buffer, length)` | 0, or `-EBADF`, `-EINVAL` (handle is not a channel), `-EACCES` (no send right), `-EMSGSIZE` (over 64 bytes), `-EFAULT`, `-EAGAIN` (other end's inbox full), `-EPIPE` (other end closed) |
-| 7 | `channel_receive(handle, buffer, capacity)` | the message length, or `-EBADF`, `-EINVAL`, `-EACCES` (no receive right), `-EFAULT`, `-EPIPE` (empty, other end closed), `-EMSGSIZE` (capacity too small), `-EAGAIN` only if the kernel could not put the caller to sleep |
+| 7 | `channel_receive(handle, buffer, capacity, flags)` | the message length, or `-EBADF`, `-EINVAL`, `-EACCES` (no receive right), `-EFAULT`, `-EPIPE` (empty, other end closed), `-EMSGSIZE` (capacity too small), `-EAGAIN` (empty, with flag 1 "do not wait", or the kernel could not put the caller to sleep), `-EINVAL` also for an unknown flag |
 
 - **Sleeping receive:** when the inbox is empty and the other end is open,
   `channel_receive` puts the caller to sleep and checks again once woken.
@@ -68,6 +68,12 @@ kernel use more memory.
   message cannot be missed. Wakes may be spurious, since the receiver checks
   again. Messages the kernel itself sends straight into the pool do not wake
   anyone; the kernel only does that before a program starts.
+- **Do not wait:** flags (R10) 1, `STARSTRUCK_X64_CHANNEL_RECEIVE_NO_WAIT`,
+  returns `-EAGAIN` at once instead of sleeping, for a program that checks
+  several things in turn or holds the other end itself. Any other flag bit
+  is `-EINVAL`, checked in Rust (`check_channel_receive_flags`). The flags
+  come from R10, so a program must set it (to 0 to wait) when an earlier
+  call left a value there.
 - **Handles and rights:** each new handle has kind 1 (channel) and two
   rights, send (1) and receive (2). `duplicate` can make a copy with fewer
   rights, for example a send-only handle to give to another program later.

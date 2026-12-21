@@ -75,11 +75,24 @@ starstruck_user_smoke_start:
     cmpl $0x676E6970, 16(%rsp)
     jne .Luser_failed
 
-    /* ... and then the inbox is empty while A is open (EAGAIN). */
+    /*
+     * ... and then the inbox is empty while A is open. This program holds
+     * A itself, so it must not sleep: with NO_WAIT (R10 = 1) it gets EAGAIN.
+     * An unknown flag is EINVAL.
+     */
     movl $7, %eax
     movq %r13, %rdi
     leaq 16(%rsp), %rsi
     movl $64, %edx
+    movl $2, %r10d
+    int $0x80
+    cmpq $-22, %rax
+    jne .Luser_failed
+    movl $7, %eax
+    movq %r13, %rdi
+    leaq 16(%rsp), %rsi
+    movl $64, %edx
+    movl $1, %r10d
     int $0x80
     cmpq $-11, %rax
     jne .Luser_failed

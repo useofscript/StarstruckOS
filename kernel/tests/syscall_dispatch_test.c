@@ -1094,6 +1094,19 @@ static void other_program_closes(void)
         sleep_sender, 0U, 0U) == 0);
 }
 
+static int64_t dispatch_receive_flags(uint32_t handle, uint64_t flags)
+{
+    struct starstruck_x64_interrupt_frame frame;
+    reset_frame(&frame);
+    frame.rax = STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE;
+    frame.rdi = handle;
+    frame.rsi = TEST_USER_OUT + 8U;
+    frame.rdx = 64U;
+    frame.r10 = flags;
+    assert(starstruck_x64_syscall_dispatch(&sleep_context, &frame));
+    return (int64_t)frame.rax;
+}
+
 static void test_channel_receive_sleeps_until_a_message(void)
 {
     uint32_t a = 0U, b = 0U;
@@ -1137,11 +1150,20 @@ static void test_channel_receive_sleeps_until_a_message(void)
     assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
         b, TEST_USER_OUT + 8U, 64U) == 1);
 
+    /* NO_WAIT never sleeps; unknown flags are refused before anything else. */
+    block_hook = other_program_sends;
+    assert(dispatch_receive_flags(b, 1U) == -11);
+    assert(dispatch_receive_flags(b, 2U) == -22);
+    assert(dispatch_receive_flags(b, 3U) == -22);
+    assert(block_calls == 2U);
+    block_hook = NULL;
+
     /* The other end closing wakes the receiver, which then gets EPIPE. */
     block_hook = other_program_closes;
     assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
         b, TEST_USER_OUT + 8U, 64U) == -32);
     assert(wake_calls == 2U && woken_task == TEST_TASK_ID);
+    assert(block_calls == 3U);
     block_hook = NULL;
     assert(dispatch_three(&sleep_context, STARSTRUCK_X64_SYSCALL_CLOSE,
         b, 0U, 0U) == 0);

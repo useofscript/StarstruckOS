@@ -453,7 +453,8 @@ static int64_t syscall_channel_receive(
     struct starstruck_x64_user_process *process,
     uint64_t raw_handle,
     uint64_t buffer,
-    uint64_t capacity)
+    uint64_t capacity,
+    uint64_t flags)
 {
     uint8_t message[STARSTRUCK_CHANNEL_MESSAGE_MAX];
     struct starstruck_x64_kernel_objects *objects;
@@ -473,6 +474,8 @@ static int64_t syscall_channel_receive(
     if (handle <= 0)
         return handle;
     if (window > sizeof(message))
+        return -STARSTRUCK_SYSCALL_EINVAL;
+    if (starstruck_rust_syscall_channel_receive_flags_check(flags) != 0)
         return -STARSTRUCK_SYSCALL_EINVAL;
     space = starstruck_x64_user_process_address_space(process);
     /* Check the buffer before taking a message, so a bad buffer loses none. */
@@ -501,7 +504,8 @@ static int64_t syscall_channel_receive(
          * check and the sleep (kernel code is never paused), so a message
          * cannot be missed. If sleeping is not possible, return -EAGAIN.
          */
-        if (objects->scheduler == NULL ||
+        if ((flags & STARSTRUCK_X64_CHANNEL_RECEIVE_NO_WAIT) != 0U ||
+            objects->scheduler == NULL ||
             !channel_waiter_add(objects, endpoint,
                 context->scheduler->current_task_id))
             return result;
@@ -663,7 +667,7 @@ int starstruck_x64_syscall_dispatch(
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_RECEIVE:
         result = syscall_channel_receive(context, process,
-            frame->rdi, frame->rsi, frame->rdx);
+            frame->rdi, frame->rsi, frame->rdx, frame->r10);
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_SPAWN:
         result = syscall_spawn(context, process,
