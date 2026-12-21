@@ -162,6 +162,51 @@ static void test_clicks_select_and_end(void)
     assert(starstruck_taskmgr_click(&state, 0, BODY_W, BODY_H, 40, row_y(0), &end_app) == 0);
 }
 
+static void test_scrolling_many_apps(void)
+{
+    struct starstruck_taskmgr_state state;
+    struct starstruck_taskmgr_info info = sample_info();
+    uint32_t end_app = 0U, app;
+    int up_x = (int)BODY_W - 12 - (int)STARSTRUCK_TASKMGR_SCROLL_WIDTH - 4 -
+        (int)STARSTRUCK_TASKMGR_SCROLL_WIDTH + 6;
+    int down_x = (int)BODY_W - 12 - (int)STARSTRUCK_TASKMGR_SCROLL_WIDTH + 6;
+    int scroll_y = STARSTRUCK_TASKMGR_SCROLL_Y + 6;
+
+    starstruck_taskmgr_init(&state);
+    /* With three apps the list fits: the scroll buttons do nothing. */
+    assert(starstruck_taskmgr_click(&state, &info, BODY_W, BODY_H, down_x, scroll_y,
+           &end_app) == STARSTRUCK_TASKMGR_CLICK_NONE);
+    assert(state.first_row == 0U);
+
+    /* Every app open: more than the six rows that fit. */
+    info.open_apps = 0U;
+    for (app = 1U; app <= STARSTRUCK_DESKTOP_APP_LAST; ++app)
+        info.open_apps |= BIT(app);
+    assert(starstruck_taskmgr_click(&state, &info, BODY_W, BODY_H, up_x, scroll_y,
+           &end_app) == STARSTRUCK_TASKMGR_CLICK_NONE);
+    assert(starstruck_taskmgr_click(&state, &info, BODY_W, BODY_H, down_x, scroll_y,
+           &end_app) == STARSTRUCK_TASKMGR_CLICK_REDRAW);
+    assert(state.first_row == 1U);
+    /* Row 0 is now the second app. */
+    assert(starstruck_taskmgr_click(&state, &info, BODY_W, BODY_H, 40, row_y(0),
+           &end_app) == STARSTRUCK_TASKMGR_CLICK_REDRAW);
+    assert(state.selected_app == 2U);
+    /* Scrolling stops once the last app is on the bottom row. */
+    while (starstruck_taskmgr_click(&state, &info, BODY_W, BODY_H, down_x, scroll_y,
+               &end_app) == STARSTRUCK_TASKMGR_CLICK_REDRAW)
+        assert(state.first_row <= STARSTRUCK_DESKTOP_APP_LAST);
+    assert(starstruck_taskmgr_click(&state, &info, BODY_W, BODY_H, 40, row_y(5),
+           &end_app) == STARSTRUCK_TASKMGR_CLICK_REDRAW);
+    assert(state.selected_app == STARSTRUCK_DESKTOP_APP_LAST);
+    assert(starstruck_taskmgr_click(&state, &info, BODY_W, BODY_H, up_x, scroll_y,
+           &end_app) == STARSTRUCK_TASKMGR_CLICK_REDRAW);
+
+    /* When apps close the list moves back so no rows are left empty. */
+    info = sample_info();
+    (void)starstruck_taskmgr_click(&state, &info, BODY_W, BODY_H, 40, row_y(0), &end_app);
+    assert(state.first_row == 0U);
+}
+
 static void test_draw_stays_in_body(void)
 {
     struct starstruck_framebuffer_info screen = screen_info();
@@ -195,6 +240,19 @@ static void test_draw_stays_in_body(void)
             }
         assert(drawn > 1000U);
     }
+    /* Every app open, scrolled, and a first_row left too far: still inside. */
+    for (i = 1U; i <= STARSTRUCK_DESKTOP_APP_LAST; ++i)
+        info.open_apps |= BIT(i);
+    state.tab = STARSTRUCK_TASKMGR_TAB_APPS;
+    state.first_row = 200U;
+    memset(pixels, 0, SCREEN_W * SCREEN_H * sizeof(uint32_t));
+    starstruck_taskmgr_draw(&renderer, BODY_X, BODY_Y, BODY_W, BODY_H, &state, &info);
+    for (y = 0U; y < SCREEN_H; ++y)
+        for (x = 0U; x < SCREEN_W; ++x)
+            if (pixels[y * SCREEN_W + x] != 0U)
+                assert(x >= (uint32_t)BODY_X && x < BODY_X + BODY_W &&
+                    y >= (uint32_t)BODY_Y && y < BODY_Y + BODY_H);
+    state.first_row = 0U;
     /* No apps open still draws (with a "no apps" line), inside the body. */
     info.open_apps = 0U;
     state.tab = STARSTRUCK_TASKMGR_TAB_APPS;
@@ -215,6 +273,7 @@ int main(void)
     test_init_and_names();
     test_sampling_once_a_second();
     test_clicks_select_and_end();
+    test_scrolling_many_apps();
     test_draw_stays_in_body();
     puts("x86-64 Task Manager app tests passed");
     return 0;

@@ -35,6 +35,10 @@ enum starstruck_taskmgr_tab {
 #define STARSTRUCK_TASKMGR_ROW_Y 58
 #define STARSTRUCK_TASKMGR_ROW_STEP 22
 #define STARSTRUCK_TASKMGR_ROW_HEIGHT 20U
+/* The list's scroll buttons sit at the right end of its header line. */
+#define STARSTRUCK_TASKMGR_SCROLL_Y 38
+#define STARSTRUCK_TASKMGR_SCROLL_WIDTH 20U
+#define STARSTRUCK_TASKMGR_SCROLL_HEIGHT 14U
 #define STARSTRUCK_TASKMGR_BUTTON_WIDTH 96U
 #define STARSTRUCK_TASKMGR_BUTTON_HEIGHT 22U
 /* The smallest body the app draws into; the default window is larger. */
@@ -50,6 +54,8 @@ struct starstruck_taskmgr_state {
     uint8_t tab;
     /* The app picked in the list (desktop app id), 0 when none. */
     uint8_t selected_app;
+    /* The first open app shown when more are open than the list fits. */
+    uint8_t first_row;
     uint8_t history_count;
     uint8_t history_next;
     /* Memory in use, in percent, oldest first from history_next. */
