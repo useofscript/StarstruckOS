@@ -152,6 +152,8 @@ static int layout_init(
         layout->start_items[i] = (struct starstruck_desktop_rect){0};
     for (i = 0U; i < STARSTRUCK_DESKTOP_START_LINKS; ++i)
         layout->start_links[i] = (struct starstruck_desktop_rect){0};
+    for (i = 0U; i < STARSTRUCK_DESKTOP_START_POWER; ++i)
+        layout->start_power[i] = (struct starstruck_desktop_rect){0};
     layout->has_volume = 0U;
     layout->has_audio_menu = 0U;
     layout->audio_menu_open = 0U;
@@ -264,10 +266,11 @@ static int layout_init(
                 (int32_t)i * STARSTRUCK_DESKTOP_START_LINK_STEP;
             /*
              * A short screen shrinks the menu; drop links that no longer fit
-             * above the StarstruckOS name at the bottom of the column.
+             * above the StarstruckOS name at the bottom of the column (the
+             * power strip sits under the column).
              */
-            if ((uint32_t)link_y + STARSTRUCK_DESKTOP_START_LINK_HEIGHT + 30U >
-                menu_height) {
+            if ((uint32_t)link_y + STARSTRUCK_DESKTOP_START_LINK_HEIGHT + 30U +
+                    STARSTRUCK_DESKTOP_START_POWER_STRIP > menu_height) {
                 layout->start_links[i] = (struct starstruck_desktop_rect){0};
                 continue;
             }
@@ -276,6 +279,28 @@ static int layout_init(
             layout->start_links[i].y = layout->start_menu.y + link_y;
             layout->start_links[i].width = STARSTRUCK_DESKTOP_START_LINK_WIDTH;
             layout->start_links[i].height = STARSTRUCK_DESKTOP_START_LINK_HEIGHT;
+        }
+        /*
+         * Power strip: Lock, Restart, Shut down, right-aligned on the
+         * menu's bottom strip. Only on a menu at full height, so the
+         * buttons never squeeze the apps.
+         */
+        if (menu_height == STARSTRUCK_DESKTOP_START_MENU_HEIGHT) {
+            static const uint32_t widths[STARSTRUCK_DESKTOP_START_POWER] = {
+                56U, 70U, 84U
+            };
+            int32_t right = layout->start_menu.x +
+                (int32_t)STARSTRUCK_DESKTOP_START_MENU_WIDTH - 12;
+            int32_t top = layout->start_menu.y + (int32_t)menu_height -
+                (int32_t)STARSTRUCK_DESKTOP_START_POWER_STRIP + 2;
+            uint32_t k = STARSTRUCK_DESKTOP_START_POWER;
+            while (k > 0U) {
+                --k;
+                right -= (int32_t)widths[k];
+                layout->start_power[k] = (struct starstruck_desktop_rect){
+                    right, top, widths[k], STARSTRUCK_DESKTOP_START_POWER_HEIGHT};
+                right -= (int32_t)STARSTRUCK_DESKTOP_START_POWER_GAP;
+            }
         }
         layout->has_start_menu = 1U;
     }
@@ -331,6 +356,11 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
             if (contains(&layout->start_links[i], x, y))
                 return (enum starstruck_desktop_hit)
                     (STARSTRUCK_DESKTOP_HIT_START_LINK_0 + i);
+        }
+        for (i = 0U; i < STARSTRUCK_DESKTOP_START_POWER; ++i) {
+            if (contains(&layout->start_power[i], x, y))
+                return (enum starstruck_desktop_hit)
+                    (STARSTRUCK_DESKTOP_HIT_POWER_LOCK + i);
         }
         if (contains(&layout->start_menu, x, y))
             return STARSTRUCK_DESKTOP_HIT_START_MENU;

@@ -206,6 +206,7 @@ int starstruck_desktop_manager_init(
         manager->apps[i].maximized = 0U;
     }
     manager->home_window = layout->window;
+    manager->power_request = STARSTRUCK_DESKTOP_POWER_NONE;
     refresh_taskbar(manager, 0);
     manager->window = layout->window;
     manager->restore_window = layout->window;
@@ -380,6 +381,12 @@ int starstruck_desktop_manager_handle_pointer(
         if (hit == STARSTRUCK_DESKTOP_HIT_START_MENU)
             return 1;
         starstruck_desktop_layout_set_start_menu_open(layout, 0U);
+        if (hit >= STARSTRUCK_DESKTOP_HIT_POWER_LOCK &&
+            hit <= STARSTRUCK_DESKTOP_HIT_POWER_SHUT_DOWN) {
+            manager->power_request = (uint8_t)(STARSTRUCK_DESKTOP_POWER_LOCK +
+                (uint32_t)(hit - STARSTRUCK_DESKTOP_HIT_POWER_LOCK));
+            return 1;
+        }
         if (hit == STARSTRUCK_DESKTOP_HIT_VOLUME)
             (void)starstruck_desktop_layout_set_audio_menu_open(layout, 1U);
         if ((hit >= STARSTRUCK_DESKTOP_HIT_START_ITEM_0 &&

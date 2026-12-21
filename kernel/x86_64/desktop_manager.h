@@ -19,6 +19,11 @@ enum starstruck_desktop_app {
     STARSTRUCK_DESKTOP_APP_NOTEPAD
 };
 
+#define STARSTRUCK_DESKTOP_POWER_NONE 0U
+#define STARSTRUCK_DESKTOP_POWER_LOCK 1U
+#define STARSTRUCK_DESKTOP_POWER_RESTART 2U
+#define STARSTRUCK_DESKTOP_POWER_SHUT_DOWN 3U
+
 /* The last app id. Slot N on the taskbar holds app N + 1 (apps 1 to 5). */
 #define STARSTRUCK_DESKTOP_APP_LAST STARSTRUCK_DESKTOP_APP_NOTEPAD
 
@@ -56,6 +61,12 @@ struct starstruck_desktop_manager {
      */
     uint8_t taskbar[STARSTRUCK_DESKTOP_DOCK_SLOTS];
     uint32_t taskbar_count;
+    /*
+     * A start-menu power button that was pressed and not yet acted on:
+     * one of STARSTRUCK_DESKTOP_POWER_*. The kernel acts on it (it owns
+     * the screen and the hardware) and sets it back to NONE.
+     */
+    uint8_t power_request;
     struct starstruck_desktop_rect window;
     struct starstruck_desktop_rect restore_window;
     int32_t drag_offset_x;

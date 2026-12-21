@@ -1569,6 +1569,9 @@ void starstruck_renderer2d_start_menu(
     height = layout->start_menu.height;
     if (width < 280U || height < 120U) return;
     pane_height = height - 54U;
+    /* The power strip, when the menu has one, sits under both panes. */
+    if (layout->start_power[2].width != 0U)
+        pane_height -= STARSTRUCK_DESKTOP_START_POWER_STRIP;
     column_width = width - 242U;
     column_x = x + 230;
 
@@ -1647,8 +1650,114 @@ void starstruck_renderer2d_start_menu(
         starstruck_renderer2d_text(renderer, link->x + 8, link->y + 5,
             links[i], 0xFFFFFFU, 1U);
     }
-    starstruck_renderer2d_text(renderer, avatar_x - 36,
-        y + (int32_t)height - 24, "StarstruckOS", 0xB9DDF4U, 1U);
+    /* The power strip is the menu's footer; the name shows only without it. */
+    if (layout->start_power[2].width == 0U)
+        starstruck_renderer2d_text(renderer, avatar_x - 36,
+            y + 44 + (int32_t)pane_height - 20, "StarstruckOS", 0xB9DDF4U, 1U);
+
+    /*
+     * Power strip: Lock, Restart and Shut down (rectangles from
+     * desktop_layout.c). Shut down is the red one, as the button people
+     * look for; a small power symbol sits beside its name.
+     */
+    for (i = 0U; i < STARSTRUCK_DESKTOP_START_POWER; ++i) {
+        static const char *const labels[STARSTRUCK_DESKTOP_START_POWER] = {
+            "Lock", "Restart", "Shut down"
+        };
+        const struct starstruck_desktop_rect *b = &layout->start_power[i];
+        int shut = i + 1U == STARSTRUCK_DESKTOP_START_POWER;
+        int32_t text_x;
+        if (b->width == 0U)
+            continue;
+        starstruck_renderer2d_round_rect(renderer, b->x, b->y, b->width,
+            b->height, 6U, shut ? 0xC8402EU : 0xFFFFFFU, shut ? 220U : 40U);
+        starstruck_renderer2d_round_rect(renderer, b->x + 1, b->y + 1,
+            b->width - 2U, b->height / 2U, 5U, 0xFFFFFFU, 40U);
+        text_x = b->x + (int32_t)(b->width / 2U) -
+            (int32_t)(starstruck_renderer2d_text_width(labels[i], 1U) / 2U);
+        if (shut) {
+            /* Power symbol: a ring open at the top with a bar through it. */
+            int32_t px = b->x + 10, py = b->y + (int32_t)(b->height / 2U);
+            text_x += 6;
+            circle(renderer, px, py, 5U, 0xFFFFFFU, 255U);
+            circle(renderer, px, py, 3U, 0xC8402EU, 255U);
+            starstruck_renderer2d_fill(renderer, px - 2, py - 6, 5U, 4U, 0xC8402EU);
+            starstruck_renderer2d_fill(renderer, px, py - 6, 1U, 6U, 0xFFFFFFU);
+        }
+        starstruck_renderer2d_text(renderer, text_x, b->y + 6, labels[i],
+            0xFFFFFFU, 1U);
+    }
+}
+
+/* A glass card in the middle of the night wallpaper, for whole-screen
+ * messages. Returns the card's top-left corner. */
+static void centre_card(struct starstruck_renderer2d *renderer,
+    uint32_t card_width, uint32_t card_height, int32_t *cx, int32_t *cy)
+{
+    uint32_t width = renderer->info->width, height = renderer->info->height;
+    if (card_width > width - 16U) card_width = width - 16U;
+    *cx = (int32_t)((width - card_width) / 2U);
+    *cy = (int32_t)((height - card_height) / 2U);
+    draw_night_wallpaper(renderer, width, height);
+    starstruck_renderer2d_round_rect(renderer, *cx + 5, *cy + 8, card_width,
+        card_height, 16U, 0x0A2440U, 90U);
+    starstruck_renderer2d_frost(renderer, *cx, *cy, card_width, card_height, 6U);
+    starstruck_renderer2d_round_rect(renderer, *cx, *cy, card_width,
+        card_height, 14U, 0x0E2C4AU, 150U);
+    starstruck_renderer2d_round_rect(renderer, *cx + 2, *cy + 2,
+        card_width - 4U, 2U, 1U, 0xFFFFFFU, 200U);
+}
+
+static void centred_text(struct starstruck_renderer2d *renderer, int32_t y,
+    const char *text, uint32_t rgb, uint32_t scale)
+{
+    int32_t x = (int32_t)(renderer->info->width / 2U) -
+        (int32_t)(starstruck_renderer2d_text_width(text, scale) / 2U);
+    starstruck_renderer2d_text(renderer, x, y, text, rgb, scale);
+}
+
+void starstruck_renderer2d_message_screen(
+    struct starstruck_renderer2d *renderer, const char *title,
+    const char *line)
+{
+    int32_t cx, cy;
+    if (renderer == NULL || renderer->info == NULL ||
+        renderer->info->width < 320U || renderer->info->height < 200U)
+        return;
+    centre_card(renderer, 420U, 96U, &cx, &cy);
+    if (title != NULL)
+        centred_text(renderer, cy + 26, title, 0xFFFFFFU, 2U);
+    if (line != NULL)
+        centred_text(renderer, cy + 62, line, 0xB9DDF4U, 1U);
+}
+
+void starstruck_renderer2d_lock_screen(
+    struct starstruck_renderer2d *renderer, const char *name)
+{
+    int32_t cx, cy, ax, ay;
+    char initial[2];
+    if (renderer == NULL || renderer->info == NULL ||
+        renderer->info->width < 320U || renderer->info->height < 240U)
+        return;
+    if (name == NULL || name[0] == '\0')
+        name = "User";
+    centre_card(renderer, 360U, 196U, &cx, &cy);
+    ax = (int32_t)(renderer->info->width / 2U);
+    ay = cy + 46;
+    circle(renderer, ax, ay, 26U, 0xFFFFFFU, 200U);
+    circle(renderer, ax, ay, 23U, 0x4A9EE8U, 255U);
+    circle(renderer, ax, ay - 6, 15U, 0xFFFFFFU, 45U);
+    initial[0] = (name[0] >= 'a' && name[0] <= 'z') ?
+        (char)(name[0] - 'a' + 'A') : name[0];
+    initial[1] = '\0';
+    centred_text(renderer, ay - 9, initial, 0xFFFFFFU, 2U);
+    centred_text(renderer, cy + 84, name, 0xFFFFFFU, 2U);
+    centred_text(renderer, cy + 116, "Locked", 0xB9DDF4U, 1U);
+    centred_text(renderer, cy + 144, "Click or press any key to unlock.",
+        0xFFFFFFU, 1U);
+    /* Honest: until sign-in exists, this only hides the screen. */
+    centred_text(renderer, cy + 166,
+        "No password yet, so anyone here can unlock it.", 0x9FC3DCU, 1U);
 }
 
 /* Copy the next line of `text` that fits `max_width` pixels into `line`,
