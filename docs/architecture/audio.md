@@ -67,6 +67,7 @@ Code:
 | The menu's interface (Desktop work) | `kernel/x86_64/audio_source.h`, plan in `builtin-apps.md` 3.3 |
 | Audio engine: the real backend behind that interface | `rust/kernel/src/audio/engine.rs`, C header `kernel/x86_64/audio_engine.h` |
 | Virtual surround | `rust/kernel/src/audio/surround.rs`, table made by `scripts/surround-coefficients.py` |
+| Playback path: surround or mix-down, then software volume | `rust/kernel/src/audio/playback.rs` |
 | Intel HD Audio driver | `rust/kernel/src/drivers/hda.rs` (finding it), `hda_controller.rs` (starting it), `hda_codec.rs` (reading its jacks, routing a converter to a jack), `hda_stream.rs` (playing a stream); PIT clock in `pic_pit.rs`; C header `kernel/x86_64/hda_probe.h` |
 | Whole-system device list | `rust/kernel/src/drivers/device_list.rs` (planned) |
 
@@ -232,6 +233,22 @@ filters per sample.
 Stereo music and games that only send two channels are placed on the two
 front speakers, with a little of each fed to the rear pair for space.
 
+**Where it runs.** Every sound goes through the playback path
+(`playback.rs`) on its way to the driver. With surround on (headphones
+only), stereo or 7.1 goes through the surround engine. With it off, stereo
+passes through unchanged and 7.1 is mixed down to stereo, each channel at
+the level surround gives it, so switching surround does not jump the
+volume. Turning surround back on starts its filters from silence. Then,
+when the sound card has no volume control that the engine drives (real
+cards for now), the menu's volume and mute are applied to the samples with
+the same curve the card's own control uses. About 600 bytes per stream.
+
+Programs cannot play sound yet (that waits for processes, roadmap P3), so
+today the one real stream is the boot test tone in QEMU. It is played from
+the side-left virtual speaker through surround, and the QEMU test checks
+the recording: the left channel must be louder than the right (about 1.5
+times), which shows surround reaching the card.
+
 **Later option.** Measured head responses can make placement sharper. If we
 add them, we use a set with a clear open licence and cite it here (for
 example the SADIE II database from the University of York, Apache 2.0). Not
@@ -282,6 +299,7 @@ and come with signed updates.
 | 5b | Apply volume and mute to the sound card | Done (Dec 15, 2026), QEMU's codec only |
 | 5c | "Restart driver" for the HD Audio output, checked at every QEMU boot | Done (Dec 16, 2026), QEMU's codec only |
 | 6 | Virtual surround engine with host tests | Done (Dec 15, 2026) |
+| 6b | Playback path (surround, mix-down, software volume); the QEMU test tone goes through surround | Done (Dec 21, 2026) |
 | 7 | Whole-system device list, if the Desktop work wants that page | Planned |
 | 8 | Microphone input, virtio-sound | Later |
 
@@ -296,4 +314,5 @@ and come with signed updates.
   `hda-duplex` codec, the log shows it found, started, and its line out and
   line in listed, and the test tone played; QEMU records the line out to
   `build/hda-tone.wav` and the test checks that the recording is not
-  silent. Without a sound card, boot finishes the same as before.
+  silent and that its left channel is louder than its right (the tone
+  comes from the side-left virtual speaker through surround). Without a sound card, boot finishes the same as before.

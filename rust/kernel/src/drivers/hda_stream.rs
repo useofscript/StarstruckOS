@@ -12,6 +12,7 @@
 //! wait has a limit: a stream that does not move means a short silence,
 //! never a stuck boot.
 
+use crate::audio::surround::{CHANNELS_7_1, Surround};
 use crate::drivers::hda_controller::HdaHardware;
 
 /// Stream descriptors start here, 0x20 bytes each: input streams first,
@@ -80,14 +81,41 @@ pub fn tone_sample(frame: usize) -> i16 {
     }
 }
 
+/// The 7.1 channel the test tone is played from: side left. Going through
+/// StarstruckOS virtual surround, it reaches both ears, the left one louder
+/// (about 1.5 times), so the QEMU recording shows surround on a real stream.
+pub const TONE_CHANNEL: usize = 6;
+/// Frames run through surround at a time while filling the page.
+const TONE_BLOCK_FRAMES: usize = 64;
+
 /// Fills the sample page with the test tone and the BDL with two entries,
-/// one per half page.
+/// one per half page. The tone comes from the side-left virtual speaker
+/// through virtual surround. The page is run through surround twice and the
+/// second pass is kept, so the filters have settled and the loop is smooth.
 pub fn prepare_tone(hw: &mut impl HdaHardware, sample_physical: u64) {
     let frames = SAMPLE_BYTES as usize / 4;
-    for frame in 0..frames {
-        let value = tone_sample(frame);
-        hw.sample_write(frame * 2, value);
-        hw.sample_write(frame * 2 + 1, value);
+    let mut surround = Surround::new();
+    let mut input = [0i16; TONE_BLOCK_FRAMES * CHANNELS_7_1];
+    let mut output = [0i16; TONE_BLOCK_FRAMES * 2];
+    for pass in 0..2 {
+        for start in (0..frames).step_by(TONE_BLOCK_FRAMES) {
+            for (n, frame) in input
+                .as_chunks_mut::<CHANNELS_7_1>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                frame[TONE_CHANNEL] = tone_sample(start + n);
+            }
+            if surround.process(&input, CHANNELS_7_1, &mut output).is_err() {
+                return;
+            }
+            if pass == 1 {
+                for (index, &value) in output.iter().enumerate() {
+                    hw.sample_write(start * 2 + index, value);
+                }
+            }
+        }
     }
     let half = SAMPLE_BYTES / BDL_ENTRIES as u32;
     for entry in 0..BDL_ENTRIES {
@@ -242,6 +270,7 @@ mod tests {
         assert_eq!(TONE_HZ, 750);
         // The page holds whole cycles, so the loop is seamless.
         assert_eq!((SAMPLE_BYTES as usize / 4) % TONE_FRAMES_PER_CYCLE, 0);
+        assert_eq!((SAMPLE_BYTES as usize / 4) % TONE_BLOCK_FRAMES, 0);
     }
 
     #[test]
