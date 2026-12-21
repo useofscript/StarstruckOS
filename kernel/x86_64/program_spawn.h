@@ -146,6 +146,25 @@ int32_t starstruck_x64_spawn_object_wait(
     uint64_t *status_out);
 
 /*
+ * The exit status of a child ended by process_kill: -9 as a u64, so a
+ * parent can tell it from a normal exit (a program could still choose to
+ * exit with this value itself).
+ */
+#define STARSTRUCK_X64_SPAWN_KILLED_STATUS 0xFFFFFFFFFFFFFFF7ULL
+
+/*
+ * End a child that is still running: it becomes a zombie with
+ * STARSTRUCK_X64_SPAWN_KILLED_STATUS and is reaped as usual (its handles
+ * close then, and a parent asleep in process_wait is woken). Returns 0 with
+ * its task id (also when it had already ended), -EBADF for an id that names
+ * no child, -EINVAL if it is the program running now, -EIO if its cleanup
+ * failed earlier.
+ */
+int32_t starstruck_x64_spawn_object_kill(
+    struct starstruck_x64_spawner *spawner, uint32_t object,
+    uint64_t *task_id_out);
+
+/*
  * Ask to be woken when the kernel reaps this child: the task `task_id`
  * (about to go to sleep in process_wait) is woken by
  * starstruck_x64_spawn_reap_exited once the child is finished, and should

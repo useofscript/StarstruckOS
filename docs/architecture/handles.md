@@ -110,7 +110,8 @@ so one function serves `close`, and process teardown and reap.
 Rights only shrink: a copy made with fewer rights can never be duplicated
 back up. Closed numbers stay dead because the slot's generation changes.
 The object kinds are the message channel (kind 1, see `ipc-channels.md`)
-and the child process (kind 2, right `WAIT`, see `program-spawn.md`). The
+and the child process (kind 2, rights `WAIT` 1 and `KILL` 2, see
+`program-spawn.md`). The
 kernel's callbacks take a `struct starstruck_x64_kernel_objects` (channel
 pool and spawner) and pass each reference to the store it belongs to;
 unknown kinds are refused. The ring-3 boot smoke creates a

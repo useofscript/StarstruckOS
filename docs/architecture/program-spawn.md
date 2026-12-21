@@ -58,7 +58,16 @@ keep interrupts off and the scheduler's record of the active root correct,
 and switch back before the call returns. The image and handle list are
 copied out of the caller's memory before the switch.
 
-`spawn` returns a process handle (kind 2, right `WAIT`) for the child.
+`spawn` returns a process handle (kind 2, rights `WAIT` and `KILL`) for the
+child. `process_kill(handle)` (system call 10) ends a child that is still
+running and is not the caller: the scheduler turns its task into a zombie
+with the killed status, `STARSTRUCK_X64_SPAWN_KILLED_STATUS` (-9 as a u64),
+whether it was ready, paused by the timer or asleep. It is then reaped as
+usual: its handles close (its channel ends report `EPIPE` to the other
+side), and a parent asleep in `process_wait` is woken and reads the killed
+status. A child asleep in a channel receive is dropped from the waiter
+table first. Killing a child that has already ended does nothing more and
+returns 0. A copy of the handle made with only `WAIT` cannot kill.
 `process_wait(handle, status_out)` (system call 9) stores the child's exit
 status (a u64) and returns 0 once the child has ended, reaping it then if
 the kernel has not yet. While the child runs, the caller sleeps: it asks to

@@ -85,8 +85,10 @@ starstruck_spawn_smoke_image_end:
  * call 8), passing one end, and gets a process handle for the child back. It
  * checks that the passed end left its own table, sends "ping", waits for
  * "pong", then sleeps until the child ends (process_wait, system call 9),
- * checks its exit status 0x52, closes the process handle and exits with
- * 0x53. Anything else exits 0xE5. 0(%rsp) holds the channel's two handles,
+ * checks its exit status 0x52 and closes the process handle. It then starts
+ * a second child that never gets "ping", kills it (process_kill, system call
+ * 10), checks the killed status and that its channel end closed, and exits
+ * with 0x53. Anything else exits 0xE5. 0(%rsp) holds the channel's two handles,
  * 16(%rsp) is a 64-byte buffer and 80(%rsp) receives the exit status.
  */
 .set SPAWN_PARENT_IMAGE_VA, 0x700000003000
@@ -173,6 +175,61 @@ starstruck_spawn_parent_start:
     leaq 80(%rsp), %rsi
     int $0x80
     cmpq $-9, %rax
+    jne .Lparent_failed
+
+    /*
+     * A second child that would wait for "ping" forever: start it with the
+     * end of a new channel, yield so it runs and falls asleep in its
+     * receive, then kill it (process_kill, system call 10). Its wait gives
+     * the killed status, -9 as a u64.
+     */
+    movl $5, %eax
+    movq %rsp, %rdi
+    int $0x80
+    testq %rax, %rax
+    jne .Lparent_failed
+    movl 0(%rsp), %r12d
+    movl $8, %eax
+    movabsq $SPAWN_PARENT_IMAGE_VA, %rdi
+    movl $(.Lend - .Lelf), %esi
+    leaq 4(%rsp), %rdx
+    movl $1, %r10d
+    int $0x80
+    testq %rax, %rax
+    jle .Lparent_failed
+    movq %rax, %r15
+    movl $2, %eax
+    int $0x80
+    movl $10, %eax
+    movq %r15, %rdi
+    int $0x80
+    testq %rax, %rax
+    jne .Lparent_failed
+    movl $9, %eax
+    movq %r15, %rdi
+    leaq 80(%rsp), %rsi
+    int $0x80
+    testq %rax, %rax
+    jne .Lparent_failed
+    cmpq $-9, 80(%rsp)
+    jne .Lparent_failed
+    /* The child is gone, so its end closed: sending now gives EPIPE. */
+    movl $6, %eax
+    movq %r12, %rdi
+    leaq .Lparent_ping(%rip), %rsi
+    movl $4, %edx
+    int $0x80
+    cmpq $-32, %rax
+    jne .Lparent_failed
+    movl $3, %eax
+    movq %r15, %rdi
+    int $0x80
+    testq %rax, %rax
+    jne .Lparent_failed
+    movl $3, %eax
+    movq %r12, %rdi
+    int $0x80
+    testq %rax, %rax
     jne .Lparent_failed
 
     movl $0, %eax

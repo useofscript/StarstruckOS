@@ -59,6 +59,20 @@ static void channel_waiter_remove(struct starstruck_x64_kernel_objects *objects,
     }
 }
 
+/* Forget every receive a task was asleep in (it was killed). */
+static void channel_waiter_forget_task(
+    struct starstruck_x64_kernel_objects *objects, uint64_t task_id)
+{
+    uint32_t i;
+    for (i = 0U; i < STARSTRUCK_X64_CHANNEL_WAITERS; ++i) {
+        struct starstruck_x64_channel_waiter *entry = &objects->channel_waiters[i];
+        if (entry->task_id == task_id) {
+            entry->task_id = 0U;
+            entry->endpoint = 0U;
+        }
+    }
+}
+
 /* Wake the receiver asleep on `endpoint`, if there is one. */
 static void channel_waiter_wake(struct starstruck_x64_kernel_objects *objects,
     uint32_t endpoint)
@@ -627,6 +641,39 @@ static int64_t syscall_process_wait(
     return 0;
 }
 
+static int64_t syscall_process_kill(
+    struct starstruck_x64_syscall_context *context,
+    struct starstruck_x64_user_process *process,
+    uint64_t user_handle)
+{
+    struct starstruck_handle_table *table;
+    uint64_t task_id = 0U;
+    uint32_t object = 0U;
+    int64_t checked;
+    int32_t result;
+
+    if (!syscall_processes_ready(context))
+        return -STARSTRUCK_SYSCALL_ENOSYS;
+    checked = starstruck_rust_syscall_process_kill_check(user_handle);
+    if (checked < 0)
+        return checked;
+    table = starstruck_x64_user_process_handles(process);
+    if (table == NULL)
+        return -STARSTRUCK_SYSCALL_EBADF;
+    result = starstruck_rust_handle_lookup(table, (uint32_t)checked,
+        STARSTRUCK_X64_OBJECT_KIND_PROCESS, STARSTRUCK_X64_PROCESS_RIGHT_KILL,
+        &object);
+    if (result != STARSTRUCK_HANDLE_OK)
+        return result;
+    result = starstruck_x64_spawn_object_kill(context->spawner, object, &task_id);
+    if (result != 0)
+        return result;
+    /* A child asleep in a receive will never wake: drop it from the table. */
+    if (task_id != 0U)
+        channel_waiter_forget_task(syscall_kernel_objects(context), task_id);
+    return 0;
+}
+
 int starstruck_x64_syscall_dispatch(
     struct starstruck_x64_syscall_context *context,
     struct starstruck_x64_interrupt_frame *frame)
@@ -675,6 +722,9 @@ int starstruck_x64_syscall_dispatch(
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_PROCESS_WAIT:
         result = syscall_process_wait(context, process, frame->rdi, frame->rsi);
+        break;
+    case STARSTRUCK_X64_SYSCALL_KIND_PROCESS_KILL:
+        result = syscall_process_kill(context, process, frame->rdi);
         break;
     default:
         result = -STARSTRUCK_SYSCALL_ENOSYS;

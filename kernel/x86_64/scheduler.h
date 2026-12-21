@@ -155,6 +155,18 @@ int starstruck_x64_scheduler_timer_tick(
     struct starstruck_x64_scheduler *scheduler,
     int interrupted_user);
 
+/*
+ * End another user program that is not running right now (ready, paused by
+ * the timer, or asleep): it becomes a zombie with `status`, as if it had
+ * exited, and is reaped as usual. Returns 1 once the task has ended (now, or
+ * earlier), 0 if it is not a user program or is the one running (a program
+ * cannot be killed from inside itself).
+ */
+int starstruck_x64_scheduler_kill_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id,
+    uint64_t status);
+
 int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler);
 int starstruck_x64_scheduler_wake(

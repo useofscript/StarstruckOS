@@ -454,6 +454,29 @@ int32_t starstruck_x64_spawn_object_wait(
     return 0;
 }
 
+int32_t starstruck_x64_spawn_object_kill(
+    struct starstruck_x64_spawner *spawner, uint32_t object,
+    uint64_t *task_id_out)
+{
+    uint32_t slot = 0U;
+    struct starstruck_x64_spawned_program *record =
+        object_record(spawner, object, &slot);
+
+    if (task_id_out != NULL)
+        *task_id_out = STARSTRUCK_TASK_INVALID_ID;
+    if (record == NULL || task_id_out == NULL)
+        return STARSTRUCK_X64_SPAWN_EBADF;
+    if (record->broken != 0U)
+        return STARSTRUCK_X64_SPAWN_EIO;
+    *task_id_out = record->task_id;
+    if (record->reaped != 0U)
+        return 0;
+    if (!starstruck_x64_scheduler_kill_user_process(spawner->scheduler,
+            record->task_id, STARSTRUCK_X64_SPAWN_KILLED_STATUS))
+        return STARSTRUCK_X64_SPAWN_EINVAL;
+    return 0;
+}
+
 int starstruck_x64_spawn_object_watch(
     struct starstruck_x64_spawner *spawner, uint32_t object,
     uint64_t task_id)

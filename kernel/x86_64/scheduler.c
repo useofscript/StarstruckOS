@@ -760,6 +760,46 @@ int starstruck_x64_scheduler_yield_current(
     return scheduler_switch_from_current(scheduler, 0, 0);
 }
 
+int starstruck_x64_scheduler_kill_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id,
+    uint64_t status)
+{
+    struct starstruck_x64_scheduler_task *task;
+    const struct starstruck_task *runtime_task;
+    uint64_t interrupt_flags;
+    size_t index;
+    int ended = 0;
+
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U ||
+        task_id == STARSTRUCK_TASK_INVALID_ID ||
+        task_id == scheduler->current_task_id)
+        return 0;
+    index = scheduler_task_index(scheduler, task_id);
+    if (index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS)
+        return 0;
+    task = &scheduler->tasks[index];
+    if (task->user_process == NULL)
+        return 0;
+    interrupt_flags = scheduler_irq_save_disable();
+    runtime_task = starstruck_task_find(&scheduler->runtime->manager, task_id);
+    if (runtime_task != NULL && runtime_task->state == STARSTRUCK_TASK_ZOMBIE) {
+        ended = 1;
+    } else if (starstruck_task_runtime_terminate(scheduler->runtime, task_id)) {
+        /* Its stack is switched off; its saved frame is never resumed. */
+        task->exit_status = status;
+        task->exit_status_valid = 1U;
+        if (scheduler->slice_task_id == task_id) {
+            scheduler->slice_task_id = STARSTRUCK_TASK_INVALID_ID;
+            scheduler->slice_ticks = 0U;
+        }
+        ended = 1;
+    }
+    scheduler_irq_restore(interrupt_flags);
+    return ended;
+}
+
 int starstruck_x64_scheduler_timer_tick(
     struct starstruck_x64_scheduler *scheduler,
     int interrupted_user)

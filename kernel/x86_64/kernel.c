@@ -4894,6 +4894,7 @@ static void run_spawn_syscall_smoke(void)
     uint64_t parent_status = UINT64_MAX, child_status = UINT64_MAX;
     uint64_t child_id = 0U;
     int parent_status_valid = 0, child_reaped = 0;
+    int saw_pong_child = 0, saw_killed_child = 0;
     unsigned int runs = 0U;
     size_t parent_size = (size_t)(
         (uintptr_t)starstruck_spawn_parent_end -
@@ -4953,7 +4954,11 @@ static void run_spawn_syscall_smoke(void)
             kernel_panic("spawn system call smoke could not reap the child");
         if (reaped == 1) {
             /* Later calls report 0; keep the status from the reap itself. */
-            child_reaped = 1;
+            ++child_reaped;
+            if (status_now == 0x52U)
+                saw_pong_child = 1;
+            else if (status_now == STARSTRUCK_X64_SPAWN_KILLED_STATUS)
+                saw_killed_child = 1;
             child_status = status_now;
         }
         if (starstruck_x64_scheduler_get_exit_status(
@@ -4981,8 +4986,11 @@ static void run_spawn_syscall_smoke(void)
             &parent_status, &parent_status_valid) !=
             STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
         parent_status_valid != 1 || parent_status != 0x53U ||
-        /* The parent checked the child's status itself; so may the kernel. */
-        (child_reaped && child_status != 0x52U) ||
+        /*
+         * The kernel reaps both children: the one that answered "pong" and
+         * the one the parent killed while it slept in its receive.
+         */
+        child_reaped != 2 || !saw_pong_child || !saw_killed_child ||
         starstruck_x64_spawn_live_children(&starstruck_spawner_state) != 0U ||
         starstruck_rust_channel_pool_validate(&starstruck_channel_pool_state) != 0 ||
         starstruck_rust_handle_table_validate(&starstruck_user_smoke_handles) != 0 ||
