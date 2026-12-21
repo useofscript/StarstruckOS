@@ -42,8 +42,9 @@ static void hover_diff(const uint32_t *a, const uint32_t *b,
 }
 
 /* The desktop as the kernel draws it, with the window and menu from layout. */
-static void layout_scene(struct starstruck_renderer2d *r,
-    const struct starstruck_desktop_layout *layout)
+static void typed_scene(struct starstruck_renderer2d *r,
+    const struct starstruck_desktop_layout *layout,
+    const char *input, const char *output)
 {
     starstruck_renderer2d_desktop_taskbar_hover(r, 1U << 2, 2U,
         STARSTRUCK_DESKTOP_DOCK_SLOTS);
@@ -51,9 +52,48 @@ static void layout_scene(struct starstruck_renderer2d *r,
         r, layout->window.x, layout->window.y,
         layout->window.width, layout->window.height, 3U,
         "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
-        "HELP", "", 0, "HELP ABOUT CLEAR ECHO",
+        "HELP", input, 0, output,
         0, 0, 0, 0U, 0U);
     starstruck_renderer2d_start_menu(r, layout);
+}
+
+static void layout_scene(struct starstruck_renderer2d *r,
+    const struct starstruck_desktop_layout *layout)
+{
+    typed_scene(r, layout, "", "HELP ABOUT CLEAR ECHO");
+}
+
+/*
+ * Typing changes only what is inside the open window. Draw the window with
+ * one terminal line, then redraw only the window's area (grown as the
+ * kernel grows it) with new text, and check that matches a full redraw.
+ */
+static void check_window_typing(uint32_t *full, uint32_t *part,
+    const struct starstruck_framebuffer_info *fb,
+    int32_t x, int32_t y, uint32_t width, uint32_t height, uint8_t menu_open)
+{
+    struct starstruck_renderer2d rf, rp;
+    struct starstruck_desktop_layout layout;
+    struct starstruck_desktop_rect damage;
+    uint32_t i, differ = 0U;
+    assert(starstruck_renderer2d_init(&rf, full, fb->byte_size, fb));
+    assert(starstruck_renderer2d_init(&rp, part, fb->byte_size, fb));
+    assert(starstruck_desktop_layout_init(&layout, fb->width, fb->height));
+    assert(starstruck_desktop_layout_set_start_menu_open(&layout, menu_open));
+    assert(starstruck_desktop_layout_set_window(&layout, x, y, width, height));
+    typed_scene(&rp, &layout, "ec", "HELP ABOUT CLEAR ECHO");
+    damage = layout.window;
+    assert(starstruck_desktop_expand_damage(&layout, &damage));
+    starstruck_renderer2d_set_clip(&rp, damage.x, damage.y,
+        damage.width, damage.height);
+    typed_scene(&rp, &layout, "echo hi", "hi");
+    starstruck_renderer2d_clear_clip(&rp);
+    typed_scene(&rf, &layout, "ec", "HELP ABOUT CLEAR ECHO");
+    for (i = 0U; i < fb->width * fb->height; ++i)
+        if (part[i] != full[i]) ++differ;
+    assert(differ != 0U); /* the new text really changed some pixels */
+    typed_scene(&rf, &layout, "echo hi", "hi");
+    for (i = 0U; i < fb->width * fb->height; ++i) assert(part[i] == full[i]);
 }
 
 /*
@@ -849,6 +889,10 @@ int main(void)
         check_window_move(full, part, &dfb,
             probe.start_menu.x + 40, 20, probe.start_menu.x + 60, 30,
             300U, 180U, 1U);
+        check_window_typing(full, part, &dfb, 60, 40, 300U, 180U, 0U);
+        check_window_typing(full, part, &dfb, 60, 140, 400U, 220U, 0U);
+        check_window_typing(full, part, &dfb,
+            probe.start_menu.x + 40, 20, 300U, 180U, 1U);
     }
 
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);

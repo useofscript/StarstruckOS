@@ -2206,6 +2206,53 @@ static void desktop_add_window_move_damage(
 }
 
 /*
+ * Something inside the open app's window changed (typed text, a moved
+ * selection, a new status line). Queue just that window, title bar
+ * included, for a partial redraw; with no window on screen, redraw it all.
+ * Changes that open, close or switch apps are caught in the event loop,
+ * which compares the window state before and after each step.
+ */
+static void desktop_window_changed(void)
+{
+    if (starstruck_desktop_manager_state.window_visible == 0U ||
+        starstruck_desktop_manager_state.minimized != 0U) {
+        starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+    desktop_add_damage(&starstruck_desktop_manager_state.window);
+}
+
+/* What a step must not change without a full redraw (position may move). */
+struct desktop_window_shape {
+    enum starstruck_desktop_app active_app;
+    uint32_t open_apps;
+    uint32_t width, height;
+    uint8_t visible, minimized, maximized;
+};
+
+static void desktop_window_shape_read(struct desktop_window_shape *shape)
+{
+    const struct starstruck_desktop_manager *m =
+        &starstruck_desktop_manager_state;
+    shape->active_app = m->active_app;
+    shape->open_apps = m->open_apps;
+    shape->width = m->window.width;
+    shape->height = m->window.height;
+    shape->visible = m->window_visible;
+    shape->minimized = m->minimized;
+    shape->maximized = m->maximized;
+}
+
+static int desktop_window_shape_same(
+    const struct desktop_window_shape *a, const struct desktop_window_shape *b)
+{
+    return a->active_app == b->active_app && a->open_apps == b->open_apps &&
+        a->width == b->width && a->height == b->height &&
+        a->visible == b->visible && a->minimized == b->minimized &&
+        a->maximized == b->maximized;
+}
+
+/*
  * Redraw only the queued area, under the renderer's clip, and copy just
  * those rows to the screen. The area is first grown to take in any glass
  * surface it touches, so the result matches a full redraw. Without a back
@@ -2763,7 +2810,7 @@ static void desktop_keyboard_event(
         else
             used = starstruck_calc_type(&starstruck_calculator_app, event->ascii);
         if (used)
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
         return;
     }
 
@@ -2803,7 +2850,7 @@ static void desktop_keyboard_event(
         if (action == STARSTRUCK_NOTEPAD_ACTION_SAVE)
             desktop_notepad_save();
         if (action != STARSTRUCK_NOTEPAD_ACTION_NONE)
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
         return;
     }
 
@@ -2816,20 +2863,20 @@ static void desktop_keyboard_event(
             starstruck_browser_address_focus = 1U;
             starstruck_browser_address_length = 0U;
             starstruck_browser_address[0] = '\0';
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
         if (starstruck_browser_address_focus == 0U)
             return;
         if (event->scancode == 0x01U) {
             starstruck_browser_address_focus = 0U;
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
         if (event->ascii == '\n') {
             browser_navigate();
             starstruck_browser_address_focus = 0U;
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
         if (event->ascii == '\b') {
@@ -2837,7 +2884,7 @@ static void desktop_keyboard_event(
                 --starstruck_browser_address_length;
                 starstruck_browser_address[
                     starstruck_browser_address_length] = '\0';
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
             }
             return;
         }
@@ -2848,7 +2895,7 @@ static void desktop_keyboard_event(
                 starstruck_browser_address_length++] = (char)event->ascii;
             starstruck_browser_address[
                 starstruck_browser_address_length] = '\0';
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
         }
         return;
     }
@@ -2887,7 +2934,7 @@ static void desktop_keyboard_event(
                     starstruck_explorer_rename_length] = '\0';
                 explorer_update_rename_status();
             }
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
 
@@ -2898,7 +2945,7 @@ static void desktop_keyboard_event(
             } else if (event->ascii == '\n') {
                 explorer_confirm_delete();
             }
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
 
@@ -2919,7 +2966,7 @@ static void desktop_keyboard_event(
                         previous_count < STARSTRUCK_EXPLORER_PAGE_SIZE ?
                         previous_count - 1U : STARSTRUCK_EXPLORER_PAGE_SIZE - 1U;
                 }
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x50U: /* Down */
                 if (starstruck_explorer_selected_row + 1U < visible)
@@ -2928,31 +2975,31 @@ static void desktop_keyboard_event(
                              &starstruck_explorer_page,
                              starstruck_explorer_entry_count, 1))
                     starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x49U: /* Page Up */
                 if (starstruck_explorer_page_move(
                         &starstruck_explorer_page,
                         starstruck_explorer_entry_count, -1))
                     starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x53U: /* Delete: require Enter confirmation */
                 starstruck_explorer_delete_pending = 1U;
                 explorer_set_status("Del? Enter=yes Esc=no", 21U);
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x51U: /* Page Down */
                 if (starstruck_explorer_page_move(
                         &starstruck_explorer_page,
                         starstruck_explorer_entry_count, 1))
                     starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x47U: /* Home */
                 starstruck_explorer_page = 0U;
                 starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x4FU: /* End */
                 starstruck_explorer_page = starstruck_explorer_page_count(
@@ -2964,7 +3011,7 @@ static void desktop_keyboard_event(
                 starstruck_explorer_selected_row = visible == 0U ? 0U :
                     (visible < STARSTRUCK_EXPLORER_PAGE_SIZE ?
                      visible - 1U : STARSTRUCK_EXPLORER_PAGE_SIZE - 1U);
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             default:
                 return;
@@ -2973,7 +3020,7 @@ static void desktop_keyboard_event(
 
         if (event->scancode == 0x3CU && event->extended == 0U) {
             explorer_begin_rename();
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
         if (event->ascii == '\b') {
@@ -2986,7 +3033,7 @@ static void desktop_keyboard_event(
                 starstruck_explorer_current_path[1] != '\0') {
                 (void)desktop_explorer_click(&up_click);
                 starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
             }
             return;
         }
@@ -3000,7 +3047,7 @@ static void desktop_keyboard_event(
                 (int32_t)(starstruck_explorer_selected_row + 1U) * 18;
             if (desktop_explorer_click(&open_click)) {
                 starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
             }
             return;
         }
@@ -3093,7 +3140,7 @@ static void desktop_command_line(void *context, const char *line, size_t length)
     debug_write("STARSTRUCKOS: terminal input: ");
     debug_write(line);
     debug_write("\r\n");
-    starstruck_desktop_redraw_pending = 1U;
+    desktop_window_changed();
 }
 
 static int desktop_input_pending(void)
@@ -3109,19 +3156,30 @@ static int desktop_input_pending(void)
 static uint64_t desktop_event_task(void *context)
 {
     size_t processed;
+    struct desktop_window_shape before, after;
     (void)context;
 
     for (;;) {
+        desktop_window_shape_read(&before);
         processed = starstruck_event_loop_step(
             &starstruck_event_loop_state,
             STARSTRUCK_EVENT_LOOP_MAX_EVENTS,
             desktop_command_line,
             0);
         /*
-         * Typing into the terminal changes its line, so redraw for that; a
-         * mouse move with the terminal open does not (hover redraws its own
-         * small area), so it must not cost a full-screen redraw.
+         * Typing only changes what is inside the open window, so keys queue
+         * a partial redraw of that window. If this step opened, closed or
+         * switched an app, or changed the window's size or state (a typed
+         * command can do that), the taskbar and desktop change too: redraw
+         * everything. Moving the window alone is handled by the drag code.
          */
+        desktop_window_shape_read(&after);
+        if (!desktop_window_shape_same(&before, &after))
+            starstruck_desktop_redraw_pending = 1U;
+        else if (starstruck_event_loop_state.terminal_keys != 0U &&
+                 starstruck_desktop_manager_state.active_app ==
+                    STARSTRUCK_DESKTOP_APP_TERMINAL)
+            desktop_window_changed();
         /*
          * Task Manager on screen: once a second, redraw only its window
          * body so the memory graph moves (a full redraw costs far more).
@@ -3135,10 +3193,7 @@ static uint64_t desktop_event_task(void *context)
                 desktop_add_damage(&body);
             }
         }
-        if (starstruck_desktop_redraw_pending != 0U ||
-            (starstruck_event_loop_state.terminal_keys != 0U &&
-             starstruck_desktop_manager_state.active_app ==
-                STARSTRUCK_DESKTOP_APP_TERMINAL)) {
+        if (starstruck_desktop_redraw_pending != 0U) {
             desktop_redraw();
             starstruck_desktop_redraw_pending = 0U;
         } else if (starstruck_desktop_damage_pending != 0U) {
