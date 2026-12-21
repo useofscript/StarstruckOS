@@ -38,11 +38,16 @@
 //!
 //! Supported: resident and non-resident data, fragmented files, sparse files
 //! (holes read as zeros), and bytes past a file's initialized size (read as
-//! zeros). Refused as [`FsError::Unsupported`] rather than misread:
-//! compressed and encrypted files, files with reparse points (symbolic
-//! links, junctions, and Windows' system-compressed files), and files or
-//! directories whose attributes spill into other MFT records through an
-//! attribute list. Such files are still listed.
+//! zeros). A file or directory whose attributes spill into other MFT records
+//! (a very fragmented or very large file, or a directory with a big index)
+//! is read through its `$ATTRIBUTE_LIST`: each piece of a stream is found in
+//! its extension record, which must name the file as its base, and the
+//! pieces must cover the stream in order with no gaps or overlaps. Nothing is
+//! cached for this; a read walks the list again, so memory stays the same
+//! however many pieces a file has. Refused as [`FsError::Unsupported`]
+//! rather than misread: compressed and encrypted files and files with
+//! reparse points (symbolic links, junctions, and Windows' system-compressed
+//! files). Such files are still listed.
 //!
 //! The volume's dirty flag is reported ([`NtfsFileSystem::is_dirty`]) but
 //! does not stop reading. The journal (`$LogFile`) is not replayed, and the
@@ -118,6 +123,16 @@ const INDX_HEADER_LEN: usize = 0x28;
 const FILE_NAME_HEADER_LEN: usize = 66;
 
 const SPARSE_LCN: u64 = u64::MAX;
+
+// An `$ATTRIBUTE_LIST` entry: which record holds which attribute (or which
+// piece of one, from which VCN).
+const LIST_ENTRY_HEADER_LEN: usize = 0x1A;
+const LIST_TYPE: usize = 0;
+const LIST_LENGTH: usize = 4;
+const LIST_NAME_UNITS: usize = 6;
+const LIST_NAME_OFFSET: usize = 7;
+const LIST_START_VCN: usize = 8;
+const LIST_REFERENCE: usize = 16;
 
 /// A mounted, read-only NTFS volume.
 pub struct NtfsFileSystem<D: BlockDevice> {
@@ -216,10 +231,16 @@ struct Pairs<'a> {
 
 impl<'a> Pairs<'a> {
     fn new(bytes: &'a [u8], cluster_count: u64, allow_sparse: bool) -> Self {
+        Self::new_at(bytes, cluster_count, allow_sparse, 0)
+    }
+
+    /// Decode the run list of a piece of an attribute that starts at
+    /// `vcn` (its lowest VCN). Each piece's LCNs count from zero again.
+    fn new_at(bytes: &'a [u8], cluster_count: u64, allow_sparse: bool, vcn: u64) -> Self {
         Self {
             bytes,
             pos: 0,
-            vcn: 0,
+            vcn,
             lcn: 0,
             cluster_count,
             allow_sparse,
@@ -529,6 +550,70 @@ impl<'a> Attr<'a> {
     }
 }
 
+/// An attribute whose value is split over several MFT records, or kept in
+/// another record than the file's own, as its base record's
+/// `$ATTRIBUTE_LIST` describes. Very fragmented files and very large
+/// directories need this: their run lists do not fit in one record.
+#[derive(Clone, Copy)]
+struct Listed<'a> {
+    /// The base record's `$ATTRIBUTE_LIST`.
+    list: Attr<'a>,
+    /// File reference of the base record.
+    base: u64,
+    kind: u32,
+    name: &'static [u16],
+    /// From the first piece, which alone holds the sizes.
+    flags: u16,
+    resident: bool,
+    compression_unit: u16,
+    allocated: u64,
+    size: u64,
+    initialized: u64,
+}
+
+/// An attribute's value, wherever it is kept.
+#[derive(Clone, Copy)]
+enum Stream<'a> {
+    /// All in the record at hand. Non-resident run lists were checked when
+    /// the stream was found.
+    Here(Attr<'a>),
+    Listed(Listed<'a>),
+}
+
+impl Stream<'_> {
+    fn size(&self) -> u64 {
+        match self {
+            Self::Here(Attr {
+                value: Value::Resident(value),
+                ..
+            }) => value.len() as u64,
+            Self::Here(Attr {
+                value: Value::NonResident(nr),
+                ..
+            }) => nr.size,
+            Self::Listed(listed) => listed.size,
+        }
+    }
+
+    fn is_resident(&self) -> bool {
+        match self {
+            Self::Here(attr) => matches!(attr.value, Value::Resident(_)),
+            Self::Listed(listed) => listed.resident,
+        }
+    }
+
+    /// Compressed and encrypted streams cannot be read as plain runs.
+    fn is_plain(&self) -> bool {
+        match self {
+            Self::Here(attr) => attr.is_plain(),
+            Self::Listed(listed) => {
+                listed.flags & (ATTR_COMPRESSION_MASK | ATTR_ENCRYPTED) == 0
+                    && listed.compression_unit == 0
+            }
+        }
+    }
+}
+
 /// A directory's `$I30` index, as its MFT record describes it.
 struct DirIndex<'a> {
     /// Size of one index block.
@@ -537,8 +622,8 @@ struct DirIndex<'a> {
     root: &'a [u8],
     /// Whether entries also live in index blocks.
     large: bool,
-    allocation: Option<(NonResident<'a>, bool)>,
-    bitmap: Option<Value<'a>>,
+    allocation: Option<Stream<'a>>,
+    bitmap: Option<Stream<'a>>,
     /// Number of index blocks `allocation` holds.
     blocks: u64,
     /// log2 of the unit index block VCNs count in.
@@ -705,6 +790,256 @@ impl<D: BlockDevice> Volume<D> {
         Ok(())
     }
 
+    /// Find attribute `kind` named `name` of the file whose base record is
+    /// `record` (file reference `base`): in the record itself, or through
+    /// its attribute list. `None` when the file has no such attribute.
+    fn stream<'a>(
+        &mut self,
+        record: &Record<'a>,
+        base: u64,
+        kind: u32,
+        name: &'static [u16],
+    ) -> Result<Option<Stream<'a>>, FsError> {
+        let listed = record.has(AT_ATTRIBUTE_LIST)?;
+        if let Some(attr) = record.find(kind, name)? {
+            let whole = match attr.value {
+                Value::Resident(_) => true,
+                Value::NonResident(nr) => {
+                    let covered = nr
+                        .highest_vcn
+                        .wrapping_add(1)
+                        .checked_mul(self.cluster_bytes());
+                    nr.lowest_vcn == 0 && covered.is_some_and(|bytes| nr.allocated <= bytes)
+                }
+            };
+            if whole || !listed {
+                if let Value::NonResident(nr) = attr.value {
+                    self.check_runs(&attr, &nr)?;
+                }
+                return Ok(Some(Stream::Here(attr)));
+            }
+        }
+        if !listed {
+            return Ok(None);
+        }
+        Ok(self
+            .listed_stream(record, base, kind, name)?
+            .map(Stream::Listed))
+    }
+
+    /// Read bytes of a stream found by [`stream`](Self::stream). Bytes past
+    /// a non-resident value's initialized size read as zeros.
+    fn read_stream(
+        &mut self,
+        stream: &Stream<'_>,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<(), FsError> {
+        match stream {
+            Stream::Here(attr) => self.read_value(attr, offset, out),
+            Stream::Listed(listed) => self.read_listed(listed, offset, out),
+        }
+    }
+
+    /// Describe a stream kept through `record`'s attribute list, from its
+    /// first piece. `None` when the list names no such attribute.
+    fn listed_stream<'a>(
+        &mut self,
+        record: &Record<'a>,
+        base: u64,
+        kind: u32,
+        name: &'static [u16],
+    ) -> Result<Option<Listed<'a>>, FsError> {
+        let list = record
+            .find(AT_ATTRIBUTE_LIST, &[])?
+            .ok_or(FsError::Corrupt)?;
+        if !list.is_plain() {
+            return Err(FsError::Corrupt);
+        }
+        if let Value::NonResident(nr) = list.value {
+            self.check_runs(&list, &nr)?;
+        }
+        let mut listed = Listed {
+            list,
+            base,
+            kind,
+            name,
+            flags: 0,
+            resident: false,
+            compression_unit: 0,
+            allocated: 0,
+            size: 0,
+            initialized: 0,
+        };
+        let Some((reference, start)) = self.find_piece(&listed, 0)? else {
+            return Ok(None);
+        };
+        if start != 0 {
+            return Err(FsError::Corrupt);
+        }
+        let mut buf = [0u8; MAX_RECORD_SIZE];
+        let record_size = self.record_size;
+        let holder = self.extension_record(reference, base, &mut buf[..record_size])?;
+        let attr = piece(&holder, kind, name, 0)?;
+        listed.flags = attr.flags;
+        match attr.value {
+            Value::Resident(value) => {
+                listed.resident = true;
+                listed.size = value.len() as u64;
+                listed.initialized = listed.size;
+            }
+            Value::NonResident(nr) => {
+                let compressed = nr.compression_unit != 0;
+                if !nr.allocated.is_multiple_of(self.cluster_bytes())
+                    || (nr.size > nr.allocated && !compressed)
+                    || nr.initialized > nr.size
+                {
+                    return Err(FsError::Corrupt);
+                }
+                listed.compression_unit = nr.compression_unit;
+                listed.allocated = nr.allocated;
+                listed.size = nr.size;
+                listed.initialized = nr.initialized;
+            }
+        }
+        Ok(Some(listed))
+    }
+
+    /// The list entry for the piece of `listed` that holds `vcn`: the last
+    /// one for the stream that starts at or before it. Returns the file
+    /// reference of the record holding the piece and the piece's first
+    /// VCN.
+    fn find_piece(&mut self, listed: &Listed<'_>, vcn: u64) -> Result<Option<(u64, u64)>, FsError> {
+        let size = match listed.list.value {
+            Value::Resident(value) => value.len() as u64,
+            Value::NonResident(nr) => nr.size,
+        };
+        let mut pos = 0;
+        let mut found = None;
+        let mut previous: Option<u64> = None;
+        while pos < size {
+            if pos + LIST_ENTRY_HEADER_LEN as u64 > size {
+                return Err(FsError::Corrupt);
+            }
+            let mut entry = [0u8; LIST_ENTRY_HEADER_LEN];
+            self.read_value(&listed.list, pos, &mut entry)?;
+            let length = u64::from(le_u16(&entry, LIST_LENGTH));
+            let units = usize::from(entry[LIST_NAME_UNITS]);
+            let name_offset = u64::from(entry[LIST_NAME_OFFSET]);
+            if length < LIST_ENTRY_HEADER_LEN as u64
+                || pos + length > size
+                || (units > 0 && name_offset + 2 * units as u64 > length)
+            {
+                return Err(FsError::Corrupt);
+            }
+            if le_u32(&entry, LIST_TYPE) == listed.kind && units == listed.name.len() {
+                let mut name = [0u8; 8];
+                let name = name.get_mut(..2 * units).ok_or(FsError::Corrupt)?;
+                if units > 0 {
+                    self.read_value(&listed.list, pos + name_offset, name)?;
+                }
+                if name_is(name, listed.name) {
+                    let start = le_u64(&entry, LIST_START_VCN);
+                    // A stream's pieces are listed in order.
+                    if previous.is_some_and(|before| start <= before) {
+                        return Err(FsError::Corrupt);
+                    }
+                    previous = Some(start);
+                    if start > vcn {
+                        break;
+                    }
+                    found = Some((le_u64(&entry, LIST_REFERENCE), start));
+                }
+            }
+            pos += length;
+        }
+        Ok(found)
+    }
+
+    /// Read a record that holds attributes of the file whose base record is
+    /// `base`: the base record itself, or one of its extension records.
+    fn extension_record<'b>(
+        &mut self,
+        reference: u64,
+        base: u64,
+        buf: &'b mut [u8],
+    ) -> Result<Record<'b>, FsError> {
+        let number = reference & RECORD_NUMBER_MASK;
+        self.load_record(number, buf)?;
+        let record = Record::parse(buf, number)?;
+        let owner = if number == base & RECORD_NUMBER_MASK {
+            0
+        } else {
+            base
+        };
+        if record.flags & RECORD_IN_USE == 0
+            || u64::from(record.seq) != reference >> 48
+            || record.base != owner
+        {
+            return Err(FsError::Corrupt);
+        }
+        Ok(record)
+    }
+
+    /// Read bytes of a stream kept through an attribute list, piece by
+    /// piece.
+    fn read_listed(
+        &mut self,
+        listed: &Listed<'_>,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<(), FsError> {
+        let end = offset
+            .checked_add(out.len() as u64)
+            .ok_or(FsError::Corrupt)?;
+        if end > listed.size {
+            return Err(FsError::Corrupt);
+        }
+        let mut buf = [0u8; MAX_RECORD_SIZE];
+        let record_size = self.record_size;
+        if listed.resident {
+            let (reference, _) = self.find_piece(listed, 0)?.ok_or(FsError::Corrupt)?;
+            let holder = self.extension_record(reference, listed.base, &mut buf[..record_size])?;
+            let Value::Resident(value) = piece(&holder, listed.kind, listed.name, 0)?.value else {
+                return Err(FsError::Corrupt);
+            };
+            let start = offset as usize;
+            out.copy_from_slice(
+                value
+                    .get(start..start + out.len())
+                    .ok_or(FsError::Corrupt)?,
+            );
+            return Ok(());
+        }
+        let from_disk = listed
+            .initialized
+            .saturating_sub(offset)
+            .min(out.len() as u64) as usize;
+        out[from_disk..].fill(0);
+        let clusters = listed.allocated >> self.cluster_shift;
+        let mut done = 0;
+        while done < from_disk {
+            let position = offset + done as u64;
+            let vcn = position >> self.cluster_shift;
+            let (reference, start) = self.find_piece(listed, vcn)?.ok_or(FsError::Corrupt)?;
+            let holder = self.extension_record(reference, listed.base, &mut buf[..record_size])?;
+            let attr = piece(&holder, listed.kind, listed.name, start)?;
+            let Value::NonResident(nr) = attr.value else {
+                return Err(FsError::Corrupt);
+            };
+            if nr.highest_vcn < vcn || nr.highest_vcn >= clusters {
+                return Err(FsError::Corrupt);
+            }
+            let piece_end = (nr.highest_vcn + 1) << self.cluster_shift;
+            let take = (piece_end - position).min((from_disk - done) as u64) as usize;
+            let sparse = listed.flags & ATTR_SPARSE != 0;
+            let pairs = Pairs::new_at(nr.pairs, self.cluster_count, sparse, start);
+            self.read_runs(pairs, position, &mut out[done..done + take])?;
+            done += take;
+        }
+        Ok(())
+    }
+
     /// Read MFT record `number` into `buf` and apply its update sequence.
     fn load_record(&mut self, number: u64, buf: &mut [u8]) -> Result<(), FsError> {
         if number >= self.mft_records {
@@ -767,8 +1102,9 @@ impl<D: BlockDevice> Volume<D> {
         }
     }
 
-    /// Describe the `$I30` index of directory record `record`.
-    fn dir_index<'a>(&self, record: &Record<'a>) -> Result<DirIndex<'a>, FsError> {
+    /// Describe the `$I30` index of directory record `record`, whose file
+    /// reference is `base`.
+    fn dir_index<'a>(&mut self, record: &Record<'a>, base: u64) -> Result<DirIndex<'a>, FsError> {
         let root = record
             .find(AT_INDEX_ROOT, &I30)?
             .ok_or_else(|| record.missing())?;
@@ -815,61 +1151,53 @@ impl<D: BlockDevice> Volume<D> {
         if !large {
             return Ok(index);
         }
-        let allocation = record
-            .find(AT_INDEX_ALLOCATION, &I30)?
-            .ok_or_else(|| record.missing())?;
-        let Value::NonResident(nr) = allocation.value else {
+        let allocation = self
+            .stream(record, base, AT_INDEX_ALLOCATION, &I30)?
+            .ok_or(FsError::Corrupt)?;
+        if allocation.is_resident() {
             return Err(FsError::Corrupt);
-        };
+        }
         if !allocation.is_plain() {
             return Err(FsError::Unsupported);
         }
-        self.check_runs(&allocation, &nr)?;
-        if nr.size == 0 || !nr.size.is_multiple_of(block_size as u64) || nr.initialized != nr.size {
-            return Err(FsError::Corrupt);
-        }
-        let blocks = nr.size / block_size as u64;
-        let bitmap = record
-            .find(AT_BITMAP, &I30)?
-            .ok_or_else(|| record.missing())?;
-        let bitmap_bytes = match bitmap.value {
-            Value::Resident(bits) => bits.len() as u64,
-            Value::NonResident(bits) => {
-                if !bitmap.is_plain() {
-                    return Err(FsError::Unsupported);
-                }
-                self.check_runs(&bitmap, &bits)?;
-                bits.size
-            }
+        let size = allocation.size();
+        let initialized = match allocation {
+            Stream::Here(Attr {
+                value: Value::NonResident(nr),
+                ..
+            }) => nr.initialized,
+            Stream::Listed(listed) => listed.initialized,
+            Stream::Here(_) => return Err(FsError::Corrupt),
         };
-        if bitmap_bytes.saturating_mul(8) < blocks {
+        if size == 0 || !size.is_multiple_of(block_size as u64) || initialized != size {
             return Err(FsError::Corrupt);
         }
-        index.allocation = Some((nr, allocation.allows_sparse()));
-        index.bitmap = Some(bitmap.value);
+        let blocks = size / block_size as u64;
+        let bitmap = self
+            .stream(record, base, AT_BITMAP, &I30)?
+            .ok_or(FsError::Corrupt)?;
+        if !bitmap.is_plain() {
+            return Err(FsError::Unsupported);
+        }
+        if bitmap.size().saturating_mul(8) < blocks {
+            return Err(FsError::Corrupt);
+        }
+        index.allocation = Some(allocation);
+        index.bitmap = Some(bitmap);
         index.blocks = blocks;
         Ok(index)
     }
 
     /// Whether index block `block` is in use.
     fn block_in_use(&mut self, index: &DirIndex<'_>, block: u64) -> Result<bool, FsError> {
+        let bitmap = index.bitmap.ok_or(FsError::Corrupt)?;
         let byte = block / 8;
-        let value = match index.bitmap {
-            Some(Value::Resident(bits)) => *bits.get(byte as usize).ok_or(FsError::Corrupt)?,
-            Some(Value::NonResident(bits)) => {
-                let attr = Attr {
-                    kind: AT_BITMAP,
-                    flags: 0,
-                    name: &[],
-                    value: Value::NonResident(bits),
-                };
-                let mut value = [0u8];
-                self.read_value(&attr, byte, &mut value)?;
-                value[0]
-            }
-            None => return Err(FsError::Corrupt),
-        };
-        Ok(value >> (block % 8) & 1 != 0)
+        if byte >= bitmap.size() {
+            return Err(FsError::Corrupt);
+        }
+        let mut value = [0u8];
+        self.read_stream(&bitmap, byte, &mut value)?;
+        Ok(value[0] >> (block % 8) & 1 != 0)
     }
 
     /// The index block a subnode VCN names; it must exist and be in use.
@@ -902,9 +1230,8 @@ impl IndexCache {
         let data = &mut self.data[..size];
         if self.key != Some((dir, block)) {
             self.key = None;
-            let (nr, sparse) = index.allocation.ok_or(FsError::Corrupt)?;
-            let pairs = Pairs::new(nr.pairs, vol.cluster_count, sparse);
-            vol.read_runs(pairs, block * size as u64, data)?;
+            let allocation = index.allocation.ok_or(FsError::Corrupt)?;
+            vol.read_stream(&allocation, block * size as u64, data)?;
             apply_fixups(data, b"INDX", INDX_HEADER_LEN)?;
         }
         let expected_vcn = (block * size as u64) >> index.vcn_shift;
@@ -1079,8 +1406,9 @@ impl<D: BlockDevice> NtfsFileSystem<D> {
         if root.flags & RECORD_IS_DIRECTORY == 0 || root.has(AT_REPARSE_POINT)? {
             return Err(FsError::Corrupt);
         }
-        vol.dir_index(&root)?;
-        let root = ROOT_RECORD | u64::from(root.seq) << 48;
+        let root_reference = ROOT_RECORD | u64::from(root.seq) << 48;
+        vol.dir_index(&root, root_reference)?;
+        let root = root_reference;
 
         Ok(Self {
             vol,
@@ -1138,7 +1466,7 @@ impl<D: BlockDevice> NtfsFileSystem<D> {
         let mut buf = [0u8; MAX_RECORD_SIZE];
         let record_size = self.vol.record_size;
         let record = self.dir_record(dir, &mut buf[..record_size])?;
-        let index = self.vol.dir_index(&record)?;
+        let index = self.vol.dir_index(&record, dir.id)?;
         let dir_record = dir.id & RECORD_NUMBER_MASK;
         loop {
             let block = cursor.position >> 32;
@@ -1214,23 +1542,13 @@ impl<D: BlockDevice> NtfsFileSystem<D> {
                 id: reference,
             });
         }
-        let size = match record.find(AT_DATA, &[])? {
-            Some(Attr {
-                value: Value::Resident(value),
-                ..
-            }) => value.len() as u64,
-            Some(Attr {
-                value: Value::NonResident(nr),
-                ..
-            }) => {
-                if nr.size > nr.allocated && nr.compression_unit == 0 {
-                    return Err(FsError::Corrupt);
-                }
-                nr.size
-            }
+        let size = match self.vol.stream(&record, reference, AT_DATA, &[]) {
+            Ok(Some(stream)) => stream.size(),
             // Reading such a file is refused, but it is still listed.
-            None if record.has(AT_ATTRIBUTE_LIST)? || record.has(AT_REPARSE_POINT)? => listed_size,
-            None => return Err(FsError::Corrupt),
+            Ok(None) if record.has(AT_REPARSE_POINT)? => listed_size,
+            Ok(None) => return Err(FsError::Corrupt),
+            Err(FsError::Unsupported) => listed_size,
+            Err(error) => return Err(error),
         };
         Ok(Node {
             kind: NodeKind::File,
@@ -1265,7 +1583,7 @@ impl<D: BlockDevice> NtfsFileSystem<D> {
         let mut buf = [0u8; MAX_RECORD_SIZE];
         let record_size = self.vol.record_size;
         let record = self.dir_record(dir, &mut buf[..record_size])?;
-        let index = self.vol.dir_index(&record)?;
+        let index = self.vol.dir_index(&record, dir.id)?;
         let mut region = index.root;
         let mut depth = 0;
         loop {
@@ -1293,19 +1611,6 @@ impl<D: BlockDevice> NtfsFileSystem<D> {
             let (start, end) = self.index.load(&mut self.vol, dir.id, &index, block)?;
             region = &self.index.data[start..end];
         }
-    }
-
-    /// Read and check the record of a stream that must be in its base
-    /// record, not split over several.
-    fn data_attr<'b>(record: &Record<'b>) -> Result<Attr<'b>, FsError> {
-        if record.has(AT_REPARSE_POINT)? {
-            return Err(FsError::Unsupported);
-        }
-        let attr = record.find(AT_DATA, &[])?.ok_or_else(|| record.missing())?;
-        if !attr.is_plain() {
-            return Err(FsError::Unsupported);
-        }
-        Ok(attr)
     }
 }
 
@@ -1373,21 +1678,24 @@ impl<D: BlockDevice> FileSystem for NtfsFileSystem<D> {
         if record.flags & RECORD_IS_DIRECTORY != 0 {
             return Err(FsError::Corrupt);
         }
-        let attr = Self::data_attr(&record)?;
-        let size = match attr.value {
-            Value::Resident(value) => value.len() as u64,
-            Value::NonResident(nr) => {
-                self.vol.check_runs(&attr, &nr)?;
-                nr.size
-            }
-        };
-        if size != file.size {
+        if record.has(AT_REPARSE_POINT)? {
+            return Err(FsError::Unsupported);
+        }
+        let stream = self
+            .vol
+            .stream(&record, file.id, AT_DATA, &[])?
+            .ok_or(FsError::Corrupt)?;
+        if !stream.is_plain() {
+            return Err(FsError::Unsupported);
+        }
+        if stream.size() != file.size {
             return Err(FsError::Corrupt);
         }
         let wanted = buffer
             .len()
             .min((file.size - offset).min(usize::MAX as u64) as usize);
-        self.vol.read_value(&attr, offset, &mut buffer[..wanted])?;
+        self.vol
+            .read_stream(&stream, offset, &mut buffer[..wanted])?;
         Ok(wanted)
     }
 
@@ -1545,6 +1853,30 @@ fn compare<D: BlockDevice>(
         }
     }
     Ok(target.len().cmp(&stored_len))
+}
+
+/// The piece of attribute `kind` named `name` that starts at VCN `start` in
+/// `record` (a resident value counts as starting at 0).
+fn piece<'a>(
+    record: &Record<'a>,
+    kind: u32,
+    name: &[u16],
+    start: u64,
+) -> Result<Attr<'a>, FsError> {
+    for attr in record.attributes() {
+        let attr = attr?;
+        if attr.kind != kind || !name_is(attr.name, name) {
+            continue;
+        }
+        let first = match attr.value {
+            Value::Resident(_) => 0,
+            Value::NonResident(nr) => nr.lowest_vcn,
+        };
+        if first == start {
+            return Ok(attr);
+        }
+    }
+    Err(FsError::Corrupt)
 }
 
 fn name_is(stored: &[u8], wanted: &[u16]) -> bool {
@@ -1810,6 +2142,8 @@ pub(crate) mod tests {
         seq: u16,
         flags: u16,
         attrs: Vec<AttrSpec>,
+        /// File reference of the base record, for an extension record.
+        base: u64,
     }
 
     fn encode_attr(attr: &AttrSpec, instance: usize, cluster: usize) -> Vec<u8> {
@@ -1880,6 +2214,7 @@ pub(crate) mod tests {
         put_u16(&mut out, 20, attrs_offset as u16);
         put_u16(&mut out, 22, spec.flags);
         put_u32(&mut out, 28, size as u32);
+        put_u64(&mut out, 32, spec.base);
         put_u16(&mut out, 40, spec.attrs.len() as u16);
         put_u32(&mut out, 44, number as u32);
         let mut pos = attrs_offset;
@@ -2071,6 +2406,9 @@ pub(crate) mod tests {
         mft_records: u64,
         mft_runs: Runs,
         fragment_indexes: bool,
+        /// A directory whose index blocks and bitmap go in extension
+        /// records, through an attribute list.
+        list_index: Option<u64>,
         version: (u8, u8),
         dirty: bool,
         /// Store only half of `$UpCase`.
@@ -2116,6 +2454,7 @@ pub(crate) mod tests {
                 mft_records: (mft_bytes / record) as u64,
                 mft_runs: Vec::new(),
                 fragment_indexes: false,
+                list_index: None,
                 version: (3, 1),
                 dirty: false,
                 build_upcase_short: false,
@@ -2140,6 +2479,7 @@ pub(crate) mod tests {
                     seq: 5,
                     flags: RECORD_IN_USE | RECORD_IS_DIRECTORY,
                     attrs: Vec::new(),
+                    base: 0,
                 },
             );
             image.dirs.insert(ROOT_RECORD, Vec::new());
@@ -2241,6 +2581,7 @@ pub(crate) mod tests {
                 seq: 1,
                 flags: RECORD_IN_USE,
                 attrs,
+                base: 0,
             });
             let reference = self.reference(number);
             self.add_child(parent, reference, utf16(name), 3, size, false);
@@ -2280,12 +2621,157 @@ pub(crate) mod tests {
             self.add_file_attr(parent, name, attr, size)
         }
 
+        /// Split `attr` (a non-resident stream) into pieces of at most
+        /// `per_piece` runs and put them in new extension records of base
+        /// record `number`, or the first one in the base record itself when
+        /// `first_here`. Then give the base record an attribute list naming
+        /// every attribute it has, resident when `list_resident`.
+        fn spread(
+            &mut self,
+            number: u64,
+            attr: AttrSpec,
+            per_piece: usize,
+            first_here: bool,
+            list_resident: bool,
+            moved: Vec<AttrSpec>,
+        ) {
+            let Body::NonResident(stream) = &attr.body else {
+                panic!("only stored streams are split");
+            };
+            let base = self.reference(number);
+            let mut pieces = Vec::new();
+            let mut vcn = 0u64;
+            for (index, runs) in stream.runs.chunks(per_piece).enumerate() {
+                let clusters: u64 = runs.iter().map(|run| run.1).sum();
+                let mut part = Stream::new(runs.to_vec(), 0);
+                part.lowest_vcn = vcn;
+                part.allocated = Some(0);
+                if index == 0 {
+                    part.size = stream.size;
+                    part.initialized = stream.initialized;
+                    part.allocated = Some(
+                        stream.runs.iter().map(|run| run.1).sum::<u64>() * self.cluster as u64,
+                    );
+                }
+                pieces.push((
+                    vcn,
+                    AttrSpec {
+                        body: Body::NonResident(part),
+                        ..attr.clone()
+                    },
+                ));
+                vcn += clusters;
+            }
+            // (record reference, kind, name, start VCN) of every attribute.
+            let mut entries: Vec<(u64, u32, Vec<u16>, u64)> = self.records[&number]
+                .attrs
+                .iter()
+                .map(|existing| (base, existing.kind, existing.name.clone(), 0))
+                .collect();
+            if !moved.is_empty() {
+                let extension = self.alloc_record(RecordSpec {
+                    seq: 1,
+                    flags: RECORD_IN_USE,
+                    attrs: moved.clone(),
+                    base,
+                });
+                let holder = self.reference(extension);
+                for attr in &moved {
+                    entries.push((holder, attr.kind, attr.name.clone(), 0));
+                }
+            }
+            for (index, (start, part)) in pieces.into_iter().enumerate() {
+                let holder = if index == 0 && first_here {
+                    self.records
+                        .get_mut(&number)
+                        .unwrap()
+                        .attrs
+                        .push(part.clone());
+                    base
+                } else {
+                    let extension = self.alloc_record(RecordSpec {
+                        seq: 1,
+                        flags: RECORD_IN_USE,
+                        attrs: vec![part.clone()],
+                        base,
+                    });
+                    self.reference(extension)
+                };
+                entries.push((holder, part.kind, part.name.clone(), start));
+            }
+            entries.sort_by(|a, b| (a.1, &a.2, a.3).cmp(&(b.1, &b.2, b.3)));
+            let mut list = Vec::new();
+            for (holder, kind, name, start) in entries {
+                let len = round8(LIST_ENTRY_HEADER_LEN + 2 * name.len());
+                let mut entry = vec![0u8; len];
+                put_u32(&mut entry, LIST_TYPE, kind);
+                put_u16(&mut entry, LIST_LENGTH, len as u16);
+                entry[LIST_NAME_UNITS] = name.len() as u8;
+                entry[LIST_NAME_OFFSET] = LIST_ENTRY_HEADER_LEN as u8;
+                put_u64(&mut entry, LIST_START_VCN, start);
+                put_u64(&mut entry, LIST_REFERENCE, holder);
+                for (index, unit) in name.iter().enumerate() {
+                    put_u16(&mut entry, LIST_ENTRY_HEADER_LEN + 2 * index, *unit);
+                }
+                list.extend(entry);
+            }
+            let list_attr = if list_resident {
+                AttrSpec::resident(AT_ATTRIBUTE_LIST, list)
+            } else {
+                let stream = self.store(&list, false);
+                AttrSpec {
+                    kind: AT_ATTRIBUTE_LIST,
+                    name: Vec::new(),
+                    flags: 0,
+                    body: Body::NonResident(stream),
+                }
+            };
+            let attrs = &mut self.records.get_mut(&number).unwrap().attrs;
+            attrs.insert(1, list_attr);
+        }
+
+        /// Add a file stored in `data.len() / cluster` scattered clusters
+        /// whose run list is split over extension records through an
+        /// attribute list.
+        fn add_listed_file(
+            &mut self,
+            parent: u64,
+            name: &str,
+            data: &[u8],
+            per_piece: usize,
+            first_here: bool,
+            list_resident: bool,
+        ) -> u64 {
+            let stream = self.store(data, true);
+            let size = stream.size;
+            let number =
+                self.add_file_attr(parent, name, AttrSpec::resident(0x40, vec![0; 16]), size);
+            let spec = self.records.get_mut(&number).unwrap();
+            spec.attrs.retain(|attr| attr.kind != 0x40);
+            let attr = AttrSpec {
+                kind: AT_DATA,
+                name: Vec::new(),
+                flags: 0,
+                body: Body::NonResident(stream),
+            };
+            self.spread(
+                number,
+                attr,
+                per_piece,
+                first_here,
+                list_resident,
+                Vec::new(),
+            );
+            number
+        }
+
         pub(crate) fn add_dir(&mut self, parent: u64, name: &str) -> u64 {
             let attrs = self.standard_attrs(parent, name, 0, true);
             let number = self.alloc_record(RecordSpec {
                 seq: 1,
                 flags: RECORD_IN_USE | RECORD_IS_DIRECTORY,
                 attrs,
+                base: 0,
             });
             self.dirs.insert(number, Vec::new());
             let reference = self.reference(number);
@@ -2319,6 +2805,7 @@ pub(crate) mod tests {
                     seq: number.max(1) as u16,
                     flags: RECORD_IN_USE,
                     attrs,
+                    base: 0,
                 },
             );
         }
@@ -2399,19 +2886,26 @@ pub(crate) mod tests {
                     for index in 0..count {
                         bitmap[index / 8] |= 1 << (index % 8);
                     }
-                    attrs.push(AttrSpec {
+                    let allocation = AttrSpec {
                         kind: AT_INDEX_ALLOCATION,
                         name: I30.to_vec(),
                         flags: 0,
                         body: Body::NonResident(Stream::new(runs.clone(), bytes as u64)),
-                    });
-                    attrs.push(AttrSpec {
+                    };
+                    let bitmap = AttrSpec {
                         kind: AT_BITMAP,
                         name: I30.to_vec(),
                         flags: 0,
                         body: Body::Resident(bitmap),
-                    });
+                    };
                     index_runs.insert(dir, (runs, count));
+                    if self.list_index == Some(dir) {
+                        self.records.get_mut(&dir).unwrap().attrs.extend(attrs);
+                        self.spread(dir, allocation, 2, false, true, vec![bitmap]);
+                        continue;
+                    }
+                    attrs.push(allocation);
+                    attrs.push(bitmap);
                 }
                 self.records.get_mut(&dir).unwrap().attrs.extend(attrs);
             }
@@ -3209,6 +3703,135 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reads_files_split_over_several_records() {
+        // Scattered clusters, one run each, a few runs to a record.
+        for (cluster, per_piece, first_here, list_resident) in [
+            (4096, 3, true, true),
+            (4096, 5, false, true),
+            (512, 4, true, false),
+            (512, 1, false, false),
+        ] {
+            let mut image = Image::with(512, cluster, 4096, 128, 1);
+            image.add_file(ROOT, "hello.txt", b"Hello from NTFS\n");
+            let data = pattern(23 * cluster - 77, 9);
+            image.add_listed_file(
+                ROOT,
+                "spread.bin",
+                &data,
+                per_piece,
+                first_here,
+                list_resident,
+            );
+            let mut fs = image.mount();
+            let listed = list(&mut fs, b"/");
+            let node = listed
+                .iter()
+                .find(|entry| entry.0 == "spread.bin")
+                .unwrap()
+                .1;
+            assert_eq!(node.size, data.len() as u64);
+            assert_eq!(
+                read_all(&mut fs, b"/spread.bin"),
+                data,
+                "{cluster} {per_piece}"
+            );
+            // One read across many pieces at once.
+            let mut whole = vec![0u8; data.len()];
+            assert_eq!(fs.read(&node, 0, &mut whole).unwrap(), data.len());
+            assert_eq!(whole, data);
+            assert_eq!(read_all(&mut fs, b"/hello.txt"), b"Hello from NTFS\n");
+        }
+    }
+
+    #[test]
+    fn reads_a_directory_whose_index_is_in_other_records() {
+        let mut image = Image::with(512, 4096, 4096, 340, 1);
+        image.root_capacity = 200;
+        image.fragment_indexes = true;
+        let dir = image.add_dir(ROOT, "many");
+        image.list_index = Some(dir);
+        for index in 0..300 {
+            image.add_file(dir, &std::format!("file{index:04}.txt"), &[index as u8; 3]);
+        }
+        let built = image.build();
+        assert!(built.index_runs[&dir].len() > 2);
+        let mut fs = built.mount();
+        assert_eq!(list(&mut fs, b"/many").len(), 300);
+        for index in [0, 150, 299] {
+            let path = std::format!("/many/FILE{index:04}.txt");
+            assert_eq!(read_all(&mut fs, path.as_bytes()), [index as u8; 3]);
+        }
+    }
+
+    /// A volume with a file split over records, and where its pieces are.
+    fn spread_sample() -> (Built, u64) {
+        let mut image = Image::new();
+        image.add_file(ROOT, "hello.txt", b"Hello from NTFS\n");
+        let number =
+            image.add_listed_file(ROOT, "spread.bin", &pattern(12 * 4096, 3), 4, true, true);
+        (image.build(), number)
+    }
+
+    #[test]
+    fn refuses_damaged_attribute_lists() {
+        type Edit = fn(&mut Built, u64);
+        let cases: [(&str, Edit); 7] = [
+            ("an entry of no length", |b, n| {
+                b.edit_value(n, AT_ATTRIBUTE_LIST, |list| put_u16(list, LIST_LENGTH, 0))
+            }),
+            ("an entry past the end", |b, n| {
+                b.edit_value(n, AT_ATTRIBUTE_LIST, |list| {
+                    put_u16(list, LIST_LENGTH, 0x7FF8)
+                })
+            }),
+            ("pieces out of order", |b, n| {
+                b.edit_value(n, AT_ATTRIBUTE_LIST, |list| {
+                    let last = list_entries(list).pop().unwrap();
+                    put_u64(list, last + LIST_START_VCN, 1);
+                })
+            }),
+            ("a piece in a record of another file", |b, n| {
+                b.edit_record(n + 1, |raw| put_u64(raw, 32, ROOT_RECORD | 5 << 48))
+            }),
+            ("a piece the record does not hold", |b, n| {
+                b.edit_record(n + 1, |raw| {
+                    let range = attr_range(raw, AT_DATA);
+                    put_u64(raw, range.start + 16, 999);
+                })
+            }),
+            ("a piece past the end of the stream", |b, n| {
+                b.edit_record(n + 2, |raw| {
+                    let range = attr_range(raw, AT_DATA);
+                    put_u64(raw, range.start + 24, 500);
+                })
+            }),
+            ("a record that is not in use", |b, n| {
+                b.edit_record(n + 1, |raw| put_u16(raw, 22, 0))
+            }),
+        ];
+        for (what, edit) in cases {
+            let (mut built, number) = spread_sample();
+            edit(&mut built, number);
+            let mut fs = built.mount();
+            let result = fs
+                .lookup(b"/spread.bin")
+                .and_then(|_| try_read_all(&mut fs, b"/spread.bin"));
+            assert_eq!(result.err(), Some(FsError::Corrupt), "{what}");
+        }
+    }
+
+    /// Where each entry of an attribute list starts.
+    fn list_entries(list: &[u8]) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while pos < list.len() {
+            out.push(pos);
+            pos += usize::from(le_u16(list, pos + LIST_LENGTH));
+        }
+        out
+    }
+
+    #[test]
     fn refuses_files_it_cannot_read_but_still_lists_them() {
         let mut image = sample();
         for (name, flags) in [("packed.bin", 0x0001), ("secret.bin", ATTR_ENCRYPTED)] {
@@ -3224,19 +3847,12 @@ pub(crate) mod tests {
         spec.attrs.retain(|attr| attr.kind != AT_DATA);
         spec.attrs
             .push(AttrSpec::resident(AT_REPARSE_POINT, vec![0; 16]));
-        let spread = image.add_file(ROOT, "spread.bin", b"");
-        image.dirs.get_mut(&ROOT).unwrap().last_mut().unwrap().size = 12345;
-        let spec = image.records.get_mut(&spread).unwrap();
-        spec.attrs.retain(|attr| attr.kind != AT_DATA);
-        spec.attrs
-            .insert(1, AttrSpec::resident(AT_ATTRIBUTE_LIST, vec![0; 32]));
         let mut fs = image.mount();
 
         let listed = list(&mut fs, b"/");
         let size_of = |name: &str| listed.iter().find(|entry| entry.0 == name).unwrap().1.size;
         assert_eq!(size_of("packed.bin"), 8192);
-        assert_eq!(size_of("spread.bin"), 12345);
-        for name in ["packed.bin", "secret.bin", "unit.bin", "link", "spread.bin"] {
+        for name in ["packed.bin", "secret.bin", "unit.bin", "link"] {
             let path = std::format!("/{name}");
             assert_eq!(
                 read_err(&mut fs, path.as_bytes()),

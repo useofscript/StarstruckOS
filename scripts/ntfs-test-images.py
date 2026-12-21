@@ -17,12 +17,21 @@ STARSTRUCK_NTFS_IMAGES variable names OUTDIR.
 
 The images cover the cluster and sector sizes Windows formats with, and a
 directory big enough that its index is a B-tree several levels deep.
+
+One image, "fragmented", needs the ntfs-3g driver mounted through FUSE,
+which needs root: the script uses `sudo -n` for it and skips it with a
+message when sudo is not allowed. It holds files in hundreds of pieces, too
+many for one MFT record, so NTFS keeps their maps in several records tied
+together by an attribute list.
 """
 
+import contextlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 MIB = 1024 * 1024
 
@@ -89,6 +98,90 @@ def make_image(outdir, scratch, name, volume, cluster, sector, files):
             handle.write(f"{size}\t{file_name}\n")
 
 
+def can_mount():
+    return subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0
+
+
+@contextlib.contextmanager
+def mounted(image, mount, extra=""):
+    """Mount `image` at `mount` with ntfs-3g, writable by this user, and
+    unmount it (waiting for the driver to finish writing) afterwards."""
+    os.makedirs(mount, exist_ok=True)
+    # no_detach keeps the driver in the foreground, so waiting for it after
+    # unmounting means its last writes have reached the image.
+    options = f"uid={os.getuid()},gid={os.getgid()},umask=022,allow_other,no_detach{extra}"
+    driver = subprocess.Popen(
+        ["sudo", "-n", "ntfs-3g", "-o", options, image, mount],
+        env=ENV,
+        stdout=subprocess.DEVNULL,
+    )
+    for _ in range(100):
+        if os.path.ismount(mount):
+            break
+        if driver.poll() is not None:
+            sys.exit(f"ntfs-3g failed to mount {image}")
+        time.sleep(0.1)
+    else:
+        sys.exit(f"ntfs-3g did not mount {image}")
+    try:
+        yield mount
+    finally:
+        subprocess.run(["sudo", "-n", "umount", mount], check=False)
+        driver.wait()
+
+
+def new_volume(outdir, name, size, cluster=4096):
+    image = os.path.join(outdir, name + ".img")
+    with open(image, "wb") as handle:
+        handle.truncate(size)
+    run("mkntfs", "--force", "--quick", "--quiet", "--cluster-size", str(cluster),
+        "--label", name, image)
+    return image
+
+
+def write_manifest(outdir, name, files):
+    with open(os.path.join(outdir, name + ".txt"), "w", encoding="utf-8") as handle:
+        for file_name, size in files:
+            handle.write(f"{size}\t{file_name}\n")
+
+
+def make_fragmented(outdir, scratch):
+    """A volume with files in hundreds of one-cluster pieces each.
+
+    Write every other cluster of a file first, leaving holes, then fill
+    the holes: the driver puts the later clusters after the earlier ones,
+    so the file's clusters alternate between two places on the disk and
+    each one is a piece of its own.
+    """
+    name = "fragmented"
+    image = new_volume(outdir, name, 16 * MIB)
+    pieces = 700
+    big = [("fragmented a.bin", pieces * 4096 - 123), ("fragmented b.bin", pieces * 4096)]
+    kept = [("small.txt", 10)] + big
+    with mounted(image, os.path.join(scratch, "mnt")) as mount:
+        with open(os.path.join(mount, "small.txt"), "wb") as handle:
+            handle.write(contents("small.txt", 10))
+        for file_name, size in big:
+            data = contents(file_name, size)
+            handle = os.open(os.path.join(mount, file_name), os.O_WRONLY | os.O_CREAT, 0o644)
+            try:
+                for first in (0, 1):
+                    for piece in range(first, pieces, 2):
+                        os.pwrite(handle, data[piece * 4096:(piece + 1) * 4096], piece * 4096)
+                    os.fsync(handle)
+            finally:
+                os.close(handle)
+    for file_name, _ in big:
+        info = subprocess.run(
+            ["ntfsinfo", "--force", "--file", "/" + file_name, image],
+            capture_output=True, text=True, env=ENV,
+        )
+        if "$ATTRIBUTE_LIST" not in info.stdout:
+            sys.exit(f"{name}: {file_name} has no attribute list:\n{info.stdout}{info.stderr}")
+    write_manifest(outdir, name, kept)
+    print(f"{name}: {len(kept)} files, two of them in {pieces} pieces each")
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -98,6 +191,11 @@ def main():
         for name, volume, cluster, sector, files in IMAGES:
             make_image(outdir, scratch, name, volume, cluster, sector, files)
             print(f"{name}: {len(files)} files")
+        if can_mount():
+            make_fragmented(outdir, scratch)
+        else:
+            print("fragmented: skipped, needs sudo to mount with ntfs-3g")
+        shutil.rmtree(os.path.join(scratch, "mnt"), ignore_errors=True)
 
 
 if __name__ == "__main__":
