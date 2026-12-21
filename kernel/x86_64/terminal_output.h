@@ -4,7 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define STARSTRUCK_TERMINAL_OUTPUT_LINES 8U
+/* 16 lines of 64 bytes: enough to fill the default Terminal window. */
+#define STARSTRUCK_TERMINAL_OUTPUT_LINES 16U
 #define STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY 64U
 #define STARSTRUCK_TERMINAL_OUTPUT_MAX_WRITE 4096U
 
