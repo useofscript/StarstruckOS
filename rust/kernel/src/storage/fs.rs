@@ -14,20 +14,32 @@ pub const MAX_NAME_LEN: usize = 255;
 /// Most path components [`FileSystem::lookup`] follows.
 pub const MAX_PATH_DEPTH: usize = 32;
 
+/// Most symbolic links one lookup follows, as in Linux.
+pub const MAX_LINKS: usize = 40;
+
+/// Longest path, in bytes, that following a symbolic link can make: the
+/// link's target plus the rest of the path being looked up.
+pub const MAX_LINK_PATH: usize = 1024;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NodeKind {
     File,
     Directory,
+    /// A symbolic link: a path to another file or directory. Its target
+    /// is read with [`FileSystem::read_link`].
+    Symlink,
 }
 
-/// A file or directory, as the format that produced it identifies it.
+/// A file, directory or symbolic link, as the format that produced it
+/// identifies it.
 ///
 /// `id` is format specific (a FAT first cluster, for example) and only
 /// meaningful to the filesystem it came from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Node {
     pub kind: NodeKind,
-    /// File size in bytes; 0 for directories.
+    /// File size in bytes; the target's length for symbolic links; 0 for
+    /// directories.
     pub size: u64,
     pub id: u64,
 }
@@ -91,9 +103,11 @@ pub enum FsError {
     NotFound,
     NotADirectory,
     NotAFile,
-    /// A path component is too long or is `..`.
+    /// A path component is too long or is `..`, or following a symbolic
+    /// link made a path longer than [`MAX_LINK_PATH`].
     InvalidPath,
-    /// The path has more than [`MAX_PATH_DEPTH`] components.
+    /// The path has more than [`MAX_PATH_DEPTH`] components, or more than
+    /// [`MAX_LINKS`] symbolic links had to be followed (a link loop).
     PathTooDeep,
     /// A change was attempted on a volume that is not open for writes.
     ReadOnly,
@@ -129,6 +143,15 @@ pub trait FileSystem {
     /// file, and 0 at or past it.
     fn read(&mut self, file: &Node, offset: u64, buffer: &mut [u8]) -> Result<usize, FsError>;
 
+    /// Copy the target of symbolic link `link` into `buffer` and return
+    /// its length, `link.size`. A buffer shorter than that is refused
+    /// with [`FsError::InvalidPath`]. Formats without symbolic links never
+    /// return [`NodeKind::Symlink`] nodes and refuse this.
+    fn read_link(&mut self, link: &Node, buffer: &mut [u8]) -> Result<usize, FsError> {
+        let _ = (link, buffer);
+        Err(FsError::Unsupported)
+    }
+
     /// Whether a stored name matches a name being looked up. Exact by
     /// default; formats with case-insensitive names override it.
     fn name_matches(&self, stored: &[u8], wanted: &[u8]) -> bool {
@@ -136,27 +159,137 @@ pub trait FileSystem {
     }
 
     /// Find a node by `/`-separated path from the root. Empty components and
-    /// `.` are ignored; `..` is refused.
+    /// `.` are ignored; `..` is refused. Symbolic links on the way, and at
+    /// the end, are followed (see [`lookup_link`](Self::lookup_link)).
     fn lookup(&mut self, path: &[u8]) -> Result<Node, FsError> {
-        let mut node = self.root();
-        let mut depth = 0;
-        for part in path.split(|&byte| byte == b'/') {
-            if part.is_empty() || part == b"." {
-                continue;
-            }
-            if part == b".." || part.len() > MAX_NAME_LEN {
+        resolve(self, path, true)
+    }
+
+    /// Like [`lookup`](Self::lookup), but a symbolic link at the end of the
+    /// path is returned itself rather than followed.
+    ///
+    /// Links are followed the way Linux follows them, inside this volume:
+    /// a relative target starts from the link's own directory and may use
+    /// `..` (which stops at the root), and an absolute target starts from
+    /// this volume's root, since the volume may not be mounted where it
+    /// was on the computer that made the link. At most [`MAX_LINKS`] links
+    /// are followed in one lookup.
+    fn lookup_link(&mut self, path: &[u8]) -> Result<Node, FsError> {
+        resolve(self, path, false)
+    }
+}
+
+/// Where a lookup's remaining path is: the caller's path, or one of the
+/// two buffers that following a link fills.
+#[derive(Clone, Copy)]
+enum Rest {
+    Path,
+    Buffer(usize),
+}
+
+fn resolve<F: FileSystem + ?Sized>(
+    fs: &mut F,
+    path: &[u8],
+    follow_last: bool,
+) -> Result<Node, FsError> {
+    let root = fs.root();
+    let mut node = root;
+    // The directories leading to `node`, for `..` in link targets.
+    let mut parents = [root; MAX_PATH_DEPTH];
+    let mut depth = 0;
+    let mut buffers = [[0u8; MAX_LINK_PATH]; 2];
+    let mut rest = Rest::Path;
+    let mut position = 0;
+    let mut end = path.len();
+    let mut links = 0;
+    loop {
+        let remaining = match rest {
+            Rest::Path => &path[position..end],
+            Rest::Buffer(i) => &buffers[i][position..end],
+        };
+        let Some(skip) = remaining.iter().position(|&byte| byte != b'/') else {
+            return Ok(node);
+        };
+        let remaining = &remaining[skip..];
+        let part_len = remaining
+            .iter()
+            .position(|&byte| byte == b'/')
+            .unwrap_or(remaining.len());
+        position += skip + part_len;
+        let more = remaining[part_len..].iter().any(|&byte| byte != b'/');
+        let mut part = [0u8; MAX_NAME_LEN];
+        if part_len > MAX_NAME_LEN {
+            return Err(FsError::InvalidPath);
+        }
+        part[..part_len].copy_from_slice(&remaining[..part_len]);
+        let part = &part[..part_len];
+        if part == b"." {
+            continue;
+        }
+        if part == b".." {
+            // Only a link's target may climb; the caller's path may not.
+            if matches!(rest, Rest::Path) {
                 return Err(FsError::InvalidPath);
-            }
-            depth += 1;
-            if depth > MAX_PATH_DEPTH {
-                return Err(FsError::PathTooDeep);
             }
             if node.kind != NodeKind::Directory {
                 return Err(FsError::NotADirectory);
             }
-            node = find_entry(self, &node, part)?;
+            if depth > 0 {
+                depth -= 1;
+                node = parents[depth];
+            }
+            continue;
         }
-        Ok(node)
+        if depth == MAX_PATH_DEPTH {
+            return Err(FsError::PathTooDeep);
+        }
+        if node.kind != NodeKind::Directory {
+            return Err(FsError::NotADirectory);
+        }
+        let child = find_entry(fs, &node, part)?;
+        if child.kind != NodeKind::Symlink || (!more && !follow_last) {
+            parents[depth] = node;
+            depth += 1;
+            node = child;
+            continue;
+        }
+
+        // Follow the link: its target, then what was left of the path.
+        links += 1;
+        if links > MAX_LINKS {
+            return Err(FsError::PathTooDeep);
+        }
+        let target_len = usize::try_from(child.size).map_err(|_| FsError::InvalidPath)?;
+        if target_len == 0 {
+            return Err(FsError::NotFound);
+        }
+        let next = match rest {
+            Rest::Buffer(0) => 1,
+            _ => 0,
+        };
+        let (current, other) = match rest {
+            Rest::Path => (path, &mut buffers[0]),
+            Rest::Buffer(i) => {
+                let [a, b] = &mut buffers;
+                if i == 0 { (&a[..], b) } else { (&b[..], a) }
+            }
+        };
+        let left = &current[position..end];
+        if target_len + 1 + left.len() > MAX_LINK_PATH {
+            return Err(FsError::InvalidPath);
+        }
+        if fs.read_link(&child, &mut other[..target_len])? != target_len {
+            return Err(FsError::Corrupt);
+        }
+        other[target_len] = b'/';
+        other[target_len + 1..target_len + 1 + left.len()].copy_from_slice(left);
+        if other[0] == b'/' {
+            node = root;
+            depth = 0;
+        }
+        rest = Rest::Buffer(next);
+        position = 0;
+        end = target_len + 1 + left.len();
     }
 }
 
@@ -193,6 +326,8 @@ fn find_entry<F: FileSystem + ?Sized>(
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
 
     /// A fixed tree: /a (dir) containing /a/b (3-byte file) and itself as a.
@@ -228,6 +363,10 @@ mod tests {
                 (1, 0) => DirEntry::new(FILE_B, b"b"),
                 // /a/a is /a again, so paths can be made arbitrarily deep.
                 (1, 1) => DirEntry::new(DIR_A, b"a"),
+                (0, n) => LINKS
+                    .get(n as usize - 1)
+                    .and_then(|(id, name, _)| DirEntry::new(link(*id), name)),
+                (1, 2) => DirEntry::new(link(UP), b"up"),
                 _ => None,
             };
             cursor.position += 1;
@@ -237,6 +376,95 @@ mod tests {
         fn read(&mut self, _: &Node, _: u64, _: &mut [u8]) -> Result<usize, FsError> {
             Ok(0)
         }
+
+        fn read_link(&mut self, node: &Node, buffer: &mut [u8]) -> Result<usize, FsError> {
+            let target = target(node.id);
+            if buffer.len() < target.len() {
+                return Err(FsError::InvalidPath);
+            }
+            buffer[..target.len()].copy_from_slice(&target);
+            Ok(target.len())
+        }
+    }
+
+    /// `/a/up`, pointing at `../a/b`.
+    const UP: u64 = 20;
+    /// Links in the root: id, name and target.
+    const LINKS: [(u64, &[u8], &[u8]); 8] = [
+        (10, b"abs", b"/a/b"),
+        (11, b"dir", b"a"),
+        (12, b"loop", b"loop"),
+        (13, b"empty", b""),
+        (14, b"climb", b"../../a/./b"),
+        (15, b"long", b""),
+        (16, b"to_up", b"a/up"),
+        (17, b"through", b"a/b/c"),
+    ];
+
+    fn target(id: u64) -> std::vec::Vec<u8> {
+        match id {
+            UP => b"../a/b".to_vec(),
+            // Two bytes short of filling a whole link path by itself.
+            15 => {
+                let mut long = b"./".repeat((MAX_LINK_PATH - 4) / 2);
+                long.extend_from_slice(b"ab");
+                long
+            }
+            _ => LINKS
+                .iter()
+                .find(|(link, _, _)| *link == id)
+                .unwrap()
+                .2
+                .to_vec(),
+        }
+    }
+
+    fn link(id: u64) -> Node {
+        Node {
+            kind: NodeKind::Symlink,
+            size: target(id).len() as u64,
+            id,
+        }
+    }
+
+    #[test]
+    fn lookup_follows_symbolic_links() {
+        let mut fs = Tree;
+        // Absolute targets start at the volume's root.
+        assert_eq!(fs.lookup(b"/abs"), Ok(FILE_B));
+        // Links in the middle of a path, and at the end, are followed.
+        assert_eq!(fs.lookup(b"/dir/b"), Ok(FILE_B));
+        assert_eq!(fs.lookup(b"/dir"), Ok(DIR_A));
+        assert_eq!(fs.lookup(b"dir/a/dir/b"), Err(FsError::NotFound));
+        // Relative targets start in the link's directory and may climb;
+        // climbing stops at the root.
+        assert_eq!(fs.lookup(b"/a/up"), Ok(FILE_B));
+        assert_eq!(fs.lookup(b"/a/a/a/up"), Ok(FILE_B));
+        assert_eq!(fs.lookup(b"/climb"), Ok(FILE_B));
+        assert_eq!(fs.lookup(b"/to_up"), Ok(FILE_B));
+        // A link to a path through a file.
+        assert_eq!(fs.lookup(b"/through"), Err(FsError::NotADirectory));
+        // The link itself, when asked for.
+        assert_eq!(fs.lookup_link(b"/abs"), Ok(link(10)));
+        assert_eq!(fs.lookup_link(b"/dir/b"), Ok(FILE_B));
+        // The caller's own path still may not climb.
+        assert_eq!(fs.lookup(b"/a/../a"), Err(FsError::InvalidPath));
+    }
+
+    #[test]
+    fn link_loops_and_bad_links_are_refused() {
+        let mut fs = Tree;
+        assert_eq!(fs.lookup(b"/loop"), Err(FsError::PathTooDeep));
+        assert_eq!(fs.lookup(b"/loop/x"), Err(FsError::PathTooDeep));
+        assert_eq!(fs.lookup(b"/empty"), Err(FsError::NotFound));
+        // The target fits; the target and the rest of the path do not.
+        assert_eq!(fs.lookup(b"/long"), Err(FsError::NotFound));
+        assert_eq!(fs.lookup(b"/long/bc"), Err(FsError::InvalidPath));
+        let mut buffer = [0u8; 3];
+        assert_eq!(
+            fs.read_link(&link(10), &mut buffer),
+            Err(FsError::InvalidPath)
+        );
     }
 
     #[test]

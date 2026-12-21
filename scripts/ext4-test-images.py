@@ -18,8 +18,10 @@ journal is replayed; the journals are written with debugfs's `jo`, `jw`
 and `jc` (journal open, write and close), which add transactions without
 replaying them, and e2fsck is run on a copy to check that Linux's replay
 gives the same files. Then comes one line
-per folder (`dir`, a tab, its path) and per file (its size in bytes, a tab,
-its path), with paths relative to the root. Every file's bytes come from its
+per folder (`dir`, a tab, its path), per symbolic link (`link`, its path,
+its target and the path it leads to, or `-` if it leads nowhere, separated
+by tabs) and per file (its size in bytes, a tab, its path), with paths
+relative to the root. Every file's bytes come from its
 name (see `contents`), so the test can check them without a copy. The kernel
 test `storage::ext4::tests::reads_images_made_by_mkfs` reads them when the
 STARSTRUCK_EXT4_IMAGES variable names OUTDIR.
@@ -53,6 +55,37 @@ BASIC_FILES = [
 JOURNAL_MAGIC = bytes([0xC0, 0x3B, 0x39, 0x98])
 
 
+# Symbolic links made next to BASIC_FILES: path and target. A target of 60
+# bytes or more does not fit in the inode, so it is kept in a data block.
+BASIC_LINKS = [
+    ("link to folder", "folder"),
+    ("folder/link up", "../MixedCase.DAT"),
+    ("absolute link", "/folder/deeper/last.bin"),
+    ("slow link", "./" * 40 + "folder/inside.txt"),
+    ("dangling link", "no such file"),
+    ("loop a", "loop b"),
+    ("loop b", "loop a"),
+]
+
+
+def link_leads_to(path, target, links, paths):
+    """Where following link `path` ends, inside the volume, or None."""
+    seen = 0
+    while True:
+        seen += 1
+        if seen > 40:
+            return None
+        if target.startswith("/"):
+            joined = target.lstrip("/")
+        else:
+            joined = os.path.join(os.path.dirname(path), target)
+        resolved = os.path.normpath(joined)
+        if resolved in links:
+            path, target = resolved, links[resolved]
+            continue
+        return resolved if resolved in paths else None
+
+
 def contents(name, size):
     """The bytes of a test file: a pattern seeded from its UTF-8 name."""
     seed = sum(name.encode()) % 251
@@ -72,8 +105,9 @@ def run(*args):
     return result.stdout
 
 
-def write_tree(root, files):
-    """Write `files` under `root`; return the folders made."""
+def write_tree(root, files, links=()):
+    """Write `files` and symbolic `links` under `root`; return the folders
+    made."""
     folders = set()
     for path, size in files:
         full = os.path.join(root, path)
@@ -91,12 +125,15 @@ def write_tree(root, files):
                 out.write(data[size - 4096 :])
             else:
                 out.write(data)
+    for path, target in links:
+        os.symlink(target, os.path.join(root, path))
     return folders
 
 
 def make(outdir, name, size, mkfs_args, files, expect="read", after=None):
+    links = BASIC_LINKS if files is BASIC_FILES else []
     with tempfile.TemporaryDirectory() as tree:
-        folders = write_tree(tree, files)
+        folders = write_tree(tree, files, links)
         image = os.path.join(outdir, name + ".img")
         if os.path.exists(image):
             os.remove(image)
@@ -124,6 +161,11 @@ def make(outdir, name, size, mkfs_args, files, expect="read", after=None):
             manifest.write(expect + "\n")
             for folder in sorted(folders):
                 manifest.write(f"dir\t{folder}\n")
+            paths = {path for path, _ in listed} | folders
+            by_path = dict(links)
+            for path, target in links:
+                leads = link_leads_to(path, target, by_path, paths) or "-"
+                manifest.write(f"link\t{path}\t{target}\t{leads}\n")
             for path, file_size in listed:
                 manifest.write(f"{file_size}\t{path}\n")
 

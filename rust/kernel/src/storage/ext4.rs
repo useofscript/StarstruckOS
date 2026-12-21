@@ -29,10 +29,12 @@
 //! Refused when mounting: compression, an external journal device,
 //! multi-mount protection and Lustre's `dirdata` ([`FsError::Unsupported`]). Files and
 //! directories stored inline in their inode (`inline_data`) and encrypted
-//! ones are listed but refused as [`FsError::Unsupported`] when read. Only
-//! regular files and directories are listed; symbolic links, devices, pipes
-//! and sockets are skipped. Names are compared exactly, as ext4 stores
-//! them, also in case-folded directories.
+//! ones are listed but refused as [`FsError::Unsupported`] when read.
+//! Symbolic links are listed and read, whether their target is kept in the
+//! inode ("fast" links, shorter than 60 bytes) or in a data block;
+//! [`FileSystem::lookup`] follows them. Devices, pipes and sockets are
+//! skipped. Names are compared exactly, as ext4 stores them, also in
+//! case-folded directories.
 //!
 //! Everything read from the disk is untrusted: the superblock is checked
 //! against the device size, every block and inode number is range-checked,
@@ -171,6 +173,9 @@ const INODE_HEAD_LEN: usize = 0x84;
 const MODE_TYPE_MASK: u16 = 0xF000;
 const MODE_DIRECTORY: u16 = 0x4000;
 const MODE_REGULAR: u16 = 0x8000;
+const MODE_SYMLINK: u16 = 0xA000;
+/// Longest symbolic link target Linux writes (`PATH_MAX` less the NUL).
+const MAX_LINK_TARGET: u64 = 4095;
 
 const INODE_FLAG_ENCRYPT: u32 = 0x0000_0800;
 const INODE_FLAG_INDEX: u32 = 0x0000_1000;
@@ -205,6 +210,7 @@ const DIRENT_TAIL_TYPE: u8 = 0xDE;
 enum InodeKind {
     File,
     Directory,
+    Symlink,
     Other,
 }
 
@@ -918,13 +924,14 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
         let kind = match mode & MODE_TYPE_MASK {
             MODE_DIRECTORY => InodeKind::Directory,
             MODE_REGULAR => InodeKind::File,
+            MODE_SYMLINK => InodeKind::Symlink,
             _ => InodeKind::Other,
         };
         let mut size = u64::from(le_u32(&raw, I_SIZE_LO));
         let wide_size = match kind {
             InodeKind::File => self.large_sizes,
             InodeKind::Directory => self.incompat & INCOMPAT_LARGEDIR != 0,
-            InodeKind::Other => false,
+            InodeKind::Symlink | InodeKind::Other => false,
         };
         if wide_size {
             size |= u64::from(le_u32(&raw, I_SIZE_HIGH)) << 32;
@@ -1348,6 +1355,7 @@ impl<D: BlockDevice> FileSystem for Ext4FileSystem<D> {
             let (kind, size) = match child.kind {
                 InodeKind::File => (NodeKind::File, child.size),
                 InodeKind::Directory => (NodeKind::Directory, 0),
+                InodeKind::Symlink => (NodeKind::Symlink, child.size),
                 InodeKind::Other => continue,
             };
             let node = Node {
@@ -1369,6 +1377,39 @@ impl<D: BlockDevice> FileSystem for Ext4FileSystem<D> {
             return Err(FsError::NotAFile);
         }
         self.read_data(&inode, offset, buffer)
+    }
+
+    fn read_link(&mut self, link: &Node, buffer: &mut [u8]) -> Result<usize, FsError> {
+        if link.kind != NodeKind::Symlink {
+            return Err(FsError::NotAFile);
+        }
+        let number = u32::try_from(link.id).map_err(|_| FsError::Corrupt)?;
+        let inode = self.read_inode(number)?;
+        if inode.kind != InodeKind::Symlink {
+            return Err(FsError::NotAFile);
+        }
+        if inode.flags & INODE_FLAG_ENCRYPT != 0 {
+            return Err(FsError::Unsupported);
+        }
+        if inode.size == 0 || inode.size > MAX_LINK_TARGET {
+            return Err(FsError::Corrupt);
+        }
+        let len = inode.size as usize;
+        if buffer.len() < len {
+            return Err(FsError::InvalidPath);
+        }
+        let target = &mut buffer[..len];
+        if len < I_BLOCK_LEN {
+            // A fast link: the target is kept where the block map would be,
+            // as Linux decides by size alone.
+            target.copy_from_slice(&inode.block[..len]);
+        } else if self.read_data(&inode, 0, target)? != len {
+            return Err(FsError::Corrupt);
+        }
+        if target.contains(&0) {
+            return Err(FsError::Corrupt);
+        }
+        Ok(len)
     }
 }
 
@@ -1503,6 +1544,16 @@ pub(crate) mod tests {
     const SECRET: u32 = 22;
     const HASHED: u32 = 23;
     const HASHED_FILE: u32 = 24;
+    const SLOW_LINK: u32 = 25;
+    const LOCKED_LINK: u32 = 26;
+
+    /// The slow link's target: too long for the inode, and climbing out of
+    /// `docs` again.
+    fn slow_target() -> Vec<u8> {
+        let mut target = b"./".repeat(40);
+        target.extend_from_slice(b"docs/../hello.txt");
+        target
+    }
 
     fn pattern(len: usize, seed: u8) -> Vec<u8> {
         (0..len)
@@ -1867,6 +1918,23 @@ pub(crate) mod tests {
                 &root,
             );
 
+            // A link too long for the inode, kept in a data block, and an
+            // encrypted one.
+            let target = slow_target();
+            let block = self.alloc(1);
+            self.write_data(block, &target);
+            let root = Self::extent_root(&[Self::extent(0, 1, block)], 0);
+            self.write_inode(
+                SLOW_LINK,
+                0xA1FF,
+                target.len() as u64,
+                INODE_FLAG_EXTENTS,
+                &root,
+            );
+            let mut locked = [0u8; 60];
+            locked[..8].copy_from_slice(b"\x01scrambl");
+            self.write_inode(LOCKED_LINK, 0xA1FF, 8, INODE_FLAG_ENCRYPT, &locked);
+
             let root_entries: [(u32, u8, &[u8]); 12] = [
                 (ROOT_INODE, 2, b"."),
                 (ROOT_INODE, 2, b".."),
@@ -1884,7 +1952,15 @@ pub(crate) mod tests {
             let block = self.alloc(2);
             self.root_block = block;
             self.write_dir_block(block, ROOT_INODE, &root_entries);
-            self.write_dir_block(block + 1, ROOT_INODE, &[(HASHED, 2, b"hashed")]);
+            self.write_dir_block(
+                block + 1,
+                ROOT_INODE,
+                &[
+                    (HASHED, 2, b"hashed"),
+                    (SLOW_LINK, 7, b"slow link"),
+                    (LOCKED_LINK, 7, b"locked link"),
+                ],
+            );
             let root = Self::extent_root(&[Self::extent(0, 2, block)], 0);
             self.write_inode(ROOT_INODE, 0x41ED, 2 * bs as u64, INODE_FLAG_EXTENTS, &root);
         }
@@ -2069,11 +2145,14 @@ pub(crate) mod tests {
                 ("sparse.bin", NodeKind::File, 10 * bs as u64 + 5),
                 ("frag.bin", NodeKind::File, 7 * bs as u64 + bs as u64 / 2),
                 ("old.bin", NodeKind::File, 14 * bs as u64 - 3),
+                ("link", NodeKind::Symlink, 4),
                 ("uninit.bin", NodeKind::File, 2 * bs as u64),
                 ("big.bin", NodeKind::File, (1 << 32) + 10),
                 ("inline.txt", NodeKind::File, 30),
                 ("secret", NodeKind::Directory, 0),
                 ("hashed", NodeKind::Directory, 0),
+                ("slow link", NodeKind::Symlink, slow_target().len() as u64),
+                ("locked link", NodeKind::Symlink, 8),
             ]
             .iter()
             .map(|(name, kind, size)| (String::from(*name), *kind, *size))
@@ -2109,7 +2188,32 @@ pub(crate) mod tests {
                 Err(FsError::Unsupported)
             );
             assert_eq!(list(&mut fs, b"/secret"), Err(FsError::Unsupported));
-            assert_eq!(fs.lookup(b"/link"), Err(FsError::NotFound));
+            // A fast link to a folder, followed by lookups.
+            let docs = fs.lookup(b"/docs").unwrap();
+            assert_eq!(fs.lookup(b"/link"), Ok(docs));
+            let link = fs.lookup_link(b"/link").unwrap();
+            assert_eq!(link.kind, NodeKind::Symlink);
+            let mut target = [0u8; 256];
+            assert_eq!(fs.read_link(&link, &mut target), Ok(4));
+            assert_eq!(&target[..4], b"docs");
+            assert_eq!(
+                read_all(&mut fs, b"/link/note.txt").unwrap(),
+                pattern(40, 2)
+            );
+            assert_eq!(fs.read(&link, 0, &mut target), Err(FsError::NotAFile));
+            assert_eq!(fs.read_link(&docs, &mut target), Err(FsError::NotAFile));
+            // A slow link, whose target climbs back out of a folder.
+            let slow = fs.lookup_link(b"/slow link").unwrap();
+            let len = slow_target().len();
+            assert_eq!(fs.read_link(&slow, &mut target), Ok(len));
+            assert_eq!(target[..len], slow_target()[..]);
+            assert_eq!(
+                fs.read_link(&slow, &mut target[..len - 1]),
+                Err(FsError::InvalidPath)
+            );
+            assert_eq!(read_all(&mut fs, b"/slow link").unwrap(), pattern(100, 1));
+            // An encrypted link is listed but not followed.
+            assert_eq!(fs.lookup(b"/locked link"), Err(FsError::Unsupported));
             assert_eq!(fs.lookup(b"/HELLO.TXT"), Err(FsError::NotFound));
             assert_eq!(fs.lookup(b"/hello.txt/x"), Err(FsError::NotADirectory));
             let docs = fs.lookup(b"/docs").unwrap();
@@ -2437,7 +2541,8 @@ pub(crate) mod tests {
     #[test]
     fn a_hole_in_a_directory_is_skipped() {
         let mut image = Image::new(PLAIN);
-        // Move the root's second block (holding "hashed") one block on,
+        // Move the root's second block (holding "hashed" and two links) one
+        // block on,
         // leaving logical block 1 a hole.
         let block = image.root_block;
         let root = Image::extent_root(
@@ -2454,8 +2559,8 @@ pub(crate) mod tests {
             .into_iter()
             .map(|e| e.0)
             .collect();
-        assert_eq!(names.last().unwrap(), "hashed");
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.last().unwrap(), "locked link");
+        assert_eq!(names.len(), 13);
     }
 
     mod journal;
@@ -2518,10 +2623,16 @@ pub(crate) mod tests {
             assert_eq!(fs.replayed_journal(), replayed, "{}", path.display());
             let mut expected_files: Vec<(String, u64)> = Vec::new();
             let mut expected_dirs: Vec<String> = Vec::new();
+            // Path, target and where the link leads.
+            let mut expected_links: Vec<(String, String, String)> = Vec::new();
             for line in lines {
                 let (size, name) = line.split_once('\t').unwrap();
                 if size == "dir" {
                     expected_dirs.push(String::from(name));
+                } else if size == "link" {
+                    let mut fields = name.split('\t').map(String::from);
+                    let mut field = || fields.next().unwrap();
+                    expected_links.push((field(), field(), field()));
                 } else {
                     expected_files.push((String::from(name), size.parse().unwrap()));
                 }
@@ -2529,6 +2640,7 @@ pub(crate) mod tests {
             // Walk every directory the manifest names.
             let mut found_files: Vec<(String, u64)> = Vec::new();
             let mut found_dirs: Vec<String> = Vec::new();
+            let mut found_links: Vec<(String, u64)> = Vec::new();
             let mut pending = vec![String::new()];
             let mut inline_refused = 0;
             while let Some(dir) = pending.pop() {
@@ -2556,6 +2668,12 @@ pub(crate) mod tests {
                                 .filter(|n| n.starts_with(&prefix))
                                 .cloned(),
                         );
+                        found_links.extend(
+                            expected_links
+                                .iter()
+                                .filter(|(n, _, _)| n.starts_with(&prefix))
+                                .map(|(n, target, _)| (n.clone(), target.len() as u64)),
+                        );
                         continue;
                     }
                     Err(error) => panic!("{}: {path_name}: {error:?}", path.display()),
@@ -2575,6 +2693,7 @@ pub(crate) mod tests {
                             pending.push(full);
                         }
                         NodeKind::File => found_files.push((full, size)),
+                        NodeKind::Symlink => found_links.push((full, size)),
                     }
                 }
             }
@@ -2585,6 +2704,50 @@ pub(crate) mod tests {
             found_dirs.sort();
             assert_eq!(found_dirs, expected_dirs, "{}", path.display());
             assert_eq!(found_files, expected_files, "{}", path.display());
+            let mut wanted_links: Vec<(String, u64)> = expected_links
+                .iter()
+                .map(|(name, target, _)| (name.clone(), target.len() as u64))
+                .collect();
+            wanted_links.sort();
+            found_links.sort();
+            assert_eq!(found_links, wanted_links, "{}", path.display());
+            for (name, target, leads) in &expected_links {
+                let at = std::format!("/{name}");
+                let link = match fs.lookup_link(at.as_bytes()) {
+                    Ok(link) => link,
+                    Err(FsError::Unsupported) if inline_allowed => {
+                        inline_refused += 1;
+                        continue;
+                    }
+                    Err(error) => panic!("{}: {name}: {error:?}", path.display()),
+                };
+                let mut read = [0u8; 4096];
+                match fs.read_link(&link, &mut read) {
+                    Ok(len) => assert_eq!(
+                        &read[..len],
+                        target.as_bytes(),
+                        "{}: {name}",
+                        path.display()
+                    ),
+                    Err(FsError::Unsupported) if inline_allowed => {
+                        inline_refused += 1;
+                        continue;
+                    }
+                    Err(error) => panic!("{}: {name}: {error:?}", path.display()),
+                }
+                let followed = fs.lookup(at.as_bytes());
+                if leads == "-" {
+                    assert!(followed.is_err(), "{}: {name}", path.display());
+                } else {
+                    let end = std::format!("/{leads}");
+                    assert_eq!(
+                        followed,
+                        fs.lookup(end.as_bytes()),
+                        "{}: {name}",
+                        path.display()
+                    );
+                }
+            }
             for (name, size) in &expected_files {
                 let path_name = std::format!("/{name}");
                 let file = std::path::Path::new(name.as_str());
