@@ -693,6 +693,10 @@ fn read_everything(fs: &mut Ext4FileSystem<Disk>) {
                             let mut buffer = [0u8; 3000];
                             let _ = fs.read(&node, 0, &mut buffer);
                         }
+                        NodeKind::Symlink => {
+                            let mut buffer = [0u8; 4096];
+                            let _ = fs.read_link(&node, &mut buffer);
+                        }
                     }
                 }
                 _ => break,

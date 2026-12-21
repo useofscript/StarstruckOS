@@ -1046,8 +1046,9 @@ impl<D: BlockDevice> FatFileSystem<D> {
         let (node, place) = self.find_entry_place(path)?;
         if node.kind != kind {
             return Err(match kind {
-                NodeKind::File => FsError::NotAFile,
                 NodeKind::Directory => FsError::NotADirectory,
+                // FAT has no symbolic links; only files reach here.
+                NodeKind::File | NodeKind::Symlink => FsError::NotAFile,
             });
         }
         // `entry_node` checked that a non-zero first cluster is in range,
