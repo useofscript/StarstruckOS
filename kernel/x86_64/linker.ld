@@ -30,8 +30,14 @@ SECTIONS
         *(.rodata .rodata.*)
     } :text
 
+    /*
+     * Everything from here to starstruck_kernel_writable_end is the
+     * kernel's writable data. A live session zeroes it before power-off
+     * (kernel/x86_64/live_wipe.h); code and read-only data stay.
+     */
     .data ALIGN(4096) :
     {
+        starstruck_kernel_writable_start = .;
         *(.data .data.*)
     } :data
 
@@ -40,6 +46,7 @@ SECTIONS
         *(COMMON)
         *(.bss .bss.*)
     } :data
+    starstruck_kernel_writable_end = .;
 
     /DISCARD/ :
     {

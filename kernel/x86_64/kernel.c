@@ -2,6 +2,7 @@
 #include <stdint.h>
 
 #include "live_mode.h"
+#include "live_wipe.h"
 #include "boot_info.h"
 #include "memory_map.h"
 #include "pmm.h"
@@ -2911,10 +2912,293 @@ static __attribute__((noreturn)) void power_halt_forever(void)
         __asm__ __volatile__("cli; hlt" : : : "memory");
 }
 
+/*
+ * Live mode RAM wipe (docs/architecture/live-image.md, stage L4). Prepared
+ * once at boot in live mode only: a few pages for page tables that
+ * identity-map all RAM, plus one stack page. At shut down or restart the
+ * kernel shows a message, switches to those tables and that stack, zeroes
+ * every range live_wipe.c plans, and then powers off or resets without
+ * touching any kernel data again. A normal boot reserves nothing.
+ */
+extern uint8_t starstruck_kernel_writable_start[];
+extern uint8_t starstruck_kernel_writable_end[];
+
+struct live_wipe_job {
+    struct starstruck_live_wipe_plan plan;
+    uint32_t restart;
+    uint32_t in_qemu;
+};
+
+static struct {
+    struct starstruck_live_wipe_plan plan;
+    uint64_t tables_physical;
+    uint64_t stack_physical;
+    uint32_t table_pages;
+    uint32_t ready;
+} starstruck_live_wipe_state;
+
+static int power_running_in_qemu(void);
+
+static int cpu_has_1g_pages(void)
+{
+    uint32_t a, b, c, d;
+    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                         : "a"(0x80000000U), "c"(0U));
+    if (a < 0x80000001U)
+        return 0;
+    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                         : "a"(0x80000001U), "c"(0U));
+    return (d & (1U << 26)) != 0U;
+}
+
+static void live_wipe_prepare(const struct starstruck_boot_info *info)
+{
+    struct starstruck_live_wipe_plan *plan = &starstruck_live_wipe_state.plan;
+    uint64_t writable_start = (uint64_t)(uintptr_t)starstruck_kernel_writable_start;
+    uint64_t writable_end = (uint64_t)(uintptr_t)starstruck_kernel_writable_end;
+    uint64_t limit, area = 0U;
+    uint32_t table_pages, i;
+    int huge = cpu_has_1g_pages();
+
+    if (!starstruck_live_mode() || writable_end <= writable_start ||
+        writable_start <= info->kernel_physical_base)
+        return;
+    plan->map = (const struct starstruck_memory_map_entry *)(uintptr_t)
+        info->memory_map_physical_address;
+    plan->map_count = info->memory_map_entry_count;
+    plan->extra[0].base = writable_start;
+    plan->extra[0].size = writable_end - writable_start;
+    plan->extra[1].base = info->frame_metadata_physical_base;
+    plan->extra[1].size = info->frame_metadata_size;
+    plan->extra[2].base = info->kernel_stack_physical_base;
+    plan->extra[2].size = info->kernel_stack_size;
+    plan->extra_count = 3U;
+    /* Kernel code and read-only data: never zeroed, but must stay mapped. */
+    plan->keep[1].base = info->kernel_physical_base;
+    plan->keep[1].size = writable_start - info->kernel_physical_base;
+    /* The memory map the wipe walks: read during the wipe, never zeroed. */
+    plan->keep[2].base = info->memory_map_physical_address;
+    plan->keep[2].size = (uint64_t)info->memory_map_entry_count *
+        sizeof(struct starstruck_memory_map_entry);
+    plan->keep_count = 3U;
+    limit = starstruck_live_wipe_limit(plan);
+    table_pages = starstruck_live_wipe_table_pages(limit, huge);
+    if (table_pages == 0U ||
+        !starstruck_pmm_alloc_contiguous(&starstruck_physical_memory,
+            (uint64_t)table_pages + 1U, &area)) {
+        debug_write("STARSTRUCKOS: live mode: memory wipe could not be prepared\r\n");
+        return;
+    }
+    for (i = 0U; i <= table_pages; ++i) {
+        if (!starstruck_vmm_map_allocated_page(&starstruck_virtual_memory,
+                &starstruck_physical_memory,
+                area + (uint64_t)i * STARSTRUCK_LIVE_WIPE_PAGE_SIZE)) {
+            debug_write("STARSTRUCKOS: live mode: memory wipe pages could not be mapped\r\n");
+            return;
+        }
+    }
+    if (!starstruck_live_wipe_build_tables((uint64_t *)(uintptr_t)area, area,
+            table_pages, limit, huge)) {
+        debug_write("STARSTRUCKOS: live mode: memory wipe tables could not be built\r\n");
+        return;
+    }
+    plan->keep[0].base = area;
+    plan->keep[0].size = ((uint64_t)table_pages + 1U) * STARSTRUCK_LIVE_WIPE_PAGE_SIZE;
+    plan->limit = limit;
+    starstruck_live_wipe_state.tables_physical = area;
+    starstruck_live_wipe_state.stack_physical =
+        area + (uint64_t)table_pages * STARSTRUCK_LIVE_WIPE_PAGE_SIZE;
+    starstruck_live_wipe_state.table_pages = table_pages;
+    starstruck_live_wipe_state.ready = 1U;
+    debug_write("STARSTRUCKOS: live mode: memory wipe ready; reserved KiB: ");
+    debug_write_u64(((uint64_t)table_pages + 1U) * 4U);
+    debug_write("; reaches GiB: ");
+    debug_write_u64(limit / STARSTRUCK_LIVE_WIPE_GIB);
+    debug_write(huge ? "; 1 GiB pages\r\n" : "; 2 MiB pages\r\n");
+}
+
+static void live_wipe_zero(uint64_t base, uint64_t size)
+{
+    uint64_t words = size / 8U, bytes = size % 8U;
+    void *destination = (void *)(uintptr_t)base;
+    __asm__ __volatile__("cld; rep stosq"
+                         : "+D"(destination), "+c"(words)
+                         : "a"(0ULL) : "memory");
+    __asm__ __volatile__("rep stosb"
+                         : "+D"(destination), "+c"(bytes)
+                         : "a"(0ULL) : "memory");
+}
+
+/*
+ * Runs on the wipe stack under the wipe page tables with interrupts off.
+ * Touches only *job (on the wipe stack), code, read-only data and I/O ports,
+ * because everything else is being zeroed.
+ */
+static __attribute__((noreturn, used)) void live_wipe_run(const struct live_wipe_job *job)
+{
+    struct starstruck_live_wipe_cursor cursor = {0U, 0U, 0U};
+    struct starstruck_live_wipe_range range;
+    uint64_t total = 0U, ranges = 0U, start = read_tsc(), cycles;
+    uint32_t i;
+
+    debug_write("STARSTRUCKOS: live mode: wiping memory\r\n");
+    while (starstruck_live_wipe_next(&job->plan, &cursor, &range)) {
+        live_wipe_zero(range.base, range.size);
+        total += range.size;
+        ++ranges;
+    }
+    cycles = read_tsc() - start;
+    debug_write("STARSTRUCKOS: live mode: memory wiped; bytes: ");
+    debug_write_u64(total);
+    debug_write("; ranges: ");
+    debug_write_u64(ranges);
+    debug_write("; tsc cycles: ");
+    debug_write_u64(cycles);
+    debug_write("\r\n");
+
+    if (job->restart != 0U) {
+        struct __attribute__((packed)) { uint16_t limit; uint64_t base; } no_idt = {0U, 0U};
+        debug_write("STARSTRUCKOS: restarting\r\n");
+        for (i = 0U; i < 100000U && (port_in8(0x64U) & 0x02U) != 0U; ++i)
+            __asm__ __volatile__("pause");
+        port_out8(0x64U, 0xFEU);
+        for (i = 0U; i < 10000000U; ++i)
+            __asm__ __volatile__("pause");
+        __asm__ __volatile__("lidt %0; int3" : : "m"(no_idt) : "memory");
+    } else {
+        debug_write("STARSTRUCKOS: shutting down\r\n");
+        if (job->in_qemu != 0U) {
+            port_out16(0x604U, 0x2000U);
+            port_out16(0xB004U, 0x2000U);
+        }
+        debug_write("STARSTRUCKOS: safe to turn off\r\n");
+    }
+    for (;;)
+        __asm__ __volatile__("cli; hlt" : : : "memory");
+}
+
+/* Returns only when no wipe was prepared; the caller then goes on as usual. */
+static void live_wipe_and_finish(int restart)
+{
+    struct live_wipe_job *job;
+    uint64_t stack_top;
+
+    if (!starstruck_live_mode())
+        return;
+    if (starstruck_live_wipe_state.ready == 0U) {
+        debug_write("STARSTRUCKOS: live mode: no memory wipe prepared; RAM is not wiped\r\n");
+        return;
+    }
+    desktop_show_message("Wiping memory",
+        restart ? "Nothing from this session is kept. Restarting next."
+                : "Nothing from this session is kept. Turn the PC off when the screen goes black.");
+    stack_top = starstruck_live_wipe_state.stack_physical + STARSTRUCK_LIVE_WIPE_PAGE_SIZE;
+    job = (struct live_wipe_job *)(uintptr_t)
+        ((stack_top - sizeof(*job)) & ~(uint64_t)15U);
+    job->plan = starstruck_live_wipe_state.plan;
+    job->restart = restart ? 1U : 0U;
+    job->in_qemu = power_running_in_qemu() ? 1U : 0U;
+    __asm__ __volatile__(
+        "cli\n\t"
+        "mov %0, %%cr3\n\t"
+        "mov %1, %%rsp\n\t"
+        "mov %2, %%rdi\n\t"
+        "call *%3\n\t"
+        "ud2"
+        :
+        : "r"(starstruck_live_wipe_state.tables_physical),
+          "r"(((uint64_t)(uintptr_t)job - 64U) & ~(uint64_t)15U),
+          "r"((uint64_t)(uintptr_t)job),
+          "r"(live_wipe_run)
+        : "memory");
+    __builtin_unreachable();
+}
+
+/*
+ * QEMU test hook only: opt/starstruck/live-wipe-test in fw_cfg. "plant"
+ * leaves known marker bytes in RAM; "wipe" plants them and shuts down, so
+ * scripts/test-iso-boot.py can read guest RAM afterwards and check they are
+ * gone. Never runs on a real PC (fw_cfg is read only under QEMU).
+ */
+static __attribute__((noreturn)) void desktop_shut_down(void);
+static uint8_t starstruck_live_wipe_test_bss[64];
+
+static void live_wipe_marker(volatile uint8_t *out)
+{
+    uint32_t i;
+    for (i = 0U; i < 64U; ++i)
+        out[i] = (uint8_t)((i * 37U + 11U) ^ 0xA5U);
+}
+
+static uint8_t qemu_fw_cfg_first_byte(const char *name)
+{
+    uint8_t raw[4];
+    uint32_t count, entry, i;
+
+    if (!power_running_in_qemu())
+        return 0U;
+    port_out16(0x510U, 0x0019U); /* file directory */
+    for (i = 0U; i < 4U; ++i)
+        raw[i] = port_in8(0x511U);
+    count = ((uint32_t)raw[0] << 24) | ((uint32_t)raw[1] << 16) |
+            ((uint32_t)raw[2] << 8) | raw[3];
+    if (count > 256U)
+        count = 256U;
+    for (entry = 0U; entry < count; ++entry) {
+        uint8_t record[64];
+        int match = 1;
+        for (i = 0U; i < 64U; ++i)
+            record[i] = port_in8(0x511U);
+        for (i = 0U; i < 56U; ++i) {
+            if ((uint8_t)name[i] != record[8U + i]) {
+                match = 0;
+                break;
+            }
+            if (name[i] == '\0')
+                break;
+        }
+        if (match && i < 56U && record[0] == 0U && record[1] == 0U &&
+            (record[2] != 0U || record[3] != 0U)) {
+            port_out16(0x510U, (uint16_t)(((uint16_t)record[4] << 8) | record[5]));
+            return port_in8(0x511U);
+        }
+    }
+    return 0U;
+}
+
+static void live_wipe_test_hook(void)
+{
+    uint8_t request;
+    uint64_t kept = 0U, freed = 0U;
+    volatile uint8_t on_stack[64];
+
+    if (!starstruck_live_mode())
+        return;
+    request = qemu_fw_cfg_first_byte("opt/starstruck/live-wipe-test");
+    if (request != (uint8_t)'p' && request != (uint8_t)'w')
+        return;
+    live_wipe_marker(starstruck_live_wipe_test_bss);
+    live_wipe_marker(on_stack);
+    if (starstruck_vmm_alloc_zeroed_page(&starstruck_virtual_memory,
+            &starstruck_physical_memory, &kept))
+        live_wipe_marker((volatile uint8_t *)(uintptr_t)kept);
+    if (starstruck_vmm_alloc_zeroed_page(&starstruck_virtual_memory,
+            &starstruck_physical_memory, &freed)) {
+        live_wipe_marker((volatile uint8_t *)(uintptr_t)freed);
+        (void)starstruck_vmm_free_page(&starstruck_virtual_memory,
+            &starstruck_physical_memory, freed);
+    }
+    debug_write("STARSTRUCKOS: QEMU test run: live wipe markers planted\r\n");
+    if (request == (uint8_t)'w')
+        desktop_shut_down();
+}
+
 static __attribute__((noreturn)) void desktop_restart(void)
+
 {
     uint32_t i;
     struct __attribute__((packed)) { uint16_t limit; uint64_t base; } no_idt = {0U, 0U};
+    live_wipe_and_finish(1);
     desktop_show_message("Restarting", "See you in a moment.");
     debug_write("STARSTRUCKOS: restarting\r\n");
     __asm__ __volatile__("cli" : : : "memory");
@@ -2931,6 +3215,7 @@ static __attribute__((noreturn)) void desktop_restart(void)
 
 static __attribute__((noreturn)) void desktop_shut_down(void)
 {
+    live_wipe_and_finish(0);
     desktop_show_message("Shutting down", "");
     debug_write("STARSTRUCKOS: shutting down\r\n");
     if (power_running_in_qemu()) {
@@ -5334,6 +5619,7 @@ static __attribute__((noreturn)) void start_desktop_session(
                 report_idle_footprint();
                 /* After the idle report, so boot time and idle memory are measured without it. */
                 start_startup_sound();
+                live_wipe_test_hook();
             }
             /* STI inhibits recognition until HLT, preventing a lost wakeup. */
             __asm__ __volatile__("sti; hlt" : : : "memory");
@@ -7888,6 +8174,7 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
             starstruck_screen_on_virtio_gpu != 0U ? STARSTRUCK_DEVICE_READY
                                                   : STARSTRUCK_DEVICE_RUNNING);
     report_device_list();
+    live_wipe_prepare(info);
     debug_write("STARSTRUCKOS: boot-info v4, frame metadata, and bootstrap stack validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
     debug_write_u64(starstruck_physical_memory.managed_pages);
