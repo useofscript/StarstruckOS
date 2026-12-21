@@ -4568,6 +4568,16 @@ static __attribute__((noreturn)) void start_desktop_session(
     run_user_irq_return_smoke();
     run_user_xstate_smoke();
 
+    /*
+     * The ring-3 smoke writes through the real write() system call into the
+     * Terminal's output so that path is tested end to end. That text is for
+     * the debug log only, so wipe it before the desktop shows the Terminal.
+     */
+    starstruck_terminal_output_clear(&starstruck_terminal_output_state);
+    if (starstruck_terminal_output_state.count != 0U)
+        kernel_panic("self-test text left in the Terminal");
+    debug_write("STARSTRUCKOS: self-test text cleared from the Terminal\r\n");
+
     if (!starstruck_x64_scheduler_create(
             &starstruck_scheduler_state,
             desktop_event_task,
