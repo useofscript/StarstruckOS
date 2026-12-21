@@ -127,6 +127,14 @@ int starstruck_renderer2d_present_rows(
     const struct starstruck_renderer2d *back,
     uint32_t top, uint32_t rows);
 void starstruck_renderer2d_boot_splash(struct starstruck_renderer2d *renderer);
+/*
+ * The name the start menu shows for the owner, set by first-boot setup
+ * (kernel/x86_64/setup_screen.c). Copied (at most 64 bytes); NULL or "" shows
+ * no name. There is no preset account.
+ */
+void starstruck_renderer2d_set_account_name(const char *display_name);
+/* The name set above, or "" before setup has finished. */
+const char *starstruck_renderer2d_account_name(void);
 void starstruck_renderer2d_desktop_background(
     struct starstruck_renderer2d *renderer);
 /*
