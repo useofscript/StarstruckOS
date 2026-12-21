@@ -33,8 +33,11 @@ pub const SYSCALL_CHANNEL_RECEIVE: u64 = 7;
 /// (a u32 array at `handles`) into it; returns 0.
 pub const SYSCALL_SPAWN: u64 = 8;
 /// `process_wait(handle, status_out)`: store a child's exit status (u64) at
-/// `status_out` once it has ended; `EAGAIN` while it runs.
+/// `status_out` once it has ended; the caller sleeps while it runs.
 pub const SYSCALL_PROCESS_WAIT: u64 = 9;
+/// `process_kill(handle)`: stop a child program that is not running right
+/// now; it ends as if it had exited with the "killed" status.
+pub const SYSCALL_PROCESS_KILL: u64 = 10;
 
 /// Largest byte count one `write` call may copy.
 pub const MAX_WRITE: u64 = 4096;
@@ -93,6 +96,7 @@ pub enum SyscallKind {
     ChannelReceive = 7,
     Spawn = 8,
     ProcessWait = 9,
+    ProcessKill = 10,
     Unknown = u32::MAX,
 }
 
@@ -110,6 +114,7 @@ pub const fn decode(number: u64) -> SyscallKind {
         SYSCALL_CHANNEL_RECEIVE => SyscallKind::ChannelReceive,
         SYSCALL_SPAWN => SyscallKind::Spawn,
         SYSCALL_PROCESS_WAIT => SyscallKind::ProcessWait,
+        SYSCALL_PROCESS_KILL => SyscallKind::ProcessKill,
         _ => SyscallKind::Unknown,
     }
 }
@@ -297,10 +302,15 @@ pub const fn check_process_wait(handle: u64, status_out: u64) -> Result<u32, i64
     }
 }
 
+/// Check `process_kill(handle)`: the handle (`EBADF`). Returns it.
+pub const fn check_process_kill(handle: u64) -> Result<u32, i64> {
+    check_handle(handle)
+}
+
 /// C ABI: decode a syscall number. Returns 0 (exit), 1 (write), 2 (yield),
 /// 3 (close), 4 (duplicate), 5 (channel_create), 6 (channel_send),
-/// 7 (channel_receive), 8 (spawn), 9 (process_wait), or `0xFFFF_FFFF` for an
-/// unknown number.
+/// 7 (channel_receive), 8 (spawn), 9 (process_wait), 10 (process_kill), or
+/// `0xFFFF_FFFF` for an unknown number.
 #[unsafe(no_mangle)]
 pub extern "C" fn starstruck_rust_syscall_decode(number: u64) -> u32 {
     decode(number) as u32
@@ -411,6 +421,16 @@ pub extern "C" fn starstruck_rust_syscall_spawn_check(
     }
 }
 
+/// C ABI: check `process_kill` arguments. Returns the handle (positive) or
+/// `-EBADF`.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_syscall_process_kill_check(handle: u64) -> i64 {
+    match check_process_kill(handle) {
+        Ok(handle) => i64::from(handle),
+        Err(errno) => -errno,
+    }
+}
+
 /// C ABI: check `process_wait` arguments. Returns the handle (positive) or a
 /// negative errno.
 #[unsafe(no_mangle)]
@@ -452,8 +472,9 @@ mod tests {
         assert_eq!(decode(7), SyscallKind::ChannelReceive);
         assert_eq!(decode(8), SyscallKind::Spawn);
         assert_eq!(decode(9), SyscallKind::ProcessWait);
+        assert_eq!(decode(10), SyscallKind::ProcessKill);
         for number in [
-            10,
+            11,
             (1 << 32) | 5,
             0x80,
             (1 << 32) | 3,
@@ -479,7 +500,17 @@ mod tests {
         assert_eq!(starstruck_rust_syscall_decode(7), 7);
         assert_eq!(starstruck_rust_syscall_decode(8), 8);
         assert_eq!(starstruck_rust_syscall_decode(9), 9);
-        assert_eq!(starstruck_rust_syscall_decode(10), u32::MAX);
+        assert_eq!(starstruck_rust_syscall_decode(10), 10);
+        assert_eq!(starstruck_rust_syscall_decode(11), u32::MAX);
+    }
+
+    #[test]
+    fn process_kill_checks_the_handle() {
+        assert_eq!(check_process_kill(5), Ok(5));
+        assert_eq!(check_process_kill(0), Err(EBADF));
+        assert_eq!(check_process_kill(u64::from(u32::MAX) + 1), Err(EBADF));
+        assert_eq!(starstruck_rust_syscall_process_kill_check(7), 7);
+        assert_eq!(starstruck_rust_syscall_process_kill_check(0), -EBADF);
     }
 
     #[test]

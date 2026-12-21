@@ -37,8 +37,12 @@ static void test_decode_matches_syscall_numbers(void)
         STARSTRUCK_X64_SYSCALL_KIND_SPAWN);
     assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_PROCESS_WAIT) ==
         STARSTRUCK_X64_SYSCALL_KIND_PROCESS_WAIT);
-    assert(starstruck_rust_syscall_decode(10U) ==
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_PROCESS_KILL) ==
+        STARSTRUCK_X64_SYSCALL_KIND_PROCESS_KILL);
+    assert(starstruck_rust_syscall_decode(11U) ==
         STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
+    assert(starstruck_rust_syscall_process_kill_check(5U) == 5);
+    assert(starstruck_rust_syscall_process_kill_check(0U) == -9);
     assert(starstruck_rust_syscall_process_wait_check(
         5U, STARSTRUCK_ADDRESS_SPACE_USER_BASE) == 5);
     assert(starstruck_rust_syscall_process_wait_check(

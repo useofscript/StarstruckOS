@@ -220,6 +220,10 @@ static uint64_t task_user_process(void *argument)
         assert(starstruck_x64_syscall_dispatch(&syscall_context, &frame));
         assert((int64_t)frame.rax == -38);
 
+        /* A program cannot be killed from inside itself. */
+        assert(!starstruck_x64_scheduler_kill_user_process(
+            &scheduler, scheduler.current_task_id, 1U));
+
         /* Timer slices: only ring-3 ticks count, and the second one pauses. */
         assert(!starstruck_x64_scheduler_timer_tick(&scheduler, 0));
         assert(!starstruck_x64_scheduler_timer_tick(NULL, 1));
@@ -580,6 +584,47 @@ static void run_scheduler_test(void *unused)
                 /* Task binding and process reference are both gone. */
                 assert(test_space.reference_count == references_before - 2U);
             }
+        }
+
+        /* Killing a program that is ready but not running: it ends with
+         * the given status and is reaped as usual. */
+        {
+            struct starstruck_x64_user_process killed_process = {0};
+            uint64_t killed_task_id = STARSTRUCK_TASK_INVALID_ID;
+            uint64_t status = 0U;
+            int status_valid = 0;
+
+            assert(starstruck_x64_user_process_prepare(
+                &killed_process, &test_space,
+                TEST_USER_CODE_ENTRY, TEST_USER_STACK_TOP, 0x202U));
+            assert(starstruck_x64_user_process_schedule(
+                &scheduler, &killed_process, &killed_task_id));
+            assert(!starstruck_x64_scheduler_kill_user_process(
+                &scheduler, STARSTRUCK_TASK_INVALID_ID, 9U));
+            assert(!starstruck_x64_scheduler_kill_user_process(
+                &scheduler, killed_task_id + 100U, 9U));
+            assert(!starstruck_x64_scheduler_kill_user_process(
+                NULL, killed_task_id, 9U));
+            assert(!starstruck_x64_scheduler_get_exit_status(
+                &scheduler, killed_task_id, &status));
+            assert(starstruck_x64_scheduler_kill_user_process(
+                &scheduler, killed_task_id, 0xDEADU));
+            assert(starstruck_task_find(&runtime.manager, killed_task_id)->state ==
+                STARSTRUCK_TASK_ZOMBIE);
+            assert(starstruck_x64_scheduler_get_exit_status(
+                &scheduler, killed_task_id, &status));
+            assert(status == 0xDEADU);
+            /* Already ended: still 1, and the status stays. */
+            assert(starstruck_x64_scheduler_kill_user_process(
+                &scheduler, killed_task_id, 0xBEEFU));
+            assert(starstruck_x64_scheduler_get_exit_status(
+                &scheduler, killed_task_id, &status));
+            assert(status == 0xDEADU);
+            assert(starstruck_x64_user_process_reap(
+                       &scheduler, &killed_process, killed_task_id,
+                       reap_test_release, NULL, &status, &status_valid) ==
+                STARSTRUCK_X64_USER_PROCESS_REAP_OK);
+            assert(status_valid == 1 && status == 0xDEADU);
         }
 
         assert(starstruck_address_space_unmap_user_page(

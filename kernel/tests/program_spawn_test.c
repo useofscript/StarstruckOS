@@ -242,6 +242,23 @@ int starstruck_x64_scheduler_get_exit_status(
     return 1;
 }
 
+/* Killing a child: the fake ends the task right away. */
+static unsigned kill_calls;
+static int kill_refuses;
+
+int starstruck_x64_scheduler_kill_user_process(
+    struct starstruck_x64_scheduler *scheduler, uint64_t task_id,
+    uint64_t status)
+{
+    assert(scheduler == &fake_scheduler);
+    ++kill_calls;
+    if (kill_refuses)
+        return 0;
+    exited_task = task_id;
+    exited_status = status;
+    return 1;
+}
+
 /* Waking a task asleep in process_wait: record who was woken. */
 static unsigned wake_calls;
 static uint64_t woken_task;
@@ -307,6 +324,8 @@ static void reset(void)
     launch_calls = 0U;
     wake_calls = 0U;
     woken_task = 0U;
+    kill_calls = 0U;
+    kill_refuses = 0;
     launch_result = STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_OK;
     next_task_id = 100U;
     exited_task = 0U;
@@ -670,6 +689,40 @@ static void test_waiter_is_woken_when_the_child_is_reaped(void)
     starstruck_x64_spawn_object_release(&spawner, object);
 }
 
+static void test_kill_ends_a_running_child(void)
+{
+    uint64_t task_id = 0U, killed = 7U, id = 0U, status = 0U;
+    uint32_t object = 0U;
+    reset();
+
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, &object) == 0);
+    assert(starstruck_x64_spawn_object_kill(&spawner, 0U, &killed) ==
+        STARSTRUCK_X64_SPAWN_EBADF);
+    assert(killed == 0U);
+    assert(starstruck_x64_spawn_object_kill(&spawner, object, NULL) ==
+        STARSTRUCK_X64_SPAWN_EBADF);
+    /* The scheduler refuses the running program itself. */
+    kill_refuses = 1;
+    assert(starstruck_x64_spawn_object_kill(&spawner, object, &killed) ==
+        STARSTRUCK_X64_SPAWN_EINVAL);
+    kill_refuses = 0;
+    assert(starstruck_x64_spawn_object_watch(&spawner, object, 9U));
+    assert(starstruck_x64_spawn_object_kill(&spawner, object, &killed) == 0);
+    assert(killed == task_id && kill_calls == 2U);
+    /* Reaped as usual, with the killed status; the waiter is woken. */
+    assert(starstruck_x64_spawn_reap_exited(&spawner, &id, &status) == 1);
+    assert(id == task_id && status == STARSTRUCK_X64_SPAWN_KILLED_STATUS);
+    assert(wake_calls == 1U && woken_task == 9U);
+    assert(starstruck_x64_spawn_object_wait(&spawner, object, &status) == 0);
+    assert(status == STARSTRUCK_X64_SPAWN_KILLED_STATUS);
+    /* Killing a child that has ended does nothing more. */
+    assert(starstruck_x64_spawn_object_kill(&spawner, object, &killed) == 0);
+    assert(kill_calls == 2U);
+    starstruck_x64_spawn_object_release(&spawner, object);
+    assert(starstruck_x64_spawn_live_children(&spawner) == 0U);
+}
+
 int main(void)
 {
     assert(!starstruck_x64_spawner_init(&spawner, NULL, &fake_vmm, &fake_pmm,
@@ -683,5 +736,6 @@ int main(void)
     test_process_object_wait_and_last_close();
     test_process_object_closed_first_and_kernel_reap();
     test_waiter_is_woken_when_the_child_is_reaped();
+    test_kill_ends_a_running_child();
     return 0;
 }

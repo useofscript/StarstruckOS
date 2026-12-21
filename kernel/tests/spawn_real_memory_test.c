@@ -75,6 +75,16 @@ void starstruck_x64_scheduler_leave_kernel_root(
     assert(root_leaves == root_enters);
 }
 
+int starstruck_x64_scheduler_kill_user_process(
+    struct starstruck_x64_scheduler *scheduler, uint64_t task_id,
+    uint64_t status)
+{
+    assert(scheduler == &fake_scheduler);
+    (void)task_id;
+    (void)status;
+    return 0;
+}
+
 int starstruck_x64_scheduler_wake(
     struct starstruck_x64_scheduler *scheduler, uint64_t task_id)
 {

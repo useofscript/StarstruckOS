@@ -55,7 +55,9 @@ static int spawner_tag;
 static struct starstruck_x64_kernel_objects test_objects;
 static struct starstruck_x64_kernel_objects other_objects;
 static unsigned object_retains, object_releases, wait_calls;
-static unsigned watch_calls, block_calls, wake_calls;
+static unsigned watch_calls, block_calls, wake_calls, kill_calls;
+static int32_t kill_result;
+#define TEST_CHILD_TASK 0x77U
 static int watch_should_fail, block_should_fail;
 static uint64_t watched_task, woken_task;
 /* What "happens elsewhere" while the caller sleeps. */
@@ -89,6 +91,16 @@ int32_t starstruck_x64_spawn_object_wait(
     ++wait_calls;
     *status_out = wait_status;
     return wait_result;
+}
+
+int32_t starstruck_x64_spawn_object_kill(
+    struct starstruck_x64_spawner *spawner, uint32_t object,
+    uint64_t *task_id_out)
+{
+    assert(spawner == TEST_SPAWNER && object == TEST_PROCESS_OBJECT);
+    ++kill_calls;
+    *task_id_out = kill_result == 0 ? TEST_CHILD_TASK : 0U;
+    return kill_result;
 }
 
 int starstruck_x64_spawn_object_watch(
@@ -352,7 +364,8 @@ static void reset_fixture(void)
     other_objects.channels = NULL;
     other_objects.spawner = NULL;
     object_retains = object_releases = wait_calls = 0U;
-    watch_calls = block_calls = wake_calls = 0U;
+    watch_calls = block_calls = wake_calls = kill_calls = 0U;
+    kill_result = 0;
     watch_should_fail = block_should_fail = 0;
     watched_task = woken_task = 0U;
     block_hook = NULL;
@@ -1170,6 +1183,60 @@ static void test_channel_receive_sleeps_until_a_message(void)
     assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
 }
 
+static void test_process_kill_needs_the_kill_right(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    struct starstruck_x64_syscall_context none = channel_context();
+    uint32_t a = 0U, b = 0U, wait_only = 0U;
+    int64_t handle;
+    reset_fixture();
+    spawn_result = 0;
+    none.spawner = NULL;
+
+    handle = dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U);
+    assert(handle > 0);
+    assert(dispatch_three(&none, STARSTRUCK_X64_SYSCALL_PROCESS_KILL,
+        (uint64_t)handle, 0U, 0U) == -38);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_KILL,
+        0U, 0U, 0U) == -9);
+    /* A channel is not a process; a wait-only copy may not kill. */
+    create_channel(&context, &a, &b);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_KILL,
+        a, 0U, 0U) == -22);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_DUPLICATE,
+        (uint64_t)handle, STARSTRUCK_X64_PROCESS_RIGHT_WAIT, 0U) > 0);
+    {
+        uint32_t kind = 0U, rights = 0U, object = 0U;
+        uint32_t candidate;
+        for (candidate = STARSTRUCK_HANDLE_FIRST; candidate < 0x10020U; ++candidate) {
+            if (starstruck_rust_handle_describe(&test_handles, candidate,
+                    &kind, &rights, &object) == STARSTRUCK_HANDLE_OK &&
+                kind == STARSTRUCK_X64_OBJECT_KIND_PROCESS &&
+                rights == STARSTRUCK_X64_PROCESS_RIGHT_WAIT)
+                wait_only = candidate;
+        }
+    }
+    assert(wait_only != 0U);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_KILL,
+        wait_only, 0U, 0U) == -13);
+    assert(kill_calls == 0U);
+
+    /* A child asleep in a receive is dropped from the waiter table. */
+    test_objects.channel_waiters[3].endpoint = b;
+    test_objects.channel_waiters[3].task_id = TEST_CHILD_TASK;
+    test_objects.channel_waiters[5].endpoint = a;
+    test_objects.channel_waiters[5].task_id = TEST_TASK_ID;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_KILL,
+        (uint64_t)handle, 0U, 0U) == 0);
+    assert(kill_calls == 1U);
+    assert(test_objects.channel_waiters[3].task_id == 0U);
+    assert(test_objects.channel_waiters[5].task_id == TEST_TASK_ID);
+    /* Errors from the spawner come back as they are. */
+    kill_result = -22;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_KILL,
+        (uint64_t)handle, 0U, 0U) == -22);
+}
+
 static void test_kernel_object_callbacks(void)
 {
     uint32_t a = 0U, b = 0U;
@@ -1229,6 +1296,7 @@ int main(void)
     test_spawn_checks_arguments_then_calls_the_spawner();
     test_process_wait_returns_the_childs_status();
     test_channel_receive_sleeps_until_a_message();
+    test_process_kill_needs_the_kill_right();
     test_connect_puts_one_end_in_each_table();
     test_connect_is_all_or_nothing();
     return 0;
