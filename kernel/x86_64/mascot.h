@@ -5,6 +5,7 @@
 #include "renderer2d.h"
 
 #define STARSTRUCK_MASCOT_MAX_HEIGHT 256U
+#define STARSTRUCK_MASCOT_MAX_WIDTH 256U
 
 /*
  * Fyxa, the StarstruckOS mascot (docs/brand/FYXA.md).
@@ -26,11 +27,13 @@ struct starstruck_sprite {
     uint32_t run_bytes;
 };
 
-/* Waving hello, cropped at the waist (Script's pick): the welcome window (135 x 150). */
+/* Waving hello, cropped at the waist (Script's pick): the welcome window,
+ * peeking up from the window's bottom edge. */
 extern const struct starstruck_sprite starstruck_mascot_welcome;
-/* Lying on her side, from Script's picture: Settings > About (137 x 76). */
+/* Lying on her side, from Script's picture: Settings > About, on the glass floor. */
 extern const struct starstruck_sprite starstruck_mascot_about;
-/* Standing with open hands (Script's pick): the Fyxa page in Settings (101 x 200). */
+/* Standing with open hands, her top half only (Script's pick): the Fyxa
+ * page in Settings, peeking up from the window's bottom edge. */
 extern const struct starstruck_sprite starstruck_mascot_standing;
 /* Holding a wrench (Script's pick), cropped below her hand on her hip:
  * Settings > Updates, peeking up from the bottom corner (46 x 56). */
@@ -65,5 +68,18 @@ int starstruck_sprite_draw_hovering(
     struct starstruck_renderer2d *renderer,
     const struct starstruck_sprite *sprite, int32_t x, int32_t y,
     uint32_t gap, uint32_t reflect_rows, uint8_t start_alpha);
+
+/*
+ * Draw a sprite lying or standing on a glass floor: a soft contact shadow
+ * right under her outline, the sprite at (x, y), then her reflection. Each
+ * column is mirrored about the row where that column of her ends, so the
+ * reflection starts on the very next row under every part of her that
+ * reaches down (no gap) and fades out over `reflect_rows` rows. That is what
+ * makes her read as touching the floor instead of floating above it.
+ */
+int starstruck_sprite_draw_on_floor(
+    struct starstruck_renderer2d *renderer,
+    const struct starstruck_sprite *sprite, int32_t x, int32_t y,
+    uint32_t reflect_rows, uint8_t start_alpha);
 
 #endif

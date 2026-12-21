@@ -8,7 +8,8 @@ Writes:
                                  fading out there (Script's pick for the
                                  welcome window)
   OUT_DIR/fyxa-lying.png         lying on her side (Settings > About)
-  OUT_DIR/fyxa-standing.png      standing, hands open (Settings > Fyxa)
+  OUT_DIR/fyxa-standing.png      standing, hands open (README)
+  OUT_DIR/fyxa-standing-top.png  the same, her top half only (Settings > Fyxa)
   OUT_DIR/fyxa-wrench.png        holding a wrench, whole figure
   OUT_DIR/fyxa-wrench-waist.png  the same, cropped below her hand on her hip
                                  and fading out there (Settings > Updates,
@@ -141,9 +142,15 @@ def main():
     if len(sys.argv) != 6:
         raise SystemExit(__doc__)
     out = sys.argv[5].rstrip("/")
-    cv2.imwrite(out + "/fyxa-waving-waist.png", crop_at_waist(cut_waving(sys.argv[1])))
+    # A short fade only: the welcome window shows her peeking up from its
+    # bottom edge, so the cut line sits on that edge and needs no long fade.
+    cv2.imwrite(out + "/fyxa-waving-waist.png", crop_at_waist(cut_waving(sys.argv[1]), 1070, 8))
     cv2.imwrite(out + "/fyxa-lying.png", cut_on_white(sys.argv[2]))
-    cv2.imwrite(out + "/fyxa-standing.png", cut_on_white(sys.argv[3]))
+    standing = cut_on_white(sys.argv[3])
+    cv2.imwrite(out + "/fyxa-standing.png", standing)
+    # Script's pick for the Fyxa page: only her top half, cut just under
+    # her waist band, where she peeks up from the window's bottom edge.
+    cv2.imwrite(out + "/fyxa-standing-top.png", crop_at_waist(standing, 800, 8))
     # Her hand on her hip closes off a gap of pure white background.
     wrench = cut_on_white(sys.argv[4], pocket_spread=0.5)
     cv2.imwrite(out + "/fyxa-wrench.png", wrench)

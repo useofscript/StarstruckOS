@@ -838,13 +838,11 @@ static void welcome_fyxa(
     int32_t x, int32_t y, uint32_t width, uint32_t height)
 {
     const struct starstruck_sprite *fyxa = &starstruck_mascot_welcome;
-    /* She waves from the right side, cropped at the waist and fading out
-     * there (Script's pick), with her fading reflection starting right
-     * under her lowest row so she sits on the glass (no gap). */
-    const uint32_t gap = 0U, reflect_rows = 26U;
+    /* She waves from the right side, cropped at the waist (Script's pick),
+     * peeking up from the window's bottom edge: the cut sits on that edge,
+     * so she has no floor and no reflection to float above. */
     int32_t fx = x + (int32_t)width - (int32_t)fyxa->width - 26;
-    int32_t fy = y + (int32_t)height - (int32_t)fyxa->height -
-        (int32_t)(gap + reflect_rows) - 6;
+    int32_t fy = y + (int32_t)height - (int32_t)fyxa->height;
 
     starstruck_renderer2d_text(renderer, x + 20, y + 76,
         "Hi, I'm Fyxa, the StarstruckOS mascot.", 0x477B96U, 1U);
@@ -859,8 +857,7 @@ static void welcome_fyxa(
     starstruck_renderer2d_text(renderer, x + 20, y + 190,
         "Open the start orb to begin.", 0x2F7FC8U, 1U);
 
-    (void)starstruck_sprite_draw_hovering(renderer, fyxa, fx, fy,
-        gap, reflect_rows, 110U);
+    (void)starstruck_sprite_draw(renderer, fyxa, fx, fy);
 }
 
 void starstruck_renderer2d_aero_window(

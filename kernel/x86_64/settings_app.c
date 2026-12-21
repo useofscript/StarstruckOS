@@ -245,7 +245,7 @@ static void draw_about(struct starstruck_renderer2d *renderer,
                        int32_t x, int32_t y, uint32_t width, uint32_t height)
 {
     const struct starstruck_sprite *fyxa = &starstruck_mascot_about;
-    const uint32_t gap = 0U, reflect_rows = 28U;
+    const uint32_t reflect_rows = 28U;
     int32_t row = y + STARSTRUCK_SETTINGS_ROW_Y;
 
     draw_heading(renderer, x, y, "About", "Made to be fast, light and private.");
@@ -262,15 +262,16 @@ static void draw_about(struct starstruck_renderer2d *renderer,
         "No telemetry. No ads.", SETTINGS_MUTED, 1U);
     starstruck_renderer2d_text(renderer, x, row + 124,
         "No account needed.", SETTINGS_MUTED, 1U);
-    /* Fyxa rests at the bottom right with her reflection starting right
-     * under her (no gap), if there is room beside the text. */
+    /* Fyxa lies on the glass floor at the bottom right, if there is room
+     * beside the text: a soft contact shadow where she touches it, and her
+     * reflection starting on the very next row. */
     if (width >= 200U + fyxa->width &&
-        height >= 20U + fyxa->height + gap + reflect_rows) {
+        height >= 20U + fyxa->height + reflect_rows) {
         int32_t fx = x + (int32_t)width - (int32_t)fyxa->width - 6;
         int32_t fy = y + (int32_t)height - (int32_t)fyxa->height -
-            (int32_t)(gap + reflect_rows) - 4;
-        (void)starstruck_sprite_draw_hovering(renderer, fyxa, fx, fy,
-            gap, reflect_rows, 120U);
+            (int32_t)reflect_rows - 4;
+        (void)starstruck_sprite_draw_on_floor(renderer, fyxa, fx, fy,
+            reflect_rows, 150U);
     }
 }
 
@@ -332,17 +333,16 @@ void starstruck_settings_draw(
                 "This page is on the way. It will hold", SETTINGS_INK, 1U);
             starstruck_renderer2d_text(renderer, content_x, y + STARSTRUCK_SETTINGS_ROW_Y + 20,
                 page_plans[state->page], SETTINGS_MUTED, 1U);
-            /* Fyxa keeps her own page company until it is built: standing
-             * with open hands (Script's pick), feet on the glass: her
-             * reflection starts right under her feet, with no gap. */
+            /* Fyxa keeps her own page company until it is built: her top
+             * half only (Script's pick), peeking up from the window's
+             * bottom edge below the text, so she needs no floor. */
             if (state->page == STARSTRUCK_SETTINGS_PAGE_FYXA &&
-                content_width >= 236U + starstruck_mascot_standing.width &&
-                height >= 50U + starstruck_mascot_standing.height) {
+                content_width >= 16U + starstruck_mascot_standing.width &&
+                height >= STARSTRUCK_SETTINGS_ROW_Y + 50U + starstruck_mascot_standing.height) {
                 const struct starstruck_sprite *fyxa = &starstruck_mascot_standing;
-                int32_t fx = content_x + (int32_t)content_width - (int32_t)fyxa->width - 24;
-                int32_t fy = y + (int32_t)height - (int32_t)fyxa->height - 40;
-                (void)starstruck_sprite_draw_hovering(renderer, fyxa, fx, fy,
-                    0U, 30U, 130U);
+                int32_t fx = content_x + (int32_t)content_width - (int32_t)fyxa->width - 16;
+                int32_t fy = y + (int32_t)height - (int32_t)fyxa->height;
+                (void)starstruck_sprite_draw(renderer, fyxa, fx, fy);
             }
         }
         break;

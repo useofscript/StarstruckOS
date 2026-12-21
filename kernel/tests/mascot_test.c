@@ -33,7 +33,7 @@ static void test_art_is_well_formed(void)
     /* The sizes the layouts were built around (mascot.h). */
     assert(starstruck_mascot_welcome.width == 135U && starstruck_mascot_welcome.height == 150U);
     assert(starstruck_mascot_about.width == 137U && starstruck_mascot_about.height == 76U);
-    assert(starstruck_mascot_standing.width == 101U && starstruck_mascot_standing.height == 200U);
+    assert(starstruck_mascot_standing.width == 104U && starstruck_mascot_standing.height == 160U);
     assert(starstruck_mascot_wrench.width == 46U && starstruck_mascot_wrench.height == 56U);
     assert(starstruck_mascot_badge.width == 20U && starstruck_mascot_badge.height == 24U);
     /* Keep all of Fyxa's in-OS art small: under 48 KiB of read-only data,
@@ -179,6 +179,36 @@ static void test_reflection_can_start_right_at_her_feet(void)
     free(pixels);
 }
 
+static void test_on_the_floor_her_reflection_touches_her(void)
+{
+    /* Lying Fyxa: under every column that reaches the floor, the very next
+     * row already has her reflection (or shadow), and nothing at all is
+     * drawn outside her box or past the reflection. */
+    const struct starstruck_sprite *fyxa = &starstruck_mascot_about;
+    struct starstruck_framebuffer_info info = screen_info();
+    struct starstruck_renderer2d renderer;
+    uint32_t *pixels = calloc(SCREEN_W * SCREEN_H, sizeof(uint32_t));
+    const int32_t left = 30, top = 20;
+    const uint32_t rows = 28U;
+    uint32_t x, y, under = 0U;
+
+    assert(pixels != 0);
+    assert(starstruck_renderer2d_init(&renderer, pixels, info.byte_size, &info));
+    assert(starstruck_sprite_draw_on_floor(&renderer, fyxa, left, top, rows, 150U) == 1);
+    for (x = 0U; x < fyxa->width; ++x)
+        under |= pixels[(uint32_t)(top + (int32_t)fyxa->height) * SCREEN_W + (uint32_t)left + x];
+    assert(under != 0U);
+    for (y = 0U; y < SCREEN_H; ++y)
+        for (x = 0U; x < SCREEN_W; ++x) {
+            uint32_t p = pixels[y * SCREEN_W + x];
+            if (x < (uint32_t)left || x >= (uint32_t)left + fyxa->width ||
+                y < (uint32_t)top || y >= (uint32_t)top + fyxa->height * 2U + rows)
+                assert(p == 0U);
+        }
+    assert(starstruck_sprite_draw_on_floor(0, fyxa, left, top, rows, 150U) == 0);
+    free(pixels);
+}
+
 static void test_hovering_leaves_a_gap_then_a_fading_reflection(void)
 {
     const struct starstruck_sprite *fyxa = &starstruck_mascot_standing;
@@ -266,6 +296,7 @@ int main(void)
     test_bad_runs_are_refused();
     test_draw_stays_in_its_box_and_clip();
     test_reflection_can_start_right_at_her_feet();
+    test_on_the_floor_her_reflection_touches_her();
     test_reflection_only_contains_sprite_pixels();
     test_hovering_leaves_a_gap_then_a_fading_reflection();
     puts("x86-64 mascot (Fyxa) tests passed");
