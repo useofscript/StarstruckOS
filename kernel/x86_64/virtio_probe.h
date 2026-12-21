@@ -97,17 +97,20 @@ _Static_assert(sizeof(struct starstruck_virtio_blk_partition_scan) == 64,
 #define STARSTRUCK_FS_KIND_EXT2 2U
 #define STARSTRUCK_FS_KIND_EXFAT 3U
 #define STARSTRUCK_FS_KIND_NTFS 4U
-/* File read result `format` for ext2, exFAT and NTFS; FAT reports 12, 16 or 32. */
+/* An ext4 volume (one using extents), read by the ext4 reader. */
+#define STARSTRUCK_FS_KIND_EXT4 5U
+/* File read result `format` for ext2, exFAT, NTFS and ext4; FAT reports 12, 16 or 32. */
 #define STARSTRUCK_FORMAT_EXT2 2U
 #define STARSTRUCK_FORMAT_EXFAT 3U
 #define STARSTRUCK_FORMAT_NTFS 4U
+#define STARSTRUCK_FORMAT_EXT4 5U
 
 #define STARSTRUCK_FILE_READ_MAX_PATH 256U
 #define STARSTRUCK_FILE_READ_PREFIX_LEN 64U
 
 struct starstruck_virtio_blk_file_read {
     uint32_t partition_index; /* 0-based slot in the partition table */
-    uint32_t format;          /* 12, 16 or 32 for FAT; STARSTRUCK_FORMAT_EXT2, _EXFAT or _NTFS */
+    uint32_t format;          /* 12, 16 or 32 for FAT; STARSTRUCK_FORMAT_EXT2, _EXFAT, _NTFS or _EXT4 */
     uint64_t file_size;
     uint32_t bytes_read;      /* bytes of `data` filled */
     uint32_t reserved;
@@ -195,10 +198,10 @@ uint32_t starstruck_rust_virtio_blk_partition_scan(
 
 /*
  * Finds the first partition holding a volume of `kind` (STARSTRUCK_FS_KIND_*:
- * FAT12/16/32, ext2, exFAT or NTFS) and copies the start of the file at `path`
- * (`/`-separated, at most STARSTRUCK_FILE_READ_MAX_PATH bytes; FAT ignores
- * ASCII case, exFAT and NTFS ignore case through the volume's up-case table, ext2
- * does not) into `result_out`, then resets the device.
+ * FAT12/16/32, ext2, exFAT, NTFS or ext4) and copies the start of the file at
+ * `path` (`/`-separated, at most STARSTRUCK_FILE_READ_MAX_PATH bytes; FAT
+ * ignores ASCII case, exFAT and NTFS ignore case through the volume's up-case
+ * table, ext2 and ext4 do not) into `result_out`, then resets the device.
  * Never writes. Returns a STARSTRUCK_VIRTIO_BLK_* code.
  */
 uint32_t starstruck_rust_virtio_blk_file_read(
