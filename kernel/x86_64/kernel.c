@@ -1241,6 +1241,7 @@ static void desktop_window_body(struct starstruck_desktop_rect *body);
 /* Quick access lists the folders at the top of the disk. */
 static struct starstruck_vfs_entry starstruck_explorer_top_entries[STARSTRUCK_VFS_MAX_NODES];
 static uint64_t starstruck_explorer_last_click_tick;
+static struct starstruck_explorer_menu starstruck_explorer_menu_state;
 static size_t starstruck_explorer_last_click_index = (size_t)-1;
 
 static void explorer_fill_view(struct starstruck_explorer_view *view)
@@ -1259,6 +1260,7 @@ static void explorer_fill_view(struct starstruck_explorer_view *view)
     view->status = starstruck_explorer_status;
     view->busy = starstruck_explorer_rename_active != 0U ? 1U :
         (starstruck_explorer_delete_pending != 0U ? 2U : 0U);
+    view->menu = starstruck_explorer_menu_state;
 }
 
 static size_t explorer_path_length(void)
@@ -1288,6 +1290,7 @@ static int explorer_show_folder(const char *path)
     starstruck_explorer_page = 0U;
     starstruck_explorer_selected_row = 0U;
     starstruck_explorer_last_click_index = (size_t)-1;
+    starstruck_explorer_menu_state.open = 0U;
     refresh_explorer_listing();
     return 1;
 }
@@ -1409,6 +1412,34 @@ static int desktop_explorer_click(
     hit = starstruck_explorer_hit_test(&view, body.width, body.height,
         pointer->x - body.x, pointer->y - body.y);
 
+    /* With the right-click menu open, a click picks from it or closes it. */
+    if (view.menu.open != 0U) {
+        starstruck_explorer_menu_state.open = 0U;
+        if (hit.kind != STARSTRUCK_EXPLORER_HIT_MENU)
+            return 1;
+        index = starstruck_explorer_page * STARSTRUCK_EXPLORER_PAGE_SIZE +
+            starstruck_explorer_selected_row;
+        switch (hit.index) {
+        case STARSTRUCK_EXPLORER_MENU_OPEN:
+            (void)explorer_open_index(index);
+            return 1;
+        case STARSTRUCK_EXPLORER_MENU_RENAME:
+            explorer_begin_rename();
+            return 1;
+        case STARSTRUCK_EXPLORER_MENU_DELETE:
+            explorer_ask_delete();
+            return 1;
+        case STARSTRUCK_EXPLORER_MENU_NEW_FOLDER:
+            (void)explorer_create(1);
+            return 1;
+        case STARSTRUCK_EXPLORER_MENU_NEW_FILE:
+            (void)explorer_create(0);
+            return 1;
+        default:
+            return 1;
+        }
+    }
+
     /* While a rename or delete waits, only Delete (to confirm) answers. */
     if (view.busy != 0U) {
         if (starstruck_explorer_delete_pending != 0U &&
@@ -1482,6 +1513,46 @@ static int desktop_explorer_click(
     default:
         return 0;
     }
+}
+
+/*
+ * A right click in File Explorer: on an item, select it and offer Open,
+ * Rename and Delete; on empty space, offer New folder and New file.
+ * Returns 1 when the window must be redrawn.
+ */
+static int desktop_explorer_right_click(
+    const struct starstruck_pointer_state *pointer)
+{
+    struct starstruck_desktop_rect body;
+    struct starstruck_explorer_view view;
+    struct starstruck_explorer_hit hit;
+    int32_t x, y;
+
+    desktop_window_body(&body);
+    x = pointer->x - body.x;
+    y = pointer->y - body.y;
+    if (x < 0 || y < 0 || (uint32_t)x >= body.width || (uint32_t)y >= body.height)
+        return 0;
+    if (starstruck_explorer_rename_active != 0U ||
+        starstruck_explorer_delete_pending != 0U)
+        return 0;
+    starstruck_explorer_menu_state.open = 0U;
+    explorer_fill_view(&view);
+    hit = starstruck_explorer_hit_test(&view, body.width, body.height, x, y);
+    if (hit.kind == STARSTRUCK_EXPLORER_HIT_ROW) {
+        starstruck_explorer_selected_row = hit.index;
+        starstruck_explorer_last_click_index = (size_t)-1;
+        starstruck_explorer_menu_open(&starstruck_explorer_menu_state,
+            body.width, body.height, x, y, 1);
+        return 1;
+    }
+    if (x >= STARSTRUCK_EXPLORER_CONTENT_X && y >= STARSTRUCK_EXPLORER_ROW_Y &&
+        y < (int32_t)body.height - 26) {
+        starstruck_explorer_menu_open(&starstruck_explorer_menu_state,
+            body.width, body.height, x, y, 0);
+        return 1;
+    }
+    return 0;
 }
 
 static void desktop_draw_explorer(struct starstruck_renderer2d *target)
@@ -3013,6 +3084,18 @@ static void desktop_pointer_event(
         starstruck_desktop_manager_state.window_visible != 0U &&
         starstruck_desktop_manager_state.active_app ==
             STARSTRUCK_DESKTOP_APP_FILE_EXPLORER &&
+        (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_RIGHT) != 0U &&
+        (event->buttons & STARSTRUCK_MOUSE_BUTTON_RIGHT) != 0U) {
+        if (desktop_explorer_right_click(state)) {
+            desktop_window_changed();
+            return;
+        }
+    }
+
+    if (starstruck_desktop_manager_ready != 0U &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER &&
         (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
         (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U) {
         if (desktop_explorer_click(state)) {
@@ -3349,6 +3432,14 @@ static void desktop_keyboard_event(
             starstruck_explorer_entry_count - page_start : 0U;
         if (visible > STARSTRUCK_EXPLORER_PAGE_SIZE)
             visible = STARSTRUCK_EXPLORER_PAGE_SIZE;
+
+        /* Any key closes the right-click menu; Esc does only that. */
+        if (starstruck_explorer_menu_state.open != 0U) {
+            starstruck_explorer_menu_state.open = 0U;
+            desktop_window_changed();
+            if (event->scancode == 0x01U)
+                return;
+        }
 
         if (starstruck_explorer_rename_active != 0U) {
             if (event->scancode == 0x01U) {

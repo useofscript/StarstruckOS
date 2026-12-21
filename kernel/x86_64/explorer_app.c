@@ -9,6 +9,10 @@
 #define EXPLORER_FOLDER 0xE8B84AU
 #define EXPLORER_FOLDER_DARK 0xC9962CU
 
+static const char *const menu_labels[STARSTRUCK_EXPLORER_MENU_COUNT] = {
+    "Open", "Rename", "Delete", "New folder", "New file"
+};
+
 static const char *const button_labels[STARSTRUCK_EXPLORER_BUTTON_COUNT] = {
     "Up", "New folder", "New file", "Rename", "Delete"
 };
@@ -70,6 +74,71 @@ uint32_t starstruck_explorer_count_text(size_t count, char *out, uint32_t capaci
         return 0U;
     length = append_number(out, capacity, 0U, count);
     return append_text(out, capacity, length, count == 1U ? " item" : " items");
+}
+
+uint32_t starstruck_explorer_menu_items(const struct starstruck_explorer_menu *menu,
+                                        uint8_t items[STARSTRUCK_EXPLORER_MENU_COUNT])
+{
+    if (menu == 0 || items == 0)
+        return 0U;
+    if (menu->on_item != 0U) {
+        items[0] = STARSTRUCK_EXPLORER_MENU_OPEN;
+        items[1] = STARSTRUCK_EXPLORER_MENU_RENAME;
+        items[2] = STARSTRUCK_EXPLORER_MENU_DELETE;
+        return 3U;
+    }
+    items[0] = STARSTRUCK_EXPLORER_MENU_NEW_FOLDER;
+    items[1] = STARSTRUCK_EXPLORER_MENU_NEW_FILE;
+    return 2U;
+}
+
+void starstruck_explorer_menu_open(struct starstruck_explorer_menu *menu,
+                                   uint32_t width, uint32_t height,
+                                   int32_t x, int32_t y, int on_item)
+{
+    uint8_t items[STARSTRUCK_EXPLORER_MENU_COUNT];
+    uint32_t menu_height;
+    if (menu == 0)
+        return;
+    menu->on_item = on_item ? 1U : 0U;
+    menu_height = starstruck_explorer_menu_items(menu, items) *
+        (uint32_t)STARSTRUCK_EXPLORER_MENU_ROW + 8U;
+    /* Keep the whole menu inside the window body, as Windows does. */
+    if (x + (int32_t)STARSTRUCK_EXPLORER_MENU_WIDTH > (int32_t)width - 4)
+        x = (int32_t)width - 4 - (int32_t)STARSTRUCK_EXPLORER_MENU_WIDTH;
+    if (y + (int32_t)menu_height > (int32_t)height - 4)
+        y = (int32_t)height - 4 - (int32_t)menu_height;
+    if (x < 4)
+        x = 4;
+    if (y < 4)
+        y = 4;
+    menu->x = (int16_t)x;
+    menu->y = (int16_t)y;
+    menu->open = 1U;
+}
+
+static void draw_menu(struct starstruck_renderer2d *renderer, int32_t x, int32_t y,
+                      const struct starstruck_explorer_menu *menu)
+{
+    uint8_t items[STARSTRUCK_EXPLORER_MENU_COUNT];
+    uint32_t count = starstruck_explorer_menu_items(menu, items), i;
+    uint32_t height = count * (uint32_t)STARSTRUCK_EXPLORER_MENU_ROW + 8U;
+    int32_t mx = x + menu->x, my = y + menu->y;
+    /* A soft shadow, then the white panel with a thin edge. */
+    starstruck_renderer2d_round_rect(renderer, mx + 2, my + 3,
+        STARSTRUCK_EXPLORER_MENU_WIDTH, height, 7U, 0x0D2236U, 60U);
+    starstruck_renderer2d_round_rect(renderer, mx, my,
+        STARSTRUCK_EXPLORER_MENU_WIDTH, height, 7U, 0x9FC3DCU, 255U);
+    starstruck_renderer2d_round_rect(renderer, mx + 1, my + 1,
+        STARSTRUCK_EXPLORER_MENU_WIDTH - 2U, height - 2U, 6U, 0xFAFDFFU, 255U);
+    for (i = 0U; i < count; ++i) {
+        int32_t ry = my + 4 + (int32_t)i * STARSTRUCK_EXPLORER_MENU_ROW;
+        if (items[i] == STARSTRUCK_EXPLORER_MENU_DELETE)
+            starstruck_renderer2d_blend(renderer, mx + 8, ry - 1,
+                STARSTRUCK_EXPLORER_MENU_WIDTH - 16U, 1U, 0x9FC3DCU, 160U);
+        starstruck_renderer2d_text(renderer, mx + 14, ry + 7, menu_labels[items[i]],
+            items[i] == STARSTRUCK_EXPLORER_MENU_DELETE ? 0xA0302BU : EXPLORER_INK, 1U);
+    }
 }
 
 /* Toolbar buttons sit side by side, each as wide as its label. */
@@ -349,6 +418,8 @@ void starstruck_explorer_draw(
                 view->busy != 0U ? EXPLORER_ACCENT : EXPLORER_INK, 1U,
                 status_right - (uint32_t)(sx - x));
     }
+    if (view->menu.open != 0U)
+        draw_menu(renderer, x, y, &view->menu);
 }
 
 static int inside(int32_t x, int32_t y, int32_t left, int32_t top,
@@ -370,6 +441,19 @@ struct starstruck_explorer_hit starstruck_explorer_hit_test(
         height < STARSTRUCK_EXPLORER_MIN_HEIGHT || x < 0 || y < 0 ||
         (uint32_t)x >= width || (uint32_t)y >= height)
         return hit;
+
+    if (view->menu.open != 0U) {
+        uint8_t items[STARSTRUCK_EXPLORER_MENU_COUNT];
+        uint32_t count = starstruck_explorer_menu_items(&view->menu, items);
+        int32_t top = view->menu.y + 4;
+        if (x >= view->menu.x &&
+            x < view->menu.x + (int32_t)STARSTRUCK_EXPLORER_MENU_WIDTH &&
+            y >= top && y < top + (int32_t)count * STARSTRUCK_EXPLORER_MENU_ROW) {
+            hit.kind = STARSTRUCK_EXPLORER_HIT_MENU;
+            hit.index = items[(uint32_t)(y - top) / (uint32_t)STARSTRUCK_EXPLORER_MENU_ROW];
+        }
+        return hit;
+    }
 
     if (x >= STARSTRUCK_EXPLORER_SIDEBAR_X + 4 &&
         x < STARSTRUCK_EXPLORER_SIDEBAR_X + (int32_t)STARSTRUCK_EXPLORER_SIDEBAR_WIDTH &&

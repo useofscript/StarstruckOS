@@ -170,6 +170,47 @@ static void test_hits(void)
            STARSTRUCK_EXPLORER_HIT_NONE);
 }
 
+static void test_menu(void)
+{
+    struct starstruck_explorer_view view = sample_view();
+    struct starstruck_explorer_hit hit;
+    uint8_t items[STARSTRUCK_EXPLORER_MENU_COUNT];
+    int32_t top;
+
+    /* On an item: Open, Rename, Delete. On empty space: New folder, New file. */
+    starstruck_explorer_menu_open(&view.menu, BODY_W, BODY_H, 200, 100, 1);
+    assert(view.menu.open == 1U);
+    assert(starstruck_explorer_menu_items(&view.menu, items) == 3U);
+    assert(items[0] == STARSTRUCK_EXPLORER_MENU_OPEN &&
+           items[2] == STARSTRUCK_EXPLORER_MENU_DELETE);
+    top = view.menu.y + 4;
+    hit = hit_at(&view, view.menu.x + 10, top + STARSTRUCK_EXPLORER_MENU_ROW + 5);
+    assert(hit.kind == STARSTRUCK_EXPLORER_HIT_MENU &&
+           hit.index == STARSTRUCK_EXPLORER_MENU_RENAME);
+    /* While open, nothing else answers: a click elsewhere closes it. */
+    hit = hit_at(&view, STARSTRUCK_EXPLORER_CONTENT_X + 4, STARSTRUCK_EXPLORER_TOOLBAR_Y + 10);
+    assert(hit.kind == STARSTRUCK_EXPLORER_HIT_NONE);
+    hit = hit_at(&view, view.menu.x + 10, top + 3 * STARSTRUCK_EXPLORER_MENU_ROW + 2);
+    assert(hit.kind == STARSTRUCK_EXPLORER_HIT_NONE);
+
+    starstruck_explorer_menu_open(&view.menu, BODY_W, BODY_H, 300, 150, 0);
+    assert(starstruck_explorer_menu_items(&view.menu, items) == 2U);
+    assert(items[0] == STARSTRUCK_EXPLORER_MENU_NEW_FOLDER);
+    top = view.menu.y + 4;
+    hit = hit_at(&view, view.menu.x + 10, top + 5);
+    assert(hit.index == STARSTRUCK_EXPLORER_MENU_NEW_FOLDER);
+
+    /* Opened near the bottom-right corner, it moves to stay inside. */
+    starstruck_explorer_menu_open(&view.menu, BODY_W, BODY_H,
+        (int32_t)BODY_W - 5, (int32_t)BODY_H - 5, 1);
+    assert(view.menu.x + (int32_t)STARSTRUCK_EXPLORER_MENU_WIDTH <= (int32_t)BODY_W - 4);
+    assert(view.menu.y + 3 * STARSTRUCK_EXPLORER_MENU_ROW + 8 <= (int32_t)BODY_H - 4);
+    starstruck_explorer_menu_open(&view.menu, BODY_W, BODY_H, -50, -50, 0);
+    assert(view.menu.x >= 4 && view.menu.y >= 4);
+    starstruck_explorer_menu_open(0, BODY_W, BODY_H, 0, 0, 0);
+    assert(starstruck_explorer_menu_items(0, items) == 0U);
+}
+
 static void test_draw_stays_in_body(void)
 {
     struct starstruck_framebuffer_info info = {
@@ -184,7 +225,12 @@ static void test_draw_stays_in_body(void)
     assert(starstruck_renderer2d_init(&renderer, pixels, info.byte_size, &info));
     for (pass = 0U; pass < 4U; ++pass) {
         uint32_t drawn = 0U;
-        if (pass == 1U) { view.page = 1U; view.busy = 1U; }
+        if (pass == 1U) {
+            view.page = 1U;
+            view.busy = 1U;
+            starstruck_explorer_menu_open(&view.menu, BODY_W, BODY_H,
+                (int32_t)BODY_W - 2, (int32_t)BODY_H - 2, 1);
+        }
         if (pass == 2U) { view.entry_count = 0U; view.path = "/"; view.status = ""; }
         if (pass == 3U) { view.entries = 0; view.top_entries = 0; view.path = 0; view.status = 0; }
         memset(pixels, 0, SCREEN_W * SCREEN_H * sizeof(uint32_t));
@@ -212,6 +258,7 @@ int main(void)
     test_words();
     test_buttons_enabled();
     test_hits();
+    test_menu();
     test_draw_stays_in_body();
     puts("x86-64 File Explorer app tests passed");
     return 0;
