@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include "renderer2d.h"
+#include "terminal_app.h"
 #include "desktop_layout.h"
 
 static struct starstruck_framebuffer_info info(uint32_t format)
@@ -54,6 +55,22 @@ static void typed_scene(struct starstruck_renderer2d *r,
         "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
         "HELP", input, 0, output,
         0, 0, 0, 0U, 0U);
+    /* The Terminal's body is drawn by terminal_app.c, as the kernel does. */
+    {
+        struct starstruck_terminal_output lines;
+        size_t length = 0U;
+        while (output[length] != '\0')
+            ++length;
+        starstruck_terminal_output_init(&lines);
+        (void)starstruck_terminal_output_write(&lines, output, length);
+        starstruck_terminal_app_draw(r,
+            layout->window.x + STARSTRUCK_DESKTOP_WINDOW_BODY_X,
+            layout->window.y + STARSTRUCK_DESKTOP_WINDOW_BODY_Y,
+            layout->window.width - STARSTRUCK_DESKTOP_WINDOW_FRAME * 2U,
+            layout->window.height - STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT -
+                STARSTRUCK_DESKTOP_WINDOW_FRAME,
+            &lines, "/", input);
+    }
     starstruck_renderer2d_start_menu(r, layout);
 }
 
