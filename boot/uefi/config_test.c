@@ -69,6 +69,28 @@ int main(void)
     CHECK(starstruck_config_parse(malformed, strlen(malformed), &config) ==
           STARSTRUCK_CONFIG_ERROR_SYNTAX);
 
+    CHECK(starstruck_config_command_line_has_word("quiet live", "live") == 1);
+    CHECK(starstruck_config_command_line_has_word("live", "live") == 1);
+    CHECK(starstruck_config_command_line_has_word("  live  quiet", "live") == 1);
+    CHECK(starstruck_config_command_line_has_word("quiet", "live") == 0);
+    CHECK(starstruck_config_command_line_has_word("quiet alive", "live") == 0);
+    CHECK(starstruck_config_command_line_has_word("quiet lively", "live") == 0);
+    CHECK(starstruck_config_command_line_has_word("live=0", "live") == 0);
+    CHECK(starstruck_config_command_line_has_word("", "live") == 0);
+    CHECK(starstruck_config_command_line_has_word(NULL, "live") == 0);
+    CHECK(starstruck_config_command_line_has_word("live", "") == 0);
+    CHECK(starstruck_config_command_line_has_word("live", NULL) == 0);
+    {
+        char unterminated[STARSTRUCK_CONFIG_CMDLINE_SIZE + 8U];
+        memset(unterminated, 'a', sizeof(unterminated));
+        CHECK(starstruck_config_command_line_has_word(unterminated, "live") == 0);
+    }
+    CHECK(starstruck_config_parse(
+              "version=1\ndefault=live\nentry=live\nkernel=\\EFI\\k.elf\ncmdline=quiet live\n",
+              strlen("version=1\ndefault=live\nentry=live\nkernel=\\EFI\\k.elf\ncmdline=quiet live\n"),
+              &config) == STARSTRUCK_CONFIG_OK);
+    CHECK(starstruck_config_command_line_has_word(config.entries[0].command_line, "live") == 1);
+
     puts("UEFI configuration parser tests passed.");
     return 0;
 }

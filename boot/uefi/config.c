@@ -349,3 +349,45 @@ int starstruck_config_parse(
 
     return STARSTRUCK_CONFIG_OK;
 }
+
+int starstruck_config_command_line_has_word(
+    const char *command_line,
+    const char *word)
+{
+    size_t word_size = 0U;
+    size_t index = 0U;
+
+    if (command_line == NULL || word == NULL) {
+        return 0;
+    }
+    while (word[word_size] != '\0') {
+        if (word[word_size] == ' ' || word_size >= STARSTRUCK_CONFIG_CMDLINE_SIZE) {
+            return 0;
+        }
+        ++word_size;
+    }
+    if (word_size == 0U) {
+        return 0;
+    }
+    while (index < STARSTRUCK_CONFIG_CMDLINE_SIZE && command_line[index] != '\0') {
+        size_t start;
+        while (index < STARSTRUCK_CONFIG_CMDLINE_SIZE && command_line[index] == ' ') {
+            ++index;
+        }
+        start = index;
+        while (index < STARSTRUCK_CONFIG_CMDLINE_SIZE &&
+               command_line[index] != '\0' && command_line[index] != ' ') {
+            ++index;
+        }
+        if (index - start == word_size) {
+            size_t i = 0U;
+            while (i < word_size && command_line[start + i] == word[i]) {
+                ++i;
+            }
+            if (i == word_size) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}

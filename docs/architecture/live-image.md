@@ -1,6 +1,6 @@
 # Live disc image (DVD-R and USB stick)
 
-Status: stage L1 done (December 21, 2026). Everything else here is a plan.
+Status: stages L1 and L2 done (December 21, 2026). Everything else here is a plan.
 Tested only in QEMU with OVMF. StarstruckOS has never started on a real PC.
 
 ## What it is
@@ -42,8 +42,8 @@ The disc uses its own `boot/live/starstruck-live.conf`, so the boot menu
 Choosing the installer today says it is not installed yet and goes back to
 the menu, the same way Recovery does on a normal install. Later the
 installer entry starts `installer.elf` (stage L7). The menu is drawn by the
-loader, so it is not the glass desktop look yet; a desktop-drawn welcome
-screen can replace it once the loader can pass "live" to the kernel (L2).
+loader, so it is not the glass desktop look yet; now that the kernel knows
+it is live (L2), a desktop-drawn welcome screen can replace it.
 
 ## Privacy goal: forget everything, like Tails
 
@@ -73,9 +73,11 @@ Live mode should be amnesic: it uses the PC but leaves nothing behind.
 - In a virtual machine with virtio disks attached, today's kernel **does**
   write to a disk marked as a StarstruckOS saved-work or test disk. So live
   mode is not amnesic yet in VMs.
-- The "live" word is on the disc's command line, but the loader does not
-  pass the command line to the kernel yet, so the kernel cannot tell it is
-  in live mode.
+- The kernel knows when it is in live mode (L2): the disc's "Try it now"
+  entry has the word `live` on its command line, the loader turns that into
+  the boot-information flag `STARSTRUCK_BOOT_FLAG_LIVE`, and the kernel sets
+  `starstruck_live_mode()` (`kernel/x86_64/live_mode.h`) before any driver
+  starts and logs "live mode on". Nothing acts on it yet; that is L3 and L4.
 - No RAM wipe and no removal detection exist yet. The kernel cannot see the
   disc or stick after it starts (no ATAPI or USB storage driver).
 
@@ -134,12 +136,27 @@ Testing rule: the installer only ever writes QEMU scratch disk images in
 tests. CI never runs it on a real disk, and no test touches a host device.
 Installing next to Windows (resizing partitions) is out of scope at first.
 
+### How other areas check live mode
+
+```c
+#include "live_mode.h"
+
+if (starstruck_live_mode()) {
+    /* Do not write to any disk; keep the work in RAM only. */
+}
+```
+
+The answer is fixed for the whole boot and is set before drivers start. A
+boot from the disc's installer entry, or from an installed disk, is never
+live. The flag only adds caution: a wrong "live" on an installed system can
+only stop writes, never allow them.
+
 ## Stages
 
 | Stage | What | Owner |
 |---|---|---|
 | L1 | ISO for DVD-R and USB, try/install menu, QEMU boot test as DVD and USB stick (done) | Kernel core |
-| L2 | Loader passes "live" to the kernel (boot information flag); kernel reports live mode | Kernel core with bootloader owner |
+| L2 | Loader passes "live" to the kernel (boot information flag); kernel reports live mode (done) | Kernel core |
 | L3 | Live mode writes no disk: storage drivers refuse writes, RAM folder for files | Storage |
 | L4 | Wipe RAM at shut down and restart; detect disc or stick removal, then wipe and power off | Kernel core (wipe), Drivers (removal) |
 | L5 | Signed boot manifest on the image; Secure Boot | Security and recovery |
@@ -148,9 +165,8 @@ Installing next to Windows (resizing partitions) is out of scope at first.
 
 ## What each area needs to supply
 
-**Kernel core (this channel):** L2 live flag in the boot information
-(changes the boot-info ABI, so loader and kernel move together); a kernel
-"is live" query other areas can ask; L4 RAM wipe of every page the kernel
+**Kernel core (this channel):** done: L2 live flag in the boot information
+and the `starstruck_live_mode()` query other areas can ask. Next: L4 RAM wipe of every page the kernel
 owns before power-off or restart, with a QEMU test that reads guest memory
 afterwards; keep live mode inside the RAM budget gate.
 

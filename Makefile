@@ -1276,6 +1276,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: boot signature UNVERIFIED: no boot manifest found; starting anyway because enforcement is off" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: unverified boot warning"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: boot menu timeout; default entry selected"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: x86_64 entry reached" $(BUILD)/uefi-debug.log || { echo "Kernel entry marker missing"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: live mode off" $(BUILD)/uefi-debug.log || { echo "A normal disk boot must report live mode off"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@if grep -q "live mode on\|live mode requested" $(BUILD)/uefi-debug.log; then echo "A normal disk boot must not start in live mode"; exit 1; fi
 	@grep -q "STARSTRUCKOS: virtio-blk modern device discovered at" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk modern device discovered"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: read-only PCI scan complete; functions: [0-9]*; virtio: 2; virtio-blk: 2; rejected: 0" $(BUILD)/uefi-debug.log || { echo "Unexpected read-only PCI scan summary"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: HD Audio controller discovered at [0-9A-F:.]*: INTEL ICH9 HD AUDIO; registers at 0x[0-9A-F]*" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio controller discovered"; cat $(BUILD)/uefi-debug.log; exit 1; }

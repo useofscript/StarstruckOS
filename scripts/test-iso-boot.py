@@ -47,7 +47,9 @@ REQUIRED_MARKERS = (
     "STARSTRUCK UEFI: boot menu lists 2 start entries",
     "STARSTRUCK UEFI: boot menu timeout; default entry selected",
     "STARSTRUCK UEFI: ExitBootServices succeeded",
+    "STARSTRUCK UEFI: live mode requested by the boot entry",
     "STARSTRUCKOS: x86_64 entry reached",
+    "STARSTRUCKOS: live mode on: started from the live disc entry",
     "STARSTRUCKOS: desktop back buffer ready",
 )
 FAILURE_MARKERS = ("STARSTRUCKOS: PANIC", "halted after exception", "halting safely",
