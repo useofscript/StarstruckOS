@@ -818,20 +818,42 @@ static void draw_window_chrome(
      */
     starstruck_renderer2d_round_rect(renderer, x + 4, y + 6,
         width, height, 12U, 0x163B55U, 80U);
-    starstruck_renderer2d_frost(renderer, x, y, width, bar, 5U);
+    /*
+     * See-through glass: a stronger blur of what is behind the title bar,
+     * then a light tint (about 40%) so the blurred wallpaper and windows
+     * show through, as on Windows 7. The tint deepens a little toward the
+     * bottom of the bar for depth.
+     */
+    starstruck_renderer2d_frost(renderer, x, y, width, bar, 6U);
     starstruck_renderer2d_round_rect(renderer, x, y,
-        width, height, 10U, 0x9FD4F5U, 175U);
-    for (i = 0; i < 14; ++i)
+        width, height, 10U, 0x8CC6EEU, 104U);
+    for (i = 0; i < (int32_t)bar - 2; ++i)
+        starstruck_renderer2d_blend(renderer, x + 1, y + 1 + i,
+            width - 2U, 1U, 0x2E6E9EU, (uint8_t)(i * 3 / 2));
+    for (i = 0; i < 12; ++i)
         starstruck_renderer2d_blend(renderer, x + 6, y + 2 + i,
-            width - 12U, 1U, 0xFFFFFFU, (uint8_t)(90 - i * 6));
+            width - 12U, 1U, 0xFFFFFFU, (uint8_t)(84 - i * 7));
     starstruck_renderer2d_round_rect(renderer, x + 2, y + 1,
         width - 4U, 1U, 1U, 0xFFFFFFU, 230U);
+    /* A thin dark rim keeps the edge crisp on a bright background. */
+    starstruck_renderer2d_blend(renderer, x + 1, y + (int32_t)bar - 1,
+        width - 2U, 1U, 0x1C4A6EU, 90U);
 
-    /* Title: dark navy with a white line under it so it reads on glass. */
-    starstruck_renderer2d_text(renderer, x + 10, y + 12,
-        title != NULL ? title : "StarstruckOS", 0xFFFFFFU, 1U);
-    starstruck_renderer2d_text(renderer, x + 10, y + 11,
-        title != NULL ? title : "StarstruckOS", 0x10304CU, 1U);
+    /*
+     * Title: crisp dark navy, once, on a soft pale plate (Windows 7's
+     * glow behind caption text) instead of a second offset copy, which
+     * made the letters look fuzzy.
+     */
+    {
+        const char *name = title != NULL ? title : "StarstruckOS";
+        uint32_t text_w = starstruck_renderer2d_text_width(name, 1U);
+        starstruck_renderer2d_round_rect(renderer, x + 2, y + 5,
+            text_w + 18U, 20U, 10U, 0xFFFFFFU, 34U);
+        starstruck_renderer2d_round_rect(renderer, x + 5, y + 7,
+            text_w + 12U, 16U, 8U, 0xFFFFFFU, 46U);
+        starstruck_renderer2d_text(renderer, x + 11, y + 11, name,
+            0x0E2A44U, 1U);
+    }
 
     /* Caption buttons, in the same spots desktop_layout.c hit-tests. */
     close_x = x + (int32_t)width - (int32_t)frame - (int32_t)close_w;
@@ -1770,7 +1792,7 @@ void starstruck_renderer2d_start_menu(
         search->count != 0U ? "Best match" : "No apps match", 0x2F5E80U, 1U);
     if (search->length != 0U && search->count == 0U)
         starstruck_renderer2d_text_fit(renderer, x + 24, y + 76,
-            "Try another word, like \"files\".", 0x7A93A8U, 1U, 190U);
+            "Try another word, like \"files\".", 0x55708AU, 1U, 190U);
     for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i) {
         const struct starstruck_desktop_rect *item = &layout->start_items[i];
         uint32_t app = search->rows[i];
@@ -1787,7 +1809,7 @@ void starstruck_renderer2d_start_menu(
         starstruck_renderer2d_text(renderer, item->x + 38, item->y + 8,
             starstruck_desktop_app_title(app), 0x1B3A52U, 1U);
         starstruck_renderer2d_text(renderer, item->x + 38, item->y + 20,
-            starstruck_desktop_app_note(app), 0x7A93A8U, 1U);
+            starstruck_desktop_app_note(app), 0x55708AU, 1U);
         if (i + 1U < search->count && search->selected != i &&
             search->selected != i + 1U)
             starstruck_renderer2d_blend(renderer, item->x + 38,
