@@ -227,6 +227,35 @@ expect_ok kl-key-window-open "$TOOL" verify-update "$WORK/root.pub" \
 expect_fail kl-key-window-over "not trusted" "$TOOL" verify-update "$WORK/root.pub" \
     "$WORK/by-b" --installed 95 --now $((ISSUED + 20 * 86400)) --key-list "$WORK/long.kl"
 
+# --- Root rotation (docs/security/KEY_LIST.md#replacing-the-root-key) ---
+"$TOOL" keygen "$WORK/root2.key" "$WORK/root2.pub"
+"$TOOL" keygen "$WORK/root3.key" "$WORK/root3.pub"
+rot() { "$TOOL" rotate-root "$@" --issued "$ISSUED"; }
+vrot() { "$TOOL" verify-root-rotation "$@"; }
+expect_ok rot-make rot "$WORK/root.key" "$WORK/root2.key" "$WORK/rot1.rr" --number 1
+expect_ok rot-make-2 rot "$WORK/root2.key" "$WORK/root3.key" "$WORK/rot2.rr" --number 2
+expect_fail rot-existing "must not exist" rot "$WORK/root.key" "$WORK/root2.key" "$WORK/rot1.rr" --number 1
+expect_fail rot-no-number "required" rot "$WORK/root.key" "$WORK/root2.key" "$WORK/rot0.rr"
+expect_fail rot-same-key "same as the old" rot "$WORK/root.key" "$WORK/root.key" "$WORK/same.rr" --number 1
+[ ! -f "$WORK/same.rr" ] || bad "nothing written on a refused rotation"
+
+expect_ok rot-verify vrot "$WORK/root.pub" "$WORK/rot1.rr" --write-new-public "$WORK/learned2.pub"
+cmp -s "$WORK/learned2.pub" "$WORK/root2.pub" || bad "rot-verify writes the new root's public key"
+expect_fail rot-replay "not newer" vrot "$WORK/root.pub" "$WORK/rot1.rr" --stored-number 1
+expect_fail rot-skip-ahead "does not use" vrot "$WORK/root.pub" "$WORK/rot2.rr"
+expect_ok rot-chain vrot "$WORK/learned2.pub" "$WORK/rot2.rr" --stored-number 1
+expect_fail rot-back "does not use" vrot "$WORK/root3.pub" "$WORK/rot1.rr" --stored-number 2
+cp "$WORK/rot1.rr" "$WORK/rot-edited.rr"
+printf '\001' | dd of="$WORK/rot-edited.rr" bs=1 seek=40 conv=notrunc 2>/dev/null
+expect_fail rot-edited "did not sign" vrot "$WORK/root.pub" "$WORK/rot-edited.rr"
+
+# After rotating, key lists come from the new root.
+"$TOOL" key-list "$WORK/root2.key" "$WORK/list-r2.kl" --issued "$ISSUED" --sequence 3 \
+    --key "$WORK/release.pub" boot,update,definitions 365 >/dev/null
+expect_ok rot-new-root-list "$TOOL" verify-key-list "$WORK/learned2.pub" "$WORK/list-r2.kl" --now "$NOW"
+expect_fail rot-old-root-list "not trusted" \
+    "$TOOL" verify-key-list "$WORK/learned2.pub" "$WORK/list1.kl" --now "$NOW"
+
 if [ "$failures" -ne 0 ]; then
     printf 'update pack tests: %d failed\n' "$failures" >&2
     exit 1

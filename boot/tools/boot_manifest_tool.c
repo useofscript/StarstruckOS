@@ -55,6 +55,15 @@
  *       Checks a key list the way the updater (or, with --no-time, the
  *       loader) will, and prints its keys.
  *
+ *   rotate-root OLD_SECRET NEW_SECRET OUT --number N [--issued T]
+ *       Writes a root rotation record (docs/security/KEY_LIST.md#replacing-
+ *       the-root-key) signed by both roots. Run on the offline machine.
+ *
+ *   verify-root-rotation CURRENT_ROOT_PUBLIC RECORD [--stored-number N]
+ *                        [--write-new-public FILE]
+ *       Checks a rotation record the way a machine will, prints the new
+ *       root's key id, and can write its 32-byte public key to FILE.
+ *
  *   With verify-update, --key-list LIST makes PUBLIC the root key: the
  *   bundle's signer must be in the list, allowed for that kind of bundle.
  *
@@ -78,6 +87,8 @@
 #include "key_list_writer.h"
 #include "monocypher-ed25519.h"
 #include "monocypher.h"
+#include "root_rotation.h"
+#include "root_rotation_writer.h"
 #include "update_manifest.h"
 #include "update_manifest_writer.h"
 
@@ -1178,11 +1189,135 @@ static int cmd_verify_key_list(int argc, char **argv)
     return 0;
 }
 
+static const char *rotation_result_name(enum starstruck_root_rotation_result r)
+{
+    switch (r) {
+    case STARSTRUCK_ROOT_ROTATION_OK: return "ok";
+    case STARSTRUCK_ROOT_ROTATION_ERR_NOT_CURRENT: return "it replaces a root this machine does not use";
+    case STARSTRUCK_ROOT_ROTATION_ERR_OLDER: return "not newer than the last rotation";
+    case STARSTRUCK_ROOT_ROTATION_ERR_OLD_SIGNATURE: return "the current root did not sign it";
+    case STARSTRUCK_ROOT_ROTATION_ERR_NEW_SIGNATURE: return "the new root did not sign it";
+    case STARSTRUCK_ROOT_ROTATION_ERR_SAME_KEY: return "the new root is the same as the old one";
+    case STARSTRUCK_ROOT_ROTATION_ERR_NUMBER_ZERO: return "rotation number is 0";
+    default: return "malformed rotation record";
+    }
+}
+
+static int cmd_rotate_root(int argc, char **argv)
+{
+    uint8_t old_secret[64];
+    uint8_t new_secret[64];
+    uint8_t out[STARSTRUCK_ROOT_ROTATION_SIZE];
+    struct starstruck_boot_key old_root;
+    struct starstruck_root_rotation check;
+    enum starstruck_root_rotation_result r;
+    uint64_t number = 0;
+    uint64_t issued = 0;
+    uint64_t value;
+    int i;
+
+    if (argc < 3)
+        return fail("usage: rotate-root OLD_SECRET NEW_SECRET OUT --number N [--issued T]", NULL);
+    for (i = 3; i < argc; ++i) {
+        const char *opt = argv[i];
+
+        if (i + 1 >= argc || parse_u64(argv[i + 1], UINT64_MAX, &value) != 0)
+            return fail("unknown option or bad number", opt);
+        ++i;
+        if (strcmp(opt, "--number") == 0 && value != 0u)
+            number = value;
+        else if (strcmp(opt, "--issued") == 0 && value != 0u)
+            issued = value;
+        else
+            return fail("unknown option or value out of range", opt);
+    }
+    if (number == 0u)
+        return fail("--number (1 or more) is required", NULL);
+    if (issued == 0u)
+        issued = (uint64_t)time(NULL);
+    if (read_exact(argv[0], old_secret, sizeof(old_secret)) != 0)
+        return fail("old root secret key must be a 64-byte file", argv[0]);
+    if (read_exact(argv[1], new_secret, sizeof(new_secret)) != 0) {
+        crypto_wipe(old_secret, sizeof(old_secret));
+        return fail("new root secret key must be a 64-byte file", argv[1]);
+    }
+    memcpy(old_root.public_key, old_secret + 32, sizeof(old_root.public_key));
+    starstruck_boot_key_id(old_root.public_key, old_root.key_id);
+    starstruck_root_rotation_write(number, issued, old_secret, new_secret, out);
+    crypto_wipe(old_secret, sizeof(old_secret));
+    crypto_wipe(new_secret, sizeof(new_secret));
+
+    r = starstruck_root_rotation_verify(out, sizeof(out), &old_root, number - 1u, &check);
+    if (r != STARSTRUCK_ROOT_ROTATION_OK) {
+        (void)fprintf(stderr, "starstruck-boot-sign: %s\n", rotation_result_name(r));
+        return fail("the record did not pass the machine's own check; nothing was written", NULL);
+    }
+    if (write_new_file(argv[2], out, sizeof(out), 0644, 1) != 0)
+        return fail("cannot write the rotation record (it must not exist yet)", argv[2]);
+    (void)printf("root rotation %llu written\n", (unsigned long long)number);
+    return 0;
+}
+
+static int cmd_verify_root_rotation(int argc, char **argv)
+{
+    struct starstruck_boot_key current;
+    struct starstruck_root_rotation rot;
+    enum starstruck_root_rotation_result r;
+    const char *write_new = NULL;
+    uint8_t *data = NULL;
+    size_t size = 0;
+    uint64_t stored = 0;
+    uint64_t value;
+    unsigned int b;
+    int i;
+
+    if (argc < 2)
+        return fail("usage: verify-root-rotation CURRENT_ROOT_PUBLIC RECORD [--stored-number N] "
+                    "[--write-new-public FILE]", NULL);
+    for (i = 2; i < argc; ++i) {
+        const char *opt = argv[i];
+
+        if (strcmp(opt, "--write-new-public") == 0 && i + 1 < argc) {
+            write_new = argv[++i];
+            continue;
+        }
+        if (i + 1 >= argc || parse_u64(argv[i + 1], UINT64_MAX, &value) != 0)
+            return fail("unknown option or bad number", opt);
+        ++i;
+        if (strcmp(opt, "--stored-number") == 0)
+            stored = value;
+        else
+            return fail("unknown option or value out of range", opt);
+    }
+    if (read_exact(argv[0], current.public_key, sizeof(current.public_key)) != 0)
+        return fail("current root public key must be a 32-byte file", argv[0]);
+    starstruck_boot_key_id(current.public_key, current.key_id);
+    if (read_file(argv[1], &data, &size, STARSTRUCK_ROOT_ROTATION_SIZE + 1u) != 0)
+        return fail("cannot read the rotation record", argv[1]);
+    r = starstruck_root_rotation_verify(data, size, &current, stored, &rot);
+    free(data);
+    if (r != STARSTRUCK_ROOT_ROTATION_OK) {
+        (void)fprintf(stderr, "starstruck-boot-sign: rotation refused: %s (result %d)\n",
+                      rotation_result_name(r), (int)r);
+        return 1;
+    }
+    if (write_new != NULL &&
+        write_new_file(write_new, rot.new_root.public_key, sizeof(rot.new_root.public_key),
+                       0644, 1) != 0)
+        return fail("cannot write the new public key (it must not exist yet)", write_new);
+    (void)printf("verified root rotation %llu: new root ", (unsigned long long)rot.number);
+    for (b = 0; b < STARSTRUCK_BOOT_MANIFEST_KEY_ID_SIZE; ++b)
+        (void)printf("%02x", rot.new_root.key_id[b]);
+    (void)printf("\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
         return fail("usage: keygen | keys-c | sign | verify | pack-update | verify-update | "
-                    "pack-definitions | key-list | verify-key-list "
+                    "pack-definitions | key-list | verify-key-list | rotate-root | "
+                    "verify-root-rotation "
                     "(see source header)", NULL);
     if (strcmp(argv[1], "keygen") == 0)
         return cmd_keygen(argc - 2, argv + 2);
@@ -1202,5 +1337,9 @@ int main(int argc, char **argv)
         return cmd_key_list(argc - 2, argv + 2);
     if (strcmp(argv[1], "verify-key-list") == 0)
         return cmd_verify_key_list(argc - 2, argv + 2);
+    if (strcmp(argv[1], "rotate-root") == 0)
+        return cmd_rotate_root(argc - 2, argv + 2);
+    if (strcmp(argv[1], "verify-root-rotation") == 0)
+        return cmd_verify_root_rotation(argc - 2, argv + 2);
     return fail("unknown command", argv[1]);
 }
