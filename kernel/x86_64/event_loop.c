@@ -1,12 +1,28 @@
 #include "event_loop.h"
 
-int starstruck_event_loop_is_system_shortcut(
+int starstruck_event_loop_is_task_manager_key(
     const struct starstruck_keyboard_event *event)
 {
     const uint8_t want = STARSTRUCK_KEYBOARD_MOD_CTRL | STARSTRUCK_KEYBOARD_MOD_SHIFT;
     /* Ctrl+Shift+Esc (Esc is set-1 scancode 0x01), pressed or released. */
     return event != 0 && event->extended == 0U && event->scancode == 0x01U &&
         (event->modifiers & want) == want;
+}
+
+int starstruck_event_loop_is_alt_tab(
+    const struct starstruck_keyboard_event *event)
+{
+    /* Alt+Tab (Tab is set-1 scancode 0x0F), without Ctrl. */
+    return event != 0 && event->extended == 0U && event->scancode == 0x0FU &&
+        (event->modifiers & STARSTRUCK_KEYBOARD_MOD_ALT) != 0U &&
+        (event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) == 0U;
+}
+
+int starstruck_event_loop_is_system_shortcut(
+    const struct starstruck_keyboard_event *event)
+{
+    return starstruck_event_loop_is_task_manager_key(event) ||
+        starstruck_event_loop_is_alt_tab(event);
 }
 
 void starstruck_event_loop_init(

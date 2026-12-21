@@ -511,10 +511,27 @@ int starstruck_desktop_expand_damage(
     const struct starstruck_desktop_layout *layout,
     struct starstruck_desktop_rect *damage)
 {
-    struct starstruck_desktop_rect surfaces[4];
+    return starstruck_desktop_expand_damage_with(layout, damage, 0, 0U);
+}
+
+int starstruck_desktop_expand_damage_with(
+    const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *damage,
+    const struct starstruck_desktop_rect *extra, uint32_t extra_count)
+{
+    struct starstruck_desktop_rect surfaces[4U +
+        STARSTRUCK_DESKTOP_MAX_EXTRA_SURFACES];
     uint32_t count = 0U, round, i;
-    if (layout == 0 || damage == 0 || !keep_on_screen(layout, damage))
+    if (layout == 0 || damage == 0 ||
+        (extra == 0 && extra_count != 0U) ||
+        extra_count > STARSTRUCK_DESKTOP_MAX_EXTRA_SURFACES ||
+        !keep_on_screen(layout, damage))
         return 0;
+    for (i = 0U; i < extra_count; ++i) {
+        surfaces[count] = extra[i];
+        if (keep_on_screen(layout, &surfaces[count]))
+            ++count;
+    }
     if (starstruck_desktop_taskbar_damage(layout, &surfaces[count]) &&
         keep_on_screen(layout, &surfaces[count]))
         ++count;

@@ -318,6 +318,27 @@ int main(void)
         }
         assert(!starstruck_desktop_expand_damage(&layout, 0));
         assert(!starstruck_desktop_expand_damage(0, &d));
+        /* Title bars of windows under the focused one are taken in too. */
+        {
+            struct starstruck_desktop_rect under[2] = {
+                {100, 100, 200U, STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT},
+                {900, 100, 200U, STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT}
+            };
+            struct starstruck_desktop_rect many[
+                STARSTRUCK_DESKTOP_MAX_EXTRA_SURFACES + 1U];
+            starstruck_desktop_layout_hide_window(&layout);
+            d.x = 150; d.y = 110; d.width = 10U; d.height = 40U;
+            assert(starstruck_desktop_expand_damage_with(&layout, &d, under, 2U));
+            assert(d.x == 100 && d.y == 100 && d.width == 200U &&
+                   d.height == 50U);
+            /* Without them, the same area stays as it was. */
+            d.x = 150; d.y = 110; d.width = 10U; d.height = 40U;
+            assert(starstruck_desktop_expand_damage(&layout, &d));
+            assert(d.x == 150 && d.width == 10U);
+            assert(!starstruck_desktop_expand_damage_with(&layout, &d, 0, 1U));
+            assert(!starstruck_desktop_expand_damage_with(&layout, &d, many,
+                   STARSTRUCK_DESKTOP_MAX_EXTRA_SURFACES + 1U));
+        }
     }
 
     puts("x86-64 desktop layout and hit-test tests passed");
