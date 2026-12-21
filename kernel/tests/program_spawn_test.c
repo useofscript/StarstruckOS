@@ -208,6 +208,29 @@ int starstruck_x64_user_process_launch_elf(
     return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_OK;
 }
 
+/* Root switching is the scheduler's (tested there); count the pairing. */
+static unsigned root_enters, root_leaves;
+
+int starstruck_x64_scheduler_enter_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    assert(scheduler == &fake_scheduler && root_enters == root_leaves);
+    ++root_enters;
+    section->active = 1U;
+    return 1;
+}
+
+void starstruck_x64_scheduler_leave_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    assert(scheduler == &fake_scheduler && section->active == 1U);
+    section->active = 0U;
+    ++root_leaves;
+    assert(root_leaves == root_enters);
+}
+
 int starstruck_x64_scheduler_get_exit_status(
     const struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id, uint64_t *status_out)
@@ -263,6 +286,7 @@ static void reset(void)
     memset(page_used, 0, sizeof(page_used));
     memset(launched, 0, sizeof(launched));
     alloc_calls = free_calls = map_calls = unmap_calls = 0U;
+    root_enters = root_leaves = 0U;
     alloc_fails = 0;
     map_fail_at = 0;
     create_calls = destroy_calls = 0U;
@@ -304,6 +328,8 @@ static void test_spawn_moves_handles_in_order_and_reap_releases_them(void)
             order, 2U, &task_id) == 0);
     }
     assert(task_id == 101U && launch_calls == 1U);
+    /* The load ran between one enter and one leave of the kernel's root. */
+    assert(root_enters == 1U && root_leaves == 1U);
     assert(starstruck_x64_spawn_live_children(&spawner) == 1U);
     /* Moved: gone from the parent, nothing released, the rest untouched. */
     assert(starstruck_rust_handle_table_validate(&parent) == 1);

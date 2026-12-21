@@ -49,6 +49,15 @@ RDX the address of a u32 array of the caller's handles and R10 how many
    wiped and given back before the call returns, whatever happened.
 3. It then spawns as above. The passed handles move to the child.
 
+The loading itself runs under the kernel's page tables, not the calling
+program's: `address_space` only lets the kernel write a program's pages
+while the kernel's root or that program's own root is active.
+`starstruck_x64_spawn` switches with
+`starstruck_x64_scheduler_enter_kernel_root` / `_leave_kernel_root`, which
+keep interrupts off and the scheduler's record of the active root correct,
+and switch back before the call returns. The image and handle list are
+copied out of the caller's memory before the switch.
+
 The child's task id stays inside the kernel; the program only learns
 whether the start worked. Talking to the child goes through the channels
 it was given. For now the kernel reaps exited children itself.

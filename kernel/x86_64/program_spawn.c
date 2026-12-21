@@ -140,7 +140,41 @@ static int32_t launch_error(int result)
     }
 }
 
+static int32_t spawn_in_kernel_root(
+    struct starstruck_x64_spawner *spawner,
+    const void *image,
+    size_t image_size,
+    struct starstruck_handle_table *parent_handles,
+    const uint32_t handles[],
+    size_t handle_count,
+    uint64_t *task_id_out);
+
 int32_t starstruck_x64_spawn(
+    struct starstruck_x64_spawner *spawner,
+    const void *image,
+    size_t image_size,
+    struct starstruck_handle_table *parent_handles,
+    const uint32_t handles[],
+    size_t handle_count,
+    uint64_t *task_id_out)
+{
+    struct starstruck_x64_kernel_root_section section;
+    int32_t result;
+
+    if (task_id_out != NULL)
+        *task_id_out = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
+    if (spawner == NULL || spawner->initialized != 1U)
+        return STARSTRUCK_X64_SPAWN_EINVAL;
+    /* The loader writes the child's pages: run under the kernel's root. */
+    if (!starstruck_x64_scheduler_enter_kernel_root(spawner->scheduler, &section))
+        return STARSTRUCK_X64_SPAWN_EINVAL;
+    result = spawn_in_kernel_root(spawner, image, image_size, parent_handles,
+        handles, handle_count, task_id_out);
+    starstruck_x64_scheduler_leave_kernel_root(spawner->scheduler, &section);
+    return result;
+}
+
+static int32_t spawn_in_kernel_root(
     struct starstruck_x64_spawner *spawner,
     const void *image,
     size_t image_size,

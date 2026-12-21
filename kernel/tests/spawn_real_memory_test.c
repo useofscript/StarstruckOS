@@ -52,6 +52,29 @@ int starstruck_x64_user_process_schedule(
     return 1;
 }
 
+/* Root switching is the scheduler's (tested there); count the pairing. */
+static unsigned root_enters, root_leaves;
+
+int starstruck_x64_scheduler_enter_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    assert(scheduler == &fake_scheduler && root_enters == root_leaves);
+    ++root_enters;
+    section->active = 1U;
+    return 1;
+}
+
+void starstruck_x64_scheduler_leave_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    assert(scheduler == &fake_scheduler && section->active == 1U);
+    section->active = 0U;
+    ++root_leaves;
+    assert(root_leaves == root_enters);
+}
+
 int starstruck_x64_scheduler_get_exit_status(
     const struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id, uint64_t *status_out)
