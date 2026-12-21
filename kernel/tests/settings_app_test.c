@@ -33,6 +33,9 @@ static void test_defaults_match_first_boot(void)
     assert(state.privacy[STARSTRUCK_SETTINGS_CRASH_REPORT_UPLOAD] == 0U);
     assert(state.privacy[STARSTRUCK_SETTINGS_LOCATION_SERVICES] == 0U);
     assert(state.privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC] == 0U);
+    /* TIME_ZONE=UTC */
+    assert(state.time_zone == STARSTRUCK_SETTINGS_TIME_ZONE_UTC);
+    assert(starstruck_settings_time_zone_offset(state.time_zone) == 0);
     assert(state.privacy[STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL] == 1U);
     assert(state.diagnostic_history_days == 14U);
     assert(state.changed == 0U);
@@ -123,6 +126,63 @@ static void test_privacy_switches(void)
         STARSTRUCK_SETTINGS_ROW_Y + STARSTRUCK_SETTINGS_ROW_STEP + 12) == 0);
 }
 
+static void test_time_page(void)
+{
+    struct starstruck_settings_state state;
+    uint32_t zone;
+    int32_t next_x = (int32_t)BODY_W - 12 - 20 + 8;
+    int32_t back_x = next_x - 24;
+    int32_t zone_y = STARSTRUCK_SETTINGS_ROW_Y + 4 + 8;
+    int32_t sync_x = (int32_t)BODY_W - 12 - (int32_t)STARSTRUCK_SETTINGS_SWITCH_WIDTH + 10;
+    int32_t sync_y = STARSTRUCK_SETTINGS_ROW_Y + STARSTRUCK_SETTINGS_ROW_STEP + 4 + 8;
+
+    /* The zone list runs west to east, every name says its own offset. */
+    for (zone = 0U; zone < STARSTRUCK_SETTINGS_TIME_ZONE_COUNT; ++zone) {
+        const char *name = starstruck_settings_time_zone_name(zone);
+        int32_t minutes = starstruck_settings_time_zone_offset(zone);
+        int32_t shown = (name[4] - '0') * 600 + (name[5] - '0') * 60 +
+            (name[7] - '0') * 10 + (name[8] - '0');
+        assert(strncmp(name, "UTC", 3) == 0 && name[9] == ' ');
+        assert(minutes == (name[3] == '-' ? -shown : shown));
+        if (zone != 0U)
+            assert(minutes > starstruck_settings_time_zone_offset(zone - 1U));
+    }
+    assert(starstruck_settings_time_zone_name(STARSTRUCK_SETTINGS_TIME_ZONE_COUNT)[0] == '\0');
+    assert(starstruck_settings_time_zone_offset(4U) == -300);
+
+    starstruck_settings_init(&state);
+    /* The buttons only answer on their own page. */
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, next_x, zone_y) == 0);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, 40,
+        nav_y(STARSTRUCK_SETTINGS_PAGE_TIME)) == 1);
+    assert(state.page == STARSTRUCK_SETTINGS_PAGE_TIME);
+
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, next_x, zone_y) == 1);
+    assert(state.time_zone == STARSTRUCK_SETTINGS_TIME_ZONE_UTC + 1U);
+    assert(state.changed == 1U);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, back_x, zone_y) == 1);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, back_x, zone_y) == 1);
+    assert(state.time_zone == STARSTRUCK_SETTINGS_TIME_ZONE_UTC - 1U);
+    /* Both ends wrap round. */
+    state.time_zone = 0U;
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, back_x, zone_y) == 1);
+    assert(state.time_zone == STARSTRUCK_SETTINGS_TIME_ZONE_COUNT - 1U);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, next_x, zone_y) == 1);
+    assert(state.time_zone == 0U);
+
+    /* Network time is the Privacy page's switch, not a second copy. */
+    assert(state.privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC] == 0U);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, sync_x, sync_y) == 1);
+    assert(state.privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC] == 1U);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, sync_x, sync_y) == 1);
+    assert(state.privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC] == 0U);
+
+    /* Text and empty rows are not buttons. */
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, 200, zone_y) == 0);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, next_x,
+        STARSTRUCK_SETTINGS_ROW_Y + 2 * STARSTRUCK_SETTINGS_ROW_STEP + 12) == 0);
+}
+
 static void test_draw_stays_in_body(void)
 {
     struct starstruck_framebuffer_info info = screen_info();
@@ -170,6 +230,7 @@ int main(void)
     test_formatting();
     test_page_clicks();
     test_privacy_switches();
+    test_time_page();
     test_draw_stays_in_body();
     puts("x86-64 Settings app tests passed");
     return 0;
