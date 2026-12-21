@@ -5077,8 +5077,15 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
 
     mmio.registers = registers.virtual_base;
     mmio.dma_virtual = HDA_DMA_PAGE;
-    mmio.options = STARSTRUCK_HDA_OPTION_TEST_TONE | STARSTRUCK_HDA_OPTION_KEEP_ON |
-                   STARSTRUCK_HDA_OPTION_MIC_CHECK;
+    /* The test tone and the microphone check run only in the QEMU test
+     * run; a normal boot never opens the microphone. */
+    mmio.options = STARSTRUCK_HDA_OPTION_KEEP_ON;
+    if (starstruck_rust_qemu_self_test_requested()) {
+        mmio.options |= STARSTRUCK_HDA_OPTION_TEST_TONE | STARSTRUCK_HDA_OPTION_MIC_CHECK;
+        debug_write("STARSTRUCKOS: QEMU test run: HD Audio boot self-checks on (test tone, microphone check)\r\n");
+    } else {
+        debug_write("STARSTRUCKOS: HD Audio boot self-checks off: no test tone; microphone not opened\r\n");
+    }
     mmio.reserved = 0U;
     if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
             &starstruck_physical_memory, mmio.dma_virtual, &mmio.dma_physical)) {
