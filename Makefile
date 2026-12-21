@@ -1195,11 +1195,11 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: USB xHCI controller discovered at [0-9A-F:.]*: QEMU XHCI USB CONTROLLER; registers at 0x[0-9A-F]*" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB xHCI controller discovered"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: USB xHCI controllers: 1" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB xHCI controller count"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: USB controller started: xHCI 1.0; ports 8; devices found 2; keyboards and mice 2; failed 0; RAM 16 KiB" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB controller started"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: USB port [0-9]*: keyboard | QEMU USB KEYBOARD | 0627:0001 | [a-z]* speed | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB keyboard found"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: USB port [0-9]*: mouse | QEMU USB MOUSE | 0627:0001 | [a-z]* speed | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB mouse found"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: USB port [0-9]*: keyboard | QEMU USB KEYBOARD | 0627:0001 | [a-z]* speed | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB keyboard found"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: USB port [0-9]*: mouse | QEMU USB MOUSE | 0627:0001 | [a-z]* speed | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB mouse found"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: usb | QEMU XHCI USB CONTROLLER | PCI [0-9A-F:.]* | driver XHCI | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the USB controller"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: device: input | QEMU USB KEYBOARD | USB port [0-9]* | driver USB HID | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the USB keyboard"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: device: input | QEMU USB MOUSE | USB port [0-9]* | driver USB HID | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the USB mouse"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: input | QEMU USB KEYBOARD | USB port [0-9]* | driver USB HID | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the USB keyboard"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: input | QEMU USB MOUSE | USB port [0-9]* | driver USB HID | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the USB mouse"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: storage | VIRTIO BLOCK DEVICE | PCI [0-9A-F:.]* | driver VIRTIO-BLK | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the virtio disks"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: bridge | Q35 HOST BRIDGE | PCI 00:00.00 | driver none | no driver" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the host bridge"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: system | PROGRAMMABLE INTERVAL TIMER | built in | driver PIT | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the timer"; cat $(BUILD)/uefi-debug.log; exit 1; }
@@ -1385,6 +1385,13 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	python3 scripts/test-uefi-keyboard.py --scenario recovery --ovmf-code "$$OVMF_CODE" \
 		--ovmf-vars $(BUILD)/OVMF_VARS_KEYBOARD.fd --esp $(BUILD)/uefi-esp.img \
 		--debug-log $(BUILD)/uefi-keyboard-recovery-debug.log
+	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
+	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
+	mcopy -o -i $(BUILD)/uefi-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
+	cp $(BUILD)/OVMF_VARS.fd $(BUILD)/OVMF_VARS_USB.fd; \
+	python3 -I scripts/test-uefi-usb-input.py --ovmf-code "$$OVMF_CODE" \
+		--ovmf-vars $(BUILD)/OVMF_VARS_USB.fd --esp $(BUILD)/uefi-esp.img \
+		--debug-log $(BUILD)/uefi-usb-debug.log
 
 # Run the desktop in QEMU with a disk for saved work. The disk image
 # ($(USER_DATA_IMG), outside build/ so `make clean` keeps it) is made the first

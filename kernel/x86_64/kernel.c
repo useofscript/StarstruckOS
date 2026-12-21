@@ -271,6 +271,10 @@ static void user_data_sync(void);
 static void user_data_test_save(void);
 static uint8_t starstruck_keyboard_ready;
 static uint8_t starstruck_mouse_ready;
+/* USB keyboards and mice are polled from the idle loop (docs/architecture/usb.md). */
+static uint8_t starstruck_usb_running;
+/* QEMU test run only: log the first USB key and mouse move that arrive. */
+static uint8_t starstruck_usb_log_input;
 static uint8_t starstruck_cursor_drawn;
 static int32_t starstruck_cursor_x;
 static int32_t starstruck_cursor_y;
@@ -4401,6 +4405,52 @@ static void report_idle_footprint(void)
     debug_write("\r\n");
 }
 
+static void debug_write_hex_byte(uint8_t value);
+
+static void debug_write_signed(int32_t value)
+{
+    if (value < 0) {
+        debug_write("-");
+        debug_write_u64((uint64_t)(-(int64_t)value));
+    } else {
+        debug_write_u64((uint64_t)value);
+    }
+}
+
+/*
+ * USB keyboards and mice (docs/architecture/usb.md, step 3): one poll per
+ * wake of the idle loop, with interrupts off, into the PS/2 queues. Which
+ * key was pressed is logged only in the QEMU test run, and only once.
+ */
+static void poll_usb_input(void)
+{
+    static uint8_t logged_key;
+    static uint8_t logged_move;
+    struct starstruck_usb_poll_result result;
+
+    if (starstruck_usb_running == 0U)
+        return;
+    if (!starstruck_rust_usb_poll(
+            (struct starstruck_keyboard *)&starstruck_keyboard_state,
+            (struct starstruck_pointer_queue *)&starstruck_pointer_events, &result) ||
+        starstruck_usb_log_input == 0U)
+        return;
+    if (result.key_events != 0U && logged_key == 0U) {
+        logged_key = 1U;
+        debug_write("STARSTRUCKOS: QEMU test run: USB keyboard key reached the keyboard queue: set-1 code 0x");
+        debug_write_hex_byte(result.last_key);
+        debug_write("\r\n");
+    }
+    if (result.mouse_events != 0U && logged_move == 0U) {
+        logged_move = 1U;
+        debug_write("STARSTRUCKOS: QEMU test run: USB mouse move reached the pointer queue: x ");
+        debug_write_signed(result.last_dx);
+        debug_write(", y ");
+        debug_write_signed(result.last_dy);
+        debug_write("\r\n");
+    }
+}
+
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
 {
@@ -4632,6 +4682,7 @@ static __attribute__((noreturn)) void start_desktop_session(
 
     for (;;) {
         __asm__ __volatile__("cli" : : : "memory");
+        poll_usb_input();
         if (!desktop_input_pending()) {
             if (starstruck_idle_reported == 0U) {
                 starstruck_idle_reported = 1U;
@@ -6355,6 +6406,9 @@ static void start_xhci_controller(const struct virtio_probe_summary *summary)
         debug_write("); USB stays off\r\n");
         return;
     }
+    starstruck_usb_running = report.running;
+    starstruck_usb_log_input = (uint8_t)(report.running != 0U &&
+        starstruck_rust_qemu_self_test_requested() != 0);
     debug_write("STARSTRUCKOS: USB controller started: xHCI ");
     debug_write_u64(report.version >> 8);
     debug_write(".");
