@@ -2985,6 +2985,30 @@ static void desktop_pointer_event(
         }
     }
 
+    /* Browser: a click in the address bar starts typing there, keeping the
+     * address so it can be edited, like any browser. */
+    if (starstruck_desktop_manager_ready != 0U &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_BROWSER &&
+        (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+        (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U) {
+        const struct starstruck_desktop_rect *window =
+            &starstruck_desktop_manager_state.window;
+        int32_t bar_x = window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 8;
+        int32_t bar_y = window->y + STARSTRUCK_DESKTOP_WINDOW_BODY_Y + 8;
+        int32_t bar_right = window->x + (int32_t)window->width -
+            (int32_t)STARSTRUCK_DESKTOP_WINDOW_FRAME - 8;
+        int in_bar = state->x >= bar_x && state->x < bar_right &&
+            state->y >= bar_y && state->y < bar_y + 28;
+        if (in_bar != (starstruck_browser_address_focus != 0U) &&
+            state->y >= window->y + STARSTRUCK_DESKTOP_WINDOW_BODY_Y) {
+            starstruck_browser_address_focus = in_bar ? 1U : 0U;
+            desktop_window_changed();
+            return;
+        }
+    }
+
     if (starstruck_desktop_manager_ready != 0U &&
         starstruck_desktop_manager_state.window_visible != 0U &&
         starstruck_desktop_manager_state.active_app ==

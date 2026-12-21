@@ -1875,13 +1875,18 @@ void starstruck_renderer2d_app_window(
             28U, 6U, 0xFFFFFFU, 235U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 18,
-            browser_address_focus != 0U ? "URL >" : "URL:",
+            "Address",
             0x23445AU, 1U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 66, body_y + 18,
+        if (browser_address_focus != 0U)
+            starstruck_renderer2d_round_rect(
+                renderer, body_x + 72, body_y + 13, body_width - 88U,
+                18U, 4U, 0x2F7FC8U, 60U);
+        starstruck_renderer2d_text_fit(
+            renderer, body_x + 78, body_y + 18,
             browser_address != 0 && browser_address[0] != '\0' ?
-                browser_address : "Ctrl+L to enter address",
-            0x23445AU, 1U);
+                browser_address : "Click here to type an address",
+            browser_address != 0 && browser_address[0] != '\0' ?
+                0x23445AU : 0x4F6A80U, 1U, body_width - 100U);
         if (browser_title != 0)
             starstruck_renderer2d_text(
                 renderer, body_x + 18, body_y + 52,
@@ -1906,8 +1911,8 @@ void starstruck_renderer2d_app_window(
             renderer, body_x + 18,
             body_y + (int32_t)body_height - 18,
             browser_address_focus != 0U ?
-                "Type address - Enter to open - Esc cancel" :
-                "Ctrl+L edit address",
+                "Type an address, then Enter. Esc cancels." :
+                "Click the address bar (or press Ctrl+L) to go somewhere.",
             0x45677AU, 1U);
     } else if (app_id == 3U) {
         /* The Terminal draws itself (terminal_app.c), over this body. */
@@ -1929,7 +1934,7 @@ void starstruck_renderer2d_app_window(
             "Installed apps", 0x23445AU, 1U);
         starstruck_renderer2d_text(
             renderer, catalog_x, body_y + 20,
-            "Package catalog", 0x23445AU, 1U);
+            "Get more apps", 0x23445AU, 1U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 62,
             "File Explorer", 0x23445AU, 1U);
@@ -1948,21 +1953,22 @@ void starstruck_renderer2d_app_window(
         starstruck_renderer2d_text(
             renderer, body_x + 180, body_y + 122,
             "Open", 0x24734BU, 1U);
-        starstruck_renderer2d_text(
+        /* Plain words for what is not ready, and why. */
+        starstruck_renderer2d_text_fit(
             renderer, catalog_x, body_y + 62,
-            "More apps", 0x23445AU, 1U);
-        starstruck_renderer2d_text(
-            renderer, catalog_x, body_y + 92,
-            "Package installs", 0x45677AU, 1U);
-        starstruck_renderer2d_text(
-            renderer, catalog_x, body_y + 110,
-            "Coming soon", 0xA06A2BU, 1U);
-        starstruck_renderer2d_text(
-            renderer, catalog_x, body_y + 152,
-            "Needs storage + userland", 0x45677AU, 1U);
+            "Installing new apps is not ready yet.", 0x23445AU, 1U,
+            card_width - 20U);
+        starstruck_renderer2d_text_fit(
+            renderer, catalog_x, body_y + 80,
+            "It comes once StarstruckOS can", 0x45677AU, 1U,
+            card_width - 20U);
+        starstruck_renderer2d_text_fit(
+            renderer, catalog_x, body_y + 94,
+            "keep files after a restart.", 0x45677AU, 1U,
+            card_width - 20U);
         starstruck_renderer2d_text(
             renderer, body_x + 18, body_y + 164,
-            "Select Open to launch", 0x45677AU, 1U);
+            "Press Open to start an app", 0x45677AU, 1U);
     }
 }
 
