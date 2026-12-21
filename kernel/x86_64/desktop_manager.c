@@ -212,6 +212,11 @@ int starstruck_desktop_manager_init(
     manager->restore_window = layout->window;
     manager->drag_offset_x = 0;
     manager->drag_offset_y = 0;
+    manager->now_ticks = 0U;
+    manager->title_press_ticks = 0U;
+    manager->title_press_x = 0;
+    manager->title_press_y = 0;
+    manager->title_press_valid = 0U;
     manager->window_visible = 1U;
     manager->minimized = 0U;
     manager->maximized = 0U;
@@ -325,6 +330,62 @@ static int move_window(
     return starstruck_desktop_layout_set_window(
         layout, manager->window.x, manager->window.y,
         manager->window.width, manager->window.height);
+}
+
+static int toggle_maximize(struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout)
+{
+    if (manager->window_visible == 0U)
+        return 0;
+    if (manager->maximized != 0U) {
+        manager->maximized = 0U;
+        return set_window(manager, layout, manager->restore_window);
+    }
+    manager->restore_window = manager->window;
+    manager->maximized = 1U;
+    {
+        struct starstruck_desktop_rect maximized = {
+            /* Fill the screen down to 16 pixels above the shelf. */
+            16, 16, layout->width - 32U,
+            layout->height - 32U - STARSTRUCK_DESKTOP_SHELF_HEIGHT -
+                STARSTRUCK_DESKTOP_SHELF_MARGIN
+        };
+        return set_window(manager, layout, maximized);
+    }
+}
+
+int starstruck_desktop_manager_toggle_maximize(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout)
+{
+    if (manager == 0 || layout == 0)
+        return 0;
+    manager->dragging = 0U;
+    return toggle_maximize(manager, layout);
+}
+
+int starstruck_desktop_manager_close_focused(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout)
+{
+    if (manager == 0 || layout == 0 || manager->window_visible == 0U ||
+        manager->active_app == STARSTRUCK_DESKTOP_APP_NONE)
+        return 0;
+    close_active(manager, layout);
+    return 1;
+}
+
+int starstruck_desktop_manager_toggle_start(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout)
+{
+    if (manager == 0 || layout == 0)
+        return 0;
+    manager->dragging = 0U;
+    (void)starstruck_desktop_layout_set_audio_menu_open(layout, 0U);
+    (void)starstruck_desktop_layout_set_start_menu_open(layout,
+        layout->start_menu_open == 0U ? 1U : 0U);
+    return 1;
 }
 
 int starstruck_desktop_manager_handle_pointer(
@@ -444,22 +505,27 @@ int starstruck_desktop_manager_handle_pointer(
         focus_next(manager, layout);
         return 1;
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MAXIMIZE:
-        if (manager->maximized != 0U) {
-            manager->maximized = 0U;
-            return set_window(manager, layout, manager->restore_window);
-        }
-        manager->restore_window = manager->window;
-        manager->maximized = 1U;
-        {
-            struct starstruck_desktop_rect maximized = {
-                /* Fill the screen down to 16 pixels above the shelf. */
-                16, 16, layout->width - 32U,
-                layout->height - 32U - STARSTRUCK_DESKTOP_SHELF_HEIGHT -
-                    STARSTRUCK_DESKTOP_SHELF_MARGIN
-            };
-            return set_window(manager, layout, maximized);
-        }
+        return toggle_maximize(manager, layout);
     case STARSTRUCK_DESKTOP_HIT_WINDOW_TITLEBAR:
+        /* A second press close by, soon after, is a double-click. */
+        if (manager->title_press_valid != 0U &&
+            manager->now_ticks - manager->title_press_ticks <=
+                STARSTRUCK_DESKTOP_DOUBLE_CLICK_TICKS &&
+            pointer->x - manager->title_press_x <=
+                STARSTRUCK_DESKTOP_DOUBLE_CLICK_SLOP &&
+            manager->title_press_x - pointer->x <=
+                STARSTRUCK_DESKTOP_DOUBLE_CLICK_SLOP &&
+            pointer->y - manager->title_press_y <=
+                STARSTRUCK_DESKTOP_DOUBLE_CLICK_SLOP &&
+            manager->title_press_y - pointer->y <=
+                STARSTRUCK_DESKTOP_DOUBLE_CLICK_SLOP) {
+            manager->title_press_valid = 0U;
+            return toggle_maximize(manager, layout);
+        }
+        manager->title_press_valid = 1U;
+        manager->title_press_ticks = manager->now_ticks;
+        manager->title_press_x = pointer->x;
+        manager->title_press_y = pointer->y;
         manager->dragging = 1U;
         manager->drag_offset_x = pointer->x - manager->window.x;
         manager->drag_offset_y = pointer->y - manager->window.y;

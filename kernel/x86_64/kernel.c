@@ -125,6 +125,9 @@ static uint8_t starstruck_runtime_page_tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * S
     __attribute__((aligned(4096), section(".bss")));
 
 static volatile uint64_t starstruck_timer_ticks;
+/* The Windows key: held now, and whether another key was pressed with it. */
+static uint8_t starstruck_desktop_start_key_down;
+static uint8_t starstruck_desktop_start_key_used;
 static volatile uint64_t starstruck_unexpected_irq_count;
 static struct starstruck_keyboard starstruck_keyboard_state;
 static struct starstruck_ps2_controller starstruck_ps2_state;
@@ -2840,6 +2843,7 @@ static void desktop_pointer_event(
         was_visible = starstruck_desktop_manager_state.window_visible;
         was_open = starstruck_desktop_manager_open_apps(
             &starstruck_desktop_manager_state);
+        starstruck_desktop_manager_state.now_ticks = starstruck_timer_ticks;
         changed = starstruck_desktop_manager_handle_pointer(
             &starstruck_desktop_manager_state,
             &starstruck_desktop_layout_state,
@@ -3147,12 +3151,57 @@ static void desktop_keyboard_event(
     const struct starstruck_keyboard_event *event)
 {
     (void)context;
-    if (event == 0 || event->pressed == 0U)
+    if (event == 0)
         return;
 
-    /* Locked: any key unlocks, and does nothing else. */
+    /* Locked: a key press unlocks, and does nothing else. */
     if (starstruck_desktop_locked != 0U) {
-        desktop_unlock();
+        if (event->pressed != 0U)
+            desktop_unlock();
+        return;
+    }
+
+    /*
+     * The Windows key opens or closes the start menu when it is let go,
+     * unless another key was pressed while it was held (a shortcut).
+     */
+    if (starstruck_event_loop_is_start_key(event)) {
+        if (event->pressed != 0U) {
+            if (starstruck_desktop_start_key_down == 0U)
+                starstruck_desktop_start_key_used = 0U;
+            starstruck_desktop_start_key_down = 1U;
+            return;
+        }
+        if (starstruck_desktop_start_key_down != 0U &&
+            starstruck_desktop_start_key_used == 0U &&
+            starstruck_desktop_manager_ready != 0U &&
+            starstruck_desktop_manager_toggle_start(
+                &starstruck_desktop_manager_state,
+                &starstruck_desktop_layout_state)) {
+            starstruck_audio_menu_state.dragging = 0U;
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        starstruck_desktop_start_key_down = 0U;
+        return;
+    }
+    if (event->pressed == 0U)
+        return;
+    if (starstruck_desktop_start_key_down != 0U)
+        starstruck_desktop_start_key_used = 1U;
+
+    /* Alt+F4 closes the focused window, as on Windows. */
+    if (starstruck_event_loop_is_alt_f4(event)) {
+        uint32_t was_open;
+        if (starstruck_desktop_manager_ready == 0U)
+            return;
+        was_open = starstruck_desktop_manager_open_apps(
+            &starstruck_desktop_manager_state);
+        if (starstruck_desktop_manager_close_focused(
+                &starstruck_desktop_manager_state,
+                &starstruck_desktop_layout_state)) {
+            desktop_focus_changed(was_open);
+            starstruck_desktop_redraw_pending = 1U;
+        }
         return;
     }
 

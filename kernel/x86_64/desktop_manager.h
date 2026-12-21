@@ -75,7 +75,21 @@ struct starstruck_desktop_manager {
     uint8_t minimized;
     uint8_t maximized;
     uint8_t dragging;
+    /*
+     * Double-click on a title bar: the kernel keeps `now_ticks` at the
+     * timer's count (100 a second) before each pointer event, and the
+     * last title-bar press is kept here to compare with.
+     */
+    uint64_t now_ticks;
+    uint64_t title_press_ticks;
+    int32_t title_press_x;
+    int32_t title_press_y;
+    uint8_t title_press_valid;
 };
+
+/* Two title-bar presses this close (ticks, pixels) are a double-click. */
+#define STARSTRUCK_DESKTOP_DOUBLE_CLICK_TICKS 50U
+#define STARSTRUCK_DESKTOP_DOUBLE_CLICK_SLOP 4
 
 int starstruck_desktop_manager_init(
     struct starstruck_desktop_manager *manager,
@@ -101,6 +115,31 @@ int starstruck_desktop_manager_end_app(
     struct starstruck_desktop_manager *manager,
     struct starstruck_desktop_layout *layout,
     enum starstruck_desktop_app app);
+
+/*
+ * Maximize the focused window, or put a maximized one back where it was,
+ * as its middle caption button and a title-bar double-click do. Returns 1
+ * when a window changed.
+ */
+int starstruck_desktop_manager_toggle_maximize(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout);
+
+/*
+ * Alt+F4: close the focused window, as its close button does. Returns 1
+ * when a window closed, 0 when none was on screen.
+ */
+int starstruck_desktop_manager_close_focused(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout);
+
+/*
+ * The Windows key: open the start menu, or close it when it is open (the
+ * sound menu closes too). Returns 1, since the screen always changes.
+ */
+int starstruck_desktop_manager_toggle_start(
+    struct starstruck_desktop_manager *manager,
+    struct starstruck_desktop_layout *layout);
 
 /*
  * Alt+Tab: give the focus to the window used before the one on top (a
