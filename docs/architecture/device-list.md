@@ -26,6 +26,7 @@ Rules:
 | Kernel start-up | The interrupt controller (PIC) and the timer (PIT); the PS/2 keyboard and mouse when their checks passed |
 | PCI scan | Every PCI function, named from a short built-in table of known devices (QEMU's and common chips) or else by its PCI class, with no driver |
 | Drivers | Bind themselves to the devices they handle: HD Audio, virtio-blk, virtio-gpu, xHCI (USB) |
+| USB start-up | Every device on the USB controller's own ports, by port number, with its USB ids and product name; keyboards and mice with the USB HID driver, the rest with no driver |
 | After the drivers | The boot display (UEFI GOP framebuffer): running, or ready when the desktop moved to virtio-gpu |
 
 States: `no driver`, `ready` (a driver found and checked it, but it is not
@@ -45,7 +46,8 @@ extern struct starstruck_device_list starstruck_device_list_state;
 struct starstruck_device_entry entry;
 for (uint32_t i = 0; starstruck_device_list_get(&starstruck_device_list_state, i, &entry); ++i) {
     /* entry.name, entry.driver ("" = none), entry.category, entry.state,
-     * entry.bus_kind (PCI or built in), entry.bus/device/function,
+     * entry.bus_kind (PCI, built in or USB), entry.bus/device/function
+     * (for USB: entry.bus is the root port),
      * entry.vendor_id/device_id, entry.class_code/subclass/prog_if */
 }
 ```

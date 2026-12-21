@@ -18,11 +18,30 @@ int starstruck_event_loop_is_alt_tab(
         (event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) == 0U;
 }
 
+int starstruck_event_loop_is_start_key(
+    const struct starstruck_keyboard_event *event)
+{
+    /* Left or right Windows key (E0 5B / E0 5C), pressed or released. */
+    return event != 0 && event->extended != 0U &&
+        (event->scancode == 0x5BU || event->scancode == 0x5CU);
+}
+
+int starstruck_event_loop_is_alt_f4(
+    const struct starstruck_keyboard_event *event)
+{
+    /* Alt+F4 (F4 is set-1 scancode 0x3E), without Ctrl. */
+    return event != 0 && event->extended == 0U && event->scancode == 0x3EU &&
+        (event->modifiers & STARSTRUCK_KEYBOARD_MOD_ALT) != 0U &&
+        (event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) == 0U;
+}
+
 int starstruck_event_loop_is_system_shortcut(
     const struct starstruck_keyboard_event *event)
 {
     return starstruck_event_loop_is_task_manager_key(event) ||
-        starstruck_event_loop_is_alt_tab(event);
+        starstruck_event_loop_is_alt_tab(event) ||
+        starstruck_event_loop_is_start_key(event) ||
+        starstruck_event_loop_is_alt_f4(event);
 }
 
 void starstruck_event_loop_init(

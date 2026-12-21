@@ -126,6 +126,9 @@ static uint8_t starstruck_runtime_page_tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * S
     __attribute__((aligned(4096), section(".bss")));
 
 static volatile uint64_t starstruck_timer_ticks;
+/* The Windows key: held now, and whether another key was pressed with it. */
+static uint8_t starstruck_desktop_start_key_down;
+static uint8_t starstruck_desktop_start_key_used;
 static volatile uint64_t starstruck_unexpected_irq_count;
 static struct starstruck_keyboard starstruck_keyboard_state;
 static struct starstruck_ps2_controller starstruck_ps2_state;
@@ -2980,6 +2983,7 @@ static void desktop_pointer_event(
         was_visible = starstruck_desktop_manager_state.window_visible;
         was_open = starstruck_desktop_manager_open_apps(
             &starstruck_desktop_manager_state);
+        starstruck_desktop_manager_state.now_ticks = starstruck_timer_ticks;
         changed = starstruck_desktop_manager_handle_pointer(
             &starstruck_desktop_manager_state,
             &starstruck_desktop_layout_state,
@@ -3323,12 +3327,13 @@ static void desktop_keyboard_event(
     const struct starstruck_keyboard_event *event)
 {
     (void)context;
-    if (event == 0 || event->pressed == 0U)
+    if (event == 0)
         return;
 
     /* Setup takes every key until it is finished; no shortcuts skip it. */
     if (starstruck_setup_active != 0U) {
-        if (starstruck_setup_key(&starstruck_setup_app, event->ascii,
+        if (event->pressed != 0U &&
+            starstruck_setup_key(&starstruck_setup_app, event->ascii,
                 event->scancode, event->extended, event->modifiers)) {
             if (starstruck_setup_finished(&starstruck_setup_app))
                 setup_finish();
@@ -3337,9 +3342,54 @@ static void desktop_keyboard_event(
         return;
     }
 
-    /* Locked: any key unlocks, and does nothing else. */
+    /* Locked: a key press unlocks, and does nothing else. */
     if (starstruck_desktop_locked != 0U) {
-        desktop_unlock();
+        if (event->pressed != 0U)
+            desktop_unlock();
+        return;
+    }
+
+    /*
+     * The Windows key opens or closes the start menu when it is let go,
+     * unless another key was pressed while it was held (a shortcut).
+     */
+    if (starstruck_event_loop_is_start_key(event)) {
+        if (event->pressed != 0U) {
+            if (starstruck_desktop_start_key_down == 0U)
+                starstruck_desktop_start_key_used = 0U;
+            starstruck_desktop_start_key_down = 1U;
+            return;
+        }
+        if (starstruck_desktop_start_key_down != 0U &&
+            starstruck_desktop_start_key_used == 0U &&
+            starstruck_desktop_manager_ready != 0U &&
+            starstruck_desktop_manager_toggle_start(
+                &starstruck_desktop_manager_state,
+                &starstruck_desktop_layout_state)) {
+            starstruck_audio_menu_state.dragging = 0U;
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        starstruck_desktop_start_key_down = 0U;
+        return;
+    }
+    if (event->pressed == 0U)
+        return;
+    if (starstruck_desktop_start_key_down != 0U)
+        starstruck_desktop_start_key_used = 1U;
+
+    /* Alt+F4 closes the focused window, as on Windows. */
+    if (starstruck_event_loop_is_alt_f4(event)) {
+        uint32_t was_open;
+        if (starstruck_desktop_manager_ready == 0U)
+            return;
+        was_open = starstruck_desktop_manager_open_apps(
+            &starstruck_desktop_manager_state);
+        if (starstruck_desktop_manager_close_focused(
+                &starstruck_desktop_manager_state,
+                &starstruck_desktop_layout_state)) {
+            desktop_focus_changed(was_open);
+            starstruck_desktop_redraw_pending = 1U;
+        }
         return;
     }
 
@@ -3394,6 +3444,44 @@ static void desktop_keyboard_event(
             &starstruck_desktop_layout_state, 0U);
         starstruck_audio_menu_state.dragging = 0U;
         starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+
+    /*
+     * With the start menu open, typing searches it: letters go in the
+     * search box, Up and Down pick a row and Enter starts it. No key
+     * reaches the window behind the menu.
+     */
+    if (starstruck_desktop_layout_state.start_menu_open != 0U &&
+        starstruck_desktop_manager_ready != 0U) {
+        struct starstruck_desktop_layout *layout = &starstruck_desktop_layout_state;
+        int changed = 0;
+        if (event->extended != 0U && event->scancode == 0x48U)
+            changed = starstruck_desktop_start_search_move(layout, -1);
+        else if (event->extended != 0U && event->scancode == 0x50U)
+            changed = starstruck_desktop_start_search_move(layout, 1);
+        else if (event->scancode == 0x1CU) {
+            uint32_t app = starstruck_desktop_start_search_choice(layout);
+            uint32_t was_open = starstruck_desktop_manager_open_apps(
+                &starstruck_desktop_manager_state);
+            if (app != 0U) {
+                (void)starstruck_desktop_layout_set_start_menu_open(layout, 0U);
+                (void)starstruck_desktop_manager_launch_app(
+                    &starstruck_desktop_manager_state, layout,
+                    (enum starstruck_desktop_app)app);
+                desktop_focus_changed(was_open);
+                starstruck_desktop_redraw_pending = 1U;
+            }
+            return;
+        } else if (event->extended == 0U && event->scancode == 0x0EU)
+            changed = starstruck_desktop_start_search_erase(layout);
+        else if (event->extended == 0U && event->ascii != 0U &&
+                 (event->modifiers & (STARSTRUCK_KEYBOARD_MOD_CTRL |
+                                      STARSTRUCK_KEYBOARD_MOD_ALT)) == 0U)
+            changed = starstruck_desktop_start_search_type(layout,
+                (char)event->ascii);
+        if (changed)
+            desktop_add_damage(&layout->start_menu);
         return;
     }
 
@@ -3776,6 +3864,25 @@ static int desktop_input_pending(void)
              starstruck_timer_ticks / 100U));
 }
 
+/*
+ * Keys go to the Terminal only while it is the window in front and no
+ * start menu is open over it (the start menu's search takes them then).
+ */
+static void desktop_sync_terminal_focus(void)
+{
+    uint8_t want;
+    if (starstruck_desktop_manager_ready == 0U)
+        return;
+    want = starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_TERMINAL &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_layout_state.start_menu_open == 0U &&
+        starstruck_desktop_locked == 0U;
+    if (want != starstruck_event_loop_state.terminal_focused)
+        (void)starstruck_event_loop_set_terminal_focus(
+            &starstruck_event_loop_state, want);
+}
+
 static uint64_t desktop_event_task(void *context)
 {
     size_t processed;
@@ -3792,6 +3899,7 @@ static uint64_t desktop_event_task(void *context)
             0);
         /* Anything the events changed in Files or Settings goes to disk. */
         user_data_sync();
+        desktop_sync_terminal_focus();
         /*
          * Typing only changes what is inside the open window, so keys queue
          * a partial redraw of that window. If this step opened, closed or
@@ -4664,6 +4772,16 @@ static __attribute__((noreturn)) void start_desktop_session(
     run_user_irq_return_smoke();
     run_user_xstate_smoke();
 
+    /*
+     * The ring-3 smoke writes through the real write() system call into the
+     * Terminal's output so that path is tested end to end. That text is for
+     * the debug log only, so wipe it before the desktop shows the Terminal.
+     */
+    starstruck_terminal_output_clear(&starstruck_terminal_output_state);
+    if (starstruck_terminal_output_state.count != 0U)
+        kernel_panic("self-test text left in the Terminal");
+    debug_write("STARSTRUCKOS: self-test text cleared from the Terminal\r\n");
+
     if (!starstruck_x64_scheduler_create(
             &starstruck_scheduler_state,
             desktop_event_task,
@@ -4993,6 +5111,9 @@ static void report_device_list(void)
             debug_write_hex_byte(entry.device);
             debug_write(".");
             debug_write_hex_byte(entry.function);
+        } else if (entry.bus_kind == STARSTRUCK_DEVICE_BUS_USB) {
+            debug_write(" | USB port ");
+            debug_write_u64(entry.bus);
         } else {
             debug_write(" | built in");
         }
@@ -6259,6 +6380,212 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
 }
 
 /*
+ * USB start-up (docs/architecture/usb.md, step 2). The register window is
+ * mapped into its own slot (the size comes from the capability registers;
+ * the BAR is never sized), six zeroed DMA pages are lent, and bus mastering
+ * is turned on with the PCI interrupt line masked: the driver polls. When a
+ * keyboard or mouse is kept the controller keeps running with the pages it
+ * uses; every other page is given back. Anything failing means no USB input
+ * and one log line.
+ */
+#define XHCI_MMIO_SLOT 10U
+#define XHCI_MMIO_MAX_BYTES 0x10000U
+#define XHCI_DMA_FIRST_PAGE 16U
+
+static const char *usb_speed_words(uint8_t speed)
+{
+    static const char *const words[] = { "unknown speed", "full speed", "low speed",
+                                         "high speed", "SuperSpeed" };
+
+    return speed < sizeof(words) / sizeof(words[0]) ? words[speed] : "SuperSpeed";
+}
+
+static const char *usb_kind_word(uint8_t kind)
+{
+    static const char *const words[] = { "device", "keyboard", "mouse", "keyboard and mouse",
+                                         "hub", "storage", "input device", "audio" };
+
+    return kind < sizeof(words) / sizeof(words[0]) ? words[kind] : "device";
+}
+
+static uint8_t usb_kind_category(uint8_t kind)
+{
+    switch (kind) {
+    case STARSTRUCK_USB_KIND_KEYBOARD:
+    case STARSTRUCK_USB_KIND_MOUSE:
+    case STARSTRUCK_USB_KIND_KEYBOARD_AND_MOUSE:
+    case STARSTRUCK_USB_KIND_INPUT_OTHER:
+        return STARSTRUCK_DEVICE_INPUT;
+    case STARSTRUCK_USB_KIND_STORAGE:
+        return STARSTRUCK_DEVICE_STORAGE;
+    case STARSTRUCK_USB_KIND_AUDIO:
+        return STARSTRUCK_DEVICE_AUDIO;
+    default:
+        return STARSTRUCK_DEVICE_USB;
+    }
+}
+
+static void debug_write_hex_u16(uint16_t value)
+{
+    debug_write_hex_byte((uint8_t)(value >> 8));
+    debug_write_hex_byte((uint8_t)value);
+}
+
+static void report_usb_devices(const struct starstruck_usb_report *report)
+{
+    uint32_t i;
+
+    for (i = 0U; i < report->listed && i < STARSTRUCK_USB_MAX_LISTED; ++i) {
+        const struct starstruck_usb_report_device *device = &report->devices[i];
+        char name[STARSTRUCK_USB_NAME_MAX];
+        uint32_t j;
+
+        for (j = 0U; j < STARSTRUCK_USB_NAME_MAX; ++j)
+            name[j] = device->name[j];
+        name[STARSTRUCK_USB_NAME_MAX - 1U] = '\0';
+        debug_write("STARSTRUCKOS: USB port ");
+        debug_write_u64(device->port);
+        debug_write(": ");
+        debug_write(usb_kind_word(device->kind));
+        debug_write(" | ");
+        debug_write(name);
+        debug_write(" | ");
+        debug_write_hex_u16(device->vendor_id);
+        debug_write(":");
+        debug_write_hex_u16(device->product_id);
+        debug_write(" | ");
+        debug_write(usb_speed_words(device->speed));
+        debug_write(" | ");
+        debug_write(device_state_word(device->state));
+        debug_write("\r\n");
+        (void)starstruck_device_list_add_usb(&starstruck_device_list_state,
+            usb_kind_category(device->kind), device->port, device->vendor_id,
+            device->product_id, device->class_code, name,
+            device->state != STARSTRUCK_DEVICE_NO_DRIVER ? "USB HID" : "", device->state);
+    }
+}
+
+static void start_xhci_controller(const struct virtio_probe_summary *summary)
+{
+    const struct virtio_probe_function *function = &summary->xhci_function;
+    struct virtio_mmio_mapping registers;
+    struct starstruck_usb_mmio mmio;
+    struct starstruck_usb_report report;
+    uint32_t command_status;
+    uint32_t original_command;
+    uint32_t bytes;
+    uint32_t pages;
+    uint32_t status;
+    uint32_t kept;
+    uint32_t i;
+
+    if (!summary->xhci_have_first)
+        return;
+    registers.physical_page = summary->xhci_register_base;
+    registers.virtual_base = STARSTRUCK_VMM_MMIO_WINDOW_BASE +
+        (uint64_t)XHCI_MMIO_SLOT * VIRTIO_BLK_MMIO_SLOT_SIZE;
+    registers.pages = 0U;
+    if (!starstruck_vmm_map_mmio_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+            registers.physical_page, registers.virtual_base)) {
+        debug_write("STARSTRUCKOS: USB controller registers could not be mapped; USB stays off\r\n");
+        return;
+    }
+    registers.pages = 1U;
+    bytes = starstruck_rust_xhci_register_bytes(registers.virtual_base, XHCI_MMIO_MAX_BYTES);
+    pages = (bytes + (uint32_t)STARSTRUCK_VMM_PAGE_SIZE - 1U) / (uint32_t)STARSTRUCK_VMM_PAGE_SIZE;
+    for (i = 1U; i < pages; ++i) {
+        if (!starstruck_vmm_map_mmio_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+                registers.physical_page + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE,
+                registers.virtual_base + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE)) {
+            unmap_virtio_region(&registers);
+            debug_write("STARSTRUCKOS: USB controller registers could not be mapped; USB stays off\r\n");
+            return;
+        }
+        registers.pages = i + 1U;
+    }
+
+    for (i = 0U; i < sizeof(mmio); ++i)
+        ((uint8_t *)&mmio)[i] = 0U;
+    mmio.registers = registers.virtual_base;
+    mmio.register_bytes = registers.pages * (uint32_t)STARSTRUCK_VMM_PAGE_SIZE;
+    for (i = 0U; i < STARSTRUCK_USB_MAX_PAGES; ++i) {
+        mmio.page_virtual[i] = VIRTIO_BLK_DMA_WINDOW +
+            (uint64_t)(XHCI_DMA_FIRST_PAGE + i) * STARSTRUCK_VMM_PAGE_SIZE;
+        if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+                &starstruck_physical_memory, mmio.page_virtual[i], &mmio.page_physical[i]))
+            break;
+        mmio.page_count = i + 1U;
+    }
+
+    if (!starstruck_pci_read(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, &command_status))
+        kernel_panic("unable to read USB controller PCI command register");
+    original_command = command_status & 0xFFFFU;
+    /* The upper half is the status register (write-1-to-clear): write zeros. */
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET,
+            original_command | PCI_COMMAND_MEMORY_SPACE | PCI_COMMAND_BUS_MASTER |
+                PCI_COMMAND_INTX_DISABLE))
+        kernel_panic("unable to enable USB controller bus mastering");
+
+    for (i = 0U; i < sizeof(report); ++i)
+        ((uint8_t *)&report)[i] = 0U;
+    status = starstruck_rust_usb_start(&mmio, &report);
+
+    /* Not running: bus mastering off again, so it can no longer DMA. */
+    if (report.running == 0U &&
+        !starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, original_command))
+        kernel_panic("unable to restore USB controller PCI command register");
+    kept = report.pages_used < mmio.page_count ? report.pages_used : mmio.page_count;
+    for (i = kept; i < mmio.page_count; ++i) {
+        if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory, &starstruck_physical_memory,
+                mmio.page_physical[i], mmio.page_virtual[i]))
+            kernel_panic("unable to release USB DMA page");
+    }
+    /* Running: the window stays mapped for the rest of the run (slot 10 is USB's). */
+    if (report.running == 0U && kept == 0U)
+        unmap_virtio_region(&registers);
+    if (kept != 0U && report.running == 0U)
+        debug_write("STARSTRUCKOS: USB controller did not stop; its pages are withheld\r\n");
+
+    (void)starstruck_device_list_bind(&starstruck_device_list_state, function->bus,
+        function->device, function->function, "XHCI",
+        status != STARSTRUCK_USB_START_OK ? STARSTRUCK_DEVICE_ERROR
+        : report.running != 0U ? STARSTRUCK_DEVICE_RUNNING : STARSTRUCK_DEVICE_READY);
+    if (status != STARSTRUCK_USB_START_OK) {
+        debug_write("STARSTRUCKOS: USB controller start-up stopped (error ");
+        debug_write_u64(status);
+        debug_write("); USB stays off\r\n");
+        return;
+    }
+    debug_write("STARSTRUCKOS: USB controller started: xHCI ");
+    debug_write_u64(report.version >> 8);
+    debug_write(".");
+    debug_write_u64((report.version >> 4) & 0xFU);
+    debug_write("; ports ");
+    debug_write_u64(report.max_ports);
+    debug_write("; devices found ");
+    debug_write_u64(report.connected);
+    debug_write("; keyboards and mice ");
+    debug_write_u64(report.hid_devices);
+    debug_write("; failed ");
+    debug_write_u64(report.failed_ports);
+    if (report.failed_ports != 0U) {
+        debug_write(" (last error ");
+        debug_write_u64(report.detail);
+        debug_write(")");
+    }
+    debug_write("; RAM ");
+    debug_write_u64((uint64_t)kept * 4U);
+    debug_write(" KiB");
+    if (report.firmware_handoff != 0U)
+        debug_write("; taken over from the firmware");
+    debug_write("\r\n");
+    report_usb_devices(&report);
+}
+
+/*
  * Read-only PCI scan. It reads vendor, class and capability registers only:
  * no command-register writes, no BAR sizing, no bus mastering and no device
  * initialization. After the scan, the virtio-blk smoke tests run on at most
@@ -6591,6 +6918,7 @@ static void probe_virtio_devices(void)
     debug_write("STARSTRUCKOS: USB xHCI controllers: ");
     debug_write_u64(summary.xhci_controllers);
     debug_write("\r\n");
+    start_xhci_controller(&summary);
     if (summary.virtio_gpu_devices != 0U) {
         debug_write("STARSTRUCKOS: virtio-gpu devices: ");
         debug_write_u64(summary.virtio_gpu_devices);

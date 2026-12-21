@@ -221,7 +221,7 @@ test-key-list: | $(BUILD)
 		nm -u $(BUILD)/key_list_combined.o; \
 		echo "key list checks must not depend on outside symbols"; exit 1; fi
 
-$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/frame_metadata.h boot/uefi/boot_signature.h boot/uefi/trusted_keys.h boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
+$(BUILD)/uefi-main.o: boot/uefi/main.c boot/uefi/config.h boot/uefi/elf64.h boot/uefi/memory_map.h boot/uefi/boot_info_builder.h boot/uefi/x64_stack.h boot/uefi/pe_sections.h boot/uefi/x64_handoff_map.h boot/uefi/x64_paging.h boot/uefi/x64_transition.h boot/uefi/framebuffer.h boot/uefi/gop.h boot/uefi/boot_menu.h boot/uefi/frame_metadata.h boot/uefi/boot_signature.h boot/uefi/trusted_keys.h boot/state/boot_verify.h boot/state/boot_manifest.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -Iboot/state -c $< -o $@
 
 # Boot signature checks (docs/security/CRYPTO_DECISION.md, BOOT_MANIFEST.md).
@@ -343,6 +343,18 @@ $(BUILD)/uefi-framebuffer.o: boot/uefi/framebuffer.c boot/uefi/framebuffer.h boo
 $(BUILD)/uefi-gop.o: boot/uefi/gop.c boot/uefi/gop.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(UEFI_CFLAGS) -Iboot/include -Iboot/uefi -c $< -o $@
 
+# Boot menu items and drawing (desktop heading font); host-tested below.
+$(BUILD)/uefi-boot-menu.o: boot/uefi/boot_menu.c boot/uefi/boot_menu.h boot/uefi/config.h kernel/x86_64/font.h kernel/x86_64/font_atlas.h | $(BUILD)
+	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -c $< -o $@
+
+.PHONY: test-uefi-boot-menu
+test: test-uefi-boot-menu
+test-uefi-boot-menu: | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-Iboot/uefi boot/uefi/config.c boot/uefi/boot_menu.c boot/uefi/boot_menu_test.c \
+		-o $(BUILD)/uefi_boot_menu_test
+	$(BUILD)/uefi_boot_menu_test
+
 $(BUILD)/uefi-transition.o: boot/uefi/x64_transition.S | $(BUILD)
 	as --64 $< -o $@
 
@@ -351,7 +363,7 @@ $(BUILD)/uefi-x64-handoff-map.o: boot/uefi/x64_handoff_map.c boot/uefi/x64_hando
 
 # Every loader object except the generated trusted-key table, so test builds
 # can link the same loader with a throwaway key.
-UEFI_LOADER_OBJS := $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-transition.o \
+UEFI_LOADER_OBJS := $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-boot-menu.o $(BUILD)/uefi-transition.o \
                     $(BUILD)/uefi-boot-signature.o $(BUILD)/uefi-boot-verify.o $(BUILD)/uefi-boot-manifest.o $(BUILD)/uefi-monocypher.o $(BUILD)/uefi-monocypher-ed25519.o
 
 $(BUILD)/starstruck-uefi.so: $(UEFI_LOADER_OBJS) $(BUILD)/uefi-trusted-keys.o
@@ -575,7 +587,7 @@ test-x64-xstate: | $(BUILD)
 		-o $(BUILD)/x64_xstate_test
 	$(BUILD)/x64_xstate_test
 
-$(BUILD)/rust-kernel-host.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs rust/kernel/src/handle_table.rs rust/kernel/src/channel.rs rust/kernel/src/setup_ffi.rs rust/kernel/src/setup_flow.rs rust/kernel/src/account_names.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs rust/kernel/src/drivers/*.rs rust/kernel/src/audio/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
+$(BUILD)/rust-kernel-host.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs rust/kernel/src/handle_table.rs rust/kernel/src/channel.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs rust/kernel/src/drivers/*.rs rust/kernel/src/audio/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
 	cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu --release
 	cp rust/target/x86_64-unknown-linux-gnu/release/libstarstruck_kernel.a $@
 
@@ -731,7 +743,9 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/setup_screen.h kernel/x86_64/task_manager_app.h kernel/x86_64/calculator_app.h kernel/x86_64/notepad_app.h kernel/x86_64/terminal_app.h kernel/x86_64/explorer_app.h kernel/x86_64/audio_engine.h kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/sound_page.h kernel/x86_64/update_source.h kernel/x86_64/updates_page.h kernel/x86_64/security_source.h kernel/x86_64/security_page.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/user_data.h kernel/x86_64/user_data_disk.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h kernel/x86_64/hda_probe.h kernel/x86_64/device_list.h | $(BUILD)
+# USB driver header (docs/architecture/usb.md), listed apart to keep merges simple.
+$(BUILD)/kernel64.o: kernel/x86_64/usb.h
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/calculator_app.h kernel/x86_64/notepad_app.h kernel/x86_64/terminal_app.h kernel/x86_64/explorer_app.h kernel/x86_64/audio_engine.h kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/sound_page.h kernel/x86_64/update_source.h kernel/x86_64/updates_page.h kernel/x86_64/security_source.h kernel/x86_64/security_page.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/user_data.h kernel/x86_64/user_data_disk.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h kernel/x86_64/hda_probe.h kernel/x86_64/device_list.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-compositor: | $(BUILD)
@@ -742,7 +756,7 @@ test-x64-compositor: | $(BUILD)
 		-o $(BUILD)/x64_compositor_test
 	$(BUILD)/x64_compositor_test
 
-$(BUILD)/kernel64-renderer2d.o: kernel/x86_64/renderer2d.c kernel/x86_64/renderer2d.h kernel/x86_64/font.h kernel/x86_64/font_atlas.h kernel/x86_64/mascot.h kernel/x86_64/desktop_layout.h kernel/x86_64/terminal_output.h kernel/x86_64/vfs.h kernel/x86_64/explorer_paging.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
+$(BUILD)/kernel64-renderer2d.o: kernel/x86_64/renderer2d.c kernel/x86_64/renderer2d.h kernel/x86_64/desktop_apps.h kernel/x86_64/font.h kernel/x86_64/font_atlas.h kernel/x86_64/mascot.h kernel/x86_64/desktop_layout.h kernel/x86_64/terminal_output.h kernel/x86_64/vfs.h kernel/x86_64/explorer_paging.h boot/uefi/framebuffer.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-renderer2d: | $(BUILD)
@@ -796,7 +810,7 @@ $(BUILD)/kernel64-terminal-output.o: kernel/x86_64/terminal_output.c kernel/x86_
 $(BUILD)/kernel64-event-loop.o: kernel/x86_64/event_loop.c kernel/x86_64/event_loop.h kernel/x86_64/terminal.h kernel/x86_64/pointer.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/kernel64-desktop-layout.o: kernel/x86_64/desktop_layout.c kernel/x86_64/desktop_layout.h | $(BUILD)
+$(BUILD)/kernel64-desktop-layout.o: kernel/x86_64/desktop_layout.c kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_apps.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
 $(BUILD)/kernel64-explorer-paging.o: kernel/x86_64/explorer_paging.c kernel/x86_64/explorer_paging.h | $(BUILD)
@@ -806,7 +820,8 @@ $(BUILD)/kernel64-desktop-manager.o: kernel/x86_64/desktop_manager.c kernel/x86_
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
 $(BUILD)/kernel64-settings-app.o: kernel/x86_64/settings_app.c kernel/x86_64/settings_app.h kernel/x86_64/mascot.h kernel/x86_64/renderer2d.h kernel/x86_64/desktop_layout.h boot/include/boot_info.h | $(BUILD)
-	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $(BUILD)/kernel64-settings-app-only.o
+	$(LD) -r $(BUILD)/kernel64-settings-app-only.o $(BUILD)/kernel64-setup-screen.o -o $@
 
 # Settings app (docs/architecture/builtin-apps.md): host tests. Added to
 # `test` with its own rule line so the shared target lists stay untouched.
@@ -819,8 +834,14 @@ test-x64-settings-app: | $(BUILD)
 		kernel/tests/settings_app_test.c -o $(BUILD)/x64_settings_app_test
 	$(BUILD)/x64_settings_app_test
 
+# First-boot setup screens (security area). Linked into the Settings app's
+# object with `ld -r`, and its extra prerequisites listed on their own rule
+# lines, so the long shared kernel link and dependency lines stay untouched.
 $(BUILD)/kernel64-setup-screen.o: kernel/x86_64/setup_screen.c kernel/x86_64/setup_screen.h kernel/x86_64/settings_app.h kernel/x86_64/renderer2d.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
+$(BUILD)/kernel64.o: kernel/x86_64/setup_screen.h
+$(BUILD)/kernel64-settings-app.o: $(BUILD)/kernel64-setup-screen.o
+$(BUILD)/rust-kernel-host.a $(BUILD)/rust-xstate.a: rust/kernel/src/setup_ffi.rs rust/kernel/src/setup_flow.rs rust/kernel/src/account_names.rs
 
 # First-boot setup screens (docs/security/FIRST_BOOT_SETUP.md): host tests,
 # with the Rust flow and name rules linked in. Own rule line, as above.
@@ -990,7 +1011,7 @@ $(BUILD)/kernel64-task-manager.o: kernel/x86_64/task_manager.c kernel/x86_64/tas
 $(BUILD)/kernel64-xstate.o: kernel/x86_64/xstate.c kernel/x86_64/xstate.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_XSTATE_FREESTANDING -Ikernel/x86_64 -c $< -o $@
 
-$(BUILD)/rust-xstate.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs rust/kernel/src/handle_table.rs rust/kernel/src/channel.rs rust/kernel/src/setup_ffi.rs rust/kernel/src/setup_flow.rs rust/kernel/src/account_names.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs rust/kernel/src/drivers/*.rs rust/kernel/src/audio/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
+$(BUILD)/rust-xstate.a: rust/Cargo.toml rust/Cargo.lock rust/kernel/Cargo.toml rust/kernel/src/lib.rs rust/kernel/src/ffi.rs rust/kernel/src/xstate.rs rust/kernel/src/task_context.rs rust/kernel/src/task_manager.rs rust/kernel/src/task_runtime.rs rust/kernel/src/kernel_stack_backing.rs rust/kernel/src/kernel_stack.rs rust/kernel/src/virtual_range.rs rust/kernel/src/syscall_args.rs rust/kernel/src/handle_table.rs rust/kernel/src/channel.rs $(wildcard rust/kernel/src/storage/*.rs rust/kernel/src/virtio/*.rs rust/kernel/src/drivers/*.rs rust/kernel/src/audio/*.rs) rust-toolchain.toml .cargo/config.toml | $(BUILD)
 	cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-none --release
 	cp rust/target/x86_64-unknown-none/release/libstarstruck_kernel.a $@
 
@@ -1062,8 +1083,8 @@ $(BUILD)/kernel64-task-runtime.o: kernel/x86_64/task_runtime.c kernel/x86_64/tas
 $(BUILD)/kernel64-scheduler.o: kernel/x86_64/scheduler.c kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/task_runtime.h kernel/x86_64/tss.h kernel/x86_64/address_space.h kernel/x86_64/vmm.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_SCHEDULER_FREESTANDING -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-setup-screen.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/kernel64-user-data.o $(BUILD)/rust-xstate.a kernel/x86_64/linker.ld
-	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-setup-screen.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/kernel64-user-data.o $(BUILD)/rust-xstate.a
+$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/kernel64-user-data.o $(BUILD)/rust-xstate.a kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/kernel64-user-data.o $(BUILD)/rust-xstate.a
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -1169,6 +1190,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCK UEFI: page tables constructed and validated" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: page tables constructed and validated"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: kernel stack reserved with guard page" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: kernel stack reserved with guard page"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: boot menu displayed" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: boot menu displayed"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCK UEFI: boot menu lists 2 start entries" $(BUILD)/uefi-debug.log || { echo "Boot menu did not list both starstruck.conf entries (StarstruckOS and Recovery)"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCK UEFI: boot menu drawn with graphics; text zoom [1-3]" $(BUILD)/uefi-debug.log || { echo "Boot menu was not drawn with large graphics text"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: ExitBootServices succeeded" $(BUILD)/uefi-debug.log || { echo "ExitBootServices did not succeed"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: boot signature UNVERIFIED: no boot manifest found; starting anyway because enforcement is off" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: unverified boot warning"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCK UEFI: boot menu timeout; default entry selected" $(BUILD)/uefi-debug.log || { echo "Missing UEFI marker: STARSTRUCK UEFI: boot menu timeout; default entry selected"; cat $(BUILD)/uefi-debug.log; exit 1; }
@@ -1193,7 +1216,12 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: device: sound | INTEL ICH9 HD AUDIO | PCI [0-9A-F:.]* | driver HD AUDIO | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the sound card"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: USB xHCI controller discovered at [0-9A-F:.]*: QEMU XHCI USB CONTROLLER; registers at 0x[0-9A-F]*" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB xHCI controller discovered"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: USB xHCI controllers: 1" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB xHCI controller count"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: device: usb | QEMU XHCI USB CONTROLLER | PCI [0-9A-F:.]* | driver XHCI | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the USB controller"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: USB controller started: xHCI 1.0; ports 8; devices found 2; keyboards and mice 2; failed 0; RAM 16 KiB" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB controller started"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: USB port [0-9]*: keyboard | QEMU USB KEYBOARD | 0627:0001 | [a-z]* speed | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB keyboard found"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: USB port [0-9]*: mouse | QEMU USB MOUSE | 0627:0001 | [a-z]* speed | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: USB mouse found"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: usb | QEMU XHCI USB CONTROLLER | PCI [0-9A-F:.]* | driver XHCI | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the USB controller"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: input | QEMU USB KEYBOARD | USB port [0-9]* | driver USB HID | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the USB keyboard"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: input | QEMU USB MOUSE | USB port [0-9]* | driver USB HID | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the USB mouse"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: storage | VIRTIO BLOCK DEVICE | PCI [0-9A-F:.]* | driver VIRTIO-BLK | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the virtio disks"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: bridge | Q35 HOST BRIDGE | PCI 00:00.00 | driver none | no driver" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the host bridge"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: device: system | PROGRAMMABLE INTERVAL TIMER | built in | driver PIT | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the timer"; cat $(BUILD)/uefi-debug.log; exit 1; }
@@ -1265,6 +1293,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: scheduler CR3 and TSS smoke test passed" $(BUILD)/uefi-debug.log || { echo "Missing private address-space CR3/TSS smoke marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring3 syscall smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user-mode syscall write output"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing ring-3 entry, yield, exit, or cleanup marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: self-test text cleared from the Terminal" $(BUILD)/uefi-debug.log || { echo "Self-test text was not cleared from the user's Terminal"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: two-program channel smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing two-program channel marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 user page-fault containment smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user page-fault containment marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 hardware IRQ0 return and cleanup smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing ring-3 hardware IRQ return marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
@@ -1372,6 +1401,12 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	python3 scripts/test-uefi-keyboard.py --ovmf-code "$$OVMF_CODE" \
 		--ovmf-vars $(BUILD)/OVMF_VARS_KEYBOARD.fd --esp $(BUILD)/uefi-esp.img \
 		--debug-log $(BUILD)/uefi-keyboard-debug.log
+	@OVMF_CODE="$$(cat $(BUILD)/OVMF_CODE_PATH)"; \
+	mcopy -o -i $(BUILD)/uefi-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
+	cp $(BUILD)/OVMF_VARS.fd $(BUILD)/OVMF_VARS_KEYBOARD.fd; \
+	python3 scripts/test-uefi-keyboard.py --scenario recovery --ovmf-code "$$OVMF_CODE" \
+		--ovmf-vars $(BUILD)/OVMF_VARS_KEYBOARD.fd --esp $(BUILD)/uefi-esp.img \
+		--debug-log $(BUILD)/uefi-keyboard-recovery-debug.log
 
 # Run the desktop in QEMU with a disk for saved work. The disk image
 # ($(USER_DATA_IMG), outside build/ so `make clean` keeps it) is made the first

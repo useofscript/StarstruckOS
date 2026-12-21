@@ -1,7 +1,8 @@
 # USB: keyboards and mice through xHCI
 
-Status: design and step 1 (discovery) on `main`, Dec 21, 2026. QEMU only;
-no real USB controller has been driven.
+Status: steps 1, 2 and 4 (discovery, start-up and finding devices, device
+list) on `main`, Dec 21, 2026. QEMU only; no real USB controller has been
+driven.
 
 ## Why
 
@@ -50,19 +51,26 @@ PCI scan (kernel.c) and the device list
    register window from BAR0. Nothing is written. The controller shows in the
    device list as `ready`. Code: `rust/kernel/src/drivers/xhci.rs`,
    `kernel/x86_64/usb.h`.
-2. **Controller start-up and enumeration**: take the controller from the
+2. **Controller start-up and enumeration** (done): take the controller from the
    firmware (the "BIOS handoff"), reset it, set up the command ring, one
    event ring and the device context table, start it, and look at every root
    port. For each device found: reset the port, enable a slot, give the
    device an address, read its device and configuration descriptors and
    choose its configuration. Keyboards and mice that offer the HID boot
    protocol are kept; everything else is listed in the device list with no
-   driver.
+   driver and its slot is given back. Code:
+   `rust/kernel/src/drivers/xhci_controller.rs` (rings, commands, ports,
+   control transfers), `usb_device.rs` (descriptors, enumeration) and
+   `usb_host.rs` (start-up for the kernel, the report it logs). Host tests run
+   it all against an in-memory controller (`xhci_fake.rs`) that keeps QEMU's
+   own checks. The boot test checks that QEMU's keyboard and mouse are found.
 3. **Input**: put the keyboard and mouse into boot protocol, configure their
    interrupt endpoints and keep one transfer waiting on each. A small poll
    (below) turns finished transfers into scancodes and mouse events.
-4. **Device list**: each USB device gets its own line (category input or
-   USB, bus kind USB, root port number, USB vendor and product ids).
+4. **Device list** (done): each USB device gets its own line (category input or
+   USB, bus kind USB, root port number, USB vendor and product ids), named
+   from the device's own product string. The controller shows as
+   `running` while a keyboard or mouse is kept.
 
 ## Interrupts or polling
 

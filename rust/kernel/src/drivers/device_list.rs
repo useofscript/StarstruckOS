@@ -35,6 +35,9 @@ pub const CATEGORY_OTHER: u8 = 8;
 pub const BUS_PCI: u8 = 0;
 /// Not on PCI: legacy chips and what the firmware handed over.
 pub const BUS_BUILT_IN: u8 = 1;
+/// On a USB controller's root port: `bus` is the port number, `vendor_id`
+/// and `device_id` are the USB ids and `class` is the USB class.
+pub const BUS_USB: u8 = 2;
 
 // What its driver is doing (`DeviceEntry::state`).
 pub const STATE_NO_DRIVER: u8 = 0;
@@ -51,7 +54,8 @@ pub const STATE_ERROR: u8 = 3;
 pub struct DeviceEntry {
     pub category: u8,
     pub bus_kind: u8,
-    /// PCI bus, device and function (0 for built-in devices).
+    /// PCI bus, device and function (0 for built-in devices; the root port
+    /// number in `bus` for USB devices).
     pub bus: u8,
     pub device: u8,
     pub function: u8,
@@ -255,6 +259,38 @@ impl DeviceList {
         self.push(entry)
     }
 
+    /// Adds a device on root port `port` of a USB controller. False when the
+    /// table is full or `category` or `state` is out of range.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_usb(
+        &mut self,
+        category: u8,
+        port: u8,
+        vendor_id: u16,
+        product_id: u16,
+        class: u8,
+        name: &[u8],
+        driver: &[u8],
+        state: u8,
+    ) -> bool {
+        if category > CATEGORY_OTHER || state > STATE_ERROR {
+            return false;
+        }
+        let mut entry = DeviceEntry {
+            category,
+            bus_kind: BUS_USB,
+            bus: port,
+            class,
+            vendor_id,
+            device_id: product_id,
+            state,
+            ..DeviceEntry::EMPTY
+        };
+        copy_name(&mut entry.name, name);
+        copy_name(&mut entry.driver, driver);
+        self.push(entry)
+    }
+
     /// Records that `driver` is bound to the PCI function at bus, device,
     /// function, and what it is doing. False when no such device is listed
     /// or `state` is out of range.
@@ -370,6 +406,35 @@ pub unsafe extern "C" fn starstruck_device_list_add_built_in(
     c_int::from(list.add_built_in(category, name, driver, state))
 }
 
+/// C entry point for [`DeviceList::add_usb`].
+///
+/// # Safety
+///
+/// As for [`starstruck_device_list_add_built_in`].
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn starstruck_device_list_add_usb(
+    list: *mut DeviceList,
+    category: u8,
+    port: u8,
+    vendor_id: u16,
+    product_id: u16,
+    class: u8,
+    name: *const u8,
+    driver: *const u8,
+    state: u8,
+) -> c_int {
+    // SAFETY: forwarded caller contract.
+    let Some(list) = (unsafe { list.as_mut() }) else {
+        return REFUSED;
+    };
+    // SAFETY: forwarded caller contract.
+    let (name, driver) = unsafe { (c_text(name, NAME_MAX), c_text(driver, DRIVER_MAX)) };
+    c_int::from(list.add_usb(
+        category, port, vendor_id, product_id, class, name, driver, state,
+    ))
+}
+
 /// C entry point for [`DeviceList::bind`].
 ///
 /// # Safety
@@ -458,6 +523,64 @@ mod tests {
             ]
         );
         assert_eq!(list.count_category(CATEGORY_DISPLAY), 2);
+        assert_eq!(list.count_category(CATEGORY_USB), 1);
+    }
+
+    #[test]
+    fn usb_devices_are_listed_by_port() {
+        let mut list = qemu_list();
+        assert!(list.add_usb(
+            CATEGORY_INPUT,
+            3,
+            0x0627,
+            0x0001,
+            3,
+            b"QEMU USB Keyboard",
+            b"USB HID",
+            STATE_RUNNING
+        ));
+        assert!(!list.add_usb(9, 1, 0, 0, 0, b"X", b"", STATE_READY));
+        assert!(!list.add_usb(CATEGORY_USB, 1, 0, 0, 0, b"X", b"", 4));
+        let keyboard = list.as_slice()[5];
+        assert_eq!(keyboard.bus_kind, BUS_USB);
+        assert_eq!(keyboard.bus, 3);
+        assert_eq!((keyboard.vendor_id, keyboard.device_id), (0x0627, 0x0001));
+        assert_eq!(keyboard.name_str(), "QEMU USB KEYBOARD");
+        assert_eq!(keyboard.driver_str(), "USB HID");
+        // A USB device is never mistaken for the PCI function at 3:0.0.
+        assert!(!list.bind(3, 0, 0, b"X", STATE_READY));
+        // SAFETY: valid list and strings.
+        unsafe {
+            assert_eq!(
+                starstruck_device_list_add_usb(
+                    &mut list,
+                    CATEGORY_USB,
+                    5,
+                    0x0781,
+                    0x5581,
+                    8,
+                    c"Ultra USB 3.0".as_ptr().cast(),
+                    core::ptr::null(),
+                    STATE_NO_DRIVER
+                ),
+                DONE
+            );
+            assert_eq!(
+                starstruck_device_list_add_usb(
+                    core::ptr::null_mut(),
+                    CATEGORY_USB,
+                    5,
+                    0,
+                    0,
+                    0,
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    STATE_NO_DRIVER
+                ),
+                REFUSED
+            );
+        }
+        assert_eq!(list.as_slice()[6].name_str(), "ULTRA USB 3.0");
         assert_eq!(list.count_category(CATEGORY_USB), 1);
     }
 

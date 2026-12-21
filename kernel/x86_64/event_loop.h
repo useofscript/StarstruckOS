@@ -69,13 +69,20 @@ int starstruck_event_loop_set_pointer_handler(
  */
 /*
  * Keys that reach the desktop's keyboard handler even while the terminal
- * has focus: Ctrl+Shift+Esc for Task Manager and Alt+Tab to switch windows.
+ * has focus: Ctrl+Shift+Esc for Task Manager, Alt+Tab to switch windows,
+ * the Windows key for the start menu and Alt+F4 to close a window.
  */
 int starstruck_event_loop_is_system_shortcut(
     const struct starstruck_keyboard_event *event);
 int starstruck_event_loop_is_task_manager_key(
     const struct starstruck_keyboard_event *event);
 int starstruck_event_loop_is_alt_tab(
+    const struct starstruck_keyboard_event *event);
+/* The Windows key (either one), pressed or released. */
+int starstruck_event_loop_is_start_key(
+    const struct starstruck_keyboard_event *event);
+/* Alt+F4, which closes the focused window. */
+int starstruck_event_loop_is_alt_f4(
     const struct starstruck_keyboard_event *event);
 
 size_t starstruck_event_loop_step(
