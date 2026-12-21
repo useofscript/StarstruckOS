@@ -4589,12 +4589,16 @@ static void run_spawn_syscall_smoke(void)
     __asm__ __volatile__("cli" : : : "memory");
     for (;;) {
         /* Either the kernel or the parent's wait may reap the child first. */
+        uint64_t status_now = 0U;
         int32_t reaped = starstruck_x64_spawn_reap_exited(
-            &starstruck_spawner_state, &child_id, &child_status);
+            &starstruck_spawner_state, &child_id, &status_now);
         if (reaped < 0)
             kernel_panic("spawn system call smoke could not reap the child");
-        if (reaped == 1)
+        if (reaped == 1) {
+            /* Later calls report 0; keep the status from the reap itself. */
             child_reaped = 1;
+            child_status = status_now;
+        }
         if (starstruck_x64_scheduler_get_exit_status(
                 &starstruck_scheduler_state, starstruck_user_xstate_a_task_id,
                 &parent_status))
@@ -4636,6 +4640,11 @@ static void run_spawn_syscall_smoke(void)
         debug_write_u64(parent_status);
         debug_write(", child status ");
         debug_write_u64(child_status);
+        debug_write(", kernel reaped child ");
+        debug_write_u64((uint64_t)child_reaped);
+        debug_write(", children left ");
+        debug_write_u64(starstruck_x64_spawn_live_children(
+            &starstruck_spawner_state));
         debug_write("\r\n");
         kernel_panic("spawn system call smoke exchange or cleanup failed");
     }
