@@ -154,6 +154,8 @@ const KNOWN: &[(u16, u16, u8, &str)] = &[
     (0x1AF4, 0x1050, CATEGORY_DISPLAY, "VIRTIO GPU"),
     (0x1AF4, 0x1052, CATEGORY_INPUT, "VIRTIO INPUT"),
     (0x1AF4, 0x1059, CATEGORY_AUDIO, "VIRTIO SOUND"),
+    (0x1B36, 0x000D, CATEGORY_USB, "QEMU XHCI USB CONTROLLER"),
+    (0x1033, 0x0194, CATEGORY_USB, "NEC XHCI USB CONTROLLER"),
 ];
 
 /// Category and name from the PCI class, for devices not in [`KNOWN`].

@@ -25,7 +25,7 @@ Rules:
 | --- | --- |
 | Kernel start-up | The interrupt controller (PIC) and the timer (PIT); the PS/2 keyboard and mouse when their checks passed |
 | PCI scan | Every PCI function, named from a short built-in table of known devices (QEMU's and common chips) or else by its PCI class, with no driver |
-| Drivers | Bind themselves to the devices they handle: HD Audio, virtio-blk, virtio-gpu |
+| Drivers | Bind themselves to the devices they handle: HD Audio, virtio-blk, virtio-gpu, xHCI (USB) |
 | After the drivers | The boot display (UEFI GOP framebuffer): running, or ready when the desktop moved to virtio-gpu |
 
 States: `no driver`, `ready` (a driver found and checked it, but it is not

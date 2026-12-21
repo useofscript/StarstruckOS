@@ -43,23 +43,24 @@ static void hover_diff(const uint32_t *a, const uint32_t *b,
 
 /* The desktop as the kernel draws it, with the window and menu from layout. */
 /*
- * A window whose text changes as keys are typed: File Explorer's status
- * line, as when renaming a file. (The Terminal draws its own text in
- * terminal_app.c, so the shared window code cannot show it changing.)
+ * A window whose text changes as keys are typed: the Browser's address
+ * bar. (File Explorer and the Terminal draw their own bodies in
+ * explorer_app.c and terminal_app.c, so the shared window code cannot
+ * show their text changing.)
  */
 static void typed_scene(struct starstruck_renderer2d *r,
     const struct starstruck_desktop_layout *layout,
     const char *input, const char *output)
 {
     (void)output;
-    starstruck_renderer2d_desktop_taskbar_hover(r, 1U, 0U,
+    starstruck_renderer2d_desktop_taskbar_hover(r, 1U << 1, 1U,
         STARSTRUCK_DESKTOP_DOCK_SLOTS);
     starstruck_renderer2d_app_window(
         r, layout->window.x, layout->window.y,
-        layout->window.width, layout->window.height, 1U,
+        layout->window.width, layout->window.height, 2U,
         "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
-        input, "", 0, "",
-        0, 0, 0, 0U, 0U);
+        "", "", 0, "",
+        input, "Start page", "", 0U, 1U);
     starstruck_renderer2d_start_menu(r, layout);
 }
 
@@ -95,18 +96,18 @@ static void check_window_typing(uint32_t *full, uint32_t *part,
     assert(starstruck_desktop_layout_init(&layout, fb->width, fb->height));
     assert(starstruck_desktop_layout_set_start_menu_open(&layout, menu_open));
     assert(starstruck_desktop_layout_set_window(&layout, x, y, width, height));
-    typed_scene(&rp, &layout, "Rename: no", "");
+    typed_scene(&rp, &layout, "about:he", "");
     damage = layout.window;
     assert(starstruck_desktop_expand_damage(&layout, &damage));
     starstruck_renderer2d_set_clip(&rp, damage.x, damage.y,
         damage.width, damage.height);
-    typed_scene(&rp, &layout, "Rename: notes.txt", "");
+    typed_scene(&rp, &layout, "about:help", "");
     starstruck_renderer2d_clear_clip(&rp);
-    typed_scene(&rf, &layout, "Rename: no", "");
+    typed_scene(&rf, &layout, "about:he", "");
     for (i = 0U; i < fb->width * fb->height; ++i)
         if (part[i] != full[i]) ++differ;
     assert(differ != 0U); /* the new text really changed some pixels */
-    typed_scene(&rf, &layout, "Rename: notes.txt", "");
+    typed_scene(&rf, &layout, "about:help", "");
     for (i = 0U; i < fb->width * fb->height; ++i) assert(part[i] == full[i]);
 }
 
