@@ -26,10 +26,17 @@
 //! [`FsError::NeedsCheck`], and one using features the replay does not
 //! know as [`FsError::Unsupported`].
 //!
+//! Small files, directories and links kept inside their inode
+//! (`inline_data`) are read: their bytes, or a directory's entries after
+//! its parent's number, start in `i_block` and continue in the inode's
+//! `system.data` extended attribute. Encrypted files, directories and
+//! links (`fscrypt`) are listed but refused as [`FsError::Unsupported`]
+//! when read or followed, since their contents and names need keys the
+//! reader does not have; [`Ext4FileSystem::is_encrypted`] tells that
+//! case apart.
+//!
 //! Refused when mounting: compression, an external journal device,
-//! multi-mount protection and Lustre's `dirdata` ([`FsError::Unsupported`]). Files and
-//! directories stored inline in their inode (`inline_data`) and encrypted
-//! ones are listed but refused as [`FsError::Unsupported`] when read.
+//! multi-mount protection and Lustre's `dirdata` ([`FsError::Unsupported`]).
 //! Symbolic links are listed and read, whether their target is kept in the
 //! inode ("fast" links, shorter than 60 bytes) or in a data block;
 //! [`FileSystem::lookup`] follows them. Devices, pipes and sockets are
@@ -182,7 +189,17 @@ const INODE_FLAG_INDEX: u32 = 0x0000_1000;
 const INODE_FLAG_EXTENTS: u32 = 0x0008_0000;
 const INODE_FLAG_INLINE_DATA: u32 = 0x1000_0000;
 /// Inodes whose contents this reader cannot read.
-const INODE_FLAGS_UNREADABLE: u32 = INODE_FLAG_ENCRYPT | INODE_FLAG_INLINE_DATA;
+const INODE_FLAGS_UNREADABLE: u32 = INODE_FLAG_ENCRYPT;
+
+// Extended attributes kept inside the inode, after its extra fields. With
+// `inline_data`, a small file's bytes (or a small directory's entries) live
+// in `i_block` and continue in the value of the attribute `system.data`.
+const XATTR_MAGIC: u32 = 0xEA02_0000;
+const XATTR_ENTRY_LEN: u64 = 16;
+const XATTR_INDEX_SYSTEM: u8 = 7;
+/// An inline directory's `i_block` starts with its parent's inode number;
+/// its entries follow.
+const INLINE_DIR_START: u64 = 4;
 
 // Extent trees.
 const EXTENT_MAGIC: u16 = 0xF30A;
@@ -224,6 +241,10 @@ struct Inode {
     block: [u8; I_BLOCK_LEN],
     /// Starting value for this inode's metadata checksums.
     csum_seed: u32,
+    /// With `inline_data`: where on the disk the bytes after `block`
+    /// continue (the value of `system.data`), and how many there are.
+    inline_at: u64,
+    inline_len: u64,
 }
 
 /// A stretch of a file's logical blocks that one lookup found.
@@ -628,6 +649,14 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
         self.incompat & INCOMPAT_EXTENTS != 0
     }
 
+    /// Whether `node` is encrypted (`fscrypt`). Reading or following an
+    /// encrypted node fails with [`FsError::Unsupported`]; this tells that
+    /// case apart, so the reason can be shown ("this file is encrypted").
+    pub fn is_encrypted(&mut self, node: &Node) -> Result<bool, FsError> {
+        let number = u32::try_from(node.id).map_err(|_| FsError::Corrupt)?;
+        Ok(self.read_inode(number)?.flags & INODE_FLAG_ENCRYPT != 0)
+    }
+
     /// Give the device back.
     pub fn into_device(self) -> D {
         self.device
@@ -938,13 +967,101 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
         }
         let mut block = [0u8; I_BLOCK_LEN];
         block.copy_from_slice(&raw[I_BLOCK..I_BLOCK + I_BLOCK_LEN]);
+        let flags = le_u32(&raw, I_FLAGS);
+        let (inline_at, inline_len) = if flags & INODE_FLAG_INLINE_DATA != 0 {
+            if self.incompat & INCOMPAT_INLINE_DATA == 0 {
+                return Err(FsError::Corrupt);
+            }
+            let extra_start = at + GOOD_OLD_INODE_SIZE + extra_isize;
+            self.inline_value(extra_start, at + self.inode_size)?
+        } else {
+            (0, 0)
+        };
         Ok(Inode {
             kind,
             size,
-            flags: le_u32(&raw, I_FLAGS),
+            flags,
             block,
             csum_seed,
+            inline_at,
+            inline_len,
         })
+    }
+
+    /// Find the value of `system.data` among the extended attributes kept
+    /// in an inode, between byte `start` and byte `end` of the disk. Returns
+    /// where it is and its length; `(0, 0)` when the inode keeps none.
+    fn inline_value(&mut self, start: u64, end: u64) -> Result<(u64, u64), FsError> {
+        let mut magic = [0u8; 4];
+        if start + 4 > end {
+            return Ok((0, 0));
+        }
+        self.read_bytes(start, &mut magic)?;
+        if le_u32(&magic, 0) != XATTR_MAGIC {
+            return Ok((0, 0));
+        }
+        // Values are placed relative to the first entry.
+        let first = start + 4;
+        let mut at = first;
+        let mut found = (0, 0);
+        loop {
+            if at + 4 > end {
+                return Err(FsError::Corrupt);
+            }
+            let mut entry = [0u8; XATTR_ENTRY_LEN as usize];
+            self.read_bytes(at, &mut entry[..4])?;
+            if le_u32(&entry, 0) == 0 {
+                return Ok(found);
+            }
+            if at + XATTR_ENTRY_LEN > end {
+                return Err(FsError::Corrupt);
+            }
+            self.read_bytes(at, &mut entry)?;
+            let name_len = u64::from(entry[0]);
+            let entry_len = (XATTR_ENTRY_LEN + name_len + 3) & !3;
+            if at + entry_len > end {
+                return Err(FsError::Corrupt);
+            }
+            let mut name = [0u8; 4];
+            if entry[1] == XATTR_INDEX_SYSTEM && name_len == 4 {
+                self.read_bytes(at + XATTR_ENTRY_LEN, &mut name)?;
+            }
+            if &name == b"data" {
+                let value_at = first + u64::from(le_u16(&entry, 2));
+                let value_len = u64::from(le_u32(&entry, 8));
+                // A value kept in an inode of its own is not allowed here.
+                if le_u32(&entry, 4) != 0 || value_at + value_len > end {
+                    return Err(FsError::Corrupt);
+                }
+                found = (value_at, value_len);
+            }
+            at += entry_len;
+        }
+    }
+
+    /// Copy bytes of an inline inode, `offset` counting from the start of
+    /// `i_block` and running on into the inode's `system.data` value.
+    fn read_inline(&mut self, inode: &Inode, offset: u64, out: &mut [u8]) -> Result<(), FsError> {
+        let end = offset
+            .checked_add(out.len() as u64)
+            .ok_or(FsError::Corrupt)?;
+        if end > I_BLOCK_LEN as u64 + inode.inline_len {
+            return Err(FsError::Corrupt);
+        }
+        let mut done = 0;
+        let mut position = offset;
+        if position < I_BLOCK_LEN as u64 {
+            let count = ((I_BLOCK_LEN as u64 - position) as usize).min(out.len());
+            let from = position as usize;
+            out[..count].copy_from_slice(&inode.block[from..from + count]);
+            done = count;
+            position += count as u64;
+        }
+        if done < out.len() {
+            let at = inode.inline_at + (position - I_BLOCK_LEN as u64);
+            self.read_bytes(at, &mut out[done..])?;
+        }
+        Ok(())
     }
 
     /// Find the stretch of `inode`'s blocks that starts at `logical`.
@@ -1172,12 +1289,20 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
         if inode.flags & INODE_FLAGS_UNREADABLE != 0 {
             return Err(FsError::Unsupported);
         }
+        let inline = inode.flags & INODE_FLAG_INLINE_DATA != 0;
+        if inline && inode.size > I_BLOCK_LEN as u64 + inode.inline_len {
+            return Err(FsError::Corrupt);
+        }
         if offset >= inode.size || buffer.is_empty() {
             return Ok(0);
         }
         let wanted = buffer
             .len()
             .min((inode.size - offset).min(usize::MAX as u64) as usize);
+        if inline {
+            self.read_inline(inode, offset, &mut buffer[..wanted])?;
+            return Ok(wanted);
+        }
         let mut done = 0;
         while done < wanted {
             let position = offset + done as u64;
@@ -1213,7 +1338,8 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
         if inode.flags & INODE_FLAGS_UNREADABLE != 0 {
             return Err(FsError::Unsupported);
         }
-        if !inode.size.is_multiple_of(self.block_size) {
+        if inode.flags & INODE_FLAG_INLINE_DATA == 0 && !inode.size.is_multiple_of(self.block_size)
+        {
             return Err(FsError::Corrupt);
         }
         Ok(inode)
@@ -1295,38 +1421,68 @@ impl<D: BlockDevice> FileSystem for Ext4FileSystem<D> {
         cursor: &mut DirCursor,
     ) -> Result<Option<DirEntry>, FsError> {
         let inode = self.directory_inode(dir)?;
+        let inline = inode.flags & INODE_FLAG_INLINE_DATA != 0;
         loop {
-            let position = cursor.position;
-            if position >= inode.size {
-                return Ok(None);
-            }
-            let logical = position >> self.block_shift;
-            let within = position & (self.block_size - 1);
-            // `hint` is the current block's physical number plus one, set
-            // when the walk entered the block.
-            if within == 0 || cursor.hint == 0 {
-                match self.map(&inode, logical)?.physical {
-                    None => {
-                        // A hole in a directory holds no entries.
-                        cursor.position = (logical + 1) << self.block_shift;
-                        cursor.hint = 0;
-                        continue;
-                    }
-                    Some(block) => {
-                        let base = self.block_offset(block)?;
-                        self.check_dir_block(&inode, logical, base)?;
-                        cursor.hint = block + 1;
+            let mut position = cursor.position;
+            // Where the entry at `position` is on the disk (unused for an
+            // inline directory), and the end of the stretch it must stay
+            // inside: a block, or one of an inline directory's two parts.
+            let (base, region_end) = if inline {
+                // Positions count from the start of `i_block`; the entries
+                // start after the parent's number and continue in the
+                // inode's `system.data` value, each part on its own.
+                position = position.max(INLINE_DIR_START);
+                let end = I_BLOCK_LEN as u64 + inode.inline_len;
+                if position >= end {
+                    return Ok(None);
+                }
+                let region_end = if position < I_BLOCK_LEN as u64 {
+                    I_BLOCK_LEN as u64
+                } else {
+                    end
+                };
+                (0, region_end)
+            } else {
+                if position >= inode.size {
+                    return Ok(None);
+                }
+                let logical = position >> self.block_shift;
+                let within = position & (self.block_size - 1);
+                // `hint` is the current block's physical number plus one,
+                // set when the walk entered the block.
+                if within == 0 || cursor.hint == 0 {
+                    match self.map(&inode, logical)?.physical {
+                        None => {
+                            // A hole in a directory holds no entries.
+                            cursor.position = (logical + 1) << self.block_shift;
+                            cursor.hint = 0;
+                            continue;
+                        }
+                        Some(block) => {
+                            let base = self.block_offset(block)?;
+                            self.check_dir_block(&inode, logical, base)?;
+                            cursor.hint = block + 1;
+                        }
                     }
                 }
-            }
-            let base = self.block_offset(cursor.hint - 1)?;
+                let base = self.block_offset(cursor.hint - 1)? + within;
+                (base, (logical + 1) << self.block_shift)
+            };
             let mut header = [0u8; DIRENT_HEADER_LEN as usize];
-            self.read_bytes(base + within, &mut header)?;
+            if inline {
+                self.read_inline(&inode, position, &mut header)?;
+            } else {
+                self.read_bytes(base, &mut header)?;
+            }
             let number = le_u32(&header, 0);
-            let record = self.record_len(le_u16(&header, 4));
+            let record = if inline {
+                u64::from(le_u16(&header, 4))
+            } else {
+                self.record_len(le_u16(&header, 4))
+            };
             if record < DIRENT_MIN_LEN
                 || !record.is_multiple_of(4)
-                || within + record > self.block_size
+                || position + record > region_end
             {
                 return Err(FsError::Corrupt);
             }
@@ -1347,7 +1503,11 @@ impl<D: BlockDevice> FileSystem for Ext4FileSystem<D> {
             }
             let mut name = [0u8; MAX_NAME_LEN];
             let name = &mut name[..name_len as usize];
-            self.read_bytes(base + within + DIRENT_HEADER_LEN, name)?;
+            if inline {
+                self.read_inline(&inode, position + DIRENT_HEADER_LEN, name)?;
+            } else {
+                self.read_bytes(base + DIRENT_HEADER_LEN, name)?;
+            }
             if name == b"." || name == b".." {
                 continue;
             }
@@ -1546,6 +1706,9 @@ pub(crate) mod tests {
     const HASHED_FILE: u32 = 24;
     const SLOW_LINK: u32 = 25;
     const LOCKED_LINK: u32 = 26;
+    /// Inline directory and an inline file too long for `i_block`.
+    const INLINE_DIR: u32 = 9;
+    const INLINE_LONG: u32 = 10;
 
     /// The slow link's target: too long for the inode, and climbing out of
     /// `docs` again.
@@ -1668,6 +1831,58 @@ pub(crate) mod tests {
             if has_hi {
                 put_u16(raw, I_CHECKSUM_HI as usize, (crc >> 16) as u16);
             }
+        }
+
+        /// Keep `value` in the inode's `system.data` attribute, where an
+        /// inline inode's bytes continue after `i_block`. Needs room for
+        /// extra fields, so inodes larger than 128 bytes.
+        fn write_inline_value(&mut self, number: u32, value: &[u8]) {
+            let at = self.inode_at(number);
+            let isize = self.shape.inode_size;
+            assert!(isize > 128);
+            let raw = &mut self.bytes[at..at + isize];
+            let start = 128 + usize::from(le_u16(raw, I_EXTRA_ISIZE));
+            put_u32(raw, start, XATTR_MAGIC);
+            let first = start + 4;
+            // The value goes at the end of the inode, on a 4-byte boundary.
+            let value_at = (isize - value.len()) & !3;
+            assert!(value_at >= first + 24, "value too long for the inode");
+            let entry = &mut raw[first..first + 20];
+            entry.fill(0);
+            entry[0] = 4;
+            entry[1] = XATTR_INDEX_SYSTEM;
+            put_u16(entry, 2, (value_at - first) as u16);
+            put_u32(entry, 8, value.len() as u32);
+            entry[16..20].copy_from_slice(b"data");
+            put_u32(raw, first + 20, 0);
+            raw[value_at..value_at + value.len()].copy_from_slice(value);
+            self.seal_inode(number);
+        }
+
+        /// Directory entries packed into `space` bytes, the last one taking
+        /// what is left, as in one part of an inline directory.
+        fn dir_entries(&self, space: usize, entries: &[(u32, u8, &[u8])]) -> Vec<u8> {
+            let mut raw = vec![0u8; space];
+            let mut at = 0;
+            for (i, (number, kind, name)) in entries.iter().enumerate() {
+                let len = (8 + name.len()).div_ceil(4) * 4;
+                let record = if i + 1 == entries.len() {
+                    space - at
+                } else {
+                    len
+                };
+                put_u32(&mut raw, at, *number);
+                put_u16(&mut raw, at + 4, record as u16);
+                if self.shape.typed {
+                    raw[at + 6] = name.len() as u8;
+                    raw[at + 7] = *kind;
+                } else {
+                    put_u16(&mut raw, at + 6, name.len() as u16);
+                }
+                raw[at + 8..at + 8 + name.len()].copy_from_slice(name);
+                at += record;
+            }
+            raw
         }
 
         fn extent_root(entries: &[[u8; 12]], depth: u16) -> [u8; 60] {
@@ -1931,6 +2146,29 @@ pub(crate) mod tests {
                 INODE_FLAG_EXTENTS,
                 &root,
             );
+            // An inline directory: its parent and two entries in i_block,
+            // more in the inode's attribute when there is room for one.
+            let mut block = [0u8; 60];
+            put_u32(&mut block, 0, ROOT_INODE);
+            let first = self.dir_entries(56, &[(HELLO, 1, b"hello again"), (NOTE, 1, b"note")]);
+            block[4..].copy_from_slice(&first);
+            let wide_inode = self.shape.inode_size > 128;
+            let size = if wide_inode { 60 + 40 } else { 60 };
+            self.write_inode(INLINE_DIR, 0x41ED, size, INODE_FLAG_INLINE_DATA, &block);
+            if wide_inode {
+                let more = self.dir_entries(40, &[(INLINE_LONG, 1, b"long.txt"), (0, 0, b"")]);
+                self.write_inline_value(INLINE_DIR, &more);
+                let long = pattern(100, 10);
+                self.write_inode(
+                    INLINE_LONG,
+                    0x81A4,
+                    100,
+                    INODE_FLAG_INLINE_DATA,
+                    &long[..60],
+                );
+                self.write_inline_value(INLINE_LONG, &long[60..]);
+            }
+
             let mut locked = [0u8; 60];
             locked[..8].copy_from_slice(b"\x01scrambl");
             self.write_inode(LOCKED_LINK, 0xA1FF, 8, INODE_FLAG_ENCRYPT, &locked);
@@ -1959,6 +2197,7 @@ pub(crate) mod tests {
                     (HASHED, 2, b"hashed"),
                     (SLOW_LINK, 7, b"slow link"),
                     (LOCKED_LINK, 7, b"locked link"),
+                    (INLINE_DIR, 2, b"inline dir"),
                 ],
             );
             let root = Self::extent_root(&[Self::extent(0, 2, block)], 0);
@@ -2153,6 +2392,7 @@ pub(crate) mod tests {
                 ("hashed", NodeKind::Directory, 0),
                 ("slow link", NodeKind::Symlink, slow_target().len() as u64),
                 ("locked link", NodeKind::Symlink, 8),
+                ("inline dir", NodeKind::Directory, 0),
             ]
             .iter()
             .map(|(name, kind, size)| (String::from(*name), *kind, *size))
@@ -2182,10 +2422,25 @@ pub(crate) mod tests {
             assert_eq!(fs.read(&big, 1 << 32, &mut tail).unwrap(), 10);
             assert_eq!(tail[..10], [0; 10]);
 
-            let inline = fs.lookup(b"/inline.txt").unwrap();
+            // Inline data: a file kept in i_block, a directory kept there
+            // and in its attribute, and a file continuing into it.
+            assert_eq!(read_all(&mut fs, b"/inline.txt").unwrap(), pattern(30, 8));
+            let inline_dir = list(&mut fs, b"/inline dir").unwrap();
+            let mut expected_inline = vec![
+                (String::from("hello again"), NodeKind::File, 100),
+                (String::from("note"), NodeKind::File, 40),
+            ];
+            if shape.inode_size > 128 {
+                expected_inline.push((String::from("long.txt"), NodeKind::File, 100));
+                assert_eq!(
+                    read_all(&mut fs, b"/inline dir/long.txt").unwrap(),
+                    pattern(100, 10)
+                );
+            }
+            assert_eq!(inline_dir, expected_inline, "{shape:?}");
             assert_eq!(
-                fs.read(&inline, 0, &mut [0u8; 8]),
-                Err(FsError::Unsupported)
+                read_all(&mut fs, b"/inline dir/note").unwrap(),
+                pattern(40, 2)
             );
             assert_eq!(list(&mut fs, b"/secret"), Err(FsError::Unsupported));
             // A fast link to a folder, followed by lookups.
@@ -2212,8 +2467,14 @@ pub(crate) mod tests {
                 Err(FsError::InvalidPath)
             );
             assert_eq!(read_all(&mut fs, b"/slow link").unwrap(), pattern(100, 1));
-            // An encrypted link is listed but not followed.
+            // An encrypted link is listed but not followed, and can be told
+            // apart from other unsupported things.
             assert_eq!(fs.lookup(b"/locked link"), Err(FsError::Unsupported));
+            let locked = fs.lookup_link(b"/locked link").unwrap();
+            assert_eq!(fs.is_encrypted(&locked), Ok(true));
+            let secret = fs.lookup(b"/secret").unwrap();
+            assert_eq!(fs.is_encrypted(&secret), Ok(true));
+            assert_eq!(fs.is_encrypted(&slow), Ok(false));
             assert_eq!(fs.lookup(b"/HELLO.TXT"), Err(FsError::NotFound));
             assert_eq!(fs.lookup(b"/hello.txt/x"), Err(FsError::NotADirectory));
             let docs = fs.lookup(b"/docs").unwrap();
@@ -2539,6 +2800,76 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn refuses_damaged_inline_data() {
+        type Damage = fn(&mut Image);
+        let cases: [(Damage, &[u8], FsError); 7] = [
+            // Without its attribute the long file's size does not fit.
+            (
+                |i| i.inode_mut(INLINE_LONG)[160] ^= 1,
+                b"/inline dir/long.txt",
+                FsError::Corrupt,
+            ),
+            // A value that runs past the end of the inode.
+            (
+                |i| put_u32(i.inode_mut(INLINE_LONG), 172, 200),
+                b"/inline dir/long.txt",
+                FsError::Corrupt,
+            ),
+            // A value kept in an inode of its own.
+            (
+                |i| put_u32(i.inode_mut(INLINE_LONG), 168, 5),
+                b"/inline dir/long.txt",
+                FsError::Corrupt,
+            ),
+            // An attribute entry that runs past the end of the inode.
+            (
+                |i| i.inode_mut(INLINE_LONG)[164] = 250,
+                b"/inline dir/long.txt",
+                FsError::Corrupt,
+            ),
+            // An entry that crosses from i_block into the attribute.
+            (
+                |i| put_u16(i.inode_mut(INLINE_DIR), I_BLOCK + 4 + 20 + 4, 44),
+                b"/inline dir/long.txt",
+                FsError::Corrupt,
+            ),
+            // An entry in the attribute that runs past its end.
+            (
+                |i| {
+                    let at = 256 - 40;
+                    put_u16(i.inode_mut(INLINE_DIR), at + 4, 44);
+                },
+                b"/inline dir/long.txt",
+                FsError::Corrupt,
+            ),
+            // Inline data on a volume without the feature.
+            (
+                |i| {
+                    let sb = i.sb_mut();
+                    let incompat = le_u32(sb, SB_FEATURE_INCOMPAT) & !INCOMPAT_INLINE_DATA;
+                    put_u32(sb, SB_FEATURE_INCOMPAT, incompat);
+                    i.seal_superblock();
+                },
+                b"/inline dir/note",
+                FsError::Corrupt,
+            ),
+        ];
+        for (damage, path, error) in cases {
+            let mut image = Image::new(META);
+            damage(&mut image);
+            image.seal_inode(INLINE_LONG);
+            image.seal_inode(INLINE_DIR);
+            let mut fs = image.mount();
+            assert_eq!(
+                read_all(&mut fs, path),
+                Err(error),
+                "{}",
+                String::from_utf8_lossy(path)
+            );
+        }
+    }
+
+    #[test]
     fn a_hole_in_a_directory_is_skipped() {
         let mut image = Image::new(PLAIN);
         // Move the root's second block (holding "hashed" and two links) one
@@ -2559,8 +2890,8 @@ pub(crate) mod tests {
             .into_iter()
             .map(|e| e.0)
             .collect();
-        assert_eq!(names.last().unwrap(), "locked link");
-        assert_eq!(names.len(), 13);
+        assert_eq!(names.last().unwrap(), "inline dir");
+        assert_eq!(names.len(), 14);
     }
 
     mod journal;
