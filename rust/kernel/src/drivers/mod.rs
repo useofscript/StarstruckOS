@@ -4,11 +4,14 @@
 //! callers use, so a port changes where the code lives without changing how
 //! it is called. `display` is new: the interface every display driver (GOP
 //! framebuffer now, virtio-gpu next) implements; see
-//! `docs/architecture/display-driver.md`. `hda` finds Intel High
+//! `docs/architecture/display-driver.md`. `device_list` is the read-only
+//! list of every device and its driver (`docs/architecture/device-list.md`).
+//! `hda` finds Intel High
 //! Definition Audio controllers, `hda_controller` and `hda_codec` start
 //! them and read their jacks, and `hda_stream` plays sound through them
 //! (`docs/architecture/audio.md`).
 
+pub mod device_list;
 pub mod display;
 pub mod hda;
 pub mod hda_codec;

@@ -22,7 +22,8 @@
 //! means no sound, never a stuck boot.
 
 use crate::audio::engine::{
-    ApplyVolumeFn, AudioEngine, DRIVER_WORKING, NewDevice, OUTPUT, RestartFn,
+    ApplyVolumeFn, AudioEngine, DRIVER_WORKING, INPUT, KIND_MICROPHONE, NewDevice, OUTPUT,
+    RestartFn,
 };
 use crate::drivers::hda_codec::{
     self, AMP_GAIN_MUTED, CodecBus, Endpoint, EndpointList, MAX_ENDPOINTS, VolumeAmp,
@@ -296,6 +297,10 @@ pub const OPTION_TEST_TONE: u32 = 1 << 0;
 /// [`start_and_list`] option: leave the first output of QEMU's virtual codec
 /// on, muted, with the controller out of reset, for the volume slider.
 pub const OPTION_KEEP_ON: u32 = 1 << 1;
+/// [`start_and_list`] option: record a tenth of a second from the first
+/// microphone (or other input) of QEMU's virtual codec, then wipe what was
+/// recorded and switch the input off again. Real sound cards are skipped.
+pub const OPTION_MIC_CHECK: u32 = 1 << 2;
 
 /// Sends codec commands one at a time through the immediate command
 /// registers. Needs only the register window: no rings and no DMA.
@@ -381,6 +386,47 @@ pub const TONE_NO_SAMPLE_PAGE: u32 = 8;
 /// The clock stopped, so the stream was stopped early to be safe.
 pub const TONE_NO_CLOCK: u32 = 9;
 
+// What happened to the microphone check. Shared with C (`hda_probe.h`).
+pub const MIC_NOT_ASKED: u32 = 0;
+pub const MIC_RECORDED: u32 = 1;
+/// No virtual codec: a real sound card's microphone stays off.
+pub const MIC_SKIPPED_REAL_HARDWARE: u32 = 2;
+/// No input jack with a converter that can hear it.
+pub const MIC_NO_INPUT: u32 = 3;
+pub const MIC_NO_STREAM: u32 = 4;
+pub const MIC_CODEC_FAILED: u32 = 5;
+pub const MIC_STREAM_STUCK: u32 = 6;
+/// The stream started but brought in less than asked in time.
+pub const MIC_TOO_SLOW: u32 = 7;
+pub const MIC_NO_SAMPLE_PAGE: u32 = 8;
+pub const MIC_NO_CLOCK: u32 = 9;
+
+/// Stream tag for recording. Input streams have their own tag numbers.
+pub const MIC_STREAM_TAG: u8 = 1;
+/// A tenth of a second of 48 kHz 16-bit stereo.
+pub const MIC_TARGET_BYTES: u32 = hda_stream::BYTES_PER_SECOND_48K_16BIT_STEREO / 10;
+pub const MIC_TIMEOUT_MICROS: u64 = 1_000_000;
+
+/// What the microphone check did ([`OPTION_MIC_CHECK`]). Shared with C as
+/// `struct starstruck_hda_mic_check` (`hda_probe.h`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MicCheck {
+    /// One of the `MIC_*` values.
+    pub status: u32,
+    /// Bytes the stream brought in, and how long it took.
+    pub bytes: u32,
+    pub ms: u32,
+    /// The jack and the converter it went through.
+    pub codec: u8,
+    pub pin: u8,
+    pub converter: u8,
+    /// 1 when the sample page was wiped afterwards.
+    pub wiped: u8,
+}
+
+const _: () = assert!(core::mem::size_of::<MicCheck>() == 16);
+
 /// Everything the start-up learned. Shared with C as
 /// `struct starstruck_hda_report` (`hda_probe.h`).
 #[repr(C)]
@@ -415,9 +461,11 @@ pub struct HdaReport {
     pub tone_reserved: [u8; 2],
     /// The output kept on for the volume slider ([`OPTION_KEEP_ON`]).
     pub live: LiveOutput,
+    /// The microphone check ([`OPTION_MIC_CHECK`]).
+    pub mic: MicCheck,
 }
 
-const _: () = assert!(core::mem::size_of::<HdaReport>() == 296);
+const _: () = assert!(core::mem::size_of::<HdaReport>() == 312);
 
 pub const REPORT_OK: u32 = 0;
 pub const REPORT_BAD_ARGUMENT: u32 = 1;
@@ -445,6 +493,7 @@ impl Default for HdaReport {
             tone_converter: 0,
             tone_reserved: [0; 2],
             live: LiveOutput::default(),
+            mic: MicCheck::default(),
         }
     }
 }
@@ -614,6 +663,121 @@ fn play_test_tone(
     }
 }
 
+/// Records a tenth of a second from the first microphone of a QEMU codec
+/// (or its first other input), then wipes the sample page and switches the
+/// input off. Nothing recorded is kept or looked at: the check only shows
+/// that sound comes in.
+fn record_microphone(
+    hw: &mut impl HdaHardware,
+    rings: &mut Rings,
+    endpoints: &EndpointList,
+    virtual_codecs: u16,
+    report: &mut HdaReport,
+) {
+    let mic = &mut report.mic;
+    if virtual_codecs == 0 {
+        mic.status = MIC_SKIPPED_REAL_HARDWARE;
+        return;
+    }
+    let Some(sample_physical) = hw.sample_physical() else {
+        mic.status = MIC_NO_SAMPLE_PAGE;
+        return;
+    };
+    if report.input_streams == 0 {
+        mic.status = MIC_NO_STREAM;
+        return;
+    }
+    let inputs = || {
+        endpoints
+            .as_slice()
+            .iter()
+            .filter(|e| e.direction == INPUT as u8 && virtual_codecs & (1 << e.codec) != 0)
+    };
+    let Some(jack) = inputs()
+        .find(|e| e.kind == KIND_MICROPHONE)
+        .or_else(|| inputs().next())
+    else {
+        mic.status = MIC_NO_INPUT;
+        return;
+    };
+    let path = {
+        let mut bus = Bus {
+            hw: &mut *hw,
+            rings: &mut *rings,
+        };
+        match hda_codec::find_input_path(&mut bus, jack.codec, jack.node) {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                mic.status = MIC_NO_INPUT;
+                return;
+            }
+            Err(_) => {
+                mic.status = MIC_CODEC_FAILED;
+                return;
+            }
+        }
+    };
+    mic.codec = path.codec;
+    mic.pin = path.pin;
+    mic.converter = path.converter;
+    hda_stream::prepare_capture(hw, sample_physical);
+    let opened = {
+        let mut bus = Bus {
+            hw: &mut *hw,
+            rings: &mut *rings,
+        };
+        hda_codec::open_input(
+            &mut bus,
+            &path,
+            MIC_STREAM_TAG,
+            hda_stream::FORMAT_48K_16BIT_STEREO,
+        )
+    };
+    let recorded = if opened.is_ok() {
+        Some(hda_stream::record(
+            hw,
+            hda_stream::input_stream(0),
+            MIC_STREAM_TAG,
+            hda_stream::FORMAT_48K_16BIT_STEREO,
+            MIC_TARGET_BYTES,
+            MIC_TIMEOUT_MICROS,
+        ))
+    } else {
+        None
+    };
+    {
+        let mut bus = Bus {
+            hw: &mut *hw,
+            rings: &mut *rings,
+        };
+        let _ = hda_codec::close_input(&mut bus, &path);
+    }
+    let mic = &mut report.mic;
+    match recorded {
+        None => mic.status = MIC_CODEC_FAILED,
+        Some(Ok(capture)) => {
+            mic.bytes = capture.bytes;
+            mic.ms = (capture.micros / 1000).min(u32::MAX as u64) as u32;
+            mic.status = if capture.finished {
+                MIC_RECORDED
+            } else if capture.clock_stalled {
+                MIC_NO_CLOCK
+            } else {
+                MIC_TOO_SLOW
+            };
+        }
+        Some(Err(StreamError::ResetStuck)) => mic.status = MIC_STREAM_STUCK,
+        Some(Err(StreamError::StopFailed)) => {
+            // DMA may still write into the page: leave it alone.
+            mic.status = MIC_STREAM_STUCK;
+            report.status = StartError::StopFailed as u32;
+            return;
+        }
+    }
+    hda_stream::wipe_samples(hw);
+    report.mic.wiped = 1;
+}
+
 /// Starts the controller, reads every codec, plays the test tone if
 /// `options` asks for it, and puts the controller back into reset (unless
 /// an output was kept on for the volume slider: `report.live`).
@@ -666,6 +830,9 @@ pub fn start_and_list(hw: &mut impl HdaHardware, options: u32) -> HdaReport {
                 }
                 if options & OPTION_TEST_TONE != 0 {
                     play_test_tone(hw, &mut rings, &endpoints, virtual_codecs, &mut report);
+                }
+                if options & OPTION_MIC_CHECK != 0 && report.status == REPORT_OK {
+                    record_microphone(hw, &mut rings, &endpoints, virtual_codecs, &mut report);
                 }
                 if options & OPTION_KEEP_ON != 0 && report.status == REPORT_OK {
                     report.live = keep_output_on(hw, &mut rings, &endpoints, virtual_codecs);
@@ -1248,7 +1415,17 @@ mod tests {
         irii: u32,
         icis: u16,
         immediate_dead: bool,
+        /// The stream registers last used were input stream 0's (the fake
+        /// has one set of stream registers, shared by both).
+        capture: bool,
+        /// Samples the fake "microphone" wrote into the page.
+        captured: u32,
     }
+
+    /// Input stream 0's registers.
+    const IN_SD: u16 = 0x80;
+    /// What the fake microphone hears.
+    const MIC_SAMPLE: i16 = 0x0123;
 
     const DMA_PHYS: u64 = 0x1_2345_6000;
 
@@ -1298,6 +1475,22 @@ mod tests {
                 irii: 0,
                 icis: 0,
                 immediate_dead: false,
+                capture: false,
+                captured: 0,
+            }
+        }
+
+        /// Input stream 0's registers act on the same stream state as
+        /// output stream 0's, with the stream recording instead of playing.
+        fn stream_offset(&mut self, offset: u16) -> u16 {
+            if (IN_SD..IN_SD + 0x20).contains(&offset) {
+                self.capture = true;
+                SD + (offset - IN_SD)
+            } else {
+                if (SD..SD + 0x20).contains(&offset) {
+                    self.capture = false;
+                }
+                offset
             }
         }
 
@@ -1326,6 +1519,14 @@ mod tests {
                         break;
                     }
                     offset -= length;
+                }
+                if self.capture {
+                    if let Some(i) = sample_at {
+                        self.samples[i as usize] = MIC_SAMPLE;
+                        self.captured += 1;
+                    }
+                    self.sd_lpib = (self.sd_lpib + 2) % self.sd_cbl.max(2);
+                    continue;
                 }
                 let sample = sample_at.map_or(0, |i| self.samples[i as usize]);
                 self.recorded.push(sample);
@@ -1394,6 +1595,7 @@ mod tests {
             }
         }
         fn read32(&mut self, offset: u16) -> u32 {
+            let offset = self.stream_offset(offset);
             match offset {
                 REG_GCTL => self.gctl,
                 REG_IRII => self.irii,
@@ -1407,6 +1609,7 @@ mod tests {
             }
         }
         fn write8(&mut self, offset: u16, value: u8) {
+            let offset = self.stream_offset(offset);
             match offset {
                 REG_CORBCTL => {
                     if !(self.dma_stuck && value & RING_RUN == 0) {
@@ -1434,6 +1637,7 @@ mod tests {
             }
         }
         fn write16(&mut self, offset: u16, value: u16) {
+            let offset = self.stream_offset(offset);
             match offset {
                 REG_STATESTS => self.statests &= !value,
                 REG_CORBWP => {
@@ -1473,6 +1677,7 @@ mod tests {
             }
         }
         fn write32(&mut self, offset: u16, value: u32) {
+            let offset = self.stream_offset(offset);
             match offset {
                 REG_GCTL => {
                     if self.reset_stuck {
@@ -1975,16 +2180,26 @@ mod tests {
                 hda_stream::FORMAT_48K_16BIT_STEREO
             ))
         );
-        // What came out is the tone: stereo pairs, quiet peak, not silence.
+        // What came out is the page, looped: the tone from the side-left
+        // virtual speaker through surround. Both ears hear it, the left
+        // louder; quiet, and not silence.
         assert!(hw.recorded.len() as u32 >= TONE_TARGET_BYTES / 2);
-        for pair in hw.recorded.chunks(2) {
-            assert_eq!(pair[0], pair[1]);
+        let mut expected = FakeHda::new();
+        hda_stream::prepare_tone(&mut expected, SAMPLE_PHYS);
+        let page = expected.samples.len();
+        for (index, &sample) in hw.recorded.iter().enumerate() {
+            assert_eq!(sample, expected.samples[index % page]);
         }
+        let level = |ear: usize| -> i64 {
+            hw.recorded
+                .chunks(2)
+                .map(|pair| i64::from(pair[ear]).abs())
+                .sum()
+        };
+        assert!(level(1) > 0);
+        assert!(level(0) * 10 > level(1) * 13, "left louder");
         let peak = hw.recorded.iter().map(|s| s.unsigned_abs()).max().unwrap();
-        assert_eq!(peak, 4096);
-        for (frame, pair) in hw.recorded.chunks(2).enumerate().take(2048) {
-            assert_eq!(pair[0], hda_stream::tone_sample(frame));
-        }
+        assert!(peak > 1000 && peak < 4096);
         // Everything put back: stream stopped and untagged, jack off,
         // converter detached and muted, controller in reset.
         assert!(!hw.running);
@@ -1993,6 +2208,88 @@ mod tests {
         assert_ne!(hw.codec.settings[2].out_amp & 0x80, 0);
         assert_eq!(hw.codec.settings[3].pin_control, 0);
         assert_eq!(hw.gctl & GCTL_CRST, 0);
+    }
+
+    #[test]
+    fn records_from_the_input_then_wipes_it_and_switches_it_off() {
+        let mut hw = Box::new(FakeHda::new());
+        let report = start_and_list(&mut *hw, OPTION_MIC_CHECK | OPTION_KEEP_ON);
+        assert_eq!(report.status, REPORT_OK);
+        let mic = report.mic;
+        assert_eq!(mic.status, MIC_RECORDED);
+        assert!(mic.bytes >= MIC_TARGET_BYTES);
+        assert!(mic.bytes < MIC_TARGET_BYTES + BYTES_PER_READ);
+        // The fake has no microphone, so its line in is used.
+        assert_eq!((mic.codec, mic.pin, mic.converter), (0, 5, 4));
+        assert_eq!(
+            hw.started,
+            Some((
+                DMA_PHYS + hda_stream::BDL_OFFSET,
+                SAMPLE_BYTES,
+                hda_stream::FORMAT_48K_16BIT_STEREO
+            ))
+        );
+        // Sound came in, and none of it is left in the page.
+        assert!(hw.captured as u64 * 2 >= MIC_TARGET_BYTES as u64);
+        assert_eq!(mic.wiped, 1);
+        assert!(hw.samples.iter().all(|&s| s == 0));
+        // The input is off again: jack, converter's stream and its amp.
+        assert_eq!(hw.codec.settings[5].pin_control, 0);
+        assert_eq!(hw.codec.settings[4].stream_id, 0);
+        assert_ne!(hw.codec.settings[4].in_amp & 0x80, 0);
+        assert!(!hw.running);
+        // Nothing was played.
+        assert!(hw.recorded.is_empty());
+        // The volume control was still kept on afterwards.
+        assert_eq!(report.live.status, LIVE_ON);
+    }
+
+    #[test]
+    fn the_tone_and_the_microphone_check_go_together() {
+        let mut hw = Box::new(FakeHda::new());
+        let report = start_and_list(&mut *hw, OPTION_TEST_TONE | OPTION_MIC_CHECK);
+        assert_eq!(report.tone_status, TONE_PLAYED);
+        assert_eq!(report.mic.status, MIC_RECORDED);
+        assert!(hw.recorded.iter().all(|&s| s != MIC_SAMPLE));
+        assert_eq!(hw.gctl & GCTL_CRST, 0, "back in reset");
+    }
+
+    #[test]
+    fn a_real_sound_cards_microphone_stays_off() {
+        let mut hw = Box::new(FakeHda::new());
+        hw.codec.vendor_id = 0x10EC_0269;
+        let report = start_and_list(&mut *hw, OPTION_MIC_CHECK);
+        assert_eq!(report.mic.status, MIC_SKIPPED_REAL_HARDWARE);
+        assert_eq!(hw.captured, 0);
+        assert_eq!(hw.codec.set_commands, 0, "no codec setting changed");
+    }
+
+    #[test]
+    fn microphone_check_gives_up_quietly() {
+        let mut hw = Box::new(FakeHda::new());
+        hw.sample_page = false;
+        let report = start_and_list(&mut *hw, OPTION_MIC_CHECK);
+        assert_eq!(report.mic.status, MIC_NO_SAMPLE_PAGE);
+
+        // A stream that never moves: the time limit ends it, the page is
+        // still wiped and the input switched off.
+        let mut hw = Box::new(FakeHda::new());
+        hw.lpib_stalled = true;
+        let report = start_and_list(&mut *hw, OPTION_MIC_CHECK | OPTION_KEEP_ON);
+        assert_eq!(report.status, REPORT_OK);
+        assert_eq!(report.mic.status, MIC_TOO_SLOW);
+        assert_eq!(report.mic.bytes, 0);
+        assert_eq!(report.mic.wiped, 1);
+        assert_eq!(hw.codec.settings[5].pin_control, 0);
+
+        // A stream that will not stop: DMA may still be live, so the page
+        // is left alone and the caller is told to keep it out of use.
+        let mut hw = Box::new(FakeHda::new());
+        hw.stream_stuck = true;
+        let report = start_and_list(&mut *hw, OPTION_MIC_CHECK);
+        assert_eq!(report.mic.status, MIC_STREAM_STUCK);
+        assert_eq!(report.status, StartError::StopFailed as u32);
+        assert_eq!(report.mic.wiped, 0);
     }
 
     #[test]

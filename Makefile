@@ -694,7 +694,7 @@ $(BUILD)/kernel64-entry.o: kernel/x86_64/entry.S | $(BUILD)
 $(BUILD)/kernel64-isr.o: kernel/x86_64/isr.S | $(BUILD)
 	as --64 $< -o $@
 
-$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/calculator_app.h kernel/x86_64/notepad_app.h kernel/x86_64/audio_engine.h kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/sound_page.h kernel/x86_64/update_source.h kernel/x86_64/updates_page.h kernel/x86_64/security_source.h kernel/x86_64/security_page.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h kernel/x86_64/hda_probe.h | $(BUILD)
+$(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/calculator_app.h kernel/x86_64/notepad_app.h kernel/x86_64/audio_engine.h kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/sound_page.h kernel/x86_64/update_source.h kernel/x86_64/updates_page.h kernel/x86_64/security_source.h kernel/x86_64/security_page.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h kernel/x86_64/hda_probe.h kernel/x86_64/device_list.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
 test-x64-compositor: | $(BUILD)
@@ -1003,6 +1003,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@command -v fsck.exfat >/dev/null
 	@command -v mkntfs >/dev/null
 	@command -v ntfscp >/dev/null
+	@command -v mkfs.ext4 >/dev/null
+	@command -v e2fsck >/dev/null
 	@command -v python3 >/dev/null
 	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
 	if [ -z "$$OVMF_CODE" ]; then echo "OVMF code image not found"; exit 1; fi; \
@@ -1019,8 +1021,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	mcopy -i $(BUILD)/uefi-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
 	mcopy -i $(BUILD)/uefi-esp.img $(BUILD)/uefi-test-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
 	rm -f $(BUILD)/virtio-blk-scratch.img; \
-	truncate -s 5M $(BUILD)/virtio-blk-scratch.img; \
-	printf 'label: gpt\nfirst-lba: 34\nstart=34, size=1000, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-scratch"\nstart=1100, size=400, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-fat"\nstart=1600, size=414, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-ext2"\nstart=2048, size=4000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-exfat"\nstart=6144, size=3000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-ntfs"\n' | sfdisk -q $(BUILD)/virtio-blk-scratch.img; \
+	truncate -s 6M $(BUILD)/virtio-blk-scratch.img; \
+	printf 'label: gpt\nfirst-lba: 34\nstart=34, size=1000, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-scratch"\nstart=1100, size=400, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-fat"\nstart=1600, size=414, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-ext2"\nstart=2048, size=4000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-exfat"\nstart=6144, size=3000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-ntfs"\nstart=9216, size=3000, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name="starstruck-ext4"\n' | sfdisk -q $(BUILD)/virtio-blk-scratch.img; \
 	printf 'STARSTRUCK VIRTIO-BLK SCRATCH DISK' | dd of=$(BUILD)/virtio-blk-scratch.img conv=notrunc status=none; \
 	printf 'STARSTRUCK SCRATCH PARTITION ONE' | dd of=$(BUILD)/virtio-blk-scratch.img bs=512 seek=34 conv=notrunc status=none; \
 	mkfs.vfat -F 12 -i 53545231 -n STARSTRUCK --offset 1100 $(BUILD)/virtio-blk-scratch.img 200 >/dev/null; \
@@ -1046,6 +1048,14 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	mkntfs -q -F -Q -c 4096 -s 512 -p 6144 -H 255 -S 63 -L STARSTRUCK $(BUILD)/virtio-blk-ntfs.img >$(BUILD)/virtio-blk-ntfs-mkntfs.log 2>&1 || { cat $(BUILD)/virtio-blk-ntfs-mkntfs.log; echo "mkntfs could not make the NTFS test volume"; exit 1; }; \
 	LC_ALL=C.UTF-8 ntfscp $(BUILD)/virtio-blk-ntfs.img $(BUILD)/virtio-blk-ntfs-hello.txt Starstruck.txt >$(BUILD)/virtio-blk-ntfs-ntfscp.log 2>&1 || { cat $(BUILD)/virtio-blk-ntfs-ntfscp.log; echo "ntfscp could not copy the marker file"; exit 1; }; \
 	dd if=$(BUILD)/virtio-blk-ntfs.img of=$(BUILD)/virtio-blk-scratch.img bs=512 seek=6144 conv=notrunc status=none; \
+	rm -rf $(BUILD)/virtio-blk-ext4-root; \
+	mkdir -p $(BUILD)/virtio-blk-ext4-root/starstruck; \
+	printf 'STARSTRUCK EXT4 FILE MARKER\nRead by the Rust ext4 reader at boot.\n' > $(BUILD)/virtio-blk-ext4-root/starstruck/hello.txt; \
+	rm -f $(BUILD)/virtio-blk-ext4.img; \
+	truncate -s $$((3000 * 512)) $(BUILD)/virtio-blk-ext4.img; \
+	mkfs.ext4 -q -F -b 4096 -N 32 -m 0 -O ^has_journal -E root_owner=0:0 -d $(BUILD)/virtio-blk-ext4-root $(BUILD)/virtio-blk-ext4.img; \
+	e2fsck -fn $(BUILD)/virtio-blk-ext4.img >$(BUILD)/virtio-blk-ext4-fsck.log 2>&1 || { cat $(BUILD)/virtio-blk-ext4-fsck.log; echo "e2fsck found problems on the ext4 test volume"; exit 1; }; \
+	dd if=$(BUILD)/virtio-blk-ext4.img of=$(BUILD)/virtio-blk-scratch.img bs=512 seek=9216 conv=notrunc status=none; \
 	sha256sum $(BUILD)/virtio-blk-scratch.img > $(BUILD)/virtio-blk-scratch.img.sha256; \
 	rm -f $(BUILD)/virtio-blk-writable.img; \
 	truncate -s 4M $(BUILD)/virtio-blk-writable.img; \
@@ -1063,7 +1073,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 		-device virtio-blk-pci,drive=vblk0,disable-legacy=on \
 		-drive if=none,id=vblk1,format=raw,file=$(BUILD)/virtio-blk-writable.img \
 		-device virtio-blk-pci,drive=vblk1,disable-legacy=on \
-		-device ich9-intel-hda -device hda-duplex,audiodev=snd0 -audiodev wav,id=snd0,path=$(BUILD)/hda-tone.wav \
+		-device ich9-intel-hda -device hda-duplex,audiodev=snd0,cad=0 -audiodev wav,id=snd0,path=$(BUILD)/hda-tone.wav \
+		-device hda-micro,audiodev=snd1,cad=1 -audiodev none,id=snd1 \
 		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-debug.log \
 		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-debug.log; echo "QEMU UEFI run exited unexpectedly: $$result"; exit 1; fi
@@ -1088,19 +1099,31 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: HD Audio codec 0: vendor 0x1AF4" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio codec read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: HD Audio output: LINE OUT (codec 0, pin [0-9]*)" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio line out"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: HD Audio input: LINE IN (codec 0, pin [0-9]*)" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio line in"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: HD Audio started; codecs: 1; outputs: 1; inputs: 1; kept on for volume control" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio start-up"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: HD Audio codec 1: vendor 0x1AF4" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: second HD Audio codec read"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: HD Audio output: SPEAKERS (codec 1, pin [0-9]*)" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio speakers"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: HD Audio input: MICROPHONE (codec 1, pin [0-9]*)" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio microphone"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: HD Audio started; codecs: 2; outputs: 2; inputs: 2; kept on for volume control" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio start-up"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: HD Audio test tone played: 750 Hz, [0-9]* bytes from converter [0-9]* to pin [0-9]* in [0-9]* ms" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio test tone"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: sound menu lists HD Audio jacks: 2" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: sound menu lists the HD Audio jacks"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: HD Audio microphone check: recorded [0-9]* bytes from codec 1 pin 5 in [0-9]* ms; recording wiped, microphone off" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio microphone check"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: sound menu lists HD Audio jacks: 4" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: sound menu lists the HD Audio jacks"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: sound card volume follows the menu: full 74, half 56, muted 128" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: sound card volume follows the menu"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: sound driver restart works: full 74, half 56, muted 128" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: sound driver restart works"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: sound | INTEL ICH9 HD AUDIO | PCI [0-9A-F:.]* | driver HD AUDIO | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the sound card"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: storage | VIRTIO BLOCK DEVICE | PCI [0-9A-F:.]* | driver VIRTIO-BLK | ready" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the virtio disks"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: bridge | Q35 HOST BRIDGE | PCI 00:00.00 | driver none | no driver" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the host bridge"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: system | PROGRAMMABLE INTERVAL TIMER | built in | driver PIT | running" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the timer"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device: display | BOOT DISPLAY (UEFI GOP) | built in | driver GOP FRAMEBUFFER | " $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list shows the boot display"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: device list: [0-9]* devices; dropped 0" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: device list summary"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@test -s $(BUILD)/hda-tone.wav || { echo "QEMU recorded no sound file"; exit 1; }
 	@test "$$(tail -c +45 $(BUILD)/hda-tone.wav | tr -d '\000' | wc -c)" -gt 10000 || { echo "the test tone recording is silent"; exit 1; }
-	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 10240; scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
-	@grep -q "STARSTRUCKOS: virtio-blk partition table: GPT; partitions: 5; first: LBA 34, sectors 1000; partition marker verified; backup GPT verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk partition scan"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@od -An -v -t d2 -j 44 $(BUILD)/hda-tone.wav | awk '{ for (i = 1; i <= NF; i++) { v = $$i < 0 ? -$$i : $$i; if (n++ % 2 == 0) l += v; else r += v } } END { print "test tone levels through virtual surround: left " l ", right " r; exit !(r > 0 && l * 10 > r * 13) }' || { echo "the test tone did not come through virtual surround (left should be louder than right)"; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 12288; scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk partition table: GPT; partitions: 6; first: LBA 34, sectors 1000; partition marker verified; backup GPT verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk partition scan"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk FAT12 volume on partition 2; read /STARSTRUCK/HELLO.TXT: 64 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk FAT read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk ext2 volume on partition 3; read /starstruck/hello.txt: 66 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk ext2 read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk exFAT volume on partition 4; read /starstruck/hello.txt: 68 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk exFAT read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk NTFS volume on partition 5; read /starstruck.txt: 66 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk NTFS read"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: virtio-blk ext4 volume on partition 6; read /starstruck/hello.txt: 66 bytes; file marker verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk ext4 read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk sector 0 read; capacity sectors: 8192; writable scratch signature verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk writable scratch sector read"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: virtio-blk scratch sector 40 written, flushed, read back and verified; block layer sectors 41-42 written, flushed and verified; device reset" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: virtio-blk scratch write"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@for sector in 40 41 42; do test "$$(dd if=$(BUILD)/virtio-blk-writable.img bs=512 skip=$$sector count=1 status=none | head -c 32)" = "STARSTRUCK VIRTIO-BLK WRITE TEST" || { echo "virtio-blk write did not reach sector $$sector"; exit 1; }; done
