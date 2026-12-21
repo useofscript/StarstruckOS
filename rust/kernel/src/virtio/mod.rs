@@ -7,10 +7,12 @@
 //! an abstract register interface. `queue` manages a bounded split virtqueue
 //! and validates device completions. `blk` is the first driver that programs
 //! a queue and lets a device perform DMA: a polled, read-only virtio-blk
-//! driver used against a disposable QEMU disk.
+//! driver used against a disposable QEMU disk. `gpu` draws one 2D scanout
+//! on QEMU's virtual graphics card (virtio-gpu) through the display contract.
 
 pub mod blk;
 pub mod ffi;
+pub mod gpu;
 pub mod pci;
 pub mod queue;
 pub mod transport;

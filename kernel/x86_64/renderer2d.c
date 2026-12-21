@@ -1468,14 +1468,14 @@ void starstruck_renderer2d_start_menu(
     /* Links under the picture, as on Windows 7. Rows match desktop_layout.c. */
     for (i = 0U; i < STARSTRUCK_DESKTOP_START_LINKS; ++i) {
         static const char *const links[STARSTRUCK_DESKTOP_START_LINKS] = {
-            "Settings", "Task Manager", "Calculator"
+            "Settings", "Task Manager", "Calculator", "Notepad"
         };
         const struct starstruck_desktop_rect *link = &layout->start_links[i];
         if (link->height == 0U)
             continue;
         starstruck_renderer2d_round_rect(renderer, link->x, link->y,
             link->width, link->height, 6U, 0xFFFFFFU, 28U);
-        starstruck_renderer2d_text(renderer, link->x + 8, link->y + 6,
+        starstruck_renderer2d_text(renderer, link->x + 8, link->y + 5,
             links[i], 0xFFFFFFU, 1U);
     }
     starstruck_renderer2d_text(renderer, avatar_x - 36,
@@ -1560,6 +1560,7 @@ void starstruck_renderer2d_app_window(
     case 5U: title = "Settings"; break;
     case 6U: title = "Task Manager"; break;
     case 7U: title = "Calculator"; break;
+    case 8U: title = "Notepad"; break;
     default: break;
     }
 

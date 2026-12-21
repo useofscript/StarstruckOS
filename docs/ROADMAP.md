@@ -1,6 +1,6 @@
 # StarstruckOS Roadmap
 
-**Status reviewed:** 2026-12-14  
+**Status reviewed:** 2026-12-17  
 **Default branch:** `main`  
 **Direction:** Rust-first, x86-64, UEFI-first, privacy-first, low-memory, performance-measured.
 
@@ -119,7 +119,7 @@ The RAM-only VFS is the largest immediate blocker for a usable OS: files disappe
 - Add input, display and audio driver contracts without putting device policy in the kernel hot path unnecessarily.
   - Progress: the PS/2 keyboard queue and Set-1 decoder are ported to Rust (`rust/kernel/src/drivers/ps2_keyboard.rs`) behind the unchanged `keyboard.h` C ABI, and so are the i8042 controller and mouse probe (`drivers/ps2_controller.rs`), the mouse packet decoder (`drivers/ps2_mouse.rs`) and the pointer queue (`drivers/pointer.rs`), and the legacy PIC and PIT setup (`drivers/pic_pit.rs`). Next: one shared input-event contract.
 - Add GPU drivers, ending with real Nvidia, AMD and Intel support. Design (Dec 15, 2026): `docs/architecture/gpu-drivers.md`. Order: a Rust display-driver interface with the GOP framebuffer as its first implementation; virtio-gpu 2D in QEMU; a native GPU memory and command interface; one open driver (Intel or AMD) through a Linux kernel interface shim; then Nvidia through its open kernel modules and GSP firmware. Nvidia's Windows kernel driver (WDDM) will not be loaded. The Nvidia app may later open under the Windows layer (P7), with its telemetry blocked by default, but its driver installs cannot work. Nothing here runs on real GPUs yet; QEMU only.
-- Add audio drivers and an audio core under the Desktop's audio menu. Design: `docs/architecture/audio.md`. Steps: the audio engine in Rust (device list, default output and input, volume, mute, surround setting, driver details), the real backend for the Desktop's audio menu interface, behind `kernel/x86_64/audio_engine.h` (Dec 15, 2026); then an Intel HD Audio driver for QEMU (find, start, list outputs and inputs, play); then volume applied to playback; StarstruckOS virtual surround for headphones, computed on the device with no measured data or licence ties; a driver management list (like Device Manager) with safe turn off/on; later microphone input and virtio-sound. Missing audio hardware never blocks boot.
+- Add audio drivers and an audio core under the Desktop's audio menu. Design: `docs/architecture/audio.md`. Steps: the audio engine in Rust (device list, default output and input, volume, mute, surround setting, driver details), the real backend for the Desktop's audio menu interface, behind `kernel/x86_64/audio_engine.h` (Dec 15, 2026); then an Intel HD Audio driver for QEMU (find it and start it, listing its outputs and inputs, and play a test tone in QEMU: done Dec 15, 2026); then volume applied to playback; StarstruckOS virtual surround for headphones, computed on the device with no measured data or licence ties; a driver management list (like Device Manager) with safe turn off/on; later microphone input and virtio-sound. Missing audio hardware never blocks boot.
 
 **Exit criteria:** network and storage functionality is tested in QEMU with fault injection and does not compromise boot, isolation or low-memory behavior.
 
@@ -160,16 +160,17 @@ Goal: run ordinary Windows `.exe` programs as unprivileged applications next to 
 
 ## 4. Immediate implementation sequence
 
-The next code milestone should be **P1.1: Rust block-device contract and host tests**. It is deliberately narrower than adding a filesystem or driver immediately. It creates a testable boundary for persistent storage without tying the kernel to one device or on-disk format.
+The next storage milestone is **P1: exercise the existing ext2 write path through the real QEMU UEFI boot flow**. FAT16/FAT32 already have a controlled write path with flush ordering, crash-injection host tests, and a two-boot persistence check on a disposable QEMU disk. The ext2 write implementation has host-side crash tests; the remaining integration step is to prove it against the QEMU virtio-blk path without weakening the existing FAT and read-only filesystem checks.
 
 Suggested PR sequence:
 
-1. `storage: define checked Rust block-device contract`
-2. `storage: add host tests and fuzzable range validation`
-3. `storage: add QEMU virtual block-device test backend`
-4. `storage: implement and test first persistent filesystem`
+1. Add a dedicated writable ext2 partition to the disposable QEMU test image; never use a host disk.
+2. Exercise create, replace, and delete operations through the kernel's block-device and filesystem interfaces.
+3. Verify flush ordering and reboot persistence; inspect the image after QEMU exits with standard ext2 tools.
+4. Keep the FAT path and all read-only FAT/exFAT/NTFS tests green, including refusal paths for unsupported or unsafe writes.
+5. Document the exact ext2 feature limits and failure behavior before exposing ext2 writes to ordinary applications.
 
-Do not start package installation, user-account persistence, or system-update transactions until the storage, process-isolation, privilege-broker and rollback prerequisites exist. Windows program execution (P7 beyond W1) likewise waits for persistent storage and the general process loader.
+Do not start package installation, user-account persistence, or system-update transactions until storage, process isolation, the privilege broker, and rollback prerequisites exist. Windows program execution (P7 beyond W1) likewise waits for persistent storage and the general process loader.
 
 ## 5. Definition of done for every milestone
 

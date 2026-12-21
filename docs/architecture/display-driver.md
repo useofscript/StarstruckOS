@@ -51,10 +51,57 @@ only what changed is what keeps later drivers fast. The C helpers
 `starstruck_rust_display_mode_valid` and `starstruck_rust_display_encode` let
 C code use the same rules in the meantime.
 
+## virtio-gpu (QEMU)
+
+`rust/kernel/src/virtio/gpu.rs` is the first driver behind this interface
+that needs `flush`. It drives QEMU's virtual graphics card in 2D mode only:
+
+- It accepts no optional features (no 3D, no EDID) and uses one polled
+  control queue of 8 entries, one command at a time, every wait bounded.
+- It asks the device for its preferred size, then picks the largest mode
+  that fits in the memory the kernel offers (`choose_mode`), so it never
+  needs more RAM than it was given. One resource, BGRX8 (the GOP byte
+  order), backed by one contiguous region that the CPU draws into.
+- `flush(rect)` sends TRANSFER_TO_HOST_2D and RESOURCE_FLUSH for just that
+  rectangle, so a small change costs a small copy.
+- `shutdown` resets the device, which stops all DMA, before any memory is
+  freed. Every response type and length is checked.
+
+Memory: two 4 KiB pages plus the frame (`width * height * 4`, about 3 MiB at
+1024x768).
+
+At boot the desktop moves onto the first virtio-gpu device
+(`move_screen_to_virtio_gpu` in `kernel/x86_64/kernel.c`, entry points
+`starstruck_rust_virtio_gpu_screen_open`, `_flush` and `_close`). The kernel
+gives the card one frame the size of the GOP screen (about 4 MiB at
+1280x800), copies the boot splash into it and points the desktop's screen
+renderer at that frame. The drawing code is unchanged: it still draws into
+its back buffer and copies rows to the screen. After each copy, and after
+each cursor move, the kernel tells the card which rectangle changed
+(`screen_show`), so only that part is sent.
+
+The GOP framebuffer stays as the fallback. The kernel keeps using it when
+there is no virtio-gpu card, when the screen's layout is not BGRX8 with no
+row padding, or when the card refuses to start. If a flush fails later, the
+kernel copies the current frame back to the GOP framebuffer, closes the card
+and carries on there. If the card will not reset, its frame and DMA pages are
+kept out of use instead of being freed.
+
+RAM: the extra frame is only allocated when a card is found and used. Machines
+without virtio-gpu (including the perf-budget run) pay nothing.
+
 ## Tests
 
 - Rust host tests (`cargo test ... drivers::display`): mode rules, encoding,
   rectangle maths, damage merging, clipped scanout writes, error handling.
+- Rust host tests (`cargo test ... virtio::gpu`): the virtio-gpu driver
+  against a simulated device that keeps its own copy of the picture, so the
+  tests check what would be shown, plus mode choice, device errors, a
+  silent device and bad memory.
+- QEMU boot (`make test-uefi`, refusal run with `-device virtio-gpu-pci`):
+  the kernel must print that the display moved to virtio-gpu, and must not
+  print that it fell back. This proves QEMU accepted every command; nobody
+  looks at the pixels, which is what the host tests are for.
 - `make test-x64-display`: a C test that checks the Rust mode rules against
   `starstruck_framebuffer_validate` over 200,000 generated framebuffer
   descriptions, and the Rust pixel encoding against what `renderer2d.c`
@@ -63,5 +110,5 @@ C code use the same rules in the meantime.
 ## Limits
 
 - One scanout, 32-bit pixels only, no mode changes, no page flipping or
-  vertical-sync yet. These come with virtio-gpu.
+  vertical-sync yet.
 - No driver behind this interface sends data anywhere.

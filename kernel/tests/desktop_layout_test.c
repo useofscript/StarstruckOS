@@ -96,18 +96,21 @@ int main(void)
            STARSTRUCK_DESKTOP_HIT_START_MENU);
     assert(starstruck_desktop_hit_test(&layout, 800, 600) ==
            STARSTRUCK_DESKTOP_HIT_START_MENU);
-    /* Right-column links under the picture: Settings, Task Manager, Calculator. */
+    /* Right-column links: Settings, Task Manager, Calculator, Notepad. */
     assert(layout.start_links[0].x == 747 && layout.start_links[0].y == 622);
-    assert(layout.start_links[1].y == 646);
-    assert(layout.start_links[2].y == 670 && layout.start_links[2].height == 20U);
-    assert(starstruck_desktop_hit_test(&layout, 760, 680) ==
-           STARSTRUCK_DESKTOP_HIT_START_LINK_2);
+    assert(layout.start_links[1].y == 642);
+    assert(layout.start_links[2].y == 662);
+    assert(layout.start_links[3].y == 682 && layout.start_links[3].height == 18U);
     assert(starstruck_desktop_hit_test(&layout, 760, 630) ==
            STARSTRUCK_DESKTOP_HIT_START_LINK_0);
-    assert(starstruck_desktop_hit_test(&layout, 760, 655) ==
+    assert(starstruck_desktop_hit_test(&layout, 760, 650) ==
            STARSTRUCK_DESKTOP_HIT_START_LINK_1);
-    /* The gap between the two links is menu body. */
-    assert(starstruck_desktop_hit_test(&layout, 760, 645) ==
+    assert(starstruck_desktop_hit_test(&layout, 760, 670) ==
+           STARSTRUCK_DESKTOP_HIT_START_LINK_2);
+    assert(starstruck_desktop_hit_test(&layout, 760, 690) ==
+           STARSTRUCK_DESKTOP_HIT_START_LINK_3);
+    /* The gap between two links is menu body. */
+    assert(starstruck_desktop_hit_test(&layout, 760, 641) ==
            STARSTRUCK_DESKTOP_HIT_START_MENU);
     /* The orb and the dock still answer while the menu is open. */
     assert(starstruck_desktop_hit_test(&layout, 530, 760) ==

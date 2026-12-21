@@ -27,7 +27,7 @@ data anywhere, asks a server for device names, or records what is played.
    debug log.
 2. **Small and fixed.** No heap. Every table has a fixed size (4 audio
    devices each way, as the menu's interface allows). The audio engine is
-   1216 bytes; the surround engine under 4 KiB.
+   1248 bytes; the surround engine under 4 KiB.
 3. **Cheap at run time.** Mixing and surround use whole-number (fixed-point)
    math, which is fast in the kernel and gives the same result on every
    machine. Surround costs about 16 small filters per sample at 48 kHz.
@@ -67,7 +67,7 @@ Code:
 | The menu's interface (Desktop work) | `kernel/x86_64/audio_source.h`, plan in `builtin-apps.md` 3.3 |
 | Audio engine: the real backend behind that interface | `rust/kernel/src/audio/engine.rs`, C header `kernel/x86_64/audio_engine.h` |
 | Virtual surround | `rust/kernel/src/audio/surround.rs`, table made by `scripts/surround-coefficients.py` |
-| Intel HD Audio driver | `rust/kernel/src/drivers/hda.rs` (planned) |
+| Intel HD Audio driver | `rust/kernel/src/drivers/hda.rs` (finding it), `hda_controller.rs` (starting it), `hda_codec.rs` (reading its jacks, routing a converter to a jack), `hda_stream.rs` (playing a stream); PIT clock in `pic_pit.rs`; C header `kernel/x86_64/hda_probe.h` |
 | Whole-system device list | `rust/kernel/src/drivers/device_list.rs` (planned) |
 
 ## 4. Drivers
@@ -94,6 +94,38 @@ Steps, each its own small change:
 
 Interrupts are not needed at first: the driver checks the stream position
 when the mixer asks for more samples.
+
+How start-up works today (steps 2 and 3, Dec 15, 2026): after the PCI scan,
+the kernel maps the first controller's 16 KiB register window and lends it
+one 4 KiB page for the two command rings (commands at offset 0, answers at
+offset 1 KiB). Rust takes the controller out of reset, asks each codec that
+answered for its jacks using only "get" commands, then stops the rings and
+puts the controller back into reset; the kernel turns bus mastering off and
+takes the page back. Every wait has a fixed polling budget, so a broken
+controller costs at most a fraction of a second of boot and only means no
+sound. If the rings refuse to stop, the page is kept out of use for good.
+The jack list is at most 8 entries (28 bytes each); nothing stays in memory
+once start-up is done. Two habits of QEMU's controller shape the code: it
+only raises the "answer ready" flag when the answer ring's response-flag bit
+is on, and it sends the next answer only after that flag is cleared. So the
+driver turns the bit on (no CPU interrupt follows, since the controller's
+global interrupt enable stays off) and clears the flag after every answer.
+
+Test tone (step 4, Dec 15, 2026): when the codec is QEMU's virtual one
+(vendor 0x1AF4), the kernel also lends a 4 KiB sample page and Rust plays a
+quiet 750 Hz tone (peak about -18 dB below full scale) for a quarter of a
+second before stopping the rings. The page holds exactly 16 cycles, so it
+loops without a click; the buffer list (two 2 KiB halves) sits at offset
+3 KiB of the ring page. The codec route is found by following the jack's
+connection list to a converter (straight, or through one mixer or
+selector); the converter is given stream tag 1 and the format, amps go to
+0 dB (no boost), and the jack is switched on. Progress is the controller's
+own position counter; time comes from reading the PIT's counter, so no
+interrupt is needed. The wait stops after 1 second even if the stream does
+not move, and stops at once if the PIT clock stops. Afterwards the jack is
+switched off, the converter muted and detached, and the stream reset. A
+real sound card never plays the tone (no beep at start-up); if a stream
+refuses to stop, both pages are kept out of use for good.
 
 ### 4.2 virtio-sound (later)
 
@@ -132,6 +164,28 @@ uses. After the attach call every menu call goes to the engine. Until a
 driver finds hardware the device lists are empty and `sample_data` is 0, so
 the menu shows "no sound devices" rather than sample ones.
 
+`kernel.c` does this (Dec 15, 2026): it sets the engine up before the PCI
+scan, the HD Audio driver adds the jacks it found
+(`starstruck_rust_hda_add_to_engine` in `hda_probe.h`), and the desktop
+attaches the engine where it used to install the placeholder. In QEMU the
+menu lists LINE OUT and LINE IN; with no sound card it shows "no sound
+devices". The placeholder stays in `audio_source.c` for the screens' host
+tests.
+
+Volume and mute reach the sound card (step 5b, Dec 15, 2026). On QEMU's
+codec the driver leaves the first output switched on after start-up (muted,
+no stream), keeps the controller out of reset and the register window
+mapped, and turns bus mastering off. The engine then calls the driver
+whenever the volume, mute or default output changes, and the driver sets the
+output's amp with one immediate command (no rings, no DMA): 100% is 0 dB,
+lower settings follow the same curve as playback (50% is 18 dB down), and
+mute uses the amp's mute switch. A jack that is not the default output is
+muted. If the card stops answering, Settings shows the device as failed with
+"Sound card stopped answering". At start-up the kernel checks it once (100%,
+50%, mute, then back) and logs what the card held. A real sound card still
+goes back into reset after start-up, so its slider only changes software
+gain for now; switching real cards on waits for real-hardware testing.
+
 ### 5.2 How the engine answers each call
 
 All calls return 1 for done and 0 for refused, as `audio_source.h` says.
@@ -145,14 +199,14 @@ All calls return 1 for done and 0 for refused, as `audio_source.h` says.
 | `set_surround` | Turns virtual surround on or off. `surround_supported` is 1 only while the default output is headphones; choosing speakers turns surround off. | Turning on while not supported. |
 | `driver_info` | Fills driver name, version, bus, vendor and device ids, sample rate, bits, status, and the failure reason. | Unknown id. |
 | `set_enabled` | Turns a device off or on. If the default is turned off, the next device that is on becomes the default. | Unknown id; turning on a device whose driver failed. |
-| `restart_driver` | Refused until the HD Audio driver can restart itself (step 5 below). | Always, for now. |
+| `restart_driver` | Starts the device's driver again. For the HD Audio output whose volume follows the menu (QEMU's codec): resets the controller, switches the output back on and puts the menu's volume on it; the device shows as working and turned on. | Devices whose driver cannot restart (inputs, real sound cards for now); a restart that does not work leaves the device off with "Restart did not work". |
 
 Device names are uppercase plain ASCII, as the menu's font needs; the
 engine converts what drivers report.
 
 ### 5.3 Memory
 
-The engine is 1216 bytes of kernel memory, reserved by the kernel. The menu's
+The engine is 1248 bytes of kernel memory, reserved by the kernel. The menu's
 own copy of a snapshot is 336 bytes.
 
 ## 6. StarstruckOS virtual surround
@@ -222,9 +276,11 @@ and come with signed updates.
 | --- | --- | --- |
 | 1 | This page, the audio engine behind the menu's interface, roadmap items | Done (Dec 15, 2026) |
 | 2 | Find HD Audio controllers in the PCI scan; QEMU test adds one | Done (Dec 15, 2026) |
-| 3 | Reset the controller, read the codecs, list outputs and inputs | Planned |
-| 4 | Play a test tone in QEMU, checked from a recorded WAV file | Planned |
-| 5 | Apply volume and mute to playback | Planned |
+| 3 | Reset the controller, read the codecs, list outputs and inputs | Done (Dec 15, 2026) |
+| 4 | Play a test tone in QEMU, checked from a recorded WAV file | Done (Dec 15, 2026) |
+| 5a | The sound menu lists the jacks the HD Audio driver found | Done (Dec 15, 2026) |
+| 5b | Apply volume and mute to the sound card | Done (Dec 15, 2026), QEMU's codec only |
+| 5c | "Restart driver" for the HD Audio output, checked at every QEMU boot | Done (Dec 16, 2026), QEMU's codec only |
 | 6 | Virtual surround engine with host tests | Done (Dec 15, 2026) |
 | 7 | Whole-system device list, if the Desktop work wants that page | Planned |
 | 8 | Microphone input, virtio-sound | Later |
@@ -236,5 +292,8 @@ and come with signed updates.
 - Once the menu's interface is on `main`, a C test that attaches the engine
   to a `struct starstruck_audio_backend` and drives it through the
   `audio_source.h` wrappers.
-- QEMU boot test (`make test-uefi`): with an HD Audio device, the log shows
-  it found and started; without one, boot finishes the same as before.
+- QEMU boot test (`make test-uefi`): with an HD Audio controller and a
+  `hda-duplex` codec, the log shows it found, started, and its line out and
+  line in listed, and the test tone played; QEMU records the line out to
+  `build/hda-tone.wav` and the test checks that the recording is not
+  silent. Without a sound card, boot finishes the same as before.

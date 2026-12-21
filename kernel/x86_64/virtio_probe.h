@@ -231,4 +231,40 @@ uint32_t starstruck_rust_virtio_blk_file_write(
     uint64_t *capacity_out,
     uint32_t *detail_out);
 
+/* virtio-gpu frame: memory the CPU draws into and the device reads, one
+ * physically contiguous, page-aligned run. */
+struct starstruck_virtio_gpu_backing {
+    uint64_t virt;
+    uint64_t phys;
+    uint64_t len;
+};
+
+_Static_assert(sizeof(struct starstruck_virtio_gpu_backing) == 24, "virtio-gpu backing ABI");
+
+/* The desktop's screen on virtio-gpu (rust/kernel/src/virtio/ffi.rs). Open
+ * shows `backing` (width x height, BGRX, rows width * 4 bytes apart) and
+ * keeps the device running; flush shows one changed rectangle; close resets
+ * the device. Keep mappings, pages, backing and bus mastering in place until
+ * close returns OK; on RESET_FAILED keep the memory out of use for good. */
+#define STARSTRUCK_VIRTIO_GPU_SCREEN_OK 0U
+#define STARSTRUCK_VIRTIO_GPU_SCREEN_BAD_ARGUMENT 1U
+#define STARSTRUCK_VIRTIO_GPU_SCREEN_INIT_FAILED 2U
+#define STARSTRUCK_VIRTIO_GPU_SCREEN_START_FAILED 3U
+#define STARSTRUCK_VIRTIO_GPU_SCREEN_FLUSH_FAILED 4U
+#define STARSTRUCK_VIRTIO_GPU_SCREEN_RESET_FAILED 5U
+#define STARSTRUCK_VIRTIO_GPU_SCREEN_NOT_OPEN 6U
+#define STARSTRUCK_VIRTIO_GPU_SCREEN_BUSY 7U
+
+uint32_t starstruck_rust_virtio_gpu_screen_open(
+    const struct starstruck_virtio_blk_mmio *mmio,
+    const struct starstruck_virtio_dma_page *queue_page,
+    const struct starstruck_virtio_dma_page *command_page,
+    const struct starstruck_virtio_gpu_backing *backing,
+    uint32_t width,
+    uint32_t height,
+    uint32_t *detail_out);
+uint32_t starstruck_rust_virtio_gpu_screen_flush(
+    uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint32_t *detail_out);
+uint32_t starstruck_rust_virtio_gpu_screen_close(uint32_t *detail_out);
+
 #endif

@@ -5,10 +5,15 @@
 //! it is called. `display` is new: the interface every display driver (GOP
 //! framebuffer now, virtio-gpu next) implements; see
 //! `docs/architecture/display-driver.md`. `hda` finds Intel High
-//! Definition Audio controllers (`docs/architecture/audio.md`).
+//! Definition Audio controllers, `hda_controller` and `hda_codec` start
+//! them and read their jacks, and `hda_stream` plays sound through them
+//! (`docs/architecture/audio.md`).
 
 pub mod display;
 pub mod hda;
+pub mod hda_codec;
+pub mod hda_controller;
+pub mod hda_stream;
 pub mod pic_pit;
 pub mod pointer;
 pub mod ps2_controller;

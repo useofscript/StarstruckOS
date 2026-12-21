@@ -52,8 +52,29 @@ pub trait PortOut {
     fn out8(&mut self, port: u16, value: u8);
 }
 
-/// Real port I/O with the x86 `out` instruction.
+/// Something that can read a byte from an I/O port.
+pub trait PortIn {
+    fn in8(&mut self, port: u16) -> u8;
+}
+
+/// Real port I/O with the x86 `out` and `in` instructions.
 pub struct HardwarePorts;
+
+impl PortIn for HardwarePorts {
+    fn in8(&mut self, port: u16) -> u8 {
+        let value: u8;
+        // SAFETY: as for `out8`: kernel only, ring 0, legacy PIT ports.
+        unsafe {
+            core::arch::asm!(
+                "in al, dx",
+                in("dx") port,
+                out("al") value,
+                options(nomem, nostack, preserves_flags)
+            );
+        }
+        value
+    }
+}
 
 impl PortOut for HardwarePorts {
     fn out8(&mut self, port: u16, value: u8) {
@@ -141,6 +162,63 @@ pub fn pit_start(io: &mut impl PortOut, frequency_hz: u32) -> bool {
     io.out8(PIT_CHANNEL0, low);
     io.out8(PIT_CHANNEL0, high);
     true
+}
+
+/// PIT command: latch channel 0's count so both bytes come from one moment.
+const PIT_LATCH_CHANNEL0: u8 = 0x00;
+
+/// Reads PIT channel 0's current count. Changes nothing about the timer.
+pub fn pit_read_count(io: &mut (impl PortOut + PortIn)) -> u16 {
+    io.out8(PIT_COMMAND, PIT_LATCH_CHANNEL0);
+    let low = io.in8(PIT_CHANNEL0);
+    let high = io.in8(PIT_CHANNEL0);
+    u16::from_le_bytes([low, high])
+}
+
+/// Measures time from PIT channel 0 counts, with interrupts on or off.
+///
+/// Channel 0 runs in square-wave mode ([`pit_start`]): the count falls by 2
+/// per input clock from the divisor to 0, reloads, and does that twice per
+/// period. Read it more often than every half period (5 ms at 100 Hz) for
+/// exact results; reading less often only makes the clock run slow, never
+/// fast, so a timeout measured with it can come late but never early.
+#[derive(Clone, Copy, Debug)]
+pub struct PitClock {
+    last: u16,
+    /// Highest count seen: the divisor, once a full half period has passed.
+    reload: u16,
+    /// Count steps seen so far (two per input clock).
+    steps: u64,
+}
+
+impl PitClock {
+    pub fn new(count: u16) -> Self {
+        Self {
+            last: count,
+            reload: count,
+            steps: 0,
+        }
+    }
+
+    /// Takes a new count and returns microseconds since [`PitClock::new`].
+    pub fn update(&mut self, count: u16) -> u64 {
+        if count > self.reload {
+            self.reload = count;
+        }
+        let fallen = if count <= self.last {
+            self.last - count
+        } else {
+            // Reloaded: down to 0 from `last`, then from `reload` to `count`.
+            self.last + (self.reload - count)
+        };
+        self.steps += u64::from(fallen);
+        self.last = count;
+        self.micros()
+    }
+
+    pub fn micros(&self) -> u64 {
+        self.steps * 1_000_000 / (2 * u64::from(PIT_INPUT_HZ))
+    }
 }
 
 /// C ABI: returns 1 and writes the divisor, or 0 for a bad rate or null.
@@ -310,5 +388,61 @@ mod tests {
             assert_eq!(starstruck_pit_compute_divisor(100, &mut divisor), 1);
         }
         assert_eq!(divisor, 11932);
+    }
+
+    #[test]
+    fn latches_then_reads_low_then_high() {
+        struct Pit {
+            outs: Vec<(u16, u8)>,
+            bytes: Vec<u8>,
+        }
+        impl PortOut for Pit {
+            fn out8(&mut self, port: u16, value: u8) {
+                self.outs.push((port, value));
+            }
+        }
+        impl PortIn for Pit {
+            fn in8(&mut self, port: u16) -> u8 {
+                assert_eq!(port, PIT_CHANNEL0);
+                self.bytes.remove(0)
+            }
+        }
+        let mut pit = Pit {
+            outs: Vec::new(),
+            bytes: std::vec![0x34, 0x12],
+        };
+        assert_eq!(pit_read_count(&mut pit), 0x1234);
+        assert_eq!(pit.outs, std::vec![(PIT_COMMAND, 0x00)]);
+    }
+
+    #[test]
+    fn clock_counts_square_wave_steps_across_reloads() {
+        let divisor = pit_divisor(100).unwrap();
+        let mut clock = PitClock::new(divisor);
+        // A full period is two half periods of `divisor` steps each: 10 ms.
+        let mut micros = 0;
+        let mut count = divisor;
+        for _ in 0..40 {
+            // Quarter-half-period jumps, reloading at the bottom.
+            count = if count >= divisor / 4 {
+                count - divisor / 4
+            } else {
+                divisor - (divisor / 4 - count)
+            };
+            micros = clock.update(count);
+        }
+        // 40 jumps of a quarter half period = 10 half periods = 50 ms.
+        assert!((49_900..=50_100).contains(&micros), "{micros}");
+    }
+
+    #[test]
+    fn clock_never_runs_backwards() {
+        let mut clock = PitClock::new(500);
+        let mut last = 0;
+        for count in [400, 400, 100, 11000, 9000, 3, 11931, 50] {
+            let now = clock.update(count);
+            assert!(now >= last);
+            last = now;
+        }
     }
 }

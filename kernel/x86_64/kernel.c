@@ -28,6 +28,8 @@
 #include "settings_app.h"
 #include "task_manager_app.h"
 #include "calculator_app.h"
+#include "notepad_app.h"
+#include "audio_engine.h"
 #include "audio_menu.h"
 #include "sound_page.h"
 #include "update_source.h"
@@ -132,11 +134,13 @@ static struct starstruck_desktop_manager starstruck_desktop_manager_state;
 static struct starstruck_settings_state starstruck_settings_app;
 static struct starstruck_taskmgr_state starstruck_task_manager_app;
 static struct starstruck_calc_state starstruck_calculator_app;
+static struct starstruck_notepad_state starstruck_notepad_app;
 /*
  * The sound menu. Until the Drivers work gives the desktop a real sound
  * driver, it shows clearly marked sample devices (audio_source.c).
  */
-static struct starstruck_audio_placeholder starstruck_audio_sample;
+/* The real sound backend: drivers add devices, the sound menu reads it. */
+static struct starstruck_audio_engine starstruck_audio_engine_state;
 static struct starstruck_audio_backend starstruck_audio_backend_state;
 static struct starstruck_audio_menu starstruck_audio_menu_state;
 /* Settings > Sound: the devices and their drivers. */
@@ -159,6 +163,13 @@ static struct starstruck_renderer2d starstruck_desktop_renderer;
 /* RAM copy of the screen the desktop draws into before showing a frame. */
 static struct starstruck_renderer2d starstruck_desktop_back_renderer;
 static uint8_t starstruck_desktop_back_ready;
+/* The screen renderer draws into a RAM frame that a virtio-gpu card shows;
+ * screen_show() sends it what changed. The GOP framebuffer is the fallback. */
+static uint8_t starstruck_screen_on_virtio_gpu;
+static uint64_t starstruck_screen_gop_base;
+static uint64_t starstruck_screen_gop_bytes;
+static void screen_show(int64_t x, int64_t y, uint64_t width, uint64_t height);
+static void screen_show_all(void);
 static struct starstruck_x64_task_context starstruck_bootstrap_context;
 static struct starstruck_task_runtime starstruck_task_runtime_state;
 static struct starstruck_x64_scheduler starstruck_scheduler_state;
@@ -219,11 +230,6 @@ static size_t starstruck_explorer_page;
 static size_t starstruck_explorer_selected_row;
 static uint8_t starstruck_explorer_new_item_id;
 static char starstruck_explorer_status[64];
-static char starstruck_explorer_editor_path[STARSTRUCK_VFS_PATH_CAPACITY];
-static char starstruck_explorer_editor_buffer[STARSTRUCK_VFS_CONTENT_CAPACITY];
-static size_t starstruck_explorer_editor_length;
-static uint8_t starstruck_explorer_editor_open;
-static uint8_t starstruck_explorer_editor_dirty;
 static uint8_t starstruck_explorer_rename_active;
 static char starstruck_explorer_rename_buffer[STARSTRUCK_VFS_NAME_CAPACITY];
 static size_t starstruck_explorer_rename_length;
@@ -1017,7 +1023,8 @@ static void desktop_back_buffer_init(void)
     debug_write("STARSTRUCKOS: desktop back buffer ready\r\n");
 }
 
-static void cursor_restore_background(void)
+/* Put back what was under the cursor, without telling the screen. */
+static void cursor_restore_pixels(void)
 {
     uint32_t row, column;
     struct starstruck_renderer2d *renderer = &starstruck_desktop_renderer;
@@ -1044,16 +1051,48 @@ static void cursor_restore_background(void)
     starstruck_cursor_drawn = 0U;
 }
 
+/* The cursor image is 13 x 19 pixels. */
+#define STARSTRUCK_CURSOR_WIDTH 13U
+#define STARSTRUCK_CURSOR_HEIGHT 19U
+
+static void cursor_restore_background(void)
+{
+    uint8_t was_drawn = starstruck_cursor_drawn;
+    int32_t x = starstruck_cursor_x, y = starstruck_cursor_y;
+
+    cursor_restore_pixels();
+    if (was_drawn != 0U)
+        screen_show(x, y, STARSTRUCK_CURSOR_WIDTH, STARSTRUCK_CURSOR_HEIGHT);
+}
+
 static void cursor_draw_at(int32_t x, int32_t y)
 {
     uint32_t row, column;
     struct starstruck_renderer2d *renderer = &starstruck_desktop_renderer;
+    uint8_t was_drawn = starstruck_cursor_drawn;
+    int64_t left = x, top = y, right, bottom;
 
     if (starstruck_renderer_ready == 0U ||
         renderer->pixels == 0 || renderer->info == 0)
         return;
 
-    cursor_restore_background();
+    /* Show the old and new cursor spots in one update. */
+    if (was_drawn != 0U) {
+        if (starstruck_cursor_x < left)
+            left = starstruck_cursor_x;
+        if (starstruck_cursor_y < top)
+            top = starstruck_cursor_y;
+    }
+    right = (int64_t)x + STARSTRUCK_CURSOR_WIDTH;
+    bottom = (int64_t)y + STARSTRUCK_CURSOR_HEIGHT;
+    if (was_drawn != 0U) {
+        if ((int64_t)starstruck_cursor_x + STARSTRUCK_CURSOR_WIDTH > right)
+            right = (int64_t)starstruck_cursor_x + STARSTRUCK_CURSOR_WIDTH;
+        if ((int64_t)starstruck_cursor_y + STARSTRUCK_CURSOR_HEIGHT > bottom)
+            bottom = (int64_t)starstruck_cursor_y + STARSTRUCK_CURSOR_HEIGHT;
+    }
+
+    cursor_restore_pixels();
     for (row = 0U; row < 19U; ++row) {
         for (column = 0U; column < 13U; ++column) {
             int64_t px = (int64_t)x + column;
@@ -1075,6 +1114,7 @@ static void cursor_draw_at(int32_t x, int32_t y)
     starstruck_cursor_x = x;
     starstruck_cursor_y = y;
     starstruck_cursor_drawn = 1U;
+    screen_show(left, top, (uint64_t)(right - left), (uint64_t)(bottom - top));
 }
 
 static void set_terminal_status(const char *value, size_t length);
@@ -1130,6 +1170,48 @@ static void refresh_explorer_listing(void)
     }
 }
 
+static void explorer_set_status(const char *value, size_t length);
+
+/*
+ * Open a text file from File Explorer in Notepad. If Notepad already holds
+ * unsaved text from another note, nothing is thrown away: Explorer says to
+ * save it first. Returns 1 when something changed on screen.
+ */
+static int desktop_explorer_open_in_notepad(const char *path,
+                                            size_t path_length)
+{
+    static char buffer[STARSTRUCK_VFS_CONTENT_CAPACITY];
+    struct starstruck_notepad_state *pad = &starstruck_notepad_app;
+    size_t content_length = 0U;
+    size_t i;
+    int same_file = 1;
+
+    for (i = 0U; i <= path_length; ++i) {
+        if (pad->path[i] != path[i]) {
+            same_file = 0;
+            break;
+        }
+    }
+    if (pad->dirty != 0U && same_file == 0) {
+        explorer_set_status("Notepad has unsaved text. Save it first.", 40U);
+        return 1;
+    }
+    if (same_file == 0 || pad->dirty == 0U) {
+        if (!starstruck_vfs_read_file(&starstruck_vfs_state, path, buffer,
+                sizeof(buffer), &content_length) ||
+            !starstruck_notepad_load(pad, path, buffer,
+                (uint32_t)content_length)) {
+            explorer_set_status("Could not open that file.", 25U);
+            return 1;
+        }
+    }
+    (void)starstruck_desktop_manager_launch_app(
+        &starstruck_desktop_manager_state,
+        &starstruck_desktop_layout_state,
+        STARSTRUCK_DESKTOP_APP_NOTEPAD);
+    return 1;
+}
+
 static int desktop_explorer_click(
     const struct starstruck_pointer_state *pointer)
 {
@@ -1138,8 +1220,7 @@ static int desktop_explorer_click(
     struct starstruck_desktop_rect *window =
         &starstruck_desktop_manager_state.window;
 
-    if (starstruck_explorer_editor_open != 0U ||
-        starstruck_explorer_rename_active != 0U ||
+    if (starstruck_explorer_rename_active != 0U ||
         starstruck_explorer_delete_pending != 0U)
         return 0;
     if (pointer->x < window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 132 ||
@@ -1264,7 +1345,6 @@ static int desktop_explorer_click(
         } else {
             char path[STARSTRUCK_VFS_PATH_CAPACITY];
             size_t path_length = 0U;
-            size_t content_length = 0U;
             size_t i;
             while (path_length < sizeof(path) &&
                    starstruck_explorer_current_path[path_length] != '\0') {
@@ -1285,23 +1365,7 @@ static int desktop_explorer_click(
                     path[path_length++] = entry->name[i];
                 path[path_length] = '\0';
             }
-            if (!starstruck_vfs_read_file(
-                    &starstruck_vfs_state, path,
-                    starstruck_explorer_editor_buffer,
-                    sizeof(starstruck_explorer_editor_buffer),
-                    &content_length)) {
-                set_terminal_status("Read failed", 11U);
-                return 0;
-            }
-            for (i = 0U; i < path_length; ++i)
-                starstruck_explorer_editor_path[i] = path[i];
-            starstruck_explorer_editor_path[path_length] = '\0';
-            starstruck_explorer_editor_length = content_length;
-            starstruck_explorer_editor_open = 1U;
-            starstruck_explorer_editor_dirty = 0U;
-            set_terminal_status("File opened", 11U);
-            starstruck_desktop_redraw_pending = 1U;
-            return 1;
+            return desktop_explorer_open_in_notepad(path, path_length);
         }
     }
 }
@@ -1870,6 +1934,64 @@ static void desktop_draw_calculator(struct starstruck_renderer2d *target)
         &starstruck_calculator_app);
 }
 
+static int desktop_notepad_visible(void)
+{
+    return starstruck_desktop_manager_ready != 0U &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_NOTEPAD;
+}
+
+static void desktop_draw_notepad(struct starstruck_renderer2d *target)
+{
+    struct starstruck_desktop_rect body;
+    desktop_window_body(&body);
+    starstruck_notepad_draw(target, body.x, body.y, body.width, body.height,
+        &starstruck_notepad_app);
+}
+
+/*
+ * Save the note: to its file when it has one, else to the first free
+ * /noteN.txt. The file system is in memory, so notes last until restart.
+ */
+static void desktop_notepad_save(void)
+{
+    struct starstruck_notepad_state *pad = &starstruck_notepad_app;
+    char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    char name[16];
+    uint32_t i, n, number;
+    int ok = 0;
+
+    path[0] = '\0';
+    if (pad->path[0] != '\0') {
+        for (i = 0U; pad->path[i] != '\0' && i + 1U < sizeof(path); ++i)
+            path[i] = pad->path[i];
+        path[i] = '\0';
+        ok = starstruck_vfs_write_file(&starstruck_vfs_state, path,
+            pad->text, pad->length);
+    } else {
+        for (number = 1U; number < 100U && ok == 0; ++number) {
+            n = 0U;
+            name[n++] = 'n'; name[n++] = 'o'; name[n++] = 't'; name[n++] = 'e';
+            if (number >= 10U)
+                name[n++] = (char)('0' + number / 10U);
+            name[n++] = (char)('0' + number % 10U);
+            name[n++] = '.'; name[n++] = 't'; name[n++] = 'x'; name[n++] = 't';
+            name[n] = '\0';
+            if (!starstruck_vfs_create_file(&starstruck_vfs_state, "/", name))
+                continue;
+            path[0] = '/';
+            for (i = 0U; i <= n; ++i)
+                path[i + 1U] = name[i];
+            ok = starstruck_vfs_write_file(&starstruck_vfs_state, path,
+                pad->text, pad->length);
+            break;
+        }
+    }
+    starstruck_notepad_saved(pad, path, ok);
+    refresh_explorer_listing();
+}
+
 /* The speaker button at the right end of the taskbar. */
 static void desktop_draw_tray(struct starstruck_renderer2d *target)
 {
@@ -1913,11 +2035,7 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
             starstruck_explorer_entry_count,
             starstruck_explorer_page,
             starstruck_explorer_selected_row,
-            starstruck_explorer_editor_open,
-            starstruck_explorer_editor_path,
-            starstruck_explorer_editor_buffer,
-            starstruck_explorer_editor_length,
-            starstruck_explorer_editor_dirty,
+            0U, "", "", 0U, 0U, /* text files open in Notepad now */
             starstruck_explorer_status,
             starstruck_terminal.line,
             &starstruck_terminal_output_state,
@@ -1936,6 +2054,9 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
         else if (starstruck_desktop_manager_state.active_app ==
                  STARSTRUCK_DESKTOP_APP_CALCULATOR)
             desktop_draw_calculator(target);
+        else if (starstruck_desktop_manager_state.active_app ==
+                 STARSTRUCK_DESKTOP_APP_NOTEPAD)
+            desktop_draw_notepad(target);
     }
     starstruck_renderer2d_start_menu(target,
         &starstruck_desktop_layout_state);
@@ -1977,6 +2098,7 @@ static void desktop_redraw(void)
     if (target != &starstruck_desktop_renderer)
         starstruck_desktop_back_painted = 1U;
     cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
+    screen_show_all();
 }
 
 /*
@@ -2026,6 +2148,7 @@ static void desktop_redraw_hover_area(enum starstruck_desktop_hit target)
             back, (uint32_t)damage.y, damage.height))
         kernel_panic("unable to show the hover redraw");
     cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
+    screen_show(0, damage.y, starstruck_desktop_renderer.info->width, damage.height);
 }
 
 /* Add an area to the next partial redraw (the smallest box around both). */
@@ -2112,6 +2235,7 @@ static void desktop_redraw_damage(void)
             back, (uint32_t)damage.y, damage.height))
         kernel_panic("unable to show the window move");
     cursor_draw_at(starstruck_pointer.x, starstruck_pointer.y);
+    screen_show(0, damage.y, starstruck_desktop_renderer.info->width, damage.height);
 }
 
 /* Track what the pointer rests on; redraw the old and new spots on change. */
@@ -2347,6 +2471,18 @@ static void desktop_pointer_event(
             desktop_window_body(&body);
             changed = starstruck_calc_click(&starstruck_calculator_app,
                 body.width, body.height, state->x - body.x, state->y - body.y);
+        }
+        if (changed == 0 && desktop_notepad_visible() &&
+            (event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+            (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U) {
+            struct starstruck_desktop_rect body;
+            uint32_t action;
+            desktop_window_body(&body);
+            action = starstruck_notepad_click(&starstruck_notepad_app,
+                body.width, body.height, state->x - body.x, state->y - body.y);
+            if (action == STARSTRUCK_NOTEPAD_ACTION_SAVE)
+                desktop_notepad_save();
+            changed = action != STARSTRUCK_NOTEPAD_ACTION_NONE;
         }
         /*
          * A drag step that only moved the window: redraw just where it was
@@ -2628,6 +2764,46 @@ static void desktop_keyboard_event(
         return;
     }
 
+    /*
+     * Notepad: typing, arrows, Home/End (Ctrl for the whole note), Delete,
+     * Ctrl+S to save and Ctrl+N for a new note.
+     */
+    if (desktop_notepad_visible()) {
+        struct starstruck_desktop_rect body;
+        struct starstruck_notepad_state *pad = &starstruck_notepad_app;
+        uint32_t action = STARSTRUCK_NOTEPAD_ACTION_NONE, move = 0U;
+        int ctrl = (event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) != 0U;
+        desktop_window_body(&body);
+        if (event->extended != 0U || event->ascii == 0U) {
+            switch (event->scancode) {
+            case 0x4BU: move = STARSTRUCK_NOTEPAD_MOVE_LEFT; break;
+            case 0x4DU: move = STARSTRUCK_NOTEPAD_MOVE_RIGHT; break;
+            case 0x48U: move = STARSTRUCK_NOTEPAD_MOVE_UP; break;
+            case 0x50U: move = STARSTRUCK_NOTEPAD_MOVE_DOWN; break;
+            case 0x47U: move = ctrl ? STARSTRUCK_NOTEPAD_MOVE_DOC_START :
+                                      STARSTRUCK_NOTEPAD_MOVE_HOME; break;
+            case 0x4FU: move = ctrl ? STARSTRUCK_NOTEPAD_MOVE_DOC_END :
+                                      STARSTRUCK_NOTEPAD_MOVE_END; break;
+            case 0x53U: move = STARSTRUCK_NOTEPAD_DELETE_FORWARD; break;
+            default: break;
+            }
+        }
+        if (move != 0U)
+            action = starstruck_notepad_move(pad, body.width, body.height, move);
+        else if (ctrl && event->scancode == 0x1FU)
+            action = STARSTRUCK_NOTEPAD_ACTION_SAVE;
+        else if (ctrl && event->scancode == 0x31U)
+            action = starstruck_notepad_new(pad);
+        else if (!ctrl && event->ascii != 0U)
+            action = starstruck_notepad_type(pad, body.width, body.height,
+                (char)event->ascii);
+        if (action == STARSTRUCK_NOTEPAD_ACTION_SAVE)
+            desktop_notepad_save();
+        if (action != STARSTRUCK_NOTEPAD_ACTION_NONE)
+            starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+
     if (starstruck_desktop_manager_state.active_app ==
         STARSTRUCK_DESKTOP_APP_BROWSER) {
         if (event->extended != 0U)
@@ -2675,8 +2851,7 @@ static void desktop_keyboard_event(
     }
 
     if (starstruck_desktop_manager_state.active_app ==
-            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER &&
-        starstruck_explorer_editor_open == 0U) {
+            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER) {
         size_t page_start = starstruck_explorer_page *
             STARSTRUCK_EXPLORER_PAGE_SIZE;
         size_t visible = page_start < starstruck_explorer_entry_count ?
@@ -2829,79 +3004,6 @@ static void desktop_keyboard_event(
         return;
     }
 
-    if (event->extended != 0U ||
-        starstruck_explorer_editor_open == 0U ||
-        starstruck_desktop_manager_state.active_app !=
-            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER)
-        return;
-
-    if ((event->modifiers & STARSTRUCK_KEYBOARD_MOD_CTRL) != 0U &&
-        (event->ascii == 's' || event->ascii == 'S')) {
-        if (starstruck_vfs_write_file(
-                &starstruck_vfs_state,
-                starstruck_explorer_editor_path,
-                starstruck_explorer_editor_buffer,
-                starstruck_explorer_editor_length)) {
-            starstruck_explorer_editor_dirty = 0U;
-            set_terminal_status("File saved", 10U);
-        } else {
-            set_terminal_status("Save failed", 11U);
-        }
-        starstruck_desktop_redraw_pending = 1U;
-        return;
-    }
-
-    if (event->scancode == 0x01U) {
-        if (starstruck_explorer_editor_dirty != 0U) {
-            set_terminal_status("Save first: Ctrl+S", 18U);
-        } else {
-            starstruck_explorer_editor_open = 0U;
-            starstruck_explorer_editor_path[0] = '\0';
-            refresh_explorer_listing();
-            set_terminal_status("Editor closed", 13U);
-        }
-        starstruck_desktop_redraw_pending = 1U;
-        return;
-    }
-
-    if (event->ascii == '\b') {
-        if (starstruck_explorer_editor_length != 0U) {
-            --starstruck_explorer_editor_length;
-            starstruck_explorer_editor_buffer[
-                starstruck_explorer_editor_length] = '\0';
-            starstruck_explorer_editor_dirty = 1U;
-            starstruck_desktop_redraw_pending = 1U;
-        }
-        return;
-    }
-
-    if (event->ascii == '\n') {
-        if (starstruck_explorer_editor_length <
-            sizeof(starstruck_explorer_editor_buffer)) {
-            starstruck_explorer_editor_buffer[
-                starstruck_explorer_editor_length++] = '\n';
-            if (starstruck_explorer_editor_length <
-                sizeof(starstruck_explorer_editor_buffer))
-                starstruck_explorer_editor_buffer[
-                    starstruck_explorer_editor_length] = '\0';
-            starstruck_explorer_editor_dirty = 1U;
-            starstruck_desktop_redraw_pending = 1U;
-        }
-        return;
-    }
-
-    if (event->ascii >= 0x20U && event->ascii <= 0x7EU &&
-        starstruck_explorer_editor_length <
-            sizeof(starstruck_explorer_editor_buffer)) {
-        starstruck_explorer_editor_buffer[
-            starstruck_explorer_editor_length++] = (char)event->ascii;
-        if (starstruck_explorer_editor_length <
-            sizeof(starstruck_explorer_editor_buffer))
-            starstruck_explorer_editor_buffer[
-                starstruck_explorer_editor_length] = '\0';
-        starstruck_explorer_editor_dirty = 1U;
-        starstruck_desktop_redraw_pending = 1U;
-    }
 }
 
 static void set_terminal_status(
@@ -3734,8 +3836,11 @@ static __attribute__((noreturn)) void start_desktop_session(
         starstruck_settings_init(&starstruck_settings_app);
         starstruck_taskmgr_init(&starstruck_task_manager_app);
         starstruck_calc_init(&starstruck_calculator_app);
-        starstruck_audio_placeholder_init(&starstruck_audio_sample,
-            &starstruck_audio_backend_state);
+        starstruck_notepad_init(&starstruck_notepad_app);
+        /* The sound menu shows what the drivers found, not sample devices. */
+        if (!starstruck_audio_engine_attach(&starstruck_audio_engine_state,
+                &starstruck_audio_backend_state))
+            kernel_panic("unable to attach the audio engine");
         starstruck_audio_menu_init(&starstruck_audio_menu_state);
         starstruck_sound_page_init(&starstruck_sound_page_state);
         starstruck_update_placeholder_init(&starstruck_update_sample,
@@ -3941,11 +4046,19 @@ struct virtio_probe_summary {
     uint32_t virtio_block_devices;
     uint32_t virtio_gpu_devices;
     uint32_t rejected_layouts;
-    /* HD Audio controllers found (docs/architecture/audio.md); not started. */
+    /* HD Audio controllers found (docs/architecture/audio.md). */
     uint32_t hda_controllers;
+    /* The first usable one, started after the scan. */
+    uint32_t hda_have_first;
+    struct virtio_probe_function hda_function;
+    uint64_t hda_register_base;
     /* The first virtio-blk functions found, for the read/write smoke tests. */
     struct virtio_probe_function block_functions[VIRTIO_BLK_MAX_DEVICES];
     struct starstruck_virtio_probe_result block_layouts[VIRTIO_BLK_MAX_DEVICES];
+    /* The first virtio-gpu function found; the desktop is shown through it. */
+    uint32_t gpu_have_first;
+    struct virtio_probe_function gpu_function;
+    struct starstruck_virtio_probe_result gpu_layout;
 };
 
 static int virtio_probe_read_config(void *context, uint8_t offset, uint32_t *value)
@@ -3980,8 +4093,9 @@ static void debug_write_pci_location(const struct starstruck_pci_device *found)
 
 /*
  * HD Audio discovery (docs/architecture/audio.md, step 2). Read-only: the
- * controller is named and its register window found, nothing is started. A
- * missing or unusable controller only means no sound; boot carries on.
+ * controller is named and its register window found; the first usable one is
+ * started after the scan. A missing or unusable controller only means no
+ * sound; boot carries on.
  */
 static void probe_hda_controller(struct virtio_probe_summary *summary,
                                  struct virtio_probe_function *function,
@@ -4004,13 +4118,18 @@ static void probe_hda_controller(struct virtio_probe_summary *summary,
         return;
     }
     summary->hda_controllers += 1U;
+    if (!summary->hda_have_first) {
+        summary->hda_have_first = 1U;
+        summary->hda_function = *function;
+        summary->hda_register_base = result.register_base;
+    }
     debug_write("STARSTRUCKOS: HD Audio controller discovered at ");
     debug_write_pci_location(found);
     debug_write(": ");
     debug_write(result.name);
     debug_write("; registers at ");
     debug_write_hex_u64(result.register_base);
-    debug_write(" (read-only probe; not started yet)\r\n");
+    debug_write("\r\n");
 }
 
 static int visit_pci_function_for_virtio(void *context, const struct starstruck_pci_device *found)
@@ -4056,8 +4175,13 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
         debug_write(" (read-only probe)\r\n");
     }
     if (result.kind == STARSTRUCK_VIRTIO_KIND_GPU && result.has_device_config != 0U) {
-        /* Discovery only: nothing is written to the device, and the display
-         * stays on the GOP framebuffer until a virtio-gpu driver exists. */
+        /* Discovery writes nothing. After the scan the desktop moves onto the
+         * first device; the GOP framebuffer stays as the fallback. */
+        if (!summary->gpu_have_first) {
+            summary->gpu_have_first = 1U;
+            summary->gpu_function = function;
+            summary->gpu_layout = result;
+        }
         summary->virtio_gpu_devices += 1U;
         debug_write("STARSTRUCKOS: virtio-gpu modern device discovered at ");
         debug_write_hex_byte(found->bus);
@@ -4067,7 +4191,7 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
         debug_write_hex_byte(found->function);
         debug_write("; common config BAR ");
         debug_write_u64(result.common.bar);
-        debug_write(" (read-only probe; not driven yet)\r\n");
+        debug_write(" (read-only probe)\r\n");
     }
     return 1;
 }
@@ -4681,12 +4805,551 @@ static void exercise_virtio_blk_devices(const struct virtio_probe_summary *summa
 }
 
 /*
+ * HD Audio start-up (docs/architecture/audio.md, steps 3 and 4). Maps the
+ * register window, lends the controller one DMA page for its command rings
+ * and one for samples, lets Rust list the jacks and play a quarter-second
+ * test tone, and gives the pages back. The tone only plays through QEMU's
+ * virtual codec: on a real sound card only "get" commands are sent and
+ * nothing plays. On QEMU's codec the first output also stays on, with the
+ * register window mapped and memory space on (bus mastering off), so the
+ * menu's volume slider and mute switch set the card's volume. Any failure
+ * means no sound.
+ */
+#define HDA_MMIO_SLOT 8U
+#define HDA_REGISTER_PAGES 4U
+#define HDA_DMA_PAGE (VIRTIO_BLK_DMA_WINDOW + 8U * STARSTRUCK_VMM_PAGE_SIZE)
+#define HDA_SAMPLE_PAGE (VIRTIO_BLK_DMA_WINDOW + 9U * STARSTRUCK_VMM_PAGE_SIZE)
+
+static void debug_write_hex_u32(uint32_t value)
+{
+    debug_write("0x");
+    debug_write_hex_byte((uint8_t)(value >> 24U));
+    debug_write_hex_byte((uint8_t)(value >> 16U));
+    debug_write_hex_byte((uint8_t)(value >> 8U));
+    debug_write_hex_byte((uint8_t)value);
+}
+
+static void report_hda_jacks(const struct starstruck_hda_report *report)
+{
+    uint32_t i;
+    uint32_t outputs = 0U;
+    uint32_t inputs = 0U;
+    uint32_t count = report->endpoint_count;
+
+    if (count > STARSTRUCK_HDA_MAX_ENDPOINTS)
+        count = STARSTRUCK_HDA_MAX_ENDPOINTS;
+    for (i = 0U; i < report->codecs_read && i < 4U; ++i) {
+        debug_write("STARSTRUCKOS: HD Audio codec ");
+        debug_write_u64(i);
+        debug_write(": vendor ");
+        debug_write_hex_u32(report->codec_vendor[i]);
+        debug_write("\r\n");
+    }
+    for (i = 0U; i < count; ++i) {
+        const struct starstruck_hda_endpoint *jack = &report->endpoints[i];
+        char name[STARSTRUCK_HDA_ENDPOINT_NAME_MAX];
+        uint32_t j;
+
+        for (j = 0U; j < STARSTRUCK_HDA_ENDPOINT_NAME_MAX; ++j)
+            name[j] = jack->name[j];
+        name[STARSTRUCK_HDA_ENDPOINT_NAME_MAX - 1U] = '\0';
+        if (jack->direction == STARSTRUCK_HDA_OUTPUT) {
+            outputs += 1U;
+            debug_write("STARSTRUCKOS: HD Audio output: ");
+        } else {
+            inputs += 1U;
+            debug_write("STARSTRUCKOS: HD Audio input: ");
+        }
+        debug_write(name);
+        debug_write(" (codec ");
+        debug_write_u64(jack->codec);
+        debug_write(", pin ");
+        debug_write_u64(jack->node);
+        debug_write(")\r\n");
+    }
+    debug_write("STARSTRUCKOS: HD Audio started; codecs: ");
+    debug_write_u64(report->codecs_read);
+    debug_write("; outputs: ");
+    debug_write_u64(outputs);
+    debug_write("; inputs: ");
+    debug_write_u64(inputs);
+    if (report->codecs_failed != 0U) {
+        debug_write("; codecs that stopped answering: ");
+        debug_write_u64(report->codecs_failed);
+    }
+    if (report->endpoints_dropped != 0U) {
+        debug_write("; jacks not listed: ");
+        debug_write_u64(report->endpoints_dropped);
+    }
+    if (report->live.status == STARSTRUCK_HDA_LIVE_ON)
+        debug_write("; kept on for volume control\r\n");
+    else
+        debug_write("; back in reset\r\n");
+}
+
+static void report_hda_check(uint32_t status, const struct starstruck_hda_volume_check *check,
+                             const char *passed, const char *failed)
+{
+    debug_write(status == STARSTRUCK_HDA_CHECK_OK ? passed : failed);
+    if (status != STARSTRUCK_HDA_CHECK_OK) {
+        debug_write_u64(status);
+        debug_write("); full ");
+    }
+    debug_write_u64(check->full);
+    debug_write(", half ");
+    debug_write_u64(check->half);
+    debug_write(", muted ");
+    debug_write_u64(check->muted);
+    debug_write("\r\n");
+}
+
+static void check_hda_volume(void)
+{
+    struct starstruck_hda_volume_check check;
+    uint32_t status = starstruck_rust_hda_check_volume(&starstruck_audio_engine_state, &check);
+
+    report_hda_check(status, &check, "STARSTRUCKOS: sound card volume follows the menu: full ",
+                     "STARSTRUCKOS: sound card volume check failed (reason ");
+    /* The driver page's "Restart driver" button: reset the card, reopen the jack. */
+    status = starstruck_rust_hda_check_restart(&starstruck_audio_engine_state, &check);
+    report_hda_check(status, &check, "STARSTRUCKOS: sound driver restart works: full ",
+                     "STARSTRUCKOS: sound driver restart check failed (reason ");
+}
+
+static void report_hda_tone(const struct starstruck_hda_report *report)
+{
+    switch (report->tone_status) {
+    case STARSTRUCK_HDA_TONE_NOT_ASKED:
+        return;
+    case STARSTRUCK_HDA_TONE_PLAYED:
+        debug_write("STARSTRUCKOS: HD Audio test tone played: ");
+        debug_write_u64(STARSTRUCK_HDA_TONE_HZ);
+        debug_write(" Hz, ");
+        debug_write_u64(report->tone_bytes);
+        debug_write(" bytes from converter ");
+        debug_write_u64(report->tone_converter);
+        debug_write(" to pin ");
+        debug_write_u64(report->tone_pin);
+        debug_write(" in ");
+        debug_write_u64(report->tone_ms);
+        debug_write(" ms\r\n");
+        return;
+    case STARSTRUCK_HDA_TONE_SKIPPED_REAL_HARDWARE:
+        debug_write("STARSTRUCKOS: HD Audio test tone skipped: real sound cards stay silent at start-up\r\n");
+        return;
+    default:
+        debug_write("STARSTRUCKOS: HD Audio test tone not played (reason ");
+        debug_write_u64(report->tone_status);
+        debug_write("; ");
+        debug_write_u64(report->tone_bytes);
+        debug_write(" bytes in ");
+        debug_write_u64(report->tone_ms);
+        debug_write(" ms)\r\n");
+        return;
+    }
+}
+
+static void start_hda_controller(const struct virtio_probe_summary *summary)
+{
+    const struct virtio_probe_function *function = &summary->hda_function;
+    struct virtio_mmio_mapping registers;
+    struct starstruck_hda_mmio mmio;
+    struct starstruck_hda_report report;
+    uint32_t command_status;
+    uint32_t original_command;
+    uint32_t pci_ids;
+    uint32_t listed;
+    uint32_t status;
+    uint32_t keep_on;
+    uint32_t i;
+
+    if (!summary->hda_have_first)
+        return;
+    registers.physical_page = summary->hda_register_base;
+    registers.virtual_base = STARSTRUCK_VMM_MMIO_WINDOW_BASE +
+        (uint64_t)HDA_MMIO_SLOT * VIRTIO_BLK_MMIO_SLOT_SIZE;
+    registers.pages = 0U;
+    for (i = 0U; i < HDA_REGISTER_PAGES; ++i) {
+        if (!starstruck_vmm_map_mmio_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+                registers.physical_page + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE,
+                registers.virtual_base + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE)) {
+            unmap_virtio_region(&registers);
+            debug_write("STARSTRUCKOS: HD Audio registers could not be mapped; sound stays off\r\n");
+            return;
+        }
+        registers.pages = i + 1U;
+    }
+
+    mmio.registers = registers.virtual_base;
+    mmio.dma_virtual = HDA_DMA_PAGE;
+    mmio.options = STARSTRUCK_HDA_OPTION_TEST_TONE | STARSTRUCK_HDA_OPTION_KEEP_ON;
+    mmio.reserved = 0U;
+    if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+            &starstruck_physical_memory, mmio.dma_virtual, &mmio.dma_physical)) {
+        unmap_virtio_region(&registers);
+        debug_write("STARSTRUCKOS: HD Audio has no DMA page; sound stays off\r\n");
+        return;
+    }
+    /* No sample page only means no test tone. */
+    mmio.sample_virtual = HDA_SAMPLE_PAGE;
+    if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+            &starstruck_physical_memory, mmio.sample_virtual, &mmio.sample_physical)) {
+        mmio.sample_virtual = 0U;
+        mmio.sample_physical = 0U;
+    }
+
+    if (!starstruck_pci_read(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, &command_status))
+        kernel_panic("unable to read HD Audio PCI command register");
+    original_command = command_status & 0xFFFFU;
+    /* The upper half is the status register (write-1-to-clear): write zeros. */
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET,
+            original_command | PCI_COMMAND_MEMORY_SPACE | PCI_COMMAND_BUS_MASTER |
+                PCI_COMMAND_INTX_DISABLE))
+        kernel_panic("unable to enable HD Audio bus mastering");
+
+    /* Vendor in the low half, device in the high half; shown in the menu. */
+    if (!starstruck_pci_read(function->io, function->bus, function->device, function->function,
+            0U, &pci_ids))
+        kernel_panic("unable to read HD Audio PCI ids");
+
+    for (i = 0U; i < sizeof(report); ++i)
+        ((uint8_t *)&report)[i] = 0U;
+    status = starstruck_rust_hda_start_and_list(&mmio, &report);
+    keep_on = status == STARSTRUCK_HDA_START_OK &&
+        report.live.status == STARSTRUCK_HDA_LIVE_ON;
+
+    /*
+     * Bus mastering off again, whatever happened: the controller can no
+     * longer DMA. With an output kept on, its registers stay reachable.
+     */
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET,
+            keep_on ? (original_command | PCI_COMMAND_MEMORY_SPACE | PCI_COMMAND_INTX_DISABLE) &
+                    ~(uint32_t)PCI_COMMAND_BUS_MASTER
+                    : original_command))
+        kernel_panic("unable to restore HD Audio PCI command register");
+
+    if (status == STARSTRUCK_HDA_START_STOP_FAILED) {
+        /* DMA ignored stop; keep both pages out of circulation. */
+        debug_write("STARSTRUCKOS: HD Audio DMA did not stop; DMA pages withheld; sound stays off\r\n");
+    } else {
+        if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory,
+                &starstruck_physical_memory, mmio.dma_physical, mmio.dma_virtual))
+            kernel_panic("unable to release HD Audio DMA page");
+        if (mmio.sample_virtual != 0U &&
+            !starstruck_vmm_free_page_at(&starstruck_virtual_memory,
+                &starstruck_physical_memory, mmio.sample_physical, mmio.sample_virtual))
+            kernel_panic("unable to release HD Audio sample page");
+    }
+    /* Kept on: the window stays mapped for the rest of the run (slot 8 is HD Audio's). */
+    if (!keep_on)
+        unmap_virtio_region(&registers);
+
+    if (status == STARSTRUCK_HDA_START_OK) {
+        report_hda_jacks(&report);
+        report_hda_tone(&report);
+        listed = starstruck_rust_hda_add_to_engine(&starstruck_audio_engine_state, &report,
+            (uint16_t)(pci_ids & 0xFFFFU), (uint16_t)(pci_ids >> 16),
+            keep_on ? registers.virtual_base : 0U);
+        debug_write("STARSTRUCKOS: sound menu lists HD Audio jacks: ");
+        debug_write_u64(listed);
+        debug_write("\r\n");
+        if (keep_on)
+            check_hda_volume();
+    } else if (status != STARSTRUCK_HDA_START_STOP_FAILED) {
+        debug_write("STARSTRUCKOS: HD Audio start-up stopped (error ");
+        debug_write_u64(status);
+        debug_write("); sound stays off\r\n");
+    }
+}
+
+/*
  * Read-only PCI scan. It reads vendor, class and capability registers only:
  * no command-register writes, no BAR sizing, no bus mastering and no device
  * initialization. After the scan, the virtio-blk smoke tests run on at most
  * two virtio-blk devices; only a disk signed as a writable scratch disk is
  * ever written.
  */
+/*
+ * The desktop's screen on virtio-gpu (docs/architecture/display-driver.md).
+ *
+ * When QEMU has a virtio-gpu card, the screen renderer stops writing to the
+ * GOP framebuffer and writes to a frame in RAM that the card shows instead;
+ * screen_show() then tells the card which rectangle changed. The desktop
+ * still draws into its back buffer and copies finished rows to the screen
+ * renderer exactly as before, so nothing above this layer changes. Without a
+ * card, or if anything fails, the GOP framebuffer stays (or becomes again)
+ * the screen.
+ *
+ * Cost: one frame of RAM (width * height * 4, about 4 MiB at 1280 x 800),
+ * only on machines that have the card.
+ */
+#define VIRTIO_GPU_BACKING_BASE 0x0000620000000000ULL
+/* The screen keeps its register windows mapped, so it uses its own slots
+ * (virtio-blk sessions use 0-2, HD Audio 8). */
+#define VIRTIO_GPU_SCREEN_SLOT 3U
+
+struct virtio_gpu_screen {
+    struct virtio_probe_function function;
+    struct virtio_mmio_mapping common_map;
+    struct virtio_mmio_mapping notify_map;
+    struct virtio_mmio_mapping device_map;
+    struct starstruck_virtio_dma_page queue_page;
+    struct starstruck_virtio_dma_page command_page;
+    uint64_t frame_physical;
+    uint64_t frame_pages;
+    uint32_t original_command;
+};
+
+static struct virtio_gpu_screen starstruck_gpu_screen;
+
+static void unmap_virtio_gpu_backing(uint64_t physical_base, uint64_t pages)
+{
+    uint64_t i = pages;
+
+    while (i > 0U) {
+        --i;
+        if (!starstruck_vmm_unmap_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+                physical_base + i * STARSTRUCK_VMM_PAGE_SIZE,
+                VIRTIO_GPU_BACKING_BASE + i * STARSTRUCK_VMM_PAGE_SIZE))
+            kernel_panic("unable to unmap virtio-gpu frame");
+    }
+}
+
+static int map_virtio_gpu_backing(uint64_t pages, uint64_t *physical_out)
+{
+    uint64_t physical_base;
+    uint64_t i;
+
+    if (!starstruck_pmm_alloc_contiguous(&starstruck_physical_memory, pages, &physical_base))
+        return 0;
+    for (i = 0U; i < pages; ++i) {
+        if (!starstruck_vmm_map_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+                physical_base + i * STARSTRUCK_VMM_PAGE_SIZE,
+                VIRTIO_GPU_BACKING_BASE + i * STARSTRUCK_VMM_PAGE_SIZE)) {
+            unmap_virtio_gpu_backing(physical_base, i);
+            if (!starstruck_pmm_free_contiguous(&starstruck_physical_memory, physical_base, pages))
+                kernel_panic("unable to release virtio-gpu frame");
+            return 0;
+        }
+    }
+    *physical_out = physical_base;
+    return 1;
+}
+
+/* Copy every visible pixel between two renderers of the same size. */
+static void screen_copy_all(struct starstruck_renderer2d *to, const struct starstruck_renderer2d *from)
+{
+    uint32_t row, column;
+
+    for (row = 0U; row < from->info->height; ++row)
+        for (column = 0U; column < from->info->width; ++column)
+            to->pixels[(uint64_t)row * to->info->pixels_per_scanline + column] =
+                from->pixels[(uint64_t)row * from->info->pixels_per_scanline + column];
+}
+
+/*
+ * Give back what the screen holds: bus mastering off, then the pages, frame
+ * and register windows. Only after the card was reset (or never started).
+ */
+static void virtio_gpu_screen_release(struct virtio_gpu_screen *screen, int reset_ok)
+{
+    struct virtio_probe_function *function = &screen->function;
+
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, screen->original_command))
+        kernel_panic("unable to restore virtio-gpu PCI command register");
+    if (!reset_ok) {
+        /* The card ignored reset and may still read this memory. */
+        debug_write("STARSTRUCKOS: virtio-gpu reset failed; frame and DMA pages withheld\r\n");
+    } else {
+        if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory, &starstruck_physical_memory,
+                screen->command_page.phys, screen->command_page.virt) ||
+            !starstruck_vmm_free_page_at(&starstruck_virtual_memory, &starstruck_physical_memory,
+                screen->queue_page.phys, screen->queue_page.virt))
+            kernel_panic("unable to release virtio-gpu DMA pages");
+        unmap_virtio_gpu_backing(screen->frame_physical, screen->frame_pages);
+        if (!starstruck_pmm_free_contiguous(
+                &starstruck_physical_memory, screen->frame_physical, screen->frame_pages))
+            kernel_panic("unable to release virtio-gpu frame");
+    }
+    unmap_virtio_region(&screen->device_map);
+    unmap_virtio_region(&screen->notify_map);
+    unmap_virtio_region(&screen->common_map);
+}
+
+/* Put the screen back on the GOP framebuffer after a card failure. */
+static void screen_fall_back_to_gop(uint32_t status, uint32_t detail)
+{
+    struct starstruck_renderer2d frame = starstruck_desktop_renderer;
+    uint32_t close_detail = 0U;
+    uint32_t closed;
+
+    starstruck_screen_on_virtio_gpu = 0U;
+    if (!starstruck_renderer2d_init(&starstruck_desktop_renderer,
+            (volatile void *)(uintptr_t)starstruck_screen_gop_base,
+            starstruck_screen_gop_bytes, frame.info))
+        kernel_panic("unable to return the screen to the GOP framebuffer");
+    screen_copy_all(&starstruck_desktop_renderer, &frame);
+    closed = starstruck_rust_virtio_gpu_screen_close(&close_detail);
+    debug_write("STARSTRUCKOS: virtio-gpu screen failed (status ");
+    debug_write_u64(status);
+    debug_write(", detail ");
+    debug_write_u64(detail);
+    debug_write("); display back on the GOP framebuffer\r\n");
+    virtio_gpu_screen_release(&starstruck_gpu_screen,
+        closed == STARSTRUCK_VIRTIO_GPU_SCREEN_OK);
+}
+
+static void screen_show(int64_t x, int64_t y, uint64_t width, uint64_t height)
+{
+    const struct starstruck_framebuffer_info *info = starstruck_desktop_renderer.info;
+    int64_t right, bottom;
+    uint32_t detail = 0U;
+    uint32_t status;
+
+    if (starstruck_screen_on_virtio_gpu == 0U || info == 0)
+        return;
+    right = x + (int64_t)width;
+    bottom = y + (int64_t)height;
+    if (x < 0)
+        x = 0;
+    if (y < 0)
+        y = 0;
+    if (right > (int64_t)info->width)
+        right = (int64_t)info->width;
+    if (bottom > (int64_t)info->height)
+        bottom = (int64_t)info->height;
+    if (right <= x || bottom <= y)
+        return;
+    status = starstruck_rust_virtio_gpu_screen_flush((uint32_t)x, (uint32_t)y,
+        (uint32_t)(right - x), (uint32_t)(bottom - y), &detail);
+    if (status != STARSTRUCK_VIRTIO_GPU_SCREEN_OK)
+        screen_fall_back_to_gop(status, detail);
+}
+
+static void screen_show_all(void)
+{
+    if (starstruck_desktop_renderer.info != 0)
+        screen_show(0, 0, starstruck_desktop_renderer.info->width,
+            starstruck_desktop_renderer.info->height);
+}
+
+/*
+ * Move the screen onto the first virtio-gpu card, at the size the GOP
+ * framebuffer already has, so the desktop's layout does not change.
+ */
+static void move_screen_to_virtio_gpu(const struct virtio_probe_summary *summary)
+{
+    struct virtio_gpu_screen *screen = &starstruck_gpu_screen;
+    const struct starstruck_virtio_probe_result *layout = &summary->gpu_layout;
+    const struct starstruck_framebuffer_info *info = starstruck_desktop_renderer.info;
+    struct starstruck_renderer2d frame;
+    struct starstruck_virtio_blk_mmio mmio;
+    struct starstruck_virtio_gpu_backing backing;
+    uint64_t frame_bytes;
+    uint32_t command_status;
+    uint32_t detail = 0U;
+    uint32_t status;
+
+    if (!summary->gpu_have_first)
+        return;
+    if (starstruck_renderer_ready == 0U || info == 0 ||
+        info->pixel_format != STARSTRUCK_PIXEL_FORMAT_BGRX8 ||
+        info->pixels_per_scanline != info->width) {
+        debug_write("STARSTRUCKOS: virtio-gpu not used; the screen's layout does not match the card\r\n");
+        return;
+    }
+    screen->function = summary->gpu_function;
+    if (!map_virtio_region(&screen->function, &layout->common, VIRTIO_GPU_SCREEN_SLOT,
+            &screen->common_map, &mmio.common)) {
+        debug_write("STARSTRUCKOS: virtio-gpu not used; common window unusable\r\n");
+        return;
+    }
+    if (!map_virtio_region(&screen->function, &layout->notify, VIRTIO_GPU_SCREEN_SLOT + 1U,
+            &screen->notify_map, &mmio.notify)) {
+        unmap_virtio_region(&screen->common_map);
+        debug_write("STARSTRUCKOS: virtio-gpu not used; notify window unusable\r\n");
+        return;
+    }
+    if (!map_virtio_region(&screen->function, &layout->device, VIRTIO_GPU_SCREEN_SLOT + 2U,
+            &screen->device_map, &mmio.device)) {
+        unmap_virtio_region(&screen->notify_map);
+        unmap_virtio_region(&screen->common_map);
+        debug_write("STARSTRUCKOS: virtio-gpu not used; device window unusable\r\n");
+        return;
+    }
+    mmio.common_length = layout->common.length;
+    mmio.notify_length = layout->notify.length;
+    mmio.device_length = layout->device.length;
+    mmio.notify_offset_multiplier = layout->notify_offset_multiplier;
+
+    frame_bytes = (uint64_t)info->width * info->height * 4U;
+    screen->frame_pages = (frame_bytes + STARSTRUCK_VMM_PAGE_SIZE - 1U) / STARSTRUCK_VMM_PAGE_SIZE;
+    if (!map_virtio_gpu_backing(screen->frame_pages, &screen->frame_physical)) {
+        unmap_virtio_region(&screen->device_map);
+        unmap_virtio_region(&screen->notify_map);
+        unmap_virtio_region(&screen->common_map);
+        debug_write("STARSTRUCKOS: virtio-gpu not used; no memory for a frame\r\n");
+        return;
+    }
+    backing.virt = VIRTIO_GPU_BACKING_BASE;
+    backing.phys = screen->frame_physical;
+    backing.len = screen->frame_pages * STARSTRUCK_VMM_PAGE_SIZE;
+    /* Start the card on what the screen shows now (the boot splash). */
+    if (!starstruck_renderer2d_init(&frame, (volatile void *)(uintptr_t)backing.virt,
+            backing.len, info))
+        kernel_panic("unable to set up the virtio-gpu frame");
+    screen_copy_all(&frame, &starstruck_desktop_renderer);
+
+    screen->queue_page.virt = VIRTIO_BLK_DMA_WINDOW + 4U * STARSTRUCK_VMM_PAGE_SIZE;
+    screen->command_page.virt = VIRTIO_BLK_DMA_WINDOW + 5U * STARSTRUCK_VMM_PAGE_SIZE;
+    if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+            &starstruck_physical_memory, screen->queue_page.virt, &screen->queue_page.phys) ||
+        !starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+            &starstruck_physical_memory, screen->command_page.virt, &screen->command_page.phys))
+        kernel_panic("unable to allocate virtio-gpu DMA pages");
+
+    if (!starstruck_pci_read(screen->function.io, screen->function.bus, screen->function.device,
+            screen->function.function, PCI_COMMAND_OFFSET, &command_status))
+        kernel_panic("unable to read virtio-gpu PCI command register");
+    screen->original_command = command_status & 0xFFFFU;
+    /* The upper half is the status register (write-1-to-clear): write zeros.
+     * Bus mastering stays on while the card shows the desktop. */
+    if (!starstruck_pci_write(screen->function.io, screen->function.bus, screen->function.device,
+            screen->function.function, PCI_COMMAND_OFFSET,
+            screen->original_command | PCI_COMMAND_MEMORY_SPACE | PCI_COMMAND_BUS_MASTER |
+                PCI_COMMAND_INTX_DISABLE))
+        kernel_panic("unable to enable virtio-gpu bus mastering");
+
+    status = starstruck_rust_virtio_gpu_screen_open(&mmio, &screen->queue_page,
+        &screen->command_page, &backing, info->width, info->height, &detail);
+    if (status != STARSTRUCK_VIRTIO_GPU_SCREEN_OK) {
+        debug_write("STARSTRUCKOS: virtio-gpu not used (status ");
+        debug_write_u64(status);
+        debug_write(", detail ");
+        debug_write_u64(detail);
+        debug_write("); display stays on the GOP framebuffer\r\n");
+        virtio_gpu_screen_release(screen, status != STARSTRUCK_VIRTIO_GPU_SCREEN_RESET_FAILED);
+        return;
+    }
+
+    starstruck_screen_gop_base = (uint64_t)(uintptr_t)starstruck_desktop_renderer.pixels;
+    starstruck_screen_gop_bytes = starstruck_desktop_renderer.mapped_bytes;
+    starstruck_desktop_renderer = frame;
+    starstruck_screen_on_virtio_gpu = 1U;
+    screen_show_all();
+    if (starstruck_screen_on_virtio_gpu == 0U)
+        return;
+    debug_write("STARSTRUCKOS: display moved to virtio-gpu at ");
+    debug_write_u64(info->width);
+    debug_write("x");
+    debug_write_u64(info->height);
+    debug_write("; GOP framebuffer kept as fallback\r\n");
+}
+
 static void probe_virtio_devices(void)
 {
     const struct starstruck_pci_io io = starstruck_pci_native_io();
@@ -4711,13 +5374,15 @@ static void probe_virtio_devices(void)
         debug_write("STARSTRUCKOS: HD Audio controllers: ");
         debug_write_u64(summary.hda_controllers);
         debug_write("\r\n");
+        start_hda_controller(&summary);
     } else {
         debug_write("STARSTRUCKOS: no HD Audio controller found; sound stays off\r\n");
     }
     if (summary.virtio_gpu_devices != 0U) {
         debug_write("STARSTRUCKOS: virtio-gpu devices: ");
         debug_write_u64(summary.virtio_gpu_devices);
-        debug_write("; display stays on the GOP framebuffer\r\n");
+        debug_write("\r\n");
+        move_screen_to_virtio_gpu(&summary);
     }
     exercise_virtio_blk_devices(&summary);
 }
@@ -4765,6 +5430,9 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     test_kernel_heap_runtime();
     test_legacy_timer_interrupt();
     test_ps2_keyboard_controller();
+    /* Before the drivers, which add the devices they find to it. */
+    if (!starstruck_audio_engine_init(&starstruck_audio_engine_state))
+        kernel_panic("unable to set up the audio engine");
     probe_virtio_devices();
     debug_write("STARSTRUCKOS: boot-info v4, frame metadata, and bootstrap stack validated\r\n");
     debug_write("STARSTRUCKOS: physical allocator initialized; managed pages: ");
