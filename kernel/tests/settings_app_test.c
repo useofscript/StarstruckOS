@@ -90,7 +90,7 @@ static void test_page_clicks(void)
     assert(starstruck_settings_click(&state, BODY_W, BODY_H, 40, (int32_t)BODY_H) == 0);
     assert(starstruck_settings_click(&state, 100U, BODY_H, 40, nav_y(0)) == 0);
     assert(starstruck_settings_click(0, BODY_W, BODY_H, 40, nav_y(0)) == 0);
-    assert(state.page == STARSTRUCK_SETTINGS_PAGE_TIME);
+    assert(state.page == STARSTRUCK_SETTINGS_PAGE_COUNT - 1U);
     assert(state.changed == 0U);
 }
 
