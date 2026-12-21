@@ -168,6 +168,33 @@ int main(void)
         shortcut.modifiers = 0U;
         assert(!starstruck_event_loop_is_system_shortcut(&shortcut));
         assert(!starstruck_event_loop_is_alt_tab(0));
+
+        /* The Windows key (E0 5B / E0 5C), pressed and released. */
+        shortcut.scancode = 0x5BU;
+        shortcut.extended = 1U;
+        shortcut.ascii = 0U;
+        shortcut.modifiers = 0U;
+        assert(starstruck_event_loop_is_start_key(&shortcut));
+        assert(starstruck_event_loop_is_system_shortcut(&shortcut));
+        shortcut.pressed = 0U;
+        assert(starstruck_event_loop_is_start_key(&shortcut));
+        shortcut.scancode = 0x5CU;
+        assert(starstruck_event_loop_is_start_key(&shortcut));
+        shortcut.extended = 0U; /* plain 0x5C is not the Windows key */
+        assert(!starstruck_event_loop_is_start_key(&shortcut));
+        assert(!starstruck_event_loop_is_start_key(0));
+
+        /* Alt+F4 (0x3E) closes a window; Ctrl+Alt+F4 and plain F4 do not. */
+        shortcut.scancode = 0x3EU;
+        shortcut.pressed = 1U;
+        shortcut.modifiers = STARSTRUCK_KEYBOARD_MOD_ALT;
+        assert(starstruck_event_loop_is_alt_f4(&shortcut));
+        assert(starstruck_event_loop_is_system_shortcut(&shortcut));
+        shortcut.modifiers = STARSTRUCK_KEYBOARD_MOD_ALT | STARSTRUCK_KEYBOARD_MOD_CTRL;
+        assert(!starstruck_event_loop_is_alt_f4(&shortcut));
+        shortcut.modifiers = 0U;
+        assert(!starstruck_event_loop_is_alt_f4(&shortcut));
+        assert(!starstruck_event_loop_is_system_shortcut(&shortcut));
     }
 
     /* Pointer events are applied by the foreground consumer under the same budget. */

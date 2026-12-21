@@ -140,6 +140,22 @@ struct starstruck_desktop_rect {
     uint32_t height;
 };
 
+/*
+ * Type-to-search in the start menu. While the query is empty the left
+ * pane shows the four pinned apps; typing lists up to four apps that
+ * match, best first. `rows` holds the app id (1-8) on each row, 0 for an
+ * empty row, and `selected` the row that Enter starts (or NONE).
+ */
+#define STARSTRUCK_DESKTOP_SEARCH_MAX 23U
+#define STARSTRUCK_DESKTOP_SEARCH_NONE 0xFFU
+struct starstruck_desktop_start_search {
+    char query[STARSTRUCK_DESKTOP_SEARCH_MAX + 1U];
+    uint8_t length;
+    uint8_t rows[STARSTRUCK_DESKTOP_START_ITEMS];
+    uint8_t count;
+    uint8_t selected;
+};
+
 struct starstruck_desktop_layout {
     uint32_t width;
     uint32_t height;
@@ -161,6 +177,7 @@ struct starstruck_desktop_layout {
     struct starstruck_desktop_rect start_links[STARSTRUCK_DESKTOP_START_LINKS];
     /* Lock, Restart, Shut down; zero-sized when the menu is too short. */
     struct starstruck_desktop_rect start_power[STARSTRUCK_DESKTOP_START_POWER];
+    struct starstruck_desktop_start_search search;
     uint8_t has_volume;
     uint8_t has_audio_menu;
     uint8_t audio_menu_open;
@@ -183,10 +200,35 @@ int starstruck_desktop_layout_set_window(
 int starstruck_desktop_layout_set_audio_menu_open(
     struct starstruck_desktop_layout *layout,
     uint8_t open);
-/* Opens or closes the start menu; refused when the screen has no room. */
+/*
+ * Opens or closes the start menu; refused when the screen has no room.
+ * Opening or closing it starts the search over.
+ */
 int starstruck_desktop_layout_set_start_menu_open(
     struct starstruck_desktop_layout *layout,
     uint8_t open);
+
+/* Empty the query: the pinned apps come back and nothing is selected. */
+void starstruck_desktop_start_search_reset(
+    struct starstruck_desktop_layout *layout);
+/*
+ * Add a typed character to the query (letters, digits, space and simple
+ * punctuation); the first match is selected. Returns 1 when it changed.
+ */
+int starstruck_desktop_start_search_type(
+    struct starstruck_desktop_layout *layout, char c);
+/* Backspace: take the last character off. Returns 1 when it changed. */
+int starstruck_desktop_start_search_erase(
+    struct starstruck_desktop_layout *layout);
+/* Up (-1) or Down (+1) through the rows. Returns 1 when it moved. */
+int starstruck_desktop_start_search_move(
+    struct starstruck_desktop_layout *layout, int32_t delta);
+/*
+ * The app Enter starts: the selected row's app, else 0 (nothing to do,
+ * for example when nothing matches).
+ */
+uint32_t starstruck_desktop_start_search_choice(
+    const struct starstruck_desktop_layout *layout);
 
 void starstruck_desktop_layout_hide_window(
     struct starstruck_desktop_layout *layout);

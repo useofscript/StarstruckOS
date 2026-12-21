@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "renderer2d.h"
+#include "desktop_apps.h"
 #include "mascot.h"
 #include "explorer_paging.h"
 #include "framebuffer.h"
@@ -1502,12 +1503,7 @@ void starstruck_renderer2d_desktop_taskbar_hover(
 
 const char *starstruck_renderer2d_app_name(uint32_t app)
 {
-    static const char *const names[STARSTRUCK_RENDERER2D_TASKBAR_APPS] = {
-        "Files", "Browser", "Terminal", "App Store",
-        "Settings", "Task Manager", "Calculator", "Notepad"
-    };
-    return app >= 1U && app <= STARSTRUCK_RENDERER2D_TASKBAR_APPS ?
-        names[app - 1U] : "";
+    return starstruck_desktop_app_title(app);
 }
 
 void starstruck_renderer2d_taskbar_tooltip(
@@ -1551,12 +1547,7 @@ void starstruck_renderer2d_start_menu(
     struct starstruck_renderer2d *renderer,
     const struct starstruck_desktop_layout *layout)
 {
-    static const char *const names[STARSTRUCK_DESKTOP_START_ITEMS] = {
-        "Files", "Browser", "Terminal", "App Store"
-    };
-    static const char *const notes[STARSTRUCK_DESKTOP_START_ITEMS] = {
-        "Browse your files", "Open web pages", "Run commands", "Get more apps"
-    };
+    const struct starstruck_desktop_start_search *search;
     int32_t x, y, column_x, avatar_x, avatar_y;
     uint32_t width, height, pane_height, column_width, i;
 
@@ -1590,34 +1581,63 @@ void starstruck_renderer2d_start_menu(
     starstruck_renderer2d_round_rect(renderer, x + 2, y + 2,
         width - 4U, 2U, 1U, 0xFFFFFFU, 210U);
 
-    /* Search pill (a picture for now; typing to search comes later). */
+    /*
+     * Search box: start typing while the menu is open, as on Windows. It
+     * shows the query and a caret, or a hint when nothing is typed yet.
+     */
+    search = &layout->search;
     starstruck_renderer2d_round_rect(renderer, x + 12, y + 12,
         width - 24U, 24U, 12U, 0xFFFFFFU, 225U);
     circle(renderer, x + 28, y + 23, 5U, 0x6A8399U, 255U);
     circle(renderer, x + 28, y + 23, 3U, 0xFFFFFFU, 255U);
     starstruck_renderer2d_fill(renderer, x + 31, y + 26, 2U, 2U, 0x6A8399U);
     starstruck_renderer2d_fill(renderer, x + 33, y + 28, 2U, 2U, 0x6A8399U);
-    starstruck_renderer2d_text(renderer, x + 42, y + 21,
-        "Search apps and files", 0x7C93A6U, 1U);
+    if (search->length == 0U) {
+        starstruck_renderer2d_text(renderer, x + 42, y + 21,
+            "Type to search apps", 0x7C93A6U, 1U);
+    } else {
+        uint32_t room = width - 24U - 30U - 14U;
+        uint32_t shown = starstruck_renderer2d_text_width(search->query, 1U);
+        starstruck_renderer2d_text_fit(renderer, x + 42, y + 21,
+            search->query, 0x1B3A52U, 1U, room);
+        if (shown > room)
+            shown = room;
+        starstruck_renderer2d_fill(renderer, x + 43 + (int32_t)shown, y + 18,
+            1U, 15U, 0x1B3A52U);
+    }
 
-    /* Left: white pane with the pinned apps. Rows match desktop_layout.c. */
+    /*
+     * Left: white pane with the pinned apps, or what matches the search.
+     * Rows match desktop_layout.c; the selected row (Enter starts it) has
+     * a soft blue highlight.
+     */
     starstruck_renderer2d_round_rect(renderer, x + 10, y + 44,
         212U, pane_height, 10U, 0xFAFDFFU, 240U);
     starstruck_renderer2d_text(renderer, x + 24, y + 54,
-        "Pinned", 0x2F5E80U, 1U);
+        search->length == 0U ? "Pinned" :
+        search->count != 0U ? "Best match" : "No apps match", 0x2F5E80U, 1U);
+    if (search->length != 0U && search->count == 0U)
+        starstruck_renderer2d_text_fit(renderer, x + 24, y + 76,
+            "Try another word, like \"files\".", 0x7A93A8U, 1U, 190U);
     for (i = 0U; i < STARSTRUCK_DESKTOP_START_ITEMS; ++i) {
         const struct starstruck_desktop_rect *item = &layout->start_items[i];
-        if (item->height == 0U ||
+        uint32_t app = search->rows[i];
+        if (app == 0U || item->height == 0U ||
             (int64_t)item->y + item->height > (int64_t)y + height)
             continue;
-        /* The same icon as on the taskbar (apps 1-4 are these rows). */
-        draw_app_icon(renderer, i + 1U, item->x + 1, item->y + 1,
+        if (search->selected == i)
+            starstruck_renderer2d_round_rect(renderer, item->x - 4,
+                item->y - 1, item->width + 2U, item->height + 2U, 6U,
+                0x3D8FD8U, 60U);
+        /* The same icon as on the taskbar. */
+        draw_app_icon(renderer, app, item->x + 1, item->y + 1,
             STARSTRUCK_DESKTOP_ICON_SIZE);
         starstruck_renderer2d_text(renderer, item->x + 38, item->y + 8,
-            names[i], 0x1B3A52U, 1U);
+            starstruck_desktop_app_title(app), 0x1B3A52U, 1U);
         starstruck_renderer2d_text(renderer, item->x + 38, item->y + 20,
-            notes[i], 0x7A93A8U, 1U);
-        if (i + 1U < STARSTRUCK_DESKTOP_START_ITEMS)
+            starstruck_desktop_app_note(app), 0x7A93A8U, 1U);
+        if (i + 1U < search->count && search->selected != i &&
+            search->selected != i + 1U)
             starstruck_renderer2d_blend(renderer, item->x + 38,
                 item->y + (int32_t)item->height + 1,
                 item->width - 44U, 1U, 0x9FC3DCU, 110U);

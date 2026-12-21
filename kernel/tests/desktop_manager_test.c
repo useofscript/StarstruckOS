@@ -394,6 +394,82 @@ int main(void)
         assert(m3.active_app == STARSTRUCK_DESKTOP_APP_NONE);
     }
 
+    /* Title-bar double-click, Alt+F4 and the Windows key. */
+    {
+        struct starstruck_desktop_layout l3;
+        struct starstruck_desktop_manager m3;
+        struct starstruck_desktop_rect home;
+        struct starstruck_pointer_state up = {0, 0, 1280U, 800U, 0U, 0U};
+        struct starstruck_mouse_event release = {0, 0,
+            0U, STARSTRUCK_MOUSE_BUTTON_LEFT};
+        int32_t tx, ty;
+
+        assert(starstruck_desktop_layout_init(&l3, 1280U, 800U));
+        assert(starstruck_desktop_manager_init(&m3, &l3));
+        assert(starstruck_desktop_manager_launch_app(&m3, &l3,
+               STARSTRUCK_DESKTOP_APP_NOTEPAD));
+        home = m3.window;
+        tx = home.x + 80;
+        ty = home.y + 10;
+        /* Two presses half a second apart and 3 pixels off: maximize. */
+        m3.now_ticks = 1000U;
+        press_at(&m3, &l3, tx, ty);
+        assert(m3.dragging == 1U && m3.maximized == 0U);
+        assert(starstruck_desktop_manager_handle_pointer(&m3, &l3, &release, &up));
+        m3.now_ticks = 1050U;
+        press_at(&m3, &l3, tx + 3, ty - 3);
+        assert(m3.maximized == 1U && m3.dragging == 0U);
+        assert(m3.window.x == 16 && m3.window.width == 1280U - 32U);
+        /* A double-click on the maximized title bar puts it back. */
+        m3.now_ticks = 2000U;
+        press_at(&m3, &l3, 300, 26);
+        assert(starstruck_desktop_manager_handle_pointer(&m3, &l3, &release, &up));
+        m3.now_ticks = 2010U;
+        press_at(&m3, &l3, 300, 26);
+        assert(m3.maximized == 0U);
+        assert(m3.window.x == home.x && m3.window.width == home.width);
+        /* Too slow, or too far apart: two drags, no maximize. */
+        m3.now_ticks = 3000U;
+        press_at(&m3, &l3, tx, ty);
+        assert(starstruck_desktop_manager_handle_pointer(&m3, &l3, &release, &up));
+        m3.now_ticks = 3051U;
+        press_at(&m3, &l3, tx, ty);
+        assert(m3.maximized == 0U && m3.dragging == 1U);
+        assert(starstruck_desktop_manager_handle_pointer(&m3, &l3, &release, &up));
+        m3.now_ticks = 3060U;
+        press_at(&m3, &l3, tx + 5, ty);
+        assert(m3.maximized == 0U && m3.dragging == 1U);
+        assert(starstruck_desktop_manager_handle_pointer(&m3, &l3, &release, &up));
+        /* The same toggle without the mouse. */
+        assert(starstruck_desktop_manager_toggle_maximize(&m3, &l3));
+        assert(m3.maximized == 1U);
+        assert(starstruck_desktop_manager_toggle_maximize(&m3, &l3));
+        assert(m3.maximized == 0U && m3.window.x == home.x);
+
+        /* Alt+F4 closes the focused window; the next one gets the focus. */
+        assert(starstruck_desktop_manager_launch_app(&m3, &l3,
+               STARSTRUCK_DESKTOP_APP_CALCULATOR));
+        assert(starstruck_desktop_manager_close_focused(&m3, &l3));
+        assert(m3.active_app == STARSTRUCK_DESKTOP_APP_NOTEPAD);
+        assert((starstruck_desktop_manager_open_apps(&m3) &
+                (1U << (STARSTRUCK_DESKTOP_APP_CALCULATOR - 1U))) == 0U);
+        assert(starstruck_desktop_manager_close_focused(&m3, &l3));
+        assert(m3.window_visible == 0U);
+        /* With nothing on screen there is nothing to close. */
+        assert(starstruck_desktop_manager_close_focused(&m3, &l3) == 0);
+        assert(starstruck_desktop_manager_toggle_maximize(&m3, &l3) == 0);
+
+        /* The Windows key opens the start menu, closes it, and closes
+         * the sound menu on the way. */
+        assert(starstruck_desktop_layout_set_audio_menu_open(&l3, 1U));
+        assert(starstruck_desktop_manager_toggle_start(&m3, &l3));
+        assert(l3.start_menu_open == 1U && l3.audio_menu_open == 0U);
+        assert(starstruck_desktop_manager_toggle_start(&m3, &l3));
+        assert(l3.start_menu_open == 0U);
+        assert(starstruck_desktop_manager_toggle_start(0, &l3) == 0);
+        assert(starstruck_desktop_manager_close_focused(0, &l3) == 0);
+    }
+
     puts("x86-64 Aero desktop window manager tests passed");
     return 0;
 }
