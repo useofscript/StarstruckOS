@@ -220,6 +220,10 @@ static struct starstruck_handle_table starstruck_user_smoke_handles;
 static struct starstruck_handle_table starstruck_user_smoke_peer_handles;
 /* Starts programs from ELF images; child records use pages only while alive. */
 static struct starstruck_x64_spawner starstruck_spawner_state;
+/* What handles can name: the context of the kernel's object callbacks. */
+static struct starstruck_x64_kernel_objects starstruck_kernel_objects = {
+    &starstruck_channel_pool_state, &starstruck_spawner_state
+};
 static struct starstruck_x64_user_process starstruck_user_fault_process;
 static struct starstruck_x64_user_process starstruck_user_irq_process;
 static uint64_t starstruck_user_irq_task_id;
@@ -4281,7 +4285,7 @@ static void run_user_mode_smoke(void)
             &starstruck_scheduler_state,
             &starstruck_user_smoke_process,
             starstruck_user_smoke_task_id,
-            starstruck_x64_kernel_object_release, &starstruck_channel_pool_state,
+            starstruck_x64_kernel_object_release, &starstruck_kernel_objects,
             &exit_status, &exit_status_valid) !=
             STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
         exit_status_valid != 1 || exit_status != 0x5AU ||
@@ -4406,14 +4410,14 @@ static void run_user_channel_smoke(void)
 
     if (starstruck_x64_user_process_reap(
             &starstruck_scheduler_state, ping, starstruck_user_xstate_a_task_id,
-            starstruck_x64_kernel_object_release, &starstruck_channel_pool_state,
+            starstruck_x64_kernel_object_release, &starstruck_kernel_objects,
             &ping_status, &ping_status_valid) !=
             STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
         /* One end is still open in the pong program. */
         starstruck_rust_channel_pool_validate(&starstruck_channel_pool_state) != 1 ||
         starstruck_x64_user_process_reap(
             &starstruck_scheduler_state, pong, starstruck_user_xstate_b_task_id,
-            starstruck_x64_kernel_object_release, &starstruck_channel_pool_state,
+            starstruck_x64_kernel_object_release, &starstruck_kernel_objects,
             &pong_status, &pong_status_valid) !=
             STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
         ping_status_valid != 1 || ping_status != 0x50U ||
@@ -4461,7 +4465,7 @@ static void run_spawn_smoke(void)
         kernel_panic("unable to connect the spawn smoke channel");
     spawned = starstruck_x64_spawn(&starstruck_spawner_state,
         starstruck_spawn_smoke_image_start, image_size,
-        kernel_table, &theirs, 1U, &task_id);
+        kernel_table, &theirs, 1U, &task_id, NULL);
     if (spawned != 0) {
         debug_write("STARSTRUCKOS: spawn failed: error -");
         debug_write_u64((uint64_t)(-(int64_t)spawned));
@@ -4505,7 +4509,7 @@ static void run_spawn_smoke(void)
         starstruck_rust_handle_close(kernel_table, mine, &kind, &object) !=
             STARSTRUCK_HANDLE_OK)
         kernel_panic("spawn smoke exchange or reap failed");
-    starstruck_x64_kernel_object_release(&starstruck_channel_pool_state,
+    starstruck_x64_kernel_object_release(&starstruck_kernel_objects,
         kind, object);
     if (starstruck_rust_channel_pool_validate(&starstruck_channel_pool_state) != 0 ||
         starstruck_rust_handle_table_validate(kernel_table) != 0)
@@ -4522,8 +4526,9 @@ static void run_spawn_smoke(void)
  * A ring-3 program starts another program itself. The kernel loads a parent
  * program and puts the child's ELF file, read-only, in its memory. The
  * parent makes a channel, calls spawn (system call 8) with one end, sends
- * "ping" and waits for "pong". The kernel only runs the scheduler and reaps
- * both programs; afterwards no channel, handle or child record is left.
+ * "ping", waits for "pong", then waits for the child's exit status through
+ * its process handle (system call 9) and closes it. The kernel only runs the
+ * scheduler and reaps; afterwards no channel, handle or child record is left.
  */
 static void run_spawn_syscall_smoke(void)
 {
@@ -4583,14 +4588,18 @@ static void run_spawn_syscall_smoke(void)
     starstruck_pic_set_masks(0xFFU, 0xFFU);
     __asm__ __volatile__("cli" : : : "memory");
     for (;;) {
+        /* Either the kernel or the parent's wait may reap the child first. */
+        uint64_t status_now = 0U;
         int32_t reaped = starstruck_x64_spawn_reap_exited(
-            &starstruck_spawner_state, &child_id, &child_status);
+            &starstruck_spawner_state, &child_id, &status_now);
         if (reaped < 0)
             kernel_panic("spawn system call smoke could not reap the child");
-        if (reaped == 1)
+        if (reaped == 1) {
+            /* Later calls report 0; keep the status from the reap itself. */
             child_reaped = 1;
-        if (child_reaped &&
-            starstruck_x64_scheduler_get_exit_status(
+            child_status = status_now;
+        }
+        if (starstruck_x64_scheduler_get_exit_status(
                 &starstruck_scheduler_state, starstruck_user_xstate_a_task_id,
                 &parent_status))
             break;
@@ -4611,11 +4620,12 @@ static void run_spawn_syscall_smoke(void)
 
     if (starstruck_x64_user_process_reap(
             &starstruck_scheduler_state, parent, starstruck_user_xstate_a_task_id,
-            starstruck_x64_kernel_object_release, &starstruck_channel_pool_state,
+            starstruck_x64_kernel_object_release, &starstruck_kernel_objects,
             &parent_status, &parent_status_valid) !=
             STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
         parent_status_valid != 1 || parent_status != 0x53U ||
-        child_status != 0x52U ||
+        /* The parent checked the child's status itself; so may the kernel. */
+        (child_reaped && child_status != 0x52U) ||
         starstruck_x64_spawn_live_children(&starstruck_spawner_state) != 0U ||
         starstruck_rust_channel_pool_validate(&starstruck_channel_pool_state) != 0 ||
         starstruck_rust_handle_table_validate(&starstruck_user_smoke_handles) != 0 ||
@@ -4630,6 +4640,11 @@ static void run_spawn_syscall_smoke(void)
         debug_write_u64(parent_status);
         debug_write(", child status ");
         debug_write_u64(child_status);
+        debug_write(", kernel reaped child ");
+        debug_write_u64((uint64_t)child_reaped);
+        debug_write(", children left ");
+        debug_write_u64(starstruck_x64_spawn_live_children(
+            &starstruck_spawner_state));
         debug_write("\r\n");
         kernel_panic("spawn system call smoke exchange or cleanup failed");
     }
@@ -5188,7 +5203,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         kernel_panic("unable to initialize the message channel pool");
     starstruck_syscall_context.retain_object = starstruck_x64_kernel_object_retain;
     starstruck_syscall_context.release_object = starstruck_x64_kernel_object_release;
-    starstruck_syscall_context.object_context = &starstruck_channel_pool_state;
+    starstruck_syscall_context.object_context = &starstruck_kernel_objects;
     starstruck_syscall_context.channels = &starstruck_channel_pool_state;
     /* Initialized with the scheduler below, before any program can run. */
     starstruck_syscall_context.spawner = &starstruck_spawner_state;
@@ -5213,7 +5228,7 @@ static __attribute__((noreturn)) void start_desktop_session(
     if (!starstruck_x64_spawner_init(&starstruck_spawner_state,
             &starstruck_scheduler_state, &starstruck_virtual_memory,
             &starstruck_physical_memory, starstruck_x64_kernel_object_release,
-            &starstruck_channel_pool_state))
+            &starstruck_kernel_objects))
         kernel_panic("unable to initialize the program spawner");
 
     if (!starstruck_address_space_create(

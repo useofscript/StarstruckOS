@@ -325,7 +325,7 @@ static void test_spawn_moves_handles_in_order_and_reap_releases_them(void)
     {
         uint32_t order[2] = {handles[1], handles[0]};
         assert(starstruck_x64_spawn(&spawner, image, sizeof(image), &parent,
-            order, 2U, &task_id) == 0);
+            order, 2U, &task_id, NULL) == 0);
     }
     assert(task_id == 101U && launch_calls == 1U);
     /* The load ran between one enter and one leave of the kernel's root. */
@@ -364,22 +364,22 @@ static void test_bad_handles_and_arguments_change_nothing(void)
     handles[0] = good;
     handles[1] = good;
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), &parent,
-        handles, 2U, &task_id) == STARSTRUCK_X64_SPAWN_EBADF);
+        handles, 2U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_EBADF);
     assert(task_id == STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID);
     handles[1] = good + 1U;
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), &parent,
-        handles, 2U, &task_id) == STARSTRUCK_X64_SPAWN_EBADF);
+        handles, 2U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_EBADF);
     for (i = 0U; i < STARSTRUCK_X64_SPAWN_MAX_HANDLES + 1U; ++i)
         handles[i] = good;
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), &parent,
-        handles, STARSTRUCK_X64_SPAWN_MAX_HANDLES + 1U, &task_id) ==
+        handles, STARSTRUCK_X64_SPAWN_MAX_HANDLES + 1U, &task_id, NULL) ==
         STARSTRUCK_X64_SPAWN_EINVAL);
     assert(starstruck_x64_spawn(&spawner, NULL, 16U, &parent, NULL, 0U,
-        &task_id) == STARSTRUCK_X64_SPAWN_EINVAL);
+        &task_id, NULL) == STARSTRUCK_X64_SPAWN_EINVAL);
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, handles,
-        1U, &task_id) == STARSTRUCK_X64_SPAWN_EINVAL);
+        1U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_EINVAL);
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), &parent, NULL,
-        0U, NULL) == STARSTRUCK_X64_SPAWN_EINVAL);
+        0U, NULL, NULL) == STARSTRUCK_X64_SPAWN_EINVAL);
 
     assert(alloc_calls == 0U && launch_calls == 0U);
     assert(starstruck_rust_handle_table_validate(&parent) == 1);
@@ -394,30 +394,30 @@ static void test_failures_give_memory_and_handles_back(void)
 
     alloc_fails = 1;
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), &parent,
-        &handle, 1U, &task_id) == STARSTRUCK_X64_SPAWN_ENOMEM);
+        &handle, 1U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_ENOMEM);
     alloc_fails = 0;
 
     map_fail_at = 2;
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), &parent,
-        &handle, 1U, &task_id) == STARSTRUCK_X64_SPAWN_ENOMEM);
+        &handle, 1U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_ENOMEM);
     assert(unmap_calls == 1U && free_calls == 1U);
     map_fail_at = 0;
 
     create_fails = 1;
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), &parent,
-        &handle, 1U, &task_id) == STARSTRUCK_X64_SPAWN_ENOMEM);
+        &handle, 1U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_ENOMEM);
     assert(free_calls == 2U && destroy_calls == 0U);
     create_fails = 0;
 
     launch_result = STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_ELF;
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), &parent,
-        &handle, 1U, &task_id) == STARSTRUCK_X64_SPAWN_ENOEXEC);
+        &handle, 1U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_ENOEXEC);
     assert(destroy_calls == 1U && free_calls == 3U);
 
     /* A launch that could not clean up keeps its pages out of use. */
     launch_result = STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_CLEANUP;
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), &parent,
-        &handle, 1U, &task_id) == STARSTRUCK_X64_SPAWN_EIO);
+        &handle, 1U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_EIO);
     assert(destroy_calls == 1U && free_calls == 3U);
 
     /* Through all of it the parent kept its handle and nothing was released. */
@@ -434,9 +434,9 @@ static void test_child_limit_and_failed_reap(void)
 
     for (i = 0U; i < STARSTRUCK_X64_SPAWN_MAX_CHILDREN; ++i)
         assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL,
-            0U, &task_id) == 0);
+            0U, &task_id, NULL) == 0);
     assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
-        &task_id) == STARSTRUCK_X64_SPAWN_EAGAIN);
+        &task_id, NULL) == STARSTRUCK_X64_SPAWN_EAGAIN);
     assert(alloc_calls == STARSTRUCK_X64_SPAWN_MAX_CHILDREN);
 
     /* A reap that fails keeps that child back and does not retry it. */
@@ -476,7 +476,7 @@ static void test_spawn_from_user_copies_then_wipes_the_image(void)
 
     assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
         FAKE_USER_BASE + 0x100U, 9000U, FAKE_USER_BASE + 0x3800U, 1U,
-        &task_id) == 0);
+        &task_id, NULL) == 0);
     assert(task_id == 101U && copy_calls == 2U);
     /* The loader read the kernel copy, not the program's memory. */
     assert(last_image_seen == (const void *)fake_image_pages);
@@ -498,15 +498,15 @@ static void test_spawn_from_user_failures(void)
 
     assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
         FAKE_USER_BASE, STARSTRUCK_X64_SPAWN_MAX_IMAGE + 1U, 0U, 0U,
-        &task_id) == STARSTRUCK_X64_SPAWN_E2BIG);
+        &task_id, NULL) == STARSTRUCK_X64_SPAWN_E2BIG);
     assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
-        FAKE_USER_BASE, 0U, 0U, 0U, &task_id) == STARSTRUCK_X64_SPAWN_EINVAL);
+        FAKE_USER_BASE, 0U, 0U, 0U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_EINVAL);
 
     /* Unreadable handle list: nothing allocated. */
     copy_calls = 0U;
     copy_fail_at = 1;
     assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
-        FAKE_USER_BASE, 64U, FAKE_USER_BASE + 0x1800U, 1U, &task_id) ==
+        FAKE_USER_BASE, 64U, FAKE_USER_BASE + 0x1800U, 1U, &task_id, NULL) ==
         STARSTRUCK_X64_SPAWN_EFAULT);
     assert(alloc_calls == 0U);
 
@@ -514,7 +514,7 @@ static void test_spawn_from_user_failures(void)
     copy_calls = 0U;
     copy_fail_at = 2;
     assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
-        FAKE_USER_BASE, 64U, FAKE_USER_BASE + 0x1800U, 1U, &task_id) ==
+        FAKE_USER_BASE, 64U, FAKE_USER_BASE + 0x1800U, 1U, &task_id, NULL) ==
         STARSTRUCK_X64_SPAWN_EFAULT);
     assert(alloc_calls == 1U && free_calls == 1U && !image_pages_used);
 
@@ -522,16 +522,99 @@ static void test_spawn_from_user_failures(void)
     copy_fail_at = 0;
     alloc_fails = 1;
     assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
-        FAKE_USER_BASE, 64U, 0U, 0U, &task_id) == STARSTRUCK_X64_SPAWN_ENOMEM);
+        FAKE_USER_BASE, 64U, 0U, 0U, &task_id, NULL) == STARSTRUCK_X64_SPAWN_ENOMEM);
     alloc_fails = 0;
 
     /* A spawn error comes back as it is, after the buffer is freed. */
     launch_result = STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_ELF;
     assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
-        FAKE_USER_BASE, 64U, FAKE_USER_BASE + 0x1800U, 1U, &task_id) ==
+        FAKE_USER_BASE, 64U, FAKE_USER_BASE + 0x1800U, 1U, &task_id, NULL) ==
         STARSTRUCK_X64_SPAWN_ENOEXEC);
     assert(!image_pages_used);
     assert(starstruck_rust_handle_table_validate(&parent) == 1);
+}
+
+static void test_process_object_wait_and_last_close(void)
+{
+    uint64_t task_id = 0U, status = 7U;
+    uint32_t object = 0U, stale;
+    reset();
+
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, &object) == 0);
+    assert(object != 0U);
+    /* A second handle (duplicate) holds a second reference. */
+    assert(starstruck_x64_spawn_object_retain(&spawner, object));
+    assert(starstruck_x64_spawn_object_wait(&spawner, object, &status) ==
+        STARSTRUCK_X64_SPAWN_EAGAIN_WAIT);
+    assert(status == 0U);
+
+    /* Once the child exits, wait reaps it and gives the status. */
+    exited_task = task_id;
+    exited_status = 0x52U;
+    assert(starstruck_x64_spawn_object_wait(&spawner, object, &status) == 0);
+    assert(status == 0x52U && destroy_calls == 1U);
+    /* Asking again does not reap twice; the kernel's reaper skips it too. */
+    assert(starstruck_x64_spawn_object_wait(&spawner, object, &status) == 0);
+    assert(destroy_calls == 1U);
+    {
+        uint64_t id = 0U, st = 0U;
+        assert(starstruck_x64_spawn_reap_exited(&spawner, &id, &st) == 0);
+    }
+    /* The record stays while a handle holds it, and goes with the last one. */
+    starstruck_x64_spawn_object_release(&spawner, object);
+    assert(starstruck_x64_spawn_live_children(&spawner) == 1U);
+    assert(free_calls == 0U);
+    starstruck_x64_spawn_object_release(&spawner, object);
+    assert(starstruck_x64_spawn_live_children(&spawner) == 0U);
+    assert(free_calls == 1U);
+
+    /* The old id reaches nothing, even after the slot is used again. */
+    stale = object;
+    assert(!starstruck_x64_spawn_object_retain(&spawner, stale));
+    assert(starstruck_x64_spawn_object_wait(&spawner, stale, &status) ==
+        STARSTRUCK_X64_SPAWN_EBADF);
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, &object) == 0);
+    assert(object != stale && (object & 0xFFU) == (stale & 0xFFU));
+    assert(!starstruck_x64_spawn_object_retain(&spawner, stale));
+    starstruck_x64_spawn_object_release(&spawner, stale);
+    assert(starstruck_x64_spawn_live_children(&spawner) == 1U);
+}
+
+static void test_process_object_closed_first_and_kernel_reap(void)
+{
+    uint64_t task_id = 0U, id = 0U, status = 0U;
+    uint32_t object = 0U;
+    reset();
+
+    /* Closed while running: the child runs on and the kernel frees it. */
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, &object) == 0);
+    starstruck_x64_spawn_object_release(&spawner, object);
+    assert(starstruck_x64_spawn_live_children(&spawner) == 1U);
+    exited_task = task_id;
+    exited_status = 9U;
+    assert(starstruck_x64_spawn_reap_exited(&spawner, &id, &status) == 1);
+    assert(id == task_id && status == 9U);
+    assert(starstruck_x64_spawn_live_children(&spawner) == 0U && free_calls == 1U);
+
+    /* Reaped by the kernel while held: the status waits for the parent. */
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, &object) == 0);
+    exited_task = task_id;
+    exited_status = 0x33U;
+    assert(starstruck_x64_spawn_reap_exited(&spawner, &id, &status) == 1);
+    assert(starstruck_x64_spawn_live_children(&spawner) == 1U);
+    assert(starstruck_x64_spawn_object_wait(&spawner, object, &status) == 0);
+    assert(status == 0x33U);
+    starstruck_x64_spawn_object_release(&spawner, object);
+    assert(starstruck_x64_spawn_live_children(&spawner) == 0U);
+
+    assert(starstruck_x64_spawn_object_wait(&spawner, 0U, &status) ==
+        STARSTRUCK_X64_SPAWN_EBADF);
+    assert(starstruck_x64_spawn_object_wait(&spawner, 0x1FFU, &status) ==
+        STARSTRUCK_X64_SPAWN_EBADF);
 }
 
 int main(void)
@@ -544,5 +627,7 @@ int main(void)
     test_child_limit_and_failed_reap();
     test_spawn_from_user_copies_then_wipes_the_image();
     test_spawn_from_user_failures();
+    test_process_object_wait_and_last_close();
+    test_process_object_closed_first_and_kernel_reap();
     return 0;
 }

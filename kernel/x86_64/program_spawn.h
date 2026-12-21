@@ -20,6 +20,13 @@
  * released. Everything is checked before anything changes: if the spawn
  * fails, the parent keeps its handles and no child exists.
  *
+ * A parent can also get a process object for its child (a handle of kind
+ * PROCESS in the system call). Through it the parent waits for the child's
+ * exit status. The child record then stays until both have happened: the
+ * child has exited and been reaped, and the last process handle is closed.
+ * A record nobody holds a handle to is freed as soon as the child is reaped.
+ * Object ids carry a generation, so an old id never reaches a new child.
+ *
  * Single CPU, called with the scheduler idle or from a system call.
  */
 
@@ -34,6 +41,7 @@
 #define STARSTRUCK_X64_SPAWN_E2BIG (-7)
 #define STARSTRUCK_X64_SPAWN_ENOEXEC (-8)
 #define STARSTRUCK_X64_SPAWN_EBADF (-9)
+#define STARSTRUCK_X64_SPAWN_EAGAIN_WAIT (-11)
 #define STARSTRUCK_X64_SPAWN_EAGAIN (-11)
 #define STARSTRUCK_X64_SPAWN_ENOMEM (-12)
 #define STARSTRUCK_X64_SPAWN_EFAULT (-14)
@@ -64,6 +72,8 @@ struct starstruck_x64_spawner {
     void *release_context;
     struct starstruck_x64_spawned_program
         *children[STARSTRUCK_X64_SPAWN_MAX_CHILDREN];
+    /* Bumped each time a slot is freed; part of each process object id. */
+    uint32_t generations[STARSTRUCK_X64_SPAWN_MAX_CHILDREN];
     /* Where the last failed spawn stopped, for boot diagnostics. */
     uint32_t last_failure_step;
     int32_t last_launch_result;
@@ -82,7 +92,10 @@ int starstruck_x64_spawner_init(
 /*
  * Start a program from a static ELF image in kernel memory and move
  * `handles[0..handle_count)` from `parent_handles` into it. The program is
- * scheduled but has not run yet. Returns 0 and its task id, or a negative
+ * scheduled but has not run yet. With `process_object_out` not NULL it also
+ * returns a process object id holding one reference (for the caller's
+ * handle); with NULL the kernel alone looks after the child. Returns 0 and
+ * its task id, or a negative
  * errno: -EINVAL bad arguments or too many handles, -EBADF a handle is
  * missing or listed twice, -EAGAIN all child records are in use, -ENOMEM no
  * memory, -ENOEXEC the image is not a valid program, -EIO cleanup after a
@@ -95,7 +108,8 @@ int32_t starstruck_x64_spawn(
     struct starstruck_handle_table *parent_handles,
     const uint32_t handles[],
     size_t handle_count,
-    uint64_t *task_id_out);
+    uint64_t *task_id_out,
+    uint32_t *process_object_out);
 
 /*
  * The spawn system call's work: copy the handle list and the ELF image out
@@ -113,20 +127,38 @@ int32_t starstruck_x64_spawn_from_user(
     size_t image_size,
     uint64_t handles,
     size_t handle_count,
-    uint64_t *task_id_out);
+    uint64_t *task_id_out,
+    uint32_t *process_object_out);
+
+/* Process objects: a reference per handle; see the top of this file. */
+int starstruck_x64_spawn_object_retain(
+    struct starstruck_x64_spawner *spawner, uint32_t object);
+void starstruck_x64_spawn_object_release(
+    struct starstruck_x64_spawner *spawner, uint32_t object);
+
+/*
+ * The child's exit status: 0 and the status once it has exited (reaping it
+ * now if the kernel has not yet), -EAGAIN while it runs, -EBADF for an id
+ * that names no child, -EIO if reaping failed.
+ */
+int32_t starstruck_x64_spawn_object_wait(
+    struct starstruck_x64_spawner *spawner, uint32_t object,
+    uint64_t *status_out);
 
 /*
  * Finish one child that has exited: reap it (closing its handles through
- * the release callback), destroy its address space and give its record's
- * pages back. Returns 1 with its task id and exit status, 0 if no child has
- * exited, or -EIO if cleanup failed (that child is then kept back).
+ * the release callback) and destroy its address space; its record's pages
+ * go back too unless a process handle still holds it (the status then waits
+ * there for the parent). Returns 1 with its task id and exit status, 0 if
+ * no child has exited, or -EIO if cleanup failed (that child is then kept
+ * back).
  */
 int32_t starstruck_x64_spawn_reap_exited(
     struct starstruck_x64_spawner *spawner,
     uint64_t *task_id_out,
     uint64_t *status_out);
 
-/* Number of child programs that have not been reaped yet. */
+/* Number of child records in use (running, or kept for a process handle). */
 uint32_t starstruck_x64_spawn_live_children(
     const struct starstruck_x64_spawner *spawner);
 

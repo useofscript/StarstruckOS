@@ -32,6 +32,9 @@ pub const SYSCALL_CHANNEL_RECEIVE: u64 = 7;
 /// static ELF image in the caller's memory and move `handle_count` handles
 /// (a u32 array at `handles`) into it; returns 0.
 pub const SYSCALL_SPAWN: u64 = 8;
+/// `process_wait(handle, status_out)`: store a child's exit status (u64) at
+/// `status_out` once it has ended; `EAGAIN` while it runs.
+pub const SYSCALL_PROCESS_WAIT: u64 = 9;
 
 /// Largest byte count one `write` call may copy.
 pub const MAX_WRITE: u64 = 4096;
@@ -89,6 +92,7 @@ pub enum SyscallKind {
     ChannelSend = 6,
     ChannelReceive = 7,
     Spawn = 8,
+    ProcessWait = 9,
     Unknown = u32::MAX,
 }
 
@@ -105,6 +109,7 @@ pub const fn decode(number: u64) -> SyscallKind {
         SYSCALL_CHANNEL_SEND => SyscallKind::ChannelSend,
         SYSCALL_CHANNEL_RECEIVE => SyscallKind::ChannelReceive,
         SYSCALL_SPAWN => SyscallKind::Spawn,
+        SYSCALL_PROCESS_WAIT => SyscallKind::ProcessWait,
         _ => SyscallKind::Unknown,
     }
 }
@@ -257,9 +262,23 @@ pub const fn check_spawn(
     check_user_range(handles, handle_count * 4)
 }
 
+/// Check `process_wait(handle, status_out)`: handle (`EBADF`), then the
+/// 8-byte status buffer (`EFAULT`). Returns the handle.
+pub const fn check_process_wait(handle: u64, status_out: u64) -> Result<u32, i64> {
+    let handle = match check_handle(handle) {
+        Ok(handle) => handle,
+        Err(errno) => return Err(errno),
+    };
+    match check_user_range(status_out, 8) {
+        Ok(()) => Ok(handle),
+        Err(errno) => Err(errno),
+    }
+}
+
 /// C ABI: decode a syscall number. Returns 0 (exit), 1 (write), 2 (yield),
 /// 3 (close), 4 (duplicate), 5 (channel_create), 6 (channel_send),
-/// 7 (channel_receive), 8 (spawn), or `0xFFFF_FFFF` for an unknown number.
+/// 7 (channel_receive), 8 (spawn), 9 (process_wait), or `0xFFFF_FFFF` for an
+/// unknown number.
 #[unsafe(no_mangle)]
 pub extern "C" fn starstruck_rust_syscall_decode(number: u64) -> u32 {
     decode(number) as u32
@@ -370,6 +389,16 @@ pub extern "C" fn starstruck_rust_syscall_spawn_check(
     }
 }
 
+/// C ABI: check `process_wait` arguments. Returns the handle (positive) or a
+/// negative errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_syscall_process_wait_check(handle: u64, status_out: u64) -> i64 {
+    match check_process_wait(handle, status_out) {
+        Ok(handle) => i64::from(handle),
+        Err(errno) => -errno,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,8 +416,9 @@ mod tests {
         assert_eq!(decode(6), SyscallKind::ChannelSend);
         assert_eq!(decode(7), SyscallKind::ChannelReceive);
         assert_eq!(decode(8), SyscallKind::Spawn);
+        assert_eq!(decode(9), SyscallKind::ProcessWait);
         for number in [
-            9,
+            10,
             (1 << 32) | 5,
             0x80,
             (1 << 32) | 3,
@@ -413,7 +443,19 @@ mod tests {
         assert_eq!(starstruck_rust_syscall_decode(6), 6);
         assert_eq!(starstruck_rust_syscall_decode(7), 7);
         assert_eq!(starstruck_rust_syscall_decode(8), 8);
-        assert_eq!(starstruck_rust_syscall_decode(9), u32::MAX);
+        assert_eq!(starstruck_rust_syscall_decode(9), 9);
+        assert_eq!(starstruck_rust_syscall_decode(10), u32::MAX);
+    }
+
+    #[test]
+    fn process_wait_checks_handle_then_buffer() {
+        assert_eq!(check_process_wait(5, BUFFER), Ok(5));
+        assert_eq!(check_process_wait(0, BUFFER), Err(EBADF));
+        assert_eq!(check_process_wait(u64::from(u32::MAX) + 1, 0), Err(EBADF));
+        assert_eq!(check_process_wait(5, 0), Err(EFAULT));
+        assert_eq!(check_process_wait(5, USER_LIMIT - 4), Err(EFAULT));
+        assert_eq!(starstruck_rust_syscall_process_wait_check(7, BUFFER), 7);
+        assert_eq!(starstruck_rust_syscall_process_wait_check(7, 0), -EFAULT);
     }
 
     #[test]

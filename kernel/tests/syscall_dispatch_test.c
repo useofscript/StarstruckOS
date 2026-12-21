@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "address_space.h"
 #include "channel.h"
@@ -49,6 +50,41 @@ static int32_t spawn_result;
 static struct starstruck_handle_table *spawn_table;
 static uint64_t spawn_args[4];
 static int spawner_tag;
+#define TEST_SPAWNER ((struct starstruck_x64_spawner *)(void *)&spawner_tag)
+#define TEST_PROCESS_OBJECT 0x101U
+static struct starstruck_x64_kernel_objects test_objects;
+static struct starstruck_x64_kernel_objects other_objects;
+static unsigned object_retains, object_releases, wait_calls;
+static uint32_t last_process_object;
+static int32_t wait_result;
+static uint64_t wait_status;
+
+int starstruck_x64_spawn_object_retain(
+    struct starstruck_x64_spawner *spawner, uint32_t object)
+{
+    assert(spawner == TEST_SPAWNER);
+    ++object_retains;
+    last_process_object = object;
+    return object == TEST_PROCESS_OBJECT;
+}
+
+void starstruck_x64_spawn_object_release(
+    struct starstruck_x64_spawner *spawner, uint32_t object)
+{
+    assert(spawner == TEST_SPAWNER);
+    ++object_releases;
+    last_process_object = object;
+}
+
+int32_t starstruck_x64_spawn_object_wait(
+    struct starstruck_x64_spawner *spawner, uint32_t object,
+    uint64_t *status_out)
+{
+    assert(spawner == TEST_SPAWNER && object == TEST_PROCESS_OBJECT);
+    ++wait_calls;
+    *status_out = wait_status;
+    return wait_result;
+}
 
 int32_t starstruck_x64_spawn_from_user(
     struct starstruck_x64_spawner *spawner,
@@ -58,9 +94,11 @@ int32_t starstruck_x64_spawn_from_user(
     size_t image_size,
     uint64_t handles,
     size_t handle_count,
-    uint64_t *task_id_out)
+    uint64_t *task_id_out,
+    uint32_t *process_object_out)
 {
-    assert(spawner == (struct starstruck_x64_spawner *)(void *)&spawner_tag);
+    assert(spawner == TEST_SPAWNER);
+    assert(process_object_out != NULL);
     assert(user_space == starstruck_x64_user_process_address_space(&test_process));
     assert(task_id_out != NULL);
     ++spawn_calls;
@@ -70,6 +108,7 @@ int32_t starstruck_x64_spawn_from_user(
     spawn_args[2] = handles;
     spawn_args[3] = (uint64_t)handle_count;
     *task_id_out = 77U;
+    *process_object_out = spawn_result == 0 ? TEST_PROCESS_OBJECT : 0U;
     return spawn_result;
 }
 
@@ -267,6 +306,14 @@ static void reset_fixture(void)
     copy_out_should_fail = 0;
     copy_out_calls = 0U;
     assert(starstruck_rust_channel_pool_init(&test_channels) == STARSTRUCK_CHANNEL_OK);
+    test_objects.channels = &test_channels;
+    test_objects.spawner = TEST_SPAWNER;
+    other_objects.channels = NULL;
+    other_objects.spawner = NULL;
+    object_retains = object_releases = wait_calls = 0U;
+    last_process_object = 0U;
+    wait_result = 0;
+    wait_status = 0U;
 }
 
 static int64_t dispatch_write(
@@ -572,7 +619,7 @@ static struct starstruck_x64_syscall_context channel_context(void)
     return (struct starstruck_x64_syscall_context){
         &test_scheduler, capture_write, &captured_length,
         starstruck_x64_kernel_object_retain, starstruck_x64_kernel_object_release,
-        &test_channels, &test_channels, NULL
+        &test_objects, &test_channels, TEST_SPAWNER
     };
 }
 
@@ -733,7 +780,7 @@ static void test_channel_create_failures_leave_nothing_behind(void)
     };
     uint32_t filler = 0U, a, b;
     reset_fixture();
-    mismatched.object_context = &object_context_tag;
+    mismatched.object_context = &other_objects;
 
     assert(dispatch_three(&bare, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
         TEST_USER_OUT, 0U, 0U) == -38);
@@ -810,7 +857,7 @@ static void test_connect_puts_one_end_in_each_table(void)
     /* Closing the peer's end lets this program see it went away. */
     assert(starstruck_rust_handle_close(&test_peer_handles, theirs, &kind,
         &object) == STARSTRUCK_HANDLE_OK);
-    starstruck_x64_kernel_object_release(&test_channels, kind, object);
+    starstruck_x64_kernel_object_release(&test_objects, kind, object);
     assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE,
         mine, TEST_USER_OUT, 64U) == -32);
     assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CLOSE, mine, 0U, 0U) == 0);
@@ -868,10 +915,12 @@ static void test_spawn_checks_arguments_then_calls_the_spawner(void)
 {
     struct starstruck_x64_syscall_context context = channel_context();
     struct starstruck_x64_syscall_context none = channel_context();
+    uint32_t kind = 0U, rights = 0U, object = 0U;
+    int64_t handle;
     reset_fixture();
     spawn_calls = 0U;
     spawn_result = 0;
-    context.spawner = (struct starstruck_x64_spawner *)(void *)&spawner_tag;
+    none.spawner = NULL;
 
     assert(dispatch_spawn(&none, TEST_USER_BUFFER, 64U, 0U, 0U) == -38);
     assert(dispatch_spawn(&context, TEST_USER_BUFFER, 0U, 0U, 0U) == -22);
@@ -879,21 +928,87 @@ static void test_spawn_checks_arguments_then_calls_the_spawner(void)
     assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, TEST_USER_OUT, 9U) == -22);
     assert(dispatch_spawn(&context, 0x1000U, 64U, 0U, 0U) == -14);
     assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0x1000U, 1U) == -14);
+    /* The process handle needs a table to go into. */
     process_has_handles = 0;
-    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, TEST_USER_OUT, 1U) == -9);
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -24);
+    process_has_handles = 1;
     assert(spawn_calls == 0U);
 
-    /* No handles to pass needs no table; the spawner sees the arguments. */
-    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == 0);
-    assert(spawn_calls == 1U && spawn_table == NULL);
-    process_has_handles = 1;
-    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 200U, TEST_USER_OUT, 2U) == 0);
-    assert(spawn_calls == 2U && spawn_table == &test_handles);
+    /* Success returns a process handle that can wait on the child. */
+    handle = dispatch_spawn(&context, TEST_USER_BUFFER, 200U, TEST_USER_OUT, 2U);
+    assert(handle > 0 && spawn_calls == 1U && spawn_table == &test_handles);
     assert(spawn_args[0] == TEST_USER_BUFFER && spawn_args[1] == 200U &&
         spawn_args[2] == TEST_USER_OUT && spawn_args[3] == 2U);
-    /* The task id stays in the kernel; errors come back as they are. */
+    assert(starstruck_rust_handle_describe(&test_handles, (uint32_t)handle,
+        &kind, &rights, &object) == STARSTRUCK_HANDLE_OK);
+    assert(kind == STARSTRUCK_X64_OBJECT_KIND_PROCESS &&
+        rights == STARSTRUCK_X64_PROCESS_RIGHTS && object == TEST_PROCESS_OBJECT);
+    /* Closing it drops the reference in the spawner. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CLOSE,
+        (uint64_t)handle, 0U, 0U) == 0);
+    assert(object_releases == 1U && last_process_object == TEST_PROCESS_OBJECT);
+
+    /* A full table is refused before anything starts. */
+    {
+        uint32_t filler = 0U;
+        while (starstruck_rust_handle_table_validate(&test_handles) <
+               (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS)
+            assert(starstruck_rust_handle_insert(&test_handles, TEST_KIND,
+                TEST_READ, TEST_OBJECT, &filler) == STARSTRUCK_HANDLE_OK);
+        assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -24);
+        assert(spawn_calls == 1U);
+        assert(starstruck_rust_handle_table_init(&test_handles) ==
+            STARSTRUCK_HANDLE_OK);
+    }
+    /* Errors come back as they are. */
     spawn_result = -12;
     assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -12);
+}
+
+static void test_process_wait_returns_the_childs_status(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    struct starstruck_x64_syscall_context none = channel_context();
+    uint32_t channel_a = 0U, channel_b = 0U;
+    uint64_t status = 0U;
+    int64_t handle;
+    reset_fixture();
+    spawn_result = 0;
+    none.spawner = NULL;
+
+    handle = dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U);
+    assert(handle > 0);
+    assert(dispatch_three(&none, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        (uint64_t)handle, TEST_USER_OUT, 0U) == -38);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        0U, TEST_USER_OUT, 0U) == -9);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        (uint64_t)handle, 0x1000U, 0U) == -14);
+    /* Readable but not writable: refused before the child is touched. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        (uint64_t)handle, TEST_USER_BUFFER, 0U) == -14);
+    assert(wait_calls == 0U);
+    /* A channel handle is not a process. */
+    create_channel(&context, &channel_a, &channel_b);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        channel_a, TEST_USER_OUT, 0U) == -22);
+
+    memset(test_out_bytes, 0xEE, sizeof(test_out_bytes));
+    wait_result = -11;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        (uint64_t)handle, TEST_USER_OUT, 0U) == -11);
+    assert(out_word(0U) == 0xEEEEEEEEU);
+    wait_result = 0;
+    wait_status = 0x52U;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        (uint64_t)handle, TEST_USER_OUT, 0U) == 0);
+    memcpy(&status, test_out_bytes, sizeof(status));
+    assert(status == 0x52U && wait_calls == 2U);
+    /* A failing copy of the status is reported. */
+    copy_out_should_fail = 1;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        (uint64_t)handle, TEST_USER_OUT, 0U) == -14);
+    copy_out_should_fail = 0;
 }
 
 static void test_kernel_object_callbacks(void)
@@ -904,18 +1019,33 @@ static void test_kernel_object_callbacks(void)
         STARSTRUCK_CHANNEL_OK);
     assert(!starstruck_x64_kernel_object_retain(NULL,
         STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a));
-    assert(!starstruck_x64_kernel_object_retain(&test_channels, 2U, a));
-    assert(!starstruck_x64_kernel_object_retain(&test_channels,
+    assert(!starstruck_x64_kernel_object_retain(&test_objects, 3U, a));
+    assert(!starstruck_x64_kernel_object_retain(&test_objects,
         STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a ^ 0x10000U));
-    assert(starstruck_x64_kernel_object_retain(&test_channels,
+    assert(starstruck_x64_kernel_object_retain(&test_objects,
         STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a));
-    /* Unknown kinds and a NULL pool are ignored. */
-    starstruck_x64_kernel_object_release(&test_channels, 2U, a);
+    /* A store that is missing refuses its kind. */
+    assert(!starstruck_x64_kernel_object_retain(&other_objects,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a));
+    assert(!starstruck_x64_kernel_object_retain(&other_objects,
+        STARSTRUCK_X64_OBJECT_KIND_PROCESS, TEST_PROCESS_OBJECT));
+    /* Process objects go to the spawner. */
+    assert(starstruck_x64_kernel_object_retain(&test_objects,
+        STARSTRUCK_X64_OBJECT_KIND_PROCESS, TEST_PROCESS_OBJECT));
+    assert(object_retains == 1U);
+    starstruck_x64_kernel_object_release(&test_objects,
+        STARSTRUCK_X64_OBJECT_KIND_PROCESS, TEST_PROCESS_OBJECT);
+    assert(object_releases == 1U);
+    /* Unknown kinds and a NULL context are ignored. */
+    starstruck_x64_kernel_object_release(&test_objects, 3U, a);
     starstruck_x64_kernel_object_release(NULL, STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a);
+    starstruck_x64_kernel_object_release(&other_objects,
+        STARSTRUCK_X64_OBJECT_KIND_PROCESS, TEST_PROCESS_OBJECT);
+    assert(object_releases == 1U);
     for (unsigned int i = 0U; i < 2U; ++i)
-        starstruck_x64_kernel_object_release(&test_channels,
+        starstruck_x64_kernel_object_release(&test_objects,
             STARSTRUCK_X64_OBJECT_KIND_CHANNEL, a);
-    starstruck_x64_kernel_object_release(&test_channels,
+    starstruck_x64_kernel_object_release(&test_objects,
         STARSTRUCK_X64_OBJECT_KIND_CHANNEL, b);
     assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
 }
@@ -938,6 +1068,7 @@ int main(void)
     test_channel_create_failures_leave_nothing_behind();
     test_kernel_object_callbacks();
     test_spawn_checks_arguments_then_calls_the_spawner();
+    test_process_wait_returns_the_childs_status();
     test_connect_puts_one_end_in_each_table();
     test_connect_is_all_or_nothing();
     return 0;
