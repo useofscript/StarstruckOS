@@ -54,8 +54,10 @@ startup is over (`kernel.c`, the loop after the desktop starts):
   (`start_after_boot_program`, from `spawn_smoke_image.S`): it yields 8 times
   and exits with 0x5A, and the loop reports its end. A program that cannot
   start is reported and does not stop the desktop.
-- Waits do not sleep yet: a program waiting for its child or a message gets
-  `-EAGAIN` and yields, so it stays ready. Sleeping waits come next.
+- A program in `process_wait` sleeps (it is blocked, not ready) until the
+  loop's reaper finishes its child and wakes it. When programs are alive but
+  none is ready, the loop halts until the next interrupt instead of
+  spinning. Channel receive does not sleep yet: it returns `-EAGAIN`.
 
 The rest of this document describes the cooperative core that this builds on.
 

@@ -75,6 +75,14 @@ void starstruck_x64_scheduler_leave_kernel_root(
     assert(root_leaves == root_enters);
 }
 
+int starstruck_x64_scheduler_wake(
+    struct starstruck_x64_scheduler *scheduler, uint64_t task_id)
+{
+    assert(scheduler == &fake_scheduler);
+    (void)task_id;
+    return 1;
+}
+
 int starstruck_x64_scheduler_get_exit_status(
     const struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id, uint64_t *status_out)

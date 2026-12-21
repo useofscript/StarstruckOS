@@ -242,6 +242,19 @@ int starstruck_x64_scheduler_get_exit_status(
     return 1;
 }
 
+/* Waking a task asleep in process_wait: record who was woken. */
+static unsigned wake_calls;
+static uint64_t woken_task;
+
+int starstruck_x64_scheduler_wake(
+    struct starstruck_x64_scheduler *scheduler, uint64_t task_id)
+{
+    assert(scheduler == &fake_scheduler);
+    ++wake_calls;
+    woken_task = task_id;
+    return 1;
+}
+
 int starstruck_x64_user_process_reap(
     struct starstruck_x64_scheduler *scheduler,
     struct starstruck_x64_user_process *process,
@@ -292,6 +305,8 @@ static void reset(void)
     create_calls = destroy_calls = 0U;
     create_fails = destroy_fails = 0;
     launch_calls = 0U;
+    wake_calls = 0U;
+    woken_task = 0U;
     launch_result = STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_OK;
     next_task_id = 100U;
     exited_task = 0U;
@@ -617,6 +632,44 @@ static void test_process_object_closed_first_and_kernel_reap(void)
         STARSTRUCK_X64_SPAWN_EBADF);
 }
 
+static void test_waiter_is_woken_when_the_child_is_reaped(void)
+{
+    uint64_t task_id = 0U, id = 0U, status = 0U;
+    uint32_t object = 0U;
+    reset();
+
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, &object) == 0);
+    /* Bad ids, and task 0, are refused. */
+    assert(!starstruck_x64_spawn_object_watch(&spawner, object, 0U));
+    assert(!starstruck_x64_spawn_object_watch(&spawner, 0U, 7U));
+    assert(!starstruck_x64_spawn_object_watch(&spawner, object ^ 0x100U, 7U));
+    assert(!starstruck_x64_spawn_object_watch(NULL, object, 7U));
+    assert(starstruck_x64_spawn_object_watch(&spawner, object, 7U));
+
+    /* Nothing to wake while the child runs. */
+    assert(starstruck_x64_spawn_reap_exited(&spawner, &id, &status) == 0);
+    assert(wake_calls == 0U);
+    exited_task = task_id;
+    exited_status = 0x44U;
+    assert(starstruck_x64_spawn_reap_exited(&spawner, &id, &status) == 1);
+    assert(wake_calls == 1U && woken_task == 7U);
+    /* The woken parent then finds the status; a reaped child takes no waiter. */
+    assert(starstruck_x64_spawn_object_wait(&spawner, object, &status) == 0);
+    assert(status == 0x44U);
+    assert(!starstruck_x64_spawn_object_watch(&spawner, object, 7U));
+    starstruck_x64_spawn_object_release(&spawner, object);
+    assert(starstruck_x64_spawn_live_children(&spawner) == 0U);
+
+    /* A child reaped by its parent's own wait wakes nobody. */
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, &object) == 0);
+    exited_task = task_id;
+    assert(starstruck_x64_spawn_object_wait(&spawner, object, &status) == 0);
+    assert(wake_calls == 1U);
+    starstruck_x64_spawn_object_release(&spawner, object);
+}
+
 int main(void)
 {
     assert(!starstruck_x64_spawner_init(&spawner, NULL, &fake_vmm, &fake_pmm,
@@ -629,5 +682,6 @@ int main(void)
     test_spawn_from_user_failures();
     test_process_object_wait_and_last_close();
     test_process_object_closed_first_and_kernel_reap();
+    test_waiter_is_woken_when_the_child_is_reaped();
     return 0;
 }

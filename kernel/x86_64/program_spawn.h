@@ -146,8 +146,20 @@ int32_t starstruck_x64_spawn_object_wait(
     uint64_t *status_out);
 
 /*
+ * Ask to be woken when the kernel reaps this child: the task `task_id`
+ * (about to go to sleep in process_wait) is woken by
+ * starstruck_x64_spawn_reap_exited once the child is finished, and should
+ * then wait again. Returns 1, or 0 if the id names no running child (it has
+ * already been reaped, cleanup failed, or no such child).
+ */
+int starstruck_x64_spawn_object_watch(
+    struct starstruck_x64_spawner *spawner, uint32_t object,
+    uint64_t task_id);
+
+/*
  * Finish one child that has exited: reap it (closing its handles through
- * the release callback) and destroy its address space; its record's pages
+ * the release callback), destroy its address space and wake a task asleep
+ * waiting for it; its record's pages
  * go back too unless a process handle still holds it (the status then waits
  * there for the parent). Returns 1 with its task id and exit status, 0 if
  * no child has exited, or -EIO if cleanup failed (that child is then kept

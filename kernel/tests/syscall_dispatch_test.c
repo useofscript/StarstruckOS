@@ -55,6 +55,9 @@ static int spawner_tag;
 static struct starstruck_x64_kernel_objects test_objects;
 static struct starstruck_x64_kernel_objects other_objects;
 static unsigned object_retains, object_releases, wait_calls;
+static unsigned watch_calls, block_calls;
+static int watch_should_fail, block_should_fail;
+static uint64_t watched_task;
 static uint32_t last_process_object;
 static int32_t wait_result;
 static uint64_t wait_status;
@@ -84,6 +87,16 @@ int32_t starstruck_x64_spawn_object_wait(
     ++wait_calls;
     *status_out = wait_status;
     return wait_result;
+}
+
+int starstruck_x64_spawn_object_watch(
+    struct starstruck_x64_spawner *spawner, uint32_t object,
+    uint64_t task_id)
+{
+    assert(spawner == TEST_SPAWNER && object == TEST_PROCESS_OBJECT);
+    ++watch_calls;
+    watched_task = task_id;
+    return !watch_should_fail;
 }
 
 int32_t starstruck_x64_spawn_from_user(
@@ -235,6 +248,17 @@ int starstruck_x64_scheduler_yield_current(
     return scheduler == &test_scheduler && !yield_should_fail;
 }
 
+/* Sleeping in process_wait: the kernel reaps the child meanwhile. */
+int starstruck_x64_scheduler_block_current(
+    struct starstruck_x64_scheduler *scheduler)
+{
+    ++block_calls;
+    if (scheduler != &test_scheduler || block_should_fail)
+        return 0;
+    wait_result = 0;
+    return 1;
+}
+
 void starstruck_x64_scheduler_exit_user_process(
     struct starstruck_x64_scheduler *scheduler,
     uint64_t status)
@@ -311,6 +335,9 @@ static void reset_fixture(void)
     other_objects.channels = NULL;
     other_objects.spawner = NULL;
     object_retains = object_releases = wait_calls = 0U;
+    watch_calls = block_calls = 0U;
+    watch_should_fail = block_should_fail = 0;
+    watched_task = 0U;
     last_process_object = 0U;
     wait_result = 0;
     wait_status = 0U;
@@ -993,17 +1020,36 @@ static void test_process_wait_returns_the_childs_status(void)
     assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
         channel_a, TEST_USER_OUT, 0U) == -22);
 
+    /* While the child runs, the caller sleeps until it is reaped. */
     memset(test_out_bytes, 0xEE, sizeof(test_out_bytes));
     wait_result = -11;
-    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
-        (uint64_t)handle, TEST_USER_OUT, 0U) == -11);
-    assert(out_word(0U) == 0xEEEEEEEEU);
-    wait_result = 0;
     wait_status = 0x52U;
     assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
         (uint64_t)handle, TEST_USER_OUT, 0U) == 0);
     memcpy(&status, test_out_bytes, sizeof(status));
     assert(status == 0x52U && wait_calls == 2U);
+    assert(watch_calls == 1U && block_calls == 1U);
+    assert(watched_task == test_scheduler.current_task_id);
+    /* If it cannot sleep, -EAGAIN comes back and nothing is written. */
+    memset(test_out_bytes, 0xEE, sizeof(test_out_bytes));
+    wait_result = -11;
+    watch_should_fail = 1;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        (uint64_t)handle, TEST_USER_OUT, 0U) == -11);
+    assert(block_calls == 1U);
+    watch_should_fail = 0;
+    block_should_fail = 1;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        (uint64_t)handle, TEST_USER_OUT, 0U) == -11);
+    assert(block_calls == 2U);
+    assert(out_word(0U) == 0xEEEEEEEEU);
+    block_should_fail = 0;
+    wait_result = 0;
+    wait_calls = 0U;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,
+        (uint64_t)handle, TEST_USER_OUT, 0U) == 0);
+    memcpy(&status, test_out_bytes, sizeof(status));
+    assert(status == 0x52U && wait_calls == 1U);
     /* A failing copy of the status is reported. */
     copy_out_should_fail = 1;
     assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_WAIT,

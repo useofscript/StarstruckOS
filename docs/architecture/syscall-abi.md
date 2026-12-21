@@ -29,7 +29,7 @@ Initial calls:
 | 6 | `channel_send` | handle in RDI, user buffer in RSI, length (0..64) in RDX | 0 or negative errno |
 | 7 | `channel_receive` | handle in RDI, user buffer in RSI, capacity in RDX | Message length or negative errno |
 | 8 | `spawn` | ELF image in RDI, image size (1..64 KiB) in RSI, u32 handle list in RDX, handle count (0..8) in R10 | Process handle for the child, or negative errno |
-| 9 | `process_wait` | process handle in RDI, address of a u64 in RSI | 0 (exit status stored), `-EAGAIN` while the child runs, or negative errno |
+| 9 | `process_wait` | process handle in RDI, address of a u64 in RSI | 0 (exit status stored; the caller sleeps until the child has ended), `-EAGAIN` only if the kernel could not put the caller to sleep, or negative errno |
 
 `close` and `duplicate` work on the caller's handle table; see
 `handles.md` for their errors and how each handle holds one object

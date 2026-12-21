@@ -92,7 +92,7 @@ starstruck_spawn_smoke_image_end:
  * memory. The parent makes a channel, starts the image with spawn (system
  * call 8), passing one end, and gets a process handle for the child back. It
  * checks that the passed end left its own table, sends "ping", waits for
- * "pong", then waits for the child to end (process_wait, system call 9),
+ * "pong", then sleeps until the child ends (process_wait, system call 9),
  * checks its exit status 0x52, closes the process handle and exits with
  * 0x53. Anything else exits 0xE5. 0(%rsp) holds the channel's two handles,
  * 16(%rsp) is a 64-byte buffer and 80(%rsp) receives the exit status.
@@ -161,21 +161,15 @@ starstruck_spawn_parent_start:
     cmpl $0x676E6F70, 16(%rsp)
     jne .Lparent_failed
 
-    /* process_wait(child, &status): yield while the child still runs. */
-    movl $64, %r14d
-.Lparent_reap:
+    /*
+     * process_wait(child, &status) sleeps until the child has ended and the
+     * kernel has cleaned it up, so it returns 0 the first time; -EAGAIN
+     * (the caller never slept) counts as a failure here.
+     */
     movl $9, %eax
     movq %r15, %rdi
     leaq 80(%rsp), %rsi
     int $0x80
-    cmpq $-11, %rax
-    jne .Lparent_ended
-    movl $2, %eax
-    int $0x80
-    decl %r14d
-    jnz .Lparent_reap
-    jmp .Lparent_failed
-.Lparent_ended:
     testq %rax, %rax
     jne .Lparent_failed
     cmpq $0x52, 80(%rsp)

@@ -25,6 +25,8 @@ struct starstruck_x64_spawned_program {
     uint32_t reaped;
     /* Set when cleanup failed: the record is kept back and never reused. */
     uint32_t broken;
+    /* A task asleep until this child is reaped, or 0 (no task has id 0). */
+    uint64_t waiter_task_id;
 };
 
 #define SPAWN_OBJECT_SLOT_MASK 0xFFU
@@ -452,6 +454,21 @@ int32_t starstruck_x64_spawn_object_wait(
     return 0;
 }
 
+int starstruck_x64_spawn_object_watch(
+    struct starstruck_x64_spawner *spawner, uint32_t object,
+    uint64_t task_id)
+{
+    uint32_t slot = 0U;
+    struct starstruck_x64_spawned_program *record =
+        object_record(spawner, object, &slot);
+
+    if (record == NULL || task_id == STARSTRUCK_TASK_INVALID_ID ||
+        record->reaped != 0U || record->broken != 0U)
+        return 0;
+    record->waiter_task_id = task_id;
+    return 1;
+}
+
 int32_t starstruck_x64_spawn_reap_exited(
     struct starstruck_x64_spawner *spawner,
     uint64_t *task_id_out,
@@ -477,6 +494,12 @@ int32_t starstruck_x64_spawn_reap_exited(
             continue;
         if (!finish_child(spawner, record))
             return STARSTRUCK_X64_SPAWN_EIO;
+        if (record->waiter_task_id != STARSTRUCK_TASK_INVALID_ID) {
+            /* A waiter that is no longer asleep is simply not woken. */
+            (void)starstruck_x64_scheduler_wake(
+                spawner->scheduler, record->waiter_task_id);
+            record->waiter_task_id = STARSTRUCK_TASK_INVALID_ID;
+        }
         *task_id_out = record->task_id;
         *status_out = record->exit_status;
         if (!free_if_done(spawner, i))
