@@ -188,6 +188,7 @@ Sentinel must diagnose and run every supported repair with **no model at all**. 
 | Protected | Filesystem metadata repair, broader rollback | Verified backup, user confirmation, re-authentication if accounts exist |
 | Never | Format, repartition, delete user files, reinstall, change Secure Boot keys or firmware | Not offered by the executor |
 
+- Every step must be backed by a **finding** about the same part of the system, sure enough for the step's level; the model's opinion never counts as evidence. See [SENTINEL_FINDINGS.md](SENTINEL_FINDINGS.md).
 - The **executor** runs approved steps one at a time, journals each one, verifies the result, and rolls back on failure.
 
 ### 6.2.1 No restart loops
