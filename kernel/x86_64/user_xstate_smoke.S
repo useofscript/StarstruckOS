@@ -80,7 +80,8 @@ starstruck_user_xstate_b_end:
  * Timer preemption smoke (kept here, beside the other pair of user tasks).
  * Both programs share one data page at USER_BASE + 0x14000. The spinner never
  * yields: it loops until the setter has written 0x5EED there, so it can only
- * finish if the timer pauses it and the setter gets to run.
+ * finish if the timer pauses it and the setter gets to run. The setter yields
+ * once before writing, so the spinner is spinning whichever starts first.
  */
 .balign 16
 .global starstruck_user_preempt_spinner_start
@@ -104,6 +105,9 @@ starstruck_user_preempt_spinner_end:
 .global starstruck_user_preempt_setter_end
 .type starstruck_user_preempt_setter_start, @object
 starstruck_user_preempt_setter_start:
+    /* Yield first, so the spinner has started whichever task runs first. */
+    movl $2, %eax
+    int $0x80
     movabsq $0x0000700000014000, %rbx
     movl $0x5EED, (%rbx)
     movl $0, %eax

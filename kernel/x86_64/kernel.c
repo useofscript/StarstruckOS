@@ -5298,9 +5298,10 @@ static void run_user_xstate_smoke(void)
 
 /*
  * A program that never gives the processor back is paused by the timer.
- * The spinner starts first and loops until the setter, which starts second,
- * writes a word to their shared page. That can only happen if the timer
- * pauses the spinner. Both share one address space here only to share the
+ * The spinner loops until the setter writes a word to their shared page.
+ * The setter yields once before writing, so the spinner is already spinning
+ * whichever task the scheduler starts first, and the write can only happen
+ * after the timer pauses the spinner. Both share one address space here only to share the
  * page; the timer pauses programs in separate spaces the same way.
  */
 static void run_user_preemption_smoke(void)

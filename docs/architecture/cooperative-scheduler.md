@@ -33,7 +33,8 @@ never yields cannot keep the processor:
   program's registers come back intact.
 - The kernel turns preemption on in its boot smoke (`run_user_preemption_smoke`):
   a program that spins until a second program writes to their shared page
-  can only finish if the timer pauses it.
+  can only finish if the timer pauses it (the second program yields once
+  first, so the spinner is running whichever starts first).
 
 The rest of this document describes the cooperative core that this builds on.
 
