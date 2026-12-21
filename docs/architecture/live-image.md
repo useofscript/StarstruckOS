@@ -1,6 +1,7 @@
 # Live disc image (DVD-R and USB stick)
 
-Status: stages L1 and L2 done (December 21, 2026). Everything else here is a plan.
+Status: stages L1, L2 and the kernel half of L4 done (December 21, 2026).
+Everything else here is a plan.
 Tested only in QEMU with OVMF. StarstruckOS has never started on a real PC.
 
 ## What it is
@@ -78,8 +79,10 @@ Live mode should be amnesic: it uses the PC but leaves nothing behind.
   the boot-information flag `STARSTRUCK_BOOT_FLAG_LIVE`, and the kernel sets
   `starstruck_live_mode()` (`kernel/x86_64/live_mode.h`) before any driver
   starts and logs "live mode on". Nothing acts on it yet; that is L3 and L4.
-- No RAM wipe and no removal detection exist yet. The kernel cannot see the
-  disc or stick after it starts (no ATAPI or USB storage driver).
+- The kernel wipes RAM when a live session shuts down or restarts from the
+  power menu (L4, kernel half; see "The RAM wipe" below). Removal detection
+  does not exist yet: the kernel cannot see the disc or stick after it
+  starts (no ATAPI or USB storage driver), so pulling it out does nothing.
 
 ### Limits even when it is all built
 
@@ -102,6 +105,40 @@ Live mode should be amnesic: it uses the PC but leaves nothing behind.
   wipe is a best effort, tested in QEMU only.
 - All of this is tested only in QEMU until real hardware testing starts.
 
+## The RAM wipe (stage L4, kernel half)
+
+In live mode only, the kernel sets aside a few pages at boot: page tables
+that map all RAM one to one, plus one stack page. When the person picks
+Shut down or Restart, the kernel shows "Wiping memory", turns interrupts
+off, switches to those tables and that stack, and writes zeros over:
+
+- all usable and reclaimed RAM, free or in use (programs, the desktop's
+  back buffer, open documents, closed ones whose pages were freed);
+- the screen's framebuffer (so the screen goes black when it is done);
+- the kernel's own writable data and BSS, its frame metadata and its
+  bootstrap stack.
+
+It leaves alone firmware memory, the kernel's code and read-only data, the
+boot memory map it walks, and its own tables and stack page. Then it powers
+off (in QEMU) or resets. A real PC cannot be switched off by StarstruckOS
+yet, so there the black screen means it is safe to turn it off.
+
+`make test-iso` checks it: one boot leaves 64 known marker bytes in a
+kernel variable, an in-use page, a freed page and on the stack, and reads
+guest RAM to show the check can find them; a second boot does the same,
+shuts down, and guest RAM must not hold a single copy. CI prints the bytes
+zeroed and the time taken. The planner (`kernel/x86_64/live_wipe.c`) has
+host tests (`make test-x64-live-wipe`). A normal boot reserves nothing.
+
+Limits on top of the general ones above: RAM above 512 GiB is not reached
+(one page-directory-pointer table); a non-maskable interrupt during the
+wipe would reset the machine early; the few hundred bytes of call frames
+on the stack that was active when Shut down was picked are zeroed too,
+because that stack lies in usable RAM; devices still running DMA could
+write their own data back after the wipe. On a real PC with several GiB of
+RAM, zeroing takes roughly 0.1 to 0.5 seconds per GiB (memory speed); this
+is an estimate, measured only in QEMU so far.
+
 ## RAM cost
 
 Stage L1 adds no RAM: the loader already copies the kernel into RAM before
@@ -113,7 +150,9 @@ programs; they match a normal boot (kernel budget 7,552 KiB, see
 - L3 RAM folder: grows only as files are saved there, with a hard cap
   (planned default 64 MiB or a quarter of RAM, whichever is smaller) so the
   2 GiB reference machine stays usable.
-- L4 wipe: no lasting cost; it runs once at the end.
+- L4 wipe: 12 KiB set aside at boot in live mode only on CPUs with 1 GiB
+  pages (2 table pages and 1 stack page); without them, 4 KiB more per GiB
+  of address space it must reach. Nothing in a normal boot.
 - Holding the whole system in RAM so the disc can be removed while running
   (like Tails' "toram") costs the image size, a few MiB today.
 
@@ -158,7 +197,7 @@ only stop writes, never allow them.
 | L1 | ISO for DVD-R and USB, try/install menu, QEMU boot test as DVD and USB stick (done) | Kernel core |
 | L2 | Loader passes "live" to the kernel (boot information flag); kernel reports live mode (done) | Kernel core |
 | L3 | Live mode writes no disk: storage drivers refuse writes, RAM folder for files | Storage |
-| L4 | Wipe RAM at shut down and restart; detect disc or stick removal, then wipe and power off | Kernel core (wipe), Drivers (removal) |
+| L4 | Wipe RAM at shut down and restart (kernel half done); detect disc or stick removal, then wipe and power off | Kernel core (wipe), Drivers (removal) |
 | L5 | Signed boot manifest on the image; Secure Boot | Security and recovery |
 | L6 | Opt-in encrypted saved work on a drive the person picks | Storage, Security and recovery |
 | L7 | Installer | Storage, Security and recovery, Desktop |
@@ -166,9 +205,10 @@ only stop writes, never allow them.
 ## What each area needs to supply
 
 **Kernel core (this channel):** done: L2 live flag in the boot information
-and the `starstruck_live_mode()` query other areas can ask. Next: L4 RAM wipe of every page the kernel
-owns before power-off or restart, with a QEMU test that reads guest memory
-afterwards; keep live mode inside the RAM budget gate.
+and the `starstruck_live_mode()` query other areas can ask; L4 RAM wipe at
+shut down and restart with a QEMU test that reads guest RAM afterwards.
+Next: a call Drivers can make when the boot medium is removed, which runs
+the same wipe and powers off.
 
 **Storage:** in live mode, mount nothing for writing and refuse every disk
 write in the block layer, not just in the file systems, including virtio

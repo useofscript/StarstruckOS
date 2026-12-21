@@ -9,6 +9,9 @@
 3. Checks that the image file did not change (both drives are read-only, so
    nothing can be saved to the disc or stick).
 4. Prints the image size and how much RAM the live boot uses.
+5. Checks the live-mode RAM wipe: one boot leaves known marker bytes in
+   RAM and reads guest RAM to prove the check can see them; a second boot
+   leaves the same markers, shuts down, and guest RAM must not hold them.
 
 See docs/architecture/live-image.md.
 """
@@ -19,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import sys
@@ -50,12 +54,18 @@ REQUIRED_MARKERS = (
     "STARSTRUCK UEFI: live mode requested by the boot entry",
     "STARSTRUCKOS: x86_64 entry reached",
     "STARSTRUCKOS: live mode on: started from the live disc entry",
+    "STARSTRUCKOS: live mode: memory wipe ready",
     "STARSTRUCKOS: desktop back buffer ready",
 )
 FAILURE_MARKERS = ("STARSTRUCKOS: PANIC", "halted after exception", "halting safely",
                    "kernel staging failed")
 MEMORY_MIB = 2048
 WALL_TIMEOUT_SECONDS = 240
+WIPE_MEMORY_MIB = 512
+# Same bytes as live_wipe_marker() in kernel/x86_64/kernel.c.
+WIPE_MARKER = bytes(((i * 37 + 11) ^ 0xA5) & 0xFF for i in range(64))
+WIPE_RE = re.compile(r"STARSTRUCKOS: live mode: memory wiped; bytes: (\d+); ranges: (\d+); tsc cycles: (\d+)")
+READY_RE = re.compile(r"STARSTRUCKOS: live mode: memory wipe ready; reserved KiB: (\d+); reaches GiB: (\d+)")
 
 
 def sha256(path):
@@ -188,6 +198,131 @@ def boot(kind, ovmf_code, ovmf_vars, iso, log_dir):
     }
 
 
+def monitor_command(path, command, timeout=120):
+    """Runs one QEMU human-monitor command over its unix socket."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(timeout)
+        sock.connect(str(path))
+        data = b""
+        while not data.endswith(b"(qemu) "):
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        sock.sendall(command.encode() + b"\n")
+        data = b""
+        while not data.endswith(b"(qemu) "):
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        return data.decode(errors="replace")
+
+
+def wipe_boot(mode, ovmf_code, ovmf_vars, iso, log_dir):
+    """mode 'plant': markers stay, RAM is read while running.
+    mode 'wipe': markers are planted, then the live session shuts down."""
+    debug_log = log_dir / f"wipe-{mode}.log"
+    vars_path = log_dir / f"wipe-{mode}-vars.fd"
+    monitor = log_dir / f"wipe-{mode}.sock"
+    dump = log_dir / f"wipe-{mode}.ram"
+    for path in (debug_log, monitor, dump):
+        path.unlink(missing_ok=True)
+    shutil.copyfile(ovmf_vars, vars_path)
+    command = [
+        "qemu-system-x86_64", "-machine", "q35", "-cpu", "max", "-m", str(WIPE_MEMORY_MIB),
+        "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
+        "-drive", f"if=pflash,format=raw,file={vars_path}",
+        "-drive", f"if=none,id=disc,media=cdrom,format=raw,readonly=on,file={iso}",
+        "-device", "ide-cd,drive=disc,bus=ide.0",
+        "-fw_cfg", f"name=opt/starstruck/live-wipe-test,string={mode}",
+        "-display", "none", "-serial", "none",
+        "-monitor", f"unix:{monitor},server=on,wait=off",
+        "-debugcon", f"file:{debug_log}", "-global", "isa-debugcon.iobase=0xe9",
+        "-no-reboot", "-no-shutdown",
+    ]
+    print(f"wipe-{mode}: " + " ".join(command), flush=True)
+    wanted = ("STARSTRUCKOS: QEMU test run: live wipe markers planted" if mode == "plant"
+              else "STARSTRUCKOS: live mode: memory wiped")
+    started = time.monotonic()
+    wipe_started = wipe_seconds = None
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+        try:
+            while True:
+                text = debug_log.read_text(errors="replace") if debug_log.exists() else ""
+                if wipe_started is None and "STARSTRUCKOS: live mode: wiping memory" in text:
+                    wipe_started = time.monotonic()
+                if wanted in text:
+                    if wipe_started is not None:
+                        wipe_seconds = time.monotonic() - wipe_started
+                    break
+                for marker in FAILURE_MARKERS:
+                    if marker in text:
+                        raise RuntimeError(f"wipe-{mode}: boot failed ({marker!r}). Debug log:\n{text}")
+                if process.poll() is not None:
+                    stderr = process.stderr.read().decode(errors="replace")
+                    raise RuntimeError(f"wipe-{mode}: QEMU exited with status {process.returncode}."
+                                       f"\n{stderr}\nDebug log:\n{text}")
+                if time.monotonic() - started > WALL_TIMEOUT_SECONDS:
+                    raise RuntimeError(f"wipe-{mode}: no {wanted!r} within {WALL_TIMEOUT_SECONDS} s. "
+                                       f"Debug log:\n{text}")
+                time.sleep(0.05)
+            if mode == "wipe":
+                # Wait until the guest has powered off (QEMU stops it, -no-shutdown).
+                for _ in range(200):
+                    status = monitor_command(monitor, "info status")
+                    if "shutdown" in status or "paused" in status:
+                        break
+                    time.sleep(0.1)
+                else:
+                    raise RuntimeError(f"wipe-wipe: guest did not power off after the wipe: {status}")
+            else:
+                time.sleep(1.0)
+            monitor_command(monitor, f'pmemsave 0 {WIPE_MEMORY_MIB * 1048576} "{dump}"')
+            monitor_command(monitor, "quit", timeout=10)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+    vars_path.unlink(missing_ok=True)
+    text = debug_log.read_text(errors="replace")
+    ram = dump.read_bytes()
+    dump.unlink(missing_ok=True)
+    if len(ram) != WIPE_MEMORY_MIB * 1048576:
+        raise RuntimeError(f"wipe-{mode}: RAM dump has {len(ram)} bytes")
+    copies = ram.count(WIPE_MARKER)
+    result = {"marker_copies_in_ram": copies}
+    ready = READY_RE.search(text)
+    if ready is None:
+        raise RuntimeError(f"wipe-{mode}: live memory wipe was not prepared. Debug log:\n{text}")
+    result["wipe_reserved_kib"] = int(ready.group(1))
+    if mode == "wipe":
+        wiped = WIPE_RE.search(text)
+        if wiped is None:
+            raise RuntimeError(f"wipe-wipe: wipe summary missing. Debug log:\n{text}")
+        result["wiped_bytes"] = int(wiped.group(1))
+        result["wipe_host_seconds"] = round(wipe_seconds or 0.0, 2)
+    return result
+
+
+def check_wipe(ovmf_code, ovmf_vars, iso, log_dir):
+    plant = wipe_boot("plant", ovmf_code, ovmf_vars, iso, log_dir)
+    print(f"wipe check, markers left in RAM on purpose: {plant}", flush=True)
+    if plant["marker_copies_in_ram"] < 2:
+        raise RuntimeError("the RAM check could not find the planted markers, so it proves nothing")
+    wipe = wipe_boot("wipe", ovmf_code, ovmf_vars, iso, log_dir)
+    print(f"wipe check, after live shut down: {wipe}", flush=True)
+    if wipe["marker_copies_in_ram"] != 0:
+        raise RuntimeError(f"{wipe['marker_copies_in_ram']} marker copies survived the live wipe")
+    if wipe["wiped_bytes"] < (WIPE_MEMORY_MIB * 1048576) * 3 // 4:
+        raise RuntimeError(f"the wipe covered only {wipe['wiped_bytes']} bytes of {WIPE_MEMORY_MIB} MiB")
+    return {"before": plant, "after": wipe}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--iso", required=True, type=Path)
@@ -216,6 +351,11 @@ def main():
     if sha256(args.iso) != before:
         print("The ISO file changed during the boots; live mode must never write to its boot media.")
         return 1
+    try:
+        wipe = check_wipe(args.ovmf_code, args.ovmf_vars, args.iso, args.log_dir)
+    except RuntimeError as error:
+        print(error)
+        return 1
 
     report = {
         "iso_bytes": size,
@@ -224,6 +364,7 @@ def main():
         "fits_cd_r": size <= CD_R_BYTES,
         "sha256": before,
         "boots": results,
+        "live_wipe": wipe,
     }
     (args.log_dir / "live-iso-report.json").write_text(json.dumps(report, indent=2) + "\n")
     lines = [
@@ -236,6 +377,10 @@ def main():
         r = results[kind]
         lines.append(f"- {label}: idle desktop reached; kernel RAM {r['kernel_ram_kib']} KiB; "
                      f"RAM not free for programs {r['unavailable_ram_kib']} KiB of {MEMORY_MIB} MiB")
+    after = wipe["after"]
+    lines.append(f"- Live RAM wipe at shut down ({WIPE_MEMORY_MIB} MiB machine): {after['wiped_bytes']} bytes zeroed "
+                 f"in about {after['wipe_host_seconds']} s of CI host time; marker copies before "
+                 f"{wipe['before']['marker_copies_in_ram']}, after 0; reserved {after['wipe_reserved_kib']} KiB")
     print("\n".join(lines))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

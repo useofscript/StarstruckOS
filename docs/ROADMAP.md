@@ -177,7 +177,8 @@ Goal: one `.iso` file that starts StarstruckOS from a DVD-R or a USB stick, offe
 
 - Done (Dec 21, 2026): L1 `make iso` builds a hybrid UEFI image (El Torito for discs, GPT with an EFI System Partition for USB sticks) with a try/install boot menu; `make test-iso` boots it under OVMF as a DVD and as a USB stick and checks it reaches the idle desktop without changing the image. No extra RAM.
 - Done (Dec 21, 2026): L2 the loader passes the live disc entry's `live` word to the kernel as a boot-information flag; `starstruck_live_mode()` answers before drivers start; CI checks the disc boot is live and a disk boot is not.
-- Next: L3 no disk writes in live mode and a capped RAM folder; L4 RAM wipe at power-off and on media removal; L5 signed manifest and Secure Boot for the image; L6 opt-in encrypted saved work; L7 installer (QEMU scratch images only in tests).
+- Done (Dec 21, 2026): L4 kernel half: in live mode, Shut down and Restart zero all usable RAM, the framebuffer and the kernel's writable data before powering off; `make test-iso` reads guest RAM after a live shut down and finds none of the planted markers.
+- Next: L3 no disk writes in live mode and a capped RAM folder; L4 wipe on media removal (needs Drivers); L5 signed manifest and Secure Boot for the image; L6 opt-in encrypted saved work; L7 installer (QEMU scratch images only in tests).
 - Not amnesic yet: today it is only safe on real PCs because the kernel has no drivers for their disks; in VMs with virtio disks it still writes saved-work and test disks. The design note lists the honest limits (firmware, cold boot, power cuts) and what each area must supply.
 
 **Exit criteria (first milestone, L4):** in QEMU, a live boot with writable virtio, SATA and USB disks attached leaves every disk byte-identical, and pulling the boot USB stick wipes the kernel's RAM and powers off.

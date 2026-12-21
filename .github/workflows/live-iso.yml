@@ -43,9 +43,11 @@ jobs:
           sudo apt-get install -y gnu-efi gcc nasm make qemu-system-x86 ovmf dosfstools mtools xorriso
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-none
+      - name: Test the live mode RAM wipe planner
+        run: make test-x64-live-wipe
       - name: Build the live disc image
         run: make iso
-      - name: Boot the image as a DVD and as a USB stick
+      - name: Boot the image as a DVD and as a USB stick, and check the RAM wipe
         run: make test-iso
       - name: Show the image's boot entries
         run: xorriso -indev build/starstruckos-live.iso -report_el_torito plain -report_system_area plain
