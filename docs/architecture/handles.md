@@ -123,6 +123,7 @@ there.
 
 ## Next steps
 
-1. Let a program start another program and hand it a handle, so programs
-   can connect to each other without the kernel doing it for them.
+1. Let a program start another program and hand it a handle. The kernel
+   can already do this (`program-spawn.md`); passed handles move into the
+   child at its first handles. A system call for programs comes next.
 2. More object kinds (shared memory regions, files) as they are built.

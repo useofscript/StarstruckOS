@@ -11,6 +11,7 @@
 #include "vmm.h"
 #include "virtual_range.h"
 #include "heap_memory.h"
+#include "program_spawn.h"
 #include "interrupts.h"
 #include "interrupt_frame.h"
 #include "exception_policy.h"
@@ -115,6 +116,8 @@ extern const uint8_t starstruck_user_channel_ping_start[];
 extern const uint8_t starstruck_user_channel_ping_end[];
 extern const uint8_t starstruck_user_channel_pong_start[];
 extern const uint8_t starstruck_user_channel_pong_end[];
+extern const uint8_t starstruck_spawn_smoke_image_start[];
+extern const uint8_t starstruck_spawn_smoke_image_end[];
 extern const uint8_t starstruck_user_irq_smoke_exit[];
 
 static struct starstruck_pmm starstruck_physical_memory;
@@ -199,6 +202,8 @@ static struct starstruck_x64_user_process starstruck_user_smoke_process;
 static struct starstruck_handle_table starstruck_user_smoke_handles;
 /* The second program's table in the two-program channel smoke. */
 static struct starstruck_handle_table starstruck_user_smoke_peer_handles;
+/* Starts programs from ELF images; child records use pages only while alive. */
+static struct starstruck_x64_spawner starstruck_spawner_state;
 static struct starstruck_x64_user_process starstruck_user_fault_process;
 static struct starstruck_x64_user_process starstruck_user_irq_process;
 static uint64_t starstruck_user_irq_task_id;
@@ -4226,6 +4231,86 @@ static void run_user_channel_smoke(void)
     debug_write("STARSTRUCKOS: two-program channel smoke passed\r\n");
 }
 
+/*
+ * The kernel starts a program from a real ELF image and moves one end of a
+ * channel into it. The program finds that end at its first handle, waits for
+ * "ping", answers "pong" and exits. Reaping it closes its end and gives its
+ * child record back; the kernel then reads "pong" and closes its own end.
+ */
+static void run_spawn_smoke(void)
+{
+    struct starstruck_handle_table *kernel_table =
+        &starstruck_user_smoke_peer_handles;
+    static const uint8_t ping[4] = {'p', 'i', 'n', 'g'};
+    uint8_t message[64];
+    uint32_t mine = 0U, theirs = 0U, kind = 0U, rights = 0U, object = 0U;
+    uint32_t length = 0U;
+    uint64_t task_id = 0U, reaped_id = 0U, status = 0U;
+    unsigned int runs = 0U;
+    int32_t reaped, spawned;
+    size_t image_size = (size_t)(
+        (uintptr_t)starstruck_spawn_smoke_image_end -
+        (uintptr_t)starstruck_spawn_smoke_image_start);
+
+    if (starstruck_rust_handle_table_init(kernel_table) != STARSTRUCK_HANDLE_OK ||
+        starstruck_x64_channel_connect(&starstruck_channel_pool_state,
+            kernel_table, kernel_table, &mine, &theirs) != 0)
+        kernel_panic("unable to connect the spawn smoke channel");
+    spawned = starstruck_x64_spawn(&starstruck_spawner_state,
+        starstruck_spawn_smoke_image_start, image_size,
+        kernel_table, &theirs, 1U, &task_id);
+    if (spawned != 0) {
+        debug_write("STARSTRUCKOS: spawn failed: error -");
+        debug_write_u64((uint64_t)(-(int64_t)spawned));
+        debug_write(", step ");
+        debug_write_u64(starstruck_spawner_state.last_failure_step);
+        debug_write(", launch result ");
+        debug_write_u64((uint64_t)(uint32_t)starstruck_spawner_state.last_launch_result);
+        debug_write("\r\n");
+        kernel_panic("unable to spawn the smoke program");
+    }
+    if (
+        /* The passed end left the kernel's table. */
+        starstruck_rust_handle_table_validate(kernel_table) != 1 ||
+        starstruck_rust_handle_describe(kernel_table, theirs,
+            &kind, &rights, &object) == STARSTRUCK_HANDLE_OK ||
+        starstruck_x64_spawn_live_children(&starstruck_spawner_state) != 1U ||
+        starstruck_rust_handle_describe(kernel_table, mine,
+            &kind, &rights, &object) != STARSTRUCK_HANDLE_OK ||
+        starstruck_rust_channel_send(&starstruck_channel_pool_state,
+            object, ping, sizeof(ping)) != STARSTRUCK_CHANNEL_OK)
+        kernel_panic("unable to start the spawn smoke program");
+
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
+    __asm__ __volatile__("cli" : : : "memory");
+    while ((reaped = starstruck_x64_spawn_reap_exited(
+                &starstruck_spawner_state, &reaped_id, &status)) == 0) {
+        if (++runs > 160U ||
+            !starstruck_x64_scheduler_run(&starstruck_scheduler_state))
+            kernel_panic("spawn smoke program did not finish");
+    }
+
+    if (reaped != 1 || reaped_id != task_id || status != 0x52U ||
+        starstruck_x64_spawn_live_children(&starstruck_spawner_state) != 0U ||
+        starstruck_rust_channel_receive(&starstruck_channel_pool_state,
+            object, message, sizeof(message), &length) != STARSTRUCK_CHANNEL_OK ||
+        length != 4U || message[0] != 'p' || message[1] != 'o' ||
+        message[2] != 'n' || message[3] != 'g' ||
+        /* The child's end closed when it was reaped. */
+        starstruck_rust_channel_receive(&starstruck_channel_pool_state,
+            object, message, sizeof(message), &length) != STARSTRUCK_CHANNEL_EPIPE ||
+        starstruck_rust_handle_close(kernel_table, mine, &kind, &object) !=
+            STARSTRUCK_HANDLE_OK)
+        kernel_panic("spawn smoke exchange or reap failed");
+    starstruck_x64_kernel_object_release(&starstruck_channel_pool_state,
+        kind, object);
+    if (starstruck_rust_channel_pool_validate(&starstruck_channel_pool_state) != 0 ||
+        starstruck_rust_handle_table_validate(kernel_table) != 0)
+        kernel_panic("spawn smoke left a channel or handle behind");
+
+    debug_write("STARSTRUCKOS: spawn with handles smoke passed\r\n");
+}
+
 #define STARSTRUCK_USER_FAULT_CODE_PAGE \
     (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x4000ULL)
 #define STARSTRUCK_USER_FAULT_STACK_PAGE \
@@ -4776,6 +4861,12 @@ static __attribute__((noreturn)) void start_desktop_session(
             starstruck_scheduler_prewarm_task_id))
         kernel_panic("unable to prewarm shared kernel task-stack mappings");
 
+    if (!starstruck_x64_spawner_init(&starstruck_spawner_state,
+            &starstruck_scheduler_state, &starstruck_virtual_memory,
+            &starstruck_physical_memory, starstruck_x64_kernel_object_release,
+            &starstruck_channel_pool_state))
+        kernel_panic("unable to initialize the program spawner");
+
     if (!starstruck_address_space_create(
             &starstruck_smoke_space,
             &starstruck_virtual_memory,
@@ -4800,6 +4891,7 @@ static __attribute__((noreturn)) void start_desktop_session(
     debug_write("STARSTRUCKOS: scheduler CR3 and TSS smoke test passed\r\n");
     run_user_mode_smoke();
     run_user_channel_smoke();
+    run_spawn_smoke();
     run_user_fault_smoke();
     run_user_irq_return_smoke();
     run_user_xstate_smoke();
