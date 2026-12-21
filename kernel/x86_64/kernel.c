@@ -6137,7 +6137,10 @@ static void exercise_virtio_blk_devices(const struct virtio_probe_summary *summa
 
 /* What the start-up left on, for the startup theme. */
 static uint8_t starstruck_hda_kept_on;
-static struct virtio_probe_function starstruck_hda_kept_function;
+/* Bus, device and function only: the scan's PCI access table lived on its stack. */
+static uint8_t starstruck_hda_kept_bus;
+static uint8_t starstruck_hda_kept_device;
+static uint8_t starstruck_hda_kept_slot_function;
 static uint32_t starstruck_hda_kept_command;
 static struct starstruck_hda_player_config starstruck_startup_sound_config;
 static struct starstruck_hda_player starstruck_startup_sound;
@@ -6409,7 +6412,9 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
         unmap_virtio_region(&registers);
     if (keep_on) {
         starstruck_hda_kept_on = 1U;
-        starstruck_hda_kept_function = *function;
+        starstruck_hda_kept_bus = function->bus;
+        starstruck_hda_kept_device = function->device;
+        starstruck_hda_kept_slot_function = function->function;
         starstruck_hda_kept_command = (original_command | PCI_COMMAND_MEMORY_SPACE |
             PCI_COMMAND_INTX_DISABLE) & ~(uint32_t)PCI_COMMAND_BUS_MASTER;
         for (i = 0U; i < sizeof(starstruck_startup_sound_config); ++i)
@@ -6678,10 +6683,10 @@ static void free_startup_sound_pages(uint32_t ring_pages)
 
 static int set_hda_bus_master(uint32_t on)
 {
-    const struct virtio_probe_function *function = &starstruck_hda_kept_function;
+    const struct starstruck_pci_io io = starstruck_pci_native_io();
 
-    return starstruck_pci_write(function->io, function->bus, function->device, function->function,
-        PCI_COMMAND_OFFSET,
+    return starstruck_pci_write(&io, starstruck_hda_kept_bus, starstruck_hda_kept_device,
+        starstruck_hda_kept_slot_function, PCI_COMMAND_OFFSET,
         on ? starstruck_hda_kept_command | PCI_COMMAND_BUS_MASTER : starstruck_hda_kept_command);
 }
 
