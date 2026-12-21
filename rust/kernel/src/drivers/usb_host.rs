@@ -1,23 +1,38 @@
 //! USB host: starts the first xHCI controller, finds the devices on its
-//! ports and keeps the HID boot keyboards and mice.
+//! ports, keeps the HID boot keyboards and mice, and turns what they send
+//! into keyboard and pointer queue entries.
 //!
-//! Steps 2 and 4 of `docs/architecture/usb.md`. The kernel maps the
+//! Steps 2 to 4 of `docs/architecture/usb.md`. The kernel maps the
 //! controller's registers, lends a few DMA pages ([`UsbMmio`]) and calls
 //! [`starstruck_rust_usb_start`] once during boot. It gets back a report it
 //! can log and put in the device list. When a keyboard or mouse was found
 //! the controller keeps running, owned by this module, and the pages it
 //! uses stay lent; otherwise the controller is stopped and every page can be
 //! given back.
+//!
+//! While it runs, each keyboard and mouse endpoint always has one transfer
+//! waiting. [`starstruck_rust_usb_poll`] (called from the kernel's idle loop
+//! with interrupts off) reads the event ring, turns each finished transfer
+//! into Set-1 scancodes or a mouse event, puts them in the same queues the
+//! PS/2 drivers use, and queues the next transfer.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::drivers::device_list::{STATE_ERROR, STATE_NO_DRIVER, STATE_READY};
+use crate::drivers::device_list::{STATE_ERROR, STATE_NO_DRIVER, STATE_RUNNING};
 use crate::drivers::pic_pit::{HardwarePorts, PitClock, pit_read_count};
-use crate::drivers::usb_device::{self, Found, HidDevice, NAME_MAX, UsbDeviceInfo};
+use crate::drivers::pointer::{PointerQueue, starstruck_pointer_queue_push};
+use crate::drivers::ps2_keyboard::{Keyboard, starstruck_keyboard_enqueue};
+use crate::drivers::ps2_mouse::MouseEvent;
+use crate::drivers::usb_device::{
+    self, Found, HID_PROTOCOL_KEYBOARD, HidDevice, MAX_INTERFACES, NAME_MAX, UsbDeviceInfo,
+};
+use crate::drivers::usb_hid::{KeyboardState, mouse_report};
 use crate::drivers::xhci_controller::{
-    Controller, FIRST_DEVICE_PAGE, PAGE_BYTES, PORT_CONNECTED, StartError, UsbError, XhciHardware,
-    delay, register_window_bytes, wait_for,
+    CC_SHORT_PACKET, CC_SUCCESS, Controller, FIRST_DEVICE_PAGE, PAGE_BYTES, PORT_CONNECTED,
+    REPORT_BYTES, REPORT_OFFSETS, StartError, TRB_IOC, TRB_NORMAL, TRB_SHORT_OK,
+    TRB_TRANSFER_EVENT, UsbError, XhciHardware, delay, read_bytes, register_window_bytes, typed,
+    wait_for,
 };
 
 /// Most pages the kernel lends: the controller's two and one per kept device.
@@ -176,11 +191,166 @@ pub const fn error_detail(error: UsbError) -> u32 {
     }
 }
 
+/// What one keyboard or mouse interface has sent so far.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct InputState {
+    pub keyboard: KeyboardState,
+    pub buttons: u8,
+    /// A transfer failed; the endpoint is halted and no longer read.
+    pub stopped: bool,
+}
+
 /// The running host: the controller and the devices it keeps.
 #[derive(Clone, Copy, Debug)]
 pub struct UsbHost {
     pub controller: Controller,
     pub devices: [Option<HidDevice>; MAX_HID_DEVICES],
+    pub inputs: [[InputState; MAX_INTERFACES]; MAX_HID_DEVICES],
+}
+
+/// Where input goes: the keyboard queue and the pointer queue.
+pub trait InputSink {
+    /// One Set-1 scancode byte. False when the queue is full.
+    fn key_byte(&mut self, byte: u8) -> bool;
+    /// One mouse event. False when the queue is full.
+    fn mouse(&mut self, event: MouseEvent) -> bool;
+}
+
+/// What one poll did. Shared with C as `struct starstruck_usb_poll_result`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PollResult {
+    /// Key presses and releases queued.
+    pub key_events: u32,
+    /// Mouse events queued.
+    pub mouse_events: u32,
+    /// Scancode bytes or mouse events lost because a queue was full.
+    pub dropped: u32,
+    /// Endpoints that stopped after a failed transfer.
+    pub stopped: u32,
+    /// The last key press's Set-1 code (without 0xE0), for the QEMU boot
+    /// test's log only.
+    pub last_key: u8,
+    pub last_buttons: u8,
+    pub reserved: u16,
+    pub last_dx: i16,
+    pub last_dy: i16,
+}
+
+const _: () = assert!(core::mem::size_of::<PollResult>() == 24);
+
+/// Most events handled in one poll, so one poll stays short.
+pub const MAX_EVENTS_PER_POLL: u32 = 32;
+
+/// Queues the next report transfer on interface `index` of `device`.
+fn queue_transfer(
+    controller: &mut Controller,
+    hw: &mut impl XhciHardware,
+    device: &mut HidDevice,
+    index: usize,
+) {
+    let interface = device.config.boot[index];
+    let Some(ring) = device.interrupt_rings[index].as_mut() else {
+        return;
+    };
+    let buffer = hw.page_physical(device.page) + REPORT_OFFSETS[index] as u64;
+    ring.push(
+        hw,
+        [
+            buffer as u32,
+            (buffer >> 32) as u32,
+            interface.transfer_bytes(),
+            typed(TRB_NORMAL) | TRB_IOC | TRB_SHORT_OK,
+        ],
+    );
+    controller.ring_doorbell(hw, device.slot, interface.context_index());
+}
+
+impl UsbHost {
+    /// Handles the transfers that finished since the last poll.
+    pub fn poll(
+        &mut self,
+        hw: &mut impl XhciHardware,
+        sink: &mut impl InputSink,
+        result: &mut PollResult,
+    ) {
+        let Self {
+            controller,
+            devices,
+            inputs,
+        } = self;
+        let mut seen = false;
+        for _ in 0..MAX_EVENTS_PER_POLL {
+            let Some(event) = controller.next_event(hw) else {
+                break;
+            };
+            seen = true;
+            if event.kind != TRB_TRANSFER_EVENT {
+                continue;
+            }
+            let found = devices
+                .iter()
+                .position(|device| device.is_some_and(|device| device.slot == event.slot));
+            let Some(number) = found else {
+                continue;
+            };
+            let Some(device) = devices[number].as_mut() else {
+                continue;
+            };
+            let count = usize::from(device.config.boot_count);
+            let Some(index) = device.config.boot[..count]
+                .iter()
+                .position(|interface| interface.context_index() == event.endpoint)
+            else {
+                continue;
+            };
+            let state = &mut inputs[number][index];
+            if state.stopped {
+                continue;
+            }
+            if event.code != CC_SUCCESS && event.code != CC_SHORT_PACKET {
+                state.stopped = true;
+                result.stopped += 1;
+                continue;
+            }
+            let interface = device.config.boot[index];
+            let length = (interface.transfer_bytes().saturating_sub(event.residual) as usize)
+                .min(REPORT_BYTES);
+            let mut report = [0u8; REPORT_BYTES];
+            read_bytes(
+                hw,
+                device.page,
+                REPORT_OFFSETS[index],
+                &mut report[..length],
+            );
+            if interface.protocol == HID_PROTOCOL_KEYBOARD {
+                let mut extended = false;
+                let changes = state.keyboard.report(&report[..length], |byte| {
+                    if !sink.key_byte(byte) {
+                        result.dropped += 1;
+                    }
+                    if byte < 0x80 && !extended {
+                        result.last_key = byte;
+                    }
+                    extended = byte == 0xE0;
+                });
+                result.key_events += changes;
+            } else if let Some(event) = mouse_report(&mut state.buttons, &report[..length]) {
+                if sink.mouse(event) {
+                    result.mouse_events += 1;
+                    result.last_dx = event.delta_x;
+                    result.last_dy = event.delta_y;
+                    result.last_buttons = event.buttons;
+                } else {
+                    result.dropped += 1;
+                }
+            }
+            queue_transfer(controller, hw, device, index);
+        }
+        if seen {
+            controller.acknowledge_events(hw);
+        }
+    }
 }
 
 /// Starts the controller and looks at every port. Returns the host when it
@@ -232,7 +402,7 @@ pub fn start(hw: &mut impl XhciHardware, report: &mut UsbReport) -> Option<UsbHo
         }
         match usb_device::enumerate(&mut controller, hw, port, page) {
             Ok(Found::Hid(device)) => {
-                report.list(ReportDevice::from_info(&device.info, STATE_READY));
+                report.list(ReportDevice::from_info(&device.info, STATE_RUNNING));
                 devices[kept] = Some(device);
                 kept += 1;
                 page += 1;
@@ -261,9 +431,16 @@ pub fn start(hw: &mut impl XhciHardware, report: &mut UsbReport) -> Option<UsbHo
     }
     report.pages_used = page as u8;
     report.running = 1;
+    // From now on every keyboard and mouse endpoint has a transfer waiting.
+    for device in devices.iter_mut().flatten() {
+        for index in 0..usize::from(device.config.boot_count) {
+            queue_transfer(&mut controller, hw, device, index);
+        }
+    }
     Some(UsbHost {
         controller,
         devices,
+        inputs: [[InputState::default(); MAX_INTERFACES]; MAX_HID_DEVICES],
     })
 }
 
@@ -344,7 +521,25 @@ impl XhciHardware for KernelMmio {
     }
 }
 
-/// The one host, for the poll that will feed the input queues.
+/// The kernel's keyboard and pointer queues.
+struct KernelSink {
+    keyboard: *mut Keyboard,
+    pointer: *mut PointerQueue,
+}
+
+impl InputSink for KernelSink {
+    fn key_byte(&mut self, byte: u8) -> bool {
+        // SAFETY: the caller of `starstruck_rust_usb_poll` passes null or the
+        // kernel's keyboard, with interrupts off so this is its only producer.
+        unsafe { starstruck_keyboard_enqueue(self.keyboard, byte) != 0 }
+    }
+    fn mouse(&mut self, event: MouseEvent) -> bool {
+        // SAFETY: as above, for the pointer queue; `event` is a live local.
+        unsafe { starstruck_pointer_queue_push(self.pointer, &event) != 0 }
+    }
+}
+
+/// The one host, for the poll that feeds the input queues.
 struct HostSlot {
     host: UnsafeCell<Option<(KernelMmio, UsbHost)>>,
     busy: AtomicBool,
@@ -389,6 +584,35 @@ fn mmio_is_sane(mmio: &UsbMmio) -> bool {
                 && mmio.page_virtual[page].is_multiple_of(PAGE_BYTES as u64)
                 && mmio.page_physical[page].is_multiple_of(PAGE_BYTES as u64)
         })
+}
+
+/// C entry point: handle what the USB keyboards and mice sent since the last
+/// call, into `keyboard` and `pointer`. Returns 1 when anything was queued.
+/// Does nothing (returns 0) when USB is not running.
+///
+/// # Safety
+///
+/// Call with interrupts off: the PS/2 interrupt handlers are the queues'
+/// other producers. `keyboard` and `pointer` must each be null or the
+/// kernel's initialised queue; `result` must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_usb_poll(
+    keyboard: *mut Keyboard,
+    pointer: *mut PointerQueue,
+    result: *mut PollResult,
+) -> u32 {
+    let mut outcome = PollResult::default();
+    let mut sink = KernelSink { keyboard, pointer };
+    let _ = HOST.enter(|slot| {
+        if let Some((hw, host)) = slot.as_mut() {
+            host.poll(hw, &mut sink, &mut outcome);
+        }
+    });
+    if !result.is_null() {
+        // SAFETY: the caller passes null or a writable result.
+        unsafe { result.write(outcome) };
+    }
+    u32::from(outcome.key_events != 0 || outcome.mouse_events != 0)
 }
 
 /// C entry point: how many bytes of the register window to map, read from
@@ -509,14 +733,14 @@ mod tests {
         assert_eq!((keyboard.port, keyboard.speed), (1, SPEED_FULL));
         assert_eq!(
             (keyboard.kind, keyboard.state),
-            (KIND_KEYBOARD, STATE_READY)
+            (KIND_KEYBOARD, STATE_RUNNING)
         );
         assert_eq!((keyboard.vendor_id, keyboard.product_id), (0x0627, 0x0001));
         assert_eq!(name(&keyboard), "QEMU USB KEYBOARD");
         let mouse = report.devices[1];
         assert_eq!(
             (mouse.port, mouse.kind, mouse.state),
-            (2, KIND_MOUSE, STATE_READY)
+            (2, KIND_MOUSE, STATE_RUNNING)
         );
         assert_eq!(name(&mouse), "QEMU USB MOUSE");
         let stick = report.devices[2];

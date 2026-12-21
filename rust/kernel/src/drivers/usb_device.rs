@@ -9,9 +9,9 @@
 
 use crate::drivers::xhci_controller::{
     BUFFER_BYTES, BUFFER_OFFSET, Controller, DEVICE_CONTEXT_OFFSET, DEVICE_RING_TRBS,
-    EP0_RING_OFFSET, INTERRUPT_RING_OFFSETS, PAGE_SHARED, REPORT_OFFSETS, Ring, SPEED_FULL,
-    SPEED_HIGH, SPEED_LOW, SPEED_SUPER, Setup, TRB_ADDRESS_DEVICE, TRB_EVALUATE_CONTEXT, UsbError,
-    XhciHardware, delay, read_bytes,
+    EP0_RING_OFFSET, INTERRUPT_RING_OFFSETS, PAGE_SHARED, REPORT_BYTES, REPORT_OFFSETS, Ring,
+    SPEED_FULL, SPEED_HIGH, SPEED_LOW, SPEED_SUPER, Setup, TRB_ADDRESS_DEVICE,
+    TRB_CONFIGURE_ENDPOINT, TRB_EVALUATE_CONTEXT, UsbError, XhciHardware, delay, read_bytes,
 };
 
 pub const NAME_MAX: usize = 32;
@@ -22,6 +22,10 @@ pub const MAX_INTERFACES: usize = 2;
 // Standard requests and descriptor types.
 const REQUEST_GET_DESCRIPTOR: u8 = 6;
 const REQUEST_SET_CONFIGURATION: u8 = 9;
+// HID class requests.
+const HID_SET_IDLE: u8 = 0x0A;
+const HID_SET_PROTOCOL: u8 = 0x0B;
+const HID_PROTOCOL_BOOT: u16 = 0;
 const DESCRIPTOR_DEVICE: u8 = 1;
 const DESCRIPTOR_CONFIGURATION: u8 = 2;
 const DESCRIPTOR_STRING: u8 = 3;
@@ -69,6 +73,11 @@ impl BootInterface {
     /// The endpoint's device context index: 2 x number + 1 for IN.
     pub const fn context_index(&self) -> u8 {
         (self.endpoint & 0x0F) * 2 + 1
+    }
+
+    /// Bytes asked for per transfer: one packet, at most the report buffer.
+    pub fn transfer_bytes(&self) -> u32 {
+        u32::from(self.max_packet.clamp(1, REPORT_BYTES as u16))
     }
 }
 
@@ -392,6 +401,33 @@ fn read_product_name(
     string_to_name(&text[..got], name) > 0
 }
 
+/// A HID class request with no data. A stall (not supported) is fine.
+fn hid_request(
+    controller: &mut Controller,
+    hw: &mut impl XhciHardware,
+    slot: u8,
+    ep0: &mut Ring,
+    request: u8,
+    value: u16,
+    interface: &BootInterface,
+) -> Result<(), UsbError> {
+    match controller.control(
+        hw,
+        slot,
+        ep0,
+        Setup {
+            request_type: 0x21,
+            request,
+            value,
+            index: u16::from(interface.number),
+            length: 0,
+        },
+    ) {
+        Ok(_) | Err(UsbError::Stalled) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Finds out what the device on `port` is. `page` is the free device page
 /// it may use. On error the slot (if one was taken) is given back.
 pub fn enumerate(
@@ -546,24 +582,50 @@ fn describe(
             length: 0,
         },
     )?;
+    // One interrupt endpoint per boot interface, all in one command.
+    let boot = &config.boot[..usize::from(config.boot_count)];
     let mut interrupt_rings = [None; MAX_INTERFACES];
-    for (index, ring) in interrupt_rings
-        .iter_mut()
-        .take(usize::from(config.boot_count))
-        .enumerate()
-    {
-        *ring = Some(Ring::new(
+    controller.clear_input_context(hw);
+    let mut flags = 1u32;
+    let mut entries = 1u8;
+    for (index, interface) in boot.iter().enumerate() {
+        let ring = Ring::new(hw, page, INTERRUPT_RING_OFFSETS[index], DEVICE_RING_TRBS);
+        crate::drivers::xhci_controller::zero(hw, page, REPORT_OFFSETS[index], REPORT_BYTES);
+        let dci = interface.context_index();
+        flags |= 1 << dci;
+        entries = entries.max(dci);
+        write_endpoint_context(
+            controller,
             hw,
-            page,
-            INTERRUPT_RING_OFFSETS[index],
-            DEVICE_RING_TRBS,
-        ));
-        crate::drivers::xhci_controller::zero(
-            hw,
-            page,
-            REPORT_OFFSETS[index],
-            crate::drivers::xhci_controller::REPORT_BYTES,
+            dci,
+            EP_TYPE_INTERRUPT_IN,
+            interface.max_packet.max(1),
+            interrupt_interval(speed, interface.interval),
+            &ring,
+            interface.transfer_bytes() as u16,
         );
+        interrupt_rings[index] = Some(ring);
+    }
+    set_add_flags(controller, hw, flags);
+    write_slot_context(controller, hw, port, speed, entries);
+    controller.context_command(hw, TRB_CONFIGURE_ENDPOINT, slot)?;
+
+    for interface in boot {
+        // Boot protocol: the fixed report layout this driver reads. A stall
+        // means the device has no other protocol to leave.
+        hid_request(
+            controller,
+            hw,
+            slot,
+            &mut ep0,
+            HID_SET_PROTOCOL,
+            HID_PROTOCOL_BOOT,
+            interface,
+        )?;
+        if interface.protocol == HID_PROTOCOL_KEYBOARD {
+            // Report only on changes, not every few milliseconds.
+            hid_request(controller, hw, slot, &mut ep0, HID_SET_IDLE, 0, interface)?;
+        }
     }
     Ok(Found::Hid(HidDevice {
         info,
