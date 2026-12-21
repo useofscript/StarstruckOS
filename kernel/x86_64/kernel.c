@@ -127,6 +127,8 @@ extern const uint8_t starstruck_user_channel_pong_start[];
 extern const uint8_t starstruck_user_channel_pong_end[];
 extern const uint8_t starstruck_spawn_smoke_image_start[];
 extern const uint8_t starstruck_spawn_smoke_image_end[];
+extern const uint8_t starstruck_first_program_image_start[];
+extern const uint8_t starstruck_first_program_image_end[];
 extern const uint8_t starstruck_spawn_parent_start[];
 extern const uint8_t starstruck_spawn_parent_end[];
 extern const uint8_t starstruck_user_irq_smoke_exit[];
@@ -250,6 +252,8 @@ static uint64_t starstruck_scheduler_prewarm_task_id;
 static uint64_t starstruck_scheduler_smoke_task_id;
 static volatile uint8_t starstruck_scheduler_smoke_passed;
 static uint64_t starstruck_desktop_task_id;
+/* The first program started after startup; reported once when it ends. */
+static uint64_t starstruck_first_program_task_id;
 static uint8_t starstruck_renderer_ready;
 static uint8_t starstruck_desktop_layout_ready;
 static uint8_t starstruck_desktop_manager_ready;
@@ -4327,6 +4331,64 @@ static int desktop_clock_due(void)
         starstruck_timer_ticks / 100U >= starstruck_clock_next_second;
 }
 
+/*
+ * Programs after startup. The kernel starts one small program beside the
+ * desktop; the bootstrap loop below runs ready programs between desktop
+ * events and cleans up the ones that end. The timer sends a program that
+ * keeps the processor back to that loop after each slice.
+ */
+static void start_after_boot_program(void)
+{
+    size_t size = (size_t)(
+        (uintptr_t)starstruck_first_program_image_end -
+        (uintptr_t)starstruck_first_program_image_start);
+    uint64_t task_id = 0U;
+    int32_t result;
+
+    /* Loading uses the kernel's page tables; keep interrupts off meanwhile. */
+    __asm__ __volatile__("cli" : : : "memory");
+    result = starstruck_x64_spawn(&starstruck_spawner_state,
+            starstruck_first_program_image_start, size,
+            NULL, NULL, 0U, &task_id, NULL);
+    __asm__ __volatile__("sti" : : : "memory");
+    if (result != 0 || task_id == 0U) {
+        /* A program that cannot start does not stop the desktop. */
+        debug_write("STARSTRUCKOS: first program after startup could not start: error -");
+        debug_write_u64((uint64_t)(-(int64_t)result));
+        debug_write("\r\n");
+        return;
+    }
+    starstruck_first_program_task_id = task_id;
+    debug_write("STARSTRUCKOS: first program after startup started\r\n");
+}
+
+static void reap_finished_programs(void)
+{
+    for (;;) {
+        uint64_t task_id = 0U, status = 0U;
+        int32_t reaped = starstruck_x64_spawn_reap_exited(
+            &starstruck_spawner_state, &task_id, &status);
+        if (reaped < 0)
+            kernel_panic("unable to clean up a finished program");
+        if (reaped == 0)
+            return;
+        if (task_id == starstruck_first_program_task_id &&
+            starstruck_first_program_task_id != 0U) {
+            starstruck_first_program_task_id = 0U;
+            debug_write("STARSTRUCKOS: first program after startup ended with status ");
+            debug_write_u64(status);
+            debug_write("\r\n");
+        }
+    }
+}
+
+static int desktop_task_blocked(void)
+{
+    const struct starstruck_task *task = starstruck_task_find(
+        &starstruck_task_runtime_state.manager, starstruck_desktop_task_id);
+    return task != NULL && task->state == STARSTRUCK_TASK_BLOCKED;
+}
+
 static int desktop_input_pending(void)
 {
     return starstruck_keyboard_state.head != starstruck_keyboard_state.tail ||
@@ -5771,17 +5833,24 @@ static __attribute__((noreturn)) void start_desktop_session(
     debug_write("STARSTRUCKOS: persistent foreground input session started\r\n");
     __asm__ __volatile__("sti" : : : "memory");
     debug_write("STARSTRUCKOS: cooperative desktop scheduler active\r\n");
+    start_after_boot_program();
 
     /* Start the foreground task; it blocks back to this bootstrap context. */
     if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state))
         kernel_panic("unable to start cooperative desktop scheduler");
 
     for (;;) {
+        int input, programs;
+
         __asm__ __volatile__("cli" : : : "memory");
         poll_usb_input();
         if (starstruck_startup_sound_active != 0U)
             pump_startup_sound();
-        if (!desktop_input_pending()) {
+        reap_finished_programs();
+        input = desktop_input_pending();
+        programs = starstruck_x64_spawn_live_children(
+            &starstruck_spawner_state) != 0U;
+        if (!input && !programs) {
             if (starstruck_idle_reported == 0U) {
                 starstruck_idle_reported = 1U;
                 report_idle_footprint();
@@ -5794,10 +5863,17 @@ static __attribute__((noreturn)) void start_desktop_session(
             continue;
         }
         __asm__ __volatile__("sti" : : : "memory");
-        if (!starstruck_x64_scheduler_wake(
-                &starstruck_scheduler_state, starstruck_desktop_task_id) ||
-            !starstruck_x64_scheduler_run(&starstruck_scheduler_state))
+        /* The desktop may still be ready from last time if a program ran first. */
+        if (input && desktop_task_blocked() &&
+            !starstruck_x64_scheduler_wake(
+                &starstruck_scheduler_state, starstruck_desktop_task_id))
             kernel_panic("unable to wake cooperative desktop task");
+        if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state)) {
+            if (input)
+                kernel_panic("unable to run cooperative desktop task");
+            /* Programs remain but none is ready: wait for the next interrupt. */
+            __asm__ __volatile__("cli; sti; hlt" : : : "memory");
+        }
     }
 }
 

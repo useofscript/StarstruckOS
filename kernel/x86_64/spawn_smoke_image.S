@@ -207,4 +207,55 @@ starstruck_spawn_parent_start:
 starstruck_spawn_parent_end:
 .size starstruck_spawn_parent_start, starstruck_spawn_parent_end - starstruck_spawn_parent_start
 
+/*
+ * The first program the kernel starts after startup, to run beside the
+ * desktop (kernel.c, start_after_boot_program). A tiny static ELF like the
+ * spawn image above: it yields 8 times and exits with 0x5A.
+ */
+.set FIRST_PROGRAM_BASE, 0x700000400000
+
+.section .rodata
+.balign 16
+.global starstruck_first_program_image_start
+.global starstruck_first_program_image_end
+.type starstruck_first_program_image_start, @object
+starstruck_first_program_image_start:
+.Lfirst_elf:
+    .byte 0x7f, 'E', 'L', 'F', 2, 1, 1, 0
+    .quad 0
+    .word 2                     /* e_type: ET_EXEC */
+    .word 62                    /* e_machine: x86-64 */
+    .long 1                     /* e_version */
+    .quad FIRST_PROGRAM_BASE + (.Lfirst_code - .Lfirst_elf)   /* e_entry */
+    .quad .Lfirst_phdr - .Lfirst_elf    /* e_phoff */
+    .quad 0                     /* e_shoff */
+    .long 0                     /* e_flags */
+    .word 64                    /* e_ehsize */
+    .word 56                    /* e_phentsize */
+    .word 1                     /* e_phnum */
+    .word 0, 0, 0               /* e_shentsize, e_shnum, e_shstrndx */
+.Lfirst_phdr:
+    .long 1                     /* p_type: PT_LOAD */
+    .long 5                     /* p_flags: R + X */
+    .quad 0                     /* p_offset */
+    .quad FIRST_PROGRAM_BASE    /* p_vaddr */
+    .quad FIRST_PROGRAM_BASE    /* p_paddr */
+    .quad .Lfirst_end - .Lfirst_elf     /* p_filesz */
+    .quad .Lfirst_end - .Lfirst_elf     /* p_memsz */
+    .quad 0x1000                /* p_align */
+.Lfirst_code:
+    movl $8, %r12d
+.Lfirst_loop:
+    movl $2, %eax
+    int $0x80
+    decl %r12d
+    jnz .Lfirst_loop
+    movl $0, %eax
+    movl $0x5A, %edi
+    int $0x80
+    ud2
+.Lfirst_end:
+starstruck_first_program_image_end:
+.size starstruck_first_program_image_start, starstruck_first_program_image_end - starstruck_first_program_image_start
+
 .section .note.GNU-stack,"",@progbits

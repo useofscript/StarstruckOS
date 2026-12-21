@@ -147,8 +147,9 @@ int starstruck_x64_scheduler_get_exit_status(
  * interrupted_user says the tick stopped ring-3 code; kernel code, including
  * system calls and kernel tasks, is never paused here. Once the current user
  * program has had STARSTRUCK_X64_SCHEDULER_SLICE_TICKS ticks in a row, it
- * yields as if it had asked to: other ready tasks run, and it resumes later
- * from this call, which returns 1. Returns 0 when nothing was paused.
+ * stays ready and the processor goes back to the bootstrap (idle) context,
+ * which runs the next ready task in turn through run(). The program resumes
+ * later from this call, which returns 1. Returns 0 when nothing was paused.
  */
 int starstruck_x64_scheduler_timer_tick(
     struct starstruck_x64_scheduler *scheduler,

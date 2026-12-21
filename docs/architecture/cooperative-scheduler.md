@@ -23,9 +23,10 @@ never yields cannot keep the processor:
   tasks such as the desktop, is never paused here.
 - The scheduler counts ticks for the task it finds running. After
   `STARSTRUCK_X64_SCHEDULER_SLICE_TICKS` (2) ticks in a row, 10 to 20 ms of
-  the 100 Hz timer, it yields that task exactly as a `yield` system call
-  would: the task stays ready, other ready tasks run, and it resumes inside
-  the interrupt handler, which then returns to ring 3 with `IRETQ`. The count
+  the 100 Hz timer, it pauses that task: the task stays ready and the
+  processor goes back to the bootstrap context, which polls input, wakes the
+  desktop and runs the next ready task in turn. The task resumes inside the
+  interrupt handler, which then returns to ring 3 with `IRETQ`. The count
   starts again when a tick finds a different task, and after each pause.
   `preemptions` counts pauses for diagnostics.
 - The task's kernel stack holds the interrupt frame while it is paused; the
@@ -35,6 +36,26 @@ never yields cannot keep the processor:
   a program that spins until a second program writes to their shared page
   can only finish if the timer pauses it (the second program yields once
   first, so the spinner is running whichever starts first).
+
+## Programs after startup
+
+The bootstrap loop that wakes the desktop also runs user programs once
+startup is over (`kernel.c`, the loop after the desktop starts):
+
+- Each pass it cleans up programs that ended (`starstruck_x64_spawn_reap_exited`),
+  wakes the desktop if input is waiting and the desktop is blocked, and calls
+  `run()` while any program is alive. `run()` picks the next ready task in
+  round-robin order, so the desktop and programs take turns.
+- It halts only when no input is waiting and no program is alive, so the idle
+  machine still uses no processor time. A program that yields or is paused
+  by the timer comes back to this loop, which therefore runs at least once
+  per slice even when programs are busy (USB input is polled here).
+- The kernel starts one small built-in program beside the desktop
+  (`start_after_boot_program`, from `spawn_smoke_image.S`): it yields 8 times
+  and exits with 0x5A, and the loop reports its end. A program that cannot
+  start is reported and does not stop the desktop.
+- Waits do not sleep yet: a program waiting for its child or a message gets
+  `-EAGAIN` and yields, so it stays ready. Sleeping waits come next.
 
 The rest of this document describes the cooperative core that this builds on.
 
