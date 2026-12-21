@@ -35,6 +35,8 @@ static void test_defaults_match_first_boot(void)
     assert(state.privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC] == 0U);
     /* TIME_ZONE=UTC */
     assert(state.time_zone == STARSTRUCK_SETTINGS_TIME_ZONE_UTC);
+    /* PASSWORD_REQUIRED=1 */
+    assert(state.password_required == 1U);
     assert(starstruck_settings_time_zone_offset(state.time_zone) == 0);
     assert(state.privacy[STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL] == 1U);
     assert(state.diagnostic_history_days == 14U);
@@ -183,6 +185,26 @@ static void test_time_page(void)
         STARSTRUCK_SETTINGS_ROW_Y + 2 * STARSTRUCK_SETTINGS_ROW_STEP + 12) == 0);
 }
 
+static void test_accounts_page(void)
+{
+    struct starstruck_settings_state state;
+    int32_t sync_x = (int32_t)BODY_W - 12 - (int32_t)STARSTRUCK_SETTINGS_SWITCH_WIDTH + 10;
+    int32_t row1_y = STARSTRUCK_SETTINGS_ROW_Y + STARSTRUCK_SETTINGS_ROW_STEP + 4 + 8;
+    starstruck_settings_init(&state);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, 40,
+        nav_y(STARSTRUCK_SETTINGS_PAGE_ACCOUNTS)) == 1);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, sync_x, row1_y) == 1);
+    assert(state.password_required == 0U && state.changed == 1U);
+    /* The password switch is its own setting, not network time. */
+    assert(state.privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC] == 0U);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, sync_x, row1_y) == 1);
+    assert(state.password_required == 1U);
+    /* The name row and the rows below have nothing to press. */
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, 200, row1_y) == 0);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, sync_x,
+        STARSTRUCK_SETTINGS_ROW_Y + 2 * STARSTRUCK_SETTINGS_ROW_STEP + 12) == 0);
+}
+
 static void test_draw_stays_in_body(void)
 {
     struct starstruck_framebuffer_info info = screen_info();
@@ -231,6 +253,7 @@ int main(void)
     test_page_clicks();
     test_privacy_switches();
     test_time_page();
+    test_accounts_page();
     test_draw_stays_in_body();
     puts("x86-64 Settings app tests passed");
     return 0;

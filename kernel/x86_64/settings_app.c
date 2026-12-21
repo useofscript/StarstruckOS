@@ -3,7 +3,7 @@
 
 /* Colours shared with the start menu and Explorer. */
 #define SETTINGS_INK 0x1B3A52U
-#define SETTINGS_MUTED 0x6A8399U
+#define SETTINGS_MUTED 0x4F6A80U /* about 4.8:1 on the pale pane (was 3.4:1) */
 #define SETTINGS_ACCENT 0x2F7FC8U
 #define SETTINGS_PANE 0xC8E2F0U
 #define SETTINGS_SWITCH_ON 0x3A8EDBU
@@ -12,7 +12,7 @@
 
 static const char *const page_names[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
     "System", "Sound", "Personalization", "Privacy", "Fyxa",
-    "Updates", "Security", "Accounts", "Time and language", "About"
+    "Updates", "Security", "Accounts", "Time & language", "About"
 };
 
 /* What each page not built yet will hold, so the screen is honest. */
@@ -24,7 +24,7 @@ static const char *const page_plans[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
     "Whether Fyxa runs and what it may do.",
     "",
     "",
-    "Your local account and password.",
+    "",
     "",
     ""
 };
@@ -97,6 +97,7 @@ void starstruck_settings_init(struct starstruck_settings_state *state)
     state->privacy[STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL] = 1U;
     state->diagnostic_history_days = 14U;
     state->time_zone = (uint8_t)STARSTRUCK_SETTINGS_TIME_ZONE_UTC;
+    state->password_required = 1U;
     state->changed = 0U;
 }
 
@@ -356,6 +357,49 @@ static void draw_time(struct starstruck_renderer2d *renderer,
         "Shown once StarstruckOS reads the PC's clock.", SETTINGS_MUTED);
 }
 
+/*
+ * Accounts: one local account, never an online one. Sign-in, passwords
+ * and recovery codes come with user accounts (ROADMAP P3), so the page
+ * says plainly what works today.
+ */
+static void draw_accounts(struct starstruck_renderer2d *renderer,
+                          int32_t x, int32_t y, uint32_t width,
+                          const struct starstruck_settings_state *state)
+{
+    int32_t body_left = x - STARSTRUCK_SETTINGS_CONTENT_X;
+    int32_t switch_x, switch_y;
+    uint32_t full_room = width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U;
+    uint32_t control_room;
+
+    switch_origin(width, 0U, &switch_x, &switch_y);
+    control_room = (uint32_t)(switch_x - STARSTRUCK_SETTINGS_CONTENT_X) - 8U;
+    draw_heading(renderer, x, y, "Accounts",
+        "Your account lives on this PC. No online account needed.");
+
+    /* Row 0: the same round badge and name as the start menu. */
+    starstruck_renderer2d_round_rect(renderer, body_left + (int32_t)width - 12 - 28,
+        y + time_row_y(0U) - 2, 28U, 28U, 14U, SETTINGS_ACCENT, 255U);
+    starstruck_renderer2d_round_rect(renderer, body_left + (int32_t)width - 12 - 27,
+        y + time_row_y(0U) - 1, 26U, 13U, 7U, 0xFFFFFFU, 60U);
+    starstruck_renderer2d_text(renderer,
+        body_left + (int32_t)width - 12 - 14 -
+            (int32_t)(starstruck_renderer2d_text_width("S", 1U) / 2U),
+        y + time_row_y(0U) + 8, "S", 0xFFFFFFU, 1U);
+    draw_time_row(renderer, x, y, 0U, control_room, full_room, "Script",
+        "Local account on this PC. Owner.", SETTINGS_ACCENT);
+
+    draw_time_row(renderer, x, y, 1U, control_room, full_room,
+        "Ask for a password at sign-in",
+        "Used once the sign-in screen exists.", SETTINGS_MUTED);
+    draw_switch(renderer, body_left + switch_x, y + time_row_y(1U),
+        state->password_required);
+
+    draw_time_row(renderer, x, y, 2U, full_room, full_room, "Recovery code",
+        "None yet. You can make one once sign-in exists.", SETTINGS_MUTED);
+    draw_time_row(renderer, x, y, 3U, full_room, full_room, "Computer name",
+        "starstruck. Never built from your name.", SETTINGS_MUTED);
+}
+
 /* About: what this system is, with Fyxa sitting on the right. */
 static void draw_about(struct starstruck_renderer2d *renderer,
                        int32_t x, int32_t y, uint32_t width, uint32_t height)
@@ -437,6 +481,9 @@ void starstruck_settings_draw(
         break;
     case STARSTRUCK_SETTINGS_PAGE_TIME:
         draw_time(renderer, content_x, y, width, state);
+        break;
+    case STARSTRUCK_SETTINGS_PAGE_ACCOUNTS:
+        draw_accounts(renderer, content_x, y, width, state);
         break;
     case STARSTRUCK_SETTINGS_PAGE_SOUND:
     case STARSTRUCK_SETTINGS_PAGE_UPDATES:
@@ -532,6 +579,21 @@ int starstruck_settings_click(
             (uint32_t)row1 + STARSTRUCK_SETTINGS_SWITCH_HEIGHT <= height) {
             uint8_t *sync = &state->privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC];
             *sync = *sync != 0U ? 0U : 1U;
+            state->changed = 1U;
+            return 1;
+        }
+        return 0;
+    }
+
+    if (state->page == STARSTRUCK_SETTINGS_PAGE_ACCOUNTS) {
+        int32_t row1 = time_row_y(1U);
+        int32_t switch_x, switch_y;
+        switch_origin(width, 0U, &switch_x, &switch_y);
+        if (x >= switch_x - 4 &&
+            x < switch_x + (int32_t)STARSTRUCK_SETTINGS_SWITCH_WIDTH + 4 &&
+            y >= row1 - 4 && y < row1 + (int32_t)STARSTRUCK_SETTINGS_SWITCH_HEIGHT + 4 &&
+            (uint32_t)row1 + STARSTRUCK_SETTINGS_SWITCH_HEIGHT <= height) {
+            state->password_required = state->password_required != 0U ? 0U : 1U;
             state->changed = 1U;
             return 1;
         }
