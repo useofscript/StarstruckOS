@@ -4,7 +4,9 @@
 /* Colours shared with the start menu and Explorer. */
 #define SETTINGS_INK 0x1B3A52U
 #define SETTINGS_MUTED 0x4F6A80U /* about 4.8:1 on the pale pane (was 3.4:1) */
-#define SETTINGS_ACCENT 0x2F7FC8U
+/* The chosen accent colour, set at the start of each draw. */
+static uint32_t settings_accent = 0x2F7FC8U;
+#define SETTINGS_ACCENT settings_accent
 #define SETTINGS_PANE 0xC8E2F0U
 #define SETTINGS_SWITCH_ON 0x3A8EDBU
 #define SETTINGS_SWITCH_OFF 0xA9BBCAU
@@ -19,7 +21,7 @@ static const char *const page_names[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
 static const char *const page_plans[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
     "",
     "",
-    "Glass effects, accent colour and wallpaper.",
+    "",
     "",
     "Whether Fyxa runs and what it may do.",
     "",
@@ -69,6 +71,40 @@ static const char *const privacy_notes[STARSTRUCK_SETTINGS_PRIVACY_COUNT] = {
     "Stays on this PC - kept for "
 };
 
+static const char *const glass_names[STARSTRUCK_SETTINGS_GLASS_COUNT] = {
+    "Normal: blurred glass, redrawn only where it changed",
+    "Low power: a flat tint with no blur"
+};
+
+/* Darker than the window glass so text in the accent stays readable;
+   all but the default sky blue are 4.5:1 or more on the pale pane. */
+static const struct {
+    uint32_t rgb;
+    const char *name;
+} accents[STARSTRUCK_SETTINGS_ACCENT_COUNT] = {
+    { 0x2F7FC8U, "Sky blue" },
+    { 0x16786FU, "Teal" },
+    { 0x6C4FC4U, "Violet" },
+    { 0xB8325FU, "Rose" },
+    { 0x9A5C00U, "Amber" },
+    { 0x4A5A68U, "Graphite" }
+};
+
+const char *starstruck_settings_glass_name(uint32_t glass)
+{
+    return glass < STARSTRUCK_SETTINGS_GLASS_COUNT ? glass_names[glass] : "";
+}
+
+const char *starstruck_settings_accent_name(uint32_t accent)
+{
+    return accent < STARSTRUCK_SETTINGS_ACCENT_COUNT ? accents[accent].name : "";
+}
+
+uint32_t starstruck_settings_accent_rgb(uint32_t accent)
+{
+    return accents[accent < STARSTRUCK_SETTINGS_ACCENT_COUNT ? accent : 0U].rgb;
+}
+
 const char *starstruck_settings_time_zone_name(uint32_t zone)
 {
     return zone < STARSTRUCK_SETTINGS_TIME_ZONE_COUNT ? time_zones[zone].name : "";
@@ -98,6 +134,8 @@ void starstruck_settings_init(struct starstruck_settings_state *state)
     state->diagnostic_history_days = 14U;
     state->time_zone = (uint8_t)STARSTRUCK_SETTINGS_TIME_ZONE_UTC;
     state->password_required = 1U;
+    state->glass = (uint8_t)STARSTRUCK_SETTINGS_GLASS_NORMAL;
+    state->accent = 0U;
     state->changed = 0U;
 }
 
@@ -400,6 +438,43 @@ static void draw_accounts(struct starstruck_renderer2d *renderer,
         "starstruck. Never built from your name.", SETTINGS_MUTED);
 }
 
+/* Personalization: glass level, accent colour and wallpaper. */
+static void draw_personalization(struct starstruck_renderer2d *renderer,
+                                 int32_t x, int32_t y, uint32_t width,
+                                 const struct starstruck_settings_state *state)
+{
+    int32_t body_left = x - STARSTRUCK_SETTINGS_CONTENT_X;
+    uint32_t control_room = (uint32_t)(time_button_x(width, 0U) -
+        STARSTRUCK_SETTINGS_CONTENT_X) - 8U;
+    uint32_t full_room = width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U;
+    uint32_t row;
+
+    draw_heading(renderer, x, y, "Personalization",
+        "Make the desktop yours. Nothing here costs extra memory.");
+
+    draw_time_row(renderer, x, y, 0U, control_room, full_room, "Glass",
+        starstruck_settings_glass_name(state->glass), SETTINGS_ACCENT);
+    draw_time_row(renderer, x, y, 1U, control_room, full_room, "Accent colour",
+        starstruck_settings_accent_name(state->accent), SETTINGS_ACCENT);
+    for (row = 0U; row < 2U; ++row) {
+        draw_time_button(renderer, body_left + time_button_x(width, 0U),
+            y + time_row_y(row), 0);
+        draw_time_button(renderer, body_left + time_button_x(width, 1U),
+            y + time_row_y(row), 1);
+    }
+    /* A swatch of the accent beside its name. */
+    starstruck_renderer2d_round_rect(renderer,
+        x + (int32_t)starstruck_renderer2d_text_width(
+            starstruck_settings_accent_name(state->accent), 1U) + 8,
+        y + time_row_y(1U) + 13, 22U, 11U, 5U, SETTINGS_ACCENT, 255U);
+
+    draw_time_row(renderer, x, y, 2U, full_room, full_room, "Wallpaper",
+        "Night aurora (built in). Your own pictures come later.", SETTINGS_MUTED);
+    draw_time_row(renderer, x, y, 3U, full_room, full_room, "Where it shows",
+        "Settings uses the accent now. Glass applies in a later update.",
+        SETTINGS_MUTED);
+}
+
 /* About: what this system is, with Fyxa sitting on the right. */
 static void draw_about(struct starstruck_renderer2d *renderer,
                        int32_t x, int32_t y, uint32_t width, uint32_t height)
@@ -448,6 +523,7 @@ void starstruck_settings_draw(
     if (renderer == 0 || state == 0 ||
         width < STARSTRUCK_SETTINGS_MIN_WIDTH || height < STARSTRUCK_SETTINGS_MIN_HEIGHT)
         return;
+    settings_accent = starstruck_settings_accent_rgb(state->accent);
     content_width = width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U;
 
     /* Left: the page list on a soft blue pane, as in Explorer. */
@@ -484,6 +560,9 @@ void starstruck_settings_draw(
         break;
     case STARSTRUCK_SETTINGS_PAGE_ACCOUNTS:
         draw_accounts(renderer, content_x, y, width, state);
+        break;
+    case STARSTRUCK_SETTINGS_PAGE_PERSONALIZATION:
+        draw_personalization(renderer, content_x, y, width, state);
         break;
     case STARSTRUCK_SETTINGS_PAGE_SOUND:
     case STARSTRUCK_SETTINGS_PAGE_UPDATES:
@@ -581,6 +660,27 @@ int starstruck_settings_click(
             *sync = *sync != 0U ? 0U : 1U;
             state->changed = 1U;
             return 1;
+        }
+        return 0;
+    }
+
+    if (state->page == STARSTRUCK_SETTINGS_PAGE_PERSONALIZATION) {
+        uint32_t row, which;
+        for (row = 0U; row < 2U; ++row) {
+            int32_t ry = time_row_y(row);
+            for (which = 0U; which < 2U; ++which) {
+                int32_t bx = time_button_x(width, which);
+                if (x >= bx - 2 && x < bx + (int32_t)TIME_BUTTON_WIDTH + 2 &&
+                    y >= ry - 4 && y < ry + (int32_t)STARSTRUCK_SETTINGS_SWITCH_HEIGHT + 4) {
+                    uint32_t count = row == 0U ? STARSTRUCK_SETTINGS_GLASS_COUNT :
+                        STARSTRUCK_SETTINGS_ACCENT_COUNT;
+                    uint8_t *value = row == 0U ? &state->glass : &state->accent;
+                    *value = (uint8_t)(which == 0U ? (*value + count - 1U) % count :
+                        (*value + 1U) % count);
+                    state->changed = 1U;
+                    return 1;
+                }
+            }
         }
         return 0;
     }
