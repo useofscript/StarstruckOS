@@ -170,6 +170,63 @@ expect_ok defs-in-release-verify verify withdefs --installed 95 --now "$NOW"
 expect_fail defs-in-release-bad "definitions file does not match" pack withbad \
     --boot-manifest "$WORK/boot.manifest" --definitions "$WORK/text.defs"
 
+# --- Signed key lists (docs/security/KEY_LIST.md) ---
+"$TOOL" keygen "$WORK/root.key" "$WORK/root.pub"
+"$TOOL" keygen "$WORK/rootx.key" "$WORK/rootx.pub"
+"$TOOL" keygen "$WORK/rel-b.key" "$WORK/rel-b.pub"
+# release.key (from above) is key A: may sign everything. Key B: updates only.
+kl() { out=$1; shift; "$TOOL" key-list "$WORK/root.key" "$WORK/$out" --issued "$ISSUED" "$@"; }
+expect_ok kl-good kl list1.kl --sequence 1 \
+    --key "$WORK/release.pub" boot,update,definitions 365 --key "$WORK/rel-b.pub" update 365
+expect_ok kl-withdraw-b kl list2.kl --sequence 2 --key "$WORK/release.pub" boot,update,definitions 365
+expect_fail kl-existing "must not exist" kl list1.kl --sequence 3 --key "$WORK/release.pub" boot 10
+expect_fail kl-no-sequence "required" kl noseq.kl --key "$WORK/release.pub" boot 10
+expect_fail kl-no-key "at least one --key" kl nokey.kl --sequence 1
+expect_fail kl-bad-uses "bad uses" kl baduse.kl --sequence 1 --key "$WORK/release.pub" kernel 10
+expect_fail kl-twice-uses "bad uses" kl twice.kl --sequence 1 --key "$WORK/release.pub" boot,boot 10
+expect_fail kl-root-listed "root key is listed" kl rootin.kl --sequence 1 --key "$WORK/root.pub" boot 10
+expect_fail kl-duplicate "listed twice" kl dup.kl --sequence 1 \
+    --key "$WORK/release.pub" boot 10 --key "$WORK/release.pub" update 10
+[ ! -f "$WORK/rootin.kl" ] || bad "nothing written on a refused list"
+
+vkl() { list=$1; shift; "$TOOL" verify-key-list "$WORK/root.pub" "$WORK/$list" "$@"; }
+expect_ok vkl-good vkl list1.kl --now "$NOW"
+grep -q "uses update from" "$WORK/out.txt" || bad "vkl-good prints key B's use"
+expect_ok vkl-no-time vkl list1.kl --no-time
+expect_ok vkl-same-sequence vkl list1.kl --now "$NOW" --minimum-sequence 1
+expect_fail vkl-older "older than the newest" vkl list1.kl --now "$NOW" --minimum-sequence 2
+expect_fail vkl-older-at-boot "older than the newest" vkl list1.kl --no-time --minimum-sequence 2
+expect_fail vkl-expired "expired" vkl list1.kl --now $((ISSUED + 91 * 86400))
+expect_fail vkl-other-root "not trusted" \
+    "$TOOL" verify-key-list "$WORK/rootx.pub" "$WORK/list1.kl" --now "$NOW"
+cp "$WORK/list1.kl" "$WORK/edited.kl"
+printf '\377' | dd of="$WORK/edited.kl" bs=1 seek=70 conv=notrunc 2>/dev/null
+expect_fail vkl-edited "signature" vkl edited.kl --now "$NOW"
+
+# An update signed by key B, checked through the key lists.
+"$TOOL" sign "$WORK/rel-b.key" "$WORK/boot-b.manifest" --svn 5 --release 100 \
+    --image kernel '\EFI\STARSTRUCK\kernel.elf' "$WORK/kernel.elf"
+"$TOOL" pack-update "$WORK/rel-b.key" "$WORK/by-b" --svn 5 --release 100 --from 90 \
+    --issued "$ISSUED" --kernel "$WORK/kernel.elf" --boot-manifest "$WORK/boot-b.manifest" >/dev/null
+viakl() { dir=$1; shift; "$TOOL" verify-update "$WORK/root.pub" "$WORK/$dir" --installed 95 --now "$NOW" "$@"; }
+expect_ok kl-update-by-b viakl by-b --key-list "$WORK/list1.kl"
+expect_fail kl-update-b-withdrawn "not trusted" viakl by-b --key-list "$WORK/list2.kl"
+expect_fail kl-update-old-list "older than the newest" viakl by-b \
+    --key-list "$WORK/list1.kl" --minimum-sequence 2
+expect_ok kl-update-by-a viakl good --key-list "$WORK/list2.kl"
+# Key B may not sign definitions; key A may.
+"$TOOL" pack-definitions "$WORK/rel-b.key" "$WORK/defs-by-b" --issued "$ISSUED" \
+    --definitions "$WORK/v41.defs" >/dev/null
+expect_fail kl-defs-wrong-use "not trusted" viakl defs-by-b --key-list "$WORK/list1.kl"
+expect_ok kl-defs-by-a viakl defs41 --key-list "$WORK/list1.kl"
+# A key's own window ends even while the list is still fresh.
+"$TOOL" key-list "$WORK/root.key" "$WORK/long.kl" --issued "$ISSUED" --sequence 3 --days 900 \
+    --key "$WORK/rel-b.pub" update 10 >/dev/null
+expect_ok kl-key-window-open "$TOOL" verify-update "$WORK/root.pub" \
+    "$WORK/by-b" --installed 95 --now $((ISSUED + 9 * 86400)) --key-list "$WORK/long.kl"
+expect_fail kl-key-window-over "not trusted" "$TOOL" verify-update "$WORK/root.pub" \
+    "$WORK/by-b" --installed 95 --now $((ISSUED + 20 * 86400)) --key-list "$WORK/long.kl"
+
 if [ "$failures" -ne 0 ]; then
     printf 'update pack tests: %d failed\n' "$failures" >&2
     exit 1
