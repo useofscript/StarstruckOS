@@ -64,6 +64,8 @@ struct starstruck_settings_state {
     uint8_t diagnostic_history_days;
     /* Index into the Time and language page's zone list (UTC at boot). */
     uint8_t time_zone;
+    /* Accounts: ask for a password at sign-in (PASSWORD_REQUIRED=1). */
+    uint8_t password_required;
     /* Set once anything was changed, so the page can say it is not saved. */
     uint8_t changed;
 };
