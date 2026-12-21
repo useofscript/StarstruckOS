@@ -98,5 +98,5 @@ starstruck-boot-sign verify-update root.pub update-100 --installed 95 --key-list
 
 ## Still to do
 
-- Wiring: loader and updater take their keys from the stored list; the protected state area stores the list and its highest sequence (needs Storage, [UPDATE_SLOTS.md](UPDATE_SLOTS.md#what-this-needs-from-storage)).
+- Wiring: loader and updater take their keys from the stored list; the protected state area stores the list and its highest sequence (needs Storage, [STORAGE_NEEDS.md](STORAGE_NEEDS.md)).
 - Root rotation: a release that pins the new root next to the old one, signed under the old chain, so later lists can be signed by the new root (SECURITY_DESIGN.md §5.2).
