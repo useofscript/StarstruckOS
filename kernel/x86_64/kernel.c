@@ -29,6 +29,7 @@
 #include "task_manager_app.h"
 #include "calculator_app.h"
 #include "notepad_app.h"
+#include "terminal_app.h"
 #include "audio_engine.h"
 #include "audio_menu.h"
 #include "sound_page.h"
@@ -1247,13 +1248,13 @@ static int desktop_explorer_click(
                 if (starstruck_vfs_create_directory(
                         &starstruck_vfs_state,
                         starstruck_explorer_current_path, name)) {
-                    set_terminal_status("Folder created", 14U);
+                    explorer_set_status("Folder created", 14U);
                     refresh_explorer_listing();
                     explorer_show_last_page();
                     return 1;
                 }
             }
-            set_terminal_status("Cannot create folder", 20U);
+            explorer_set_status("Cannot create folder", 20U);
             return 1;
         }
         if (pointer->x >= window->x + STARSTRUCK_DESKTOP_WINDOW_BODY_X + 360) {
@@ -1266,13 +1267,13 @@ static int desktop_explorer_click(
                 if (starstruck_vfs_create_file(
                         &starstruck_vfs_state,
                         starstruck_explorer_current_path, name)) {
-                    set_terminal_status("File created", 12U);
+                    explorer_set_status("File created", 12U);
                     refresh_explorer_listing();
                     explorer_show_last_page();
                     return 1;
                 }
             }
-            set_terminal_status("Cannot create file", 18U);
+            explorer_set_status("Cannot create file", 18U);
             return 1;
         }
 
@@ -1292,7 +1293,7 @@ static int desktop_explorer_click(
                 starstruck_explorer_current_path[1] = '\0';
             else
                 starstruck_explorer_current_path[slash - 1U] = '\0';
-            set_terminal_status("Up one level", 12U);
+            explorer_set_status("Up one level", 12U);
             starstruck_explorer_page = 0U;
             refresh_explorer_listing();
             return 1;
@@ -1341,7 +1342,7 @@ static int desktop_explorer_click(
                 starstruck_explorer_current_path[path_length + i] =
                     entry->name[i];
             starstruck_explorer_current_path[path_length + name_length] = '\0';
-            set_terminal_status("Opened directory", 16U);
+            explorer_set_status("Opened folder", 13U);
             starstruck_explorer_page = 0U;
             refresh_explorer_listing();
             return 1;
@@ -1405,38 +1406,48 @@ static int split_vfs_path(
     return 1;
 }
 
+/*
+ * Turn what was typed after cd or ls into a full path: "/notes" as it is,
+ * "notes" inside the current folder, ".." one folder up, "." or nothing
+ * the current folder. Returns the path's length, or 0 if it is too long.
+ */
+static size_t terminal_resolve_path(const char *arguments, size_t length,
+                                    char path[STARSTRUCK_VFS_PATH_CAPACITY])
+{
+    return starstruck_terminal_app_resolve(starstruck_explorer_current_path,
+        arguments, length, path, STARSTRUCK_VFS_PATH_CAPACITY);
+}
+
 static int terminal_command_cd(
     void *context, const char *arguments, size_t length)
 {
     struct starstruck_vfs_entry entries[STARSTRUCK_VFS_MAX_NODES];
     char path[STARSTRUCK_VFS_PATH_CAPACITY];
-    size_t count = 0U, i;
+    size_t count = 0U, i, path_length;
     (void)context;
 
     if (length == 0U) {
         path[0] = '/';
         path[1] = '\0';
+        path_length = 1U;
     } else {
-        if (length >= sizeof(path)) {
-            set_terminal_status("Path too long", 13U);
-            return 0;
-        }
-        for (i = 0U; i < length; ++i)
-            path[i] = arguments[i];
-        path[length] = '\0';
+        path_length = terminal_resolve_path(arguments, length, path);
     }
-    while (length > 1U && path[length - 1U] == '/')
-        path[--length] = '\0';
+    if (path_length == 0U) {
+        set_terminal_status("cd: that path is too long", 25U);
+        return 0;
+    }
     if (!starstruck_vfs_list_directory(
             &starstruck_vfs_state, path, entries,
             STARSTRUCK_VFS_MAX_NODES, &count)) {
-        set_terminal_status("cd failed", 9U);
+        set_terminal_status("cd: no such folder", 18U);
         return 0;
     }
-    for (i = 0U; i <= length; ++i)
+    for (i = 0U; i <= path_length; ++i)
         starstruck_explorer_current_path[i] = path[i];
+    starstruck_explorer_page = 0U;
     refresh_explorer_listing();
-    set_terminal_status("Directory changed", 16U);
+    /* The prompt now shows the new folder, so nothing is printed. */
     return 0;
 }
 
@@ -1459,42 +1470,48 @@ static int terminal_command_ls(
 {
     struct starstruck_vfs_entry entries[STARSTRUCK_VFS_MAX_NODES];
     char path[STARSTRUCK_VFS_PATH_CAPACITY];
-    size_t count = 0U, i, position = 0U;
+    char line[STARSTRUCK_TERMINAL_OUTPUT_LINE_CAPACITY];
+    size_t count = 0U, i, used = 0U;
     (void)context;
 
-    if (length == 0U) {
-        path[0] = '/';
-        path[1] = '\0';
-    } else {
-        if (length >= sizeof(path)) {
-            set_terminal_status("Path too long", 13U);
-            return 0;
-        }
-        for (i = 0U; i < length; ++i)
-            path[i] = arguments[i];
-        path[length] = '\0';
+    if (terminal_resolve_path(arguments, length, path) == 0U) {
+        set_terminal_status("ls: that path is too long", 25U);
+        return 0;
     }
-
     if (!starstruck_vfs_list_directory(
             &starstruck_vfs_state, path, entries,
             STARSTRUCK_VFS_MAX_NODES, &count)) {
-        set_terminal_status("ls failed", 9U);
+        set_terminal_status("ls: no such folder", 18U);
         return 0;
     }
-    starstruck_terminal_status[0] = '\0';
-    for (i = 0U; i < count; ++i) {
-        size_t j = 0U;
-        while (entries[i].name[j] != '\0' &&
-               position + 2U < sizeof(starstruck_terminal_status))
-            starstruck_terminal_status[position++] = entries[i].name[j++];
-        if (entries[i].type == STARSTRUCK_VFS_DIRECTORY &&
-            position + 2U < sizeof(starstruck_terminal_status))
-            starstruck_terminal_status[position++] = '/';
-        if (i + 1U < count &&
-            position + 2U < sizeof(starstruck_terminal_status))
-            starstruck_terminal_status[position++] = ' ';
+    if (count == 0U) {
+        set_terminal_status("(empty folder)", 14U);
+        return 0;
     }
-    starstruck_terminal_status[position] = '\0';
+    /* Names side by side, folders ending in "/", a new line when full. */
+    for (i = 0U; i < count; ++i) {
+        size_t name_length = 0U, j;
+        size_t need;
+        while (entries[i].name[name_length] != '\0')
+            ++name_length;
+        need = name_length +
+            (entries[i].type == STARSTRUCK_VFS_DIRECTORY ? 1U : 0U);
+        if (used != 0U && used + 2U + need >= sizeof(line)) {
+            set_terminal_status(line, used);
+            used = 0U;
+        }
+        if (used != 0U) {
+            line[used++] = ' ';
+            line[used++] = ' ';
+        }
+        for (j = 0U; j < name_length && used + 2U < sizeof(line); ++j)
+            line[used++] = entries[i].name[j];
+        if (entries[i].type == STARSTRUCK_VFS_DIRECTORY && used + 1U < sizeof(line))
+            line[used++] = '/';
+        line[used] = '\0';
+    }
+    if (used != 0U)
+        set_terminal_status(line, used);
     return 0;
 }
 
@@ -1515,21 +1532,17 @@ static int terminal_command_rm(
     void *context, const char *arguments, size_t length)
 {
     char path[STARSTRUCK_VFS_PATH_CAPACITY];
-    size_t i;
     (void)context;
-    if (length == 0U || length >= sizeof(path)) {
-        set_terminal_status("rm path invalid", 15U);
+    if (length == 0U || terminal_resolve_path(arguments, length, path) <= 1U) {
+        set_terminal_status("rm: say which file or folder", 28U);
         return 0;
     }
-    for (i = 0U; i < length; ++i)
-        path[i] = arguments[i];
-    path[length] = '\0';
     if (terminal_path_contains(path, starstruck_explorer_current_path)) {
         set_terminal_status("Cannot remove current directory", 31U);
         return 0;
     }
     if (!starstruck_vfs_delete(&starstruck_vfs_state, path)) {
-        set_terminal_status("rm failed", 9U);
+        set_terminal_status("rm: no such file, or the folder is not empty", 44U);
         return 0;
     }
     refresh_explorer_listing();
@@ -1569,9 +1582,10 @@ static int terminal_command_mv(
         set_terminal_status("mv expects one new name", 23U);
         return 0;
     }
-    for (i = 0U; i < path_length; ++i)
-        path[i] = arguments[i];
-    path[path_length] = '\0';
+    if (terminal_resolve_path(arguments, path_length, path) <= 1U) {
+        set_terminal_status("mv path or name invalid", 23U);
+        return 0;
+    }
     name[name_length] = '\0';
     if (terminal_path_contains(path, starstruck_explorer_current_path)) {
         set_terminal_status("Cannot rename current path", 26U);
@@ -1589,13 +1603,18 @@ static int terminal_command_mv(
 static int terminal_command_mkdir(
     void *context, const char *arguments, size_t length)
 {
+    char full[STARSTRUCK_VFS_PATH_CAPACITY];
     char parent[STARSTRUCK_VFS_PATH_CAPACITY];
     char name[STARSTRUCK_VFS_NAME_CAPACITY];
+    size_t full_length;
     (void)context;
-    if (!split_vfs_path(arguments, length, parent, name) ||
+    full[0] = '\0';
+    full_length = length != 0U ?
+        terminal_resolve_path(arguments, length, full) : 0U;
+    if (!split_vfs_path(full, full_length, parent, name) ||
         !starstruck_vfs_create_directory(
             &starstruck_vfs_state, parent, name)) {
-        set_terminal_status("mkdir failed", 12U);
+        set_terminal_status("mkdir: could not make that folder", 33U);
         return 0;
     }
     set_terminal_status("Directory created", 17U);
@@ -1606,12 +1625,17 @@ static int terminal_command_mkdir(
 static int terminal_command_touch(
     void *context, const char *arguments, size_t length)
 {
+    char full[STARSTRUCK_VFS_PATH_CAPACITY];
     char parent[STARSTRUCK_VFS_PATH_CAPACITY];
     char name[STARSTRUCK_VFS_NAME_CAPACITY];
+    size_t full_length;
     (void)context;
-    if (!split_vfs_path(arguments, length, parent, name) ||
+    full[0] = '\0';
+    full_length = length != 0U ?
+        terminal_resolve_path(arguments, length, full) : 0U;
+    if (!split_vfs_path(full, full_length, parent, name) ||
         !starstruck_vfs_create_file(&starstruck_vfs_state, parent, name)) {
-        set_terminal_status("touch failed", 12U);
+        set_terminal_status("touch: could not make that file", 31U);
         return 0;
     }
     set_terminal_status("File created", 12U);
@@ -1624,19 +1648,16 @@ static int terminal_command_cat(
 {
     char path[STARSTRUCK_VFS_PATH_CAPACITY];
     char content[STARSTRUCK_VFS_CONTENT_CAPACITY];
-    size_t content_length = 0U, i;
+    size_t content_length = 0U;
     (void)context;
-    if (length == 0U || length >= sizeof(path)) {
-        set_terminal_status("cat path invalid", 16U);
+    if (length == 0U || terminal_resolve_path(arguments, length, path) == 0U) {
+        set_terminal_status("cat: say which file", 19U);
         return 0;
     }
-    for (i = 0U; i < length; ++i)
-        path[i] = arguments[i];
-    path[length] = '\0';
     if (!starstruck_vfs_read_file(
             &starstruck_vfs_state, path, content,
             sizeof(content), &content_length)) {
-        set_terminal_status("cat failed", 10U);
+        set_terminal_status("cat: no such file", 17U);
         return 0;
     }
     set_terminal_status(content, content_length);
@@ -1649,14 +1670,17 @@ static int terminal_command_write(
     char path[STARSTRUCK_VFS_PATH_CAPACITY];
     char parent[STARSTRUCK_VFS_PATH_CAPACITY];
     char name[STARSTRUCK_VFS_NAME_CAPACITY];
-    size_t path_length = 0U;
+    size_t path_length = 0U, full_length;
     size_t content_offset;
     (void)context;
 
+    path[0] = '\0';
     while (path_length < length && arguments[path_length] != ' ' &&
            arguments[path_length] != '\t')
         ++path_length;
-    if (!split_vfs_path(arguments, path_length, parent, name)) {
+    full_length = path_length != 0U ?
+        terminal_resolve_path(arguments, path_length, path) : 0U;
+    if (!split_vfs_path(path, full_length, parent, name)) {
         set_terminal_status("write path invalid", 18U);
         return 0;
     }
@@ -1670,13 +1694,6 @@ static int terminal_command_write(
         return 0;
     }
 
-    path[0] = '\0';
-    {
-        size_t i;
-        for (i = 0U; i < path_length; ++i)
-            path[i] = arguments[i];
-        path[path_length] = '\0';
-    }
     (void)starstruck_vfs_create_file(
         &starstruck_vfs_state, parent, name);
     if (!starstruck_vfs_write_file(
@@ -1945,6 +1962,15 @@ static int desktop_notepad_visible(void)
             STARSTRUCK_DESKTOP_APP_NOTEPAD;
 }
 
+static void desktop_draw_terminal(struct starstruck_renderer2d *target)
+{
+    struct starstruck_desktop_rect body;
+    desktop_window_body(&body);
+    starstruck_terminal_app_draw(target, body.x, body.y, body.width, body.height,
+        &starstruck_terminal_output_state, starstruck_explorer_current_path,
+        starstruck_terminal.line);
+}
+
 static void desktop_draw_notepad(struct starstruck_renderer2d *target)
 {
     struct starstruck_desktop_rect body;
@@ -2013,6 +2039,50 @@ static void desktop_draw_tray(struct starstruck_renderer2d *target)
 }
 
 /* Draw the whole desktop scene (wallpaper, taskbar, window, start menu). */
+/*
+ * Draw one app's window at `window`. The app bodies find their area with
+ * desktop_window_body(), which reads the focused window, so for a window
+ * under it that rectangle is swapped in while it is drawn and then put
+ * back. Each app has one window, so its own state draws it either way.
+ */
+static void desktop_draw_app_window(struct starstruck_renderer2d *target,
+    enum starstruck_desktop_app app, const struct starstruck_desktop_rect *window)
+{
+    struct starstruck_desktop_rect focused =
+        starstruck_desktop_manager_state.window;
+    starstruck_desktop_manager_state.window = *window;
+    starstruck_renderer2d_app_window(
+        target,
+        window->x, window->y, window->width, window->height,
+        (uint32_t)app,
+        starstruck_explorer_current_path,
+        starstruck_explorer_entries,
+        starstruck_explorer_entry_count,
+        starstruck_explorer_page,
+        starstruck_explorer_selected_row,
+        0U, "", "", 0U, 0U, /* text files open in Notepad now */
+        starstruck_explorer_status,
+        starstruck_terminal.line,
+        &starstruck_terminal_output_state,
+        starstruck_terminal_status,
+        starstruck_browser_address,
+        starstruck_browser_title,
+        starstruck_browser_content,
+        starstruck_browser_content_length,
+        starstruck_browser_address_focus);
+    if (app == STARSTRUCK_DESKTOP_APP_SETTINGS)
+        desktop_draw_settings(target);
+    else if (app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER)
+        desktop_draw_task_manager(target);
+    else if (app == STARSTRUCK_DESKTOP_APP_CALCULATOR)
+        desktop_draw_calculator(target);
+    else if (app == STARSTRUCK_DESKTOP_APP_NOTEPAD)
+        desktop_draw_notepad(target);
+    else if (app == STARSTRUCK_DESKTOP_APP_TERMINAL)
+        desktop_draw_terminal(target);
+    starstruck_desktop_manager_state.window = focused;
+}
+
 static void desktop_draw_scene(struct starstruck_renderer2d *target)
 {
     starstruck_renderer2d_set_hover_control(target,
@@ -2025,42 +2095,28 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
             &starstruck_desktop_manager_state),
         desktop_hover_dock_slot(starstruck_desktop_hover));
     desktop_draw_tray(target);
-    if (starstruck_desktop_manager_state.window_visible != 0U) {
-        starstruck_renderer2d_app_window(
-            target,
-            starstruck_desktop_manager_state.window.x,
-            starstruck_desktop_manager_state.window.y,
-            starstruck_desktop_manager_state.window.width,
-            starstruck_desktop_manager_state.window.height,
-            (uint32_t)starstruck_desktop_manager_state.active_app,
-            starstruck_explorer_current_path,
-            starstruck_explorer_entries,
-            starstruck_explorer_entry_count,
-            starstruck_explorer_page,
-            starstruck_explorer_selected_row,
-            0U, "", "", 0U, 0U, /* text files open in Notepad now */
-            starstruck_explorer_status,
-            starstruck_terminal.line,
-            &starstruck_terminal_output_state,
-            starstruck_terminal_status,
-            starstruck_browser_address,
-            starstruck_browser_title,
-            starstruck_browser_content,
-            starstruck_browser_content_length,
-            starstruck_browser_address_focus);
-        if (starstruck_desktop_manager_state.active_app ==
-            STARSTRUCK_DESKTOP_APP_SETTINGS)
-            desktop_draw_settings(target);
-        else if (starstruck_desktop_manager_state.active_app ==
-                 STARSTRUCK_DESKTOP_APP_TASK_MANAGER)
-            desktop_draw_task_manager(target);
-        else if (starstruck_desktop_manager_state.active_app ==
-                 STARSTRUCK_DESKTOP_APP_CALCULATOR)
-            desktop_draw_calculator(target);
-        else if (starstruck_desktop_manager_state.active_app ==
-                 STARSTRUCK_DESKTOP_APP_NOTEPAD)
-            desktop_draw_notepad(target);
+    {
+        /*
+         * Windows under the focused one first, bottom of the pile first.
+         * Their caption buttons never glow: the pointer belongs to the
+         * focused window.
+         */
+        enum starstruck_desktop_app apps[STARSTRUCK_DESKTOP_APP_LAST];
+        struct starstruck_desktop_rect rects[STARSTRUCK_DESKTOP_APP_LAST];
+        uint32_t count = starstruck_desktop_manager_background(
+            &starstruck_desktop_manager_state, apps, rects,
+            STARSTRUCK_DESKTOP_APP_LAST), i;
+        starstruck_renderer2d_set_hover_control(target,
+            STARSTRUCK_RENDERER2D_HOVER_NONE);
+        for (i = 0U; i < count; ++i)
+            desktop_draw_app_window(target, apps[i], &rects[i]);
+        starstruck_renderer2d_set_hover_control(target,
+            desktop_hover_control(starstruck_desktop_hover));
     }
+    if (starstruck_desktop_manager_state.window_visible != 0U)
+        desktop_draw_app_window(target,
+            starstruck_desktop_manager_state.active_app,
+            &starstruck_desktop_manager_state.window);
     starstruck_renderer2d_start_menu(target,
         &starstruck_desktop_layout_state);
     if (starstruck_desktop_layout_state.audio_menu_open != 0U)
@@ -2206,6 +2262,53 @@ static void desktop_add_window_move_damage(
 }
 
 /*
+ * Something inside the open app's window changed (typed text, a moved
+ * selection, a new status line). Queue just that window, title bar
+ * included, for a partial redraw; with no window on screen, redraw it all.
+ * Changes that open, close or switch apps are caught in the event loop,
+ * which compares the window state before and after each step.
+ */
+static void desktop_window_changed(void)
+{
+    if (starstruck_desktop_manager_state.window_visible == 0U ||
+        starstruck_desktop_manager_state.minimized != 0U) {
+        starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+    desktop_add_damage(&starstruck_desktop_manager_state.window);
+}
+
+/* What a step must not change without a full redraw (position may move). */
+struct desktop_window_shape {
+    enum starstruck_desktop_app active_app;
+    uint32_t open_apps;
+    uint32_t width, height;
+    uint8_t visible, minimized, maximized;
+};
+
+static void desktop_window_shape_read(struct desktop_window_shape *shape)
+{
+    const struct starstruck_desktop_manager *m =
+        &starstruck_desktop_manager_state;
+    shape->active_app = m->active_app;
+    shape->open_apps = m->open_apps;
+    shape->width = m->window.width;
+    shape->height = m->window.height;
+    shape->visible = m->window_visible;
+    shape->minimized = m->minimized;
+    shape->maximized = m->maximized;
+}
+
+static int desktop_window_shape_same(
+    const struct desktop_window_shape *a, const struct desktop_window_shape *b)
+{
+    return a->active_app == b->active_app && a->open_apps == b->open_apps &&
+        a->width == b->width && a->height == b->height &&
+        a->visible == b->visible && a->minimized == b->minimized &&
+        a->maximized == b->maximized;
+}
+
+/*
  * Redraw only the queued area, under the renderer's clip, and copy just
  * those rows to the screen. The area is first grown to take in any glass
  * surface it touches, so the result matches a full redraw. Without a back
@@ -2215,6 +2318,13 @@ static void desktop_redraw_damage(void)
 {
     struct starstruck_renderer2d *back = &starstruck_desktop_back_renderer;
     struct starstruck_desktop_rect damage = starstruck_desktop_damage;
+    /* Title bars of the windows under the focused one are glass too. */
+    struct starstruck_desktop_rect bars[STARSTRUCK_DESKTOP_APP_LAST];
+    uint32_t bar_count = starstruck_desktop_manager_background(
+        &starstruck_desktop_manager_state, 0, bars,
+        STARSTRUCK_DESKTOP_APP_LAST), i;
+    for (i = 0U; i < bar_count; ++i)
+        bars[i].height = STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT;
 
     if (starstruck_desktop_damage_pending == 0U ||
         starstruck_renderer_ready == 0U ||
@@ -2224,8 +2334,8 @@ static void desktop_redraw_damage(void)
     if (starstruck_desktop_back_ready == 0U ||
         starstruck_desktop_back_painted == 0U ||
         starstruck_desktop_layout_ready == 0U ||
-        !starstruck_desktop_expand_damage(
-            &starstruck_desktop_layout_state, &damage)) {
+        !starstruck_desktop_expand_damage_with(
+            &starstruck_desktop_layout_state, &damage, bars, bar_count)) {
         desktop_redraw();
         return;
     }
@@ -2355,6 +2465,66 @@ static int desktop_audio_menu_pointer(
     }
     cursor_draw_at(state->x, state->y);
     return 1;
+}
+
+/*
+ * Another app's window got the focus (a click, the taskbar, Alt+Tab, a
+ * close): reset what belonged to the old one and set up the new one.
+ * `was_open` is the open-apps mask from before the change.
+ */
+static void desktop_focus_changed(uint32_t was_open)
+{
+    starstruck_explorer_rename_active = 0U;
+    starstruck_explorer_rename_buffer[0] = '\0';
+    starstruck_explorer_rename_length = 0U;
+    starstruck_explorer_delete_pending = 0U;
+    starstruck_explorer_status_hold = 0U;
+    if (starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_SETTINGS &&
+        starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SOUND)
+        desktop_sound_refresh();
+    if (starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_SETTINGS &&
+        starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_UPDATES)
+        desktop_updates_refresh();
+    if (starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_SETTINGS &&
+        starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SECURITY)
+        desktop_security_refresh();
+    if (starstruck_desktop_manager_state.active_app ==
+        STARSTRUCK_DESKTOP_APP_BROWSER) {
+        if (starstruck_browser_initialized == 0U) {
+            starstruck_browser_address[0] = '\0';
+            starstruck_browser_address_length = 0U;
+            starstruck_browser_address_focus = 1U;
+            browser_set_text_page(
+                "Start page",
+                "Enter about:starstruckos, about:help, or a file:///path address.");
+            starstruck_browser_initialized = 1U;
+        } else {
+            starstruck_browser_address_focus = 0U;
+        }
+    }
+    /*
+     * Start a fresh terminal only when it was not already open;
+     * switching back to an open terminal keeps what it showed.
+     */
+    if (starstruck_desktop_manager_state.active_app ==
+            STARSTRUCK_DESKTOP_APP_TERMINAL &&
+        (was_open & (1U << (STARSTRUCK_DESKTOP_APP_TERMINAL - 1U))) ==
+            0U) {
+        starstruck_tty_init(&starstruck_terminal);
+        starstruck_terminal_output_clear(
+            &starstruck_terminal_output_state);
+        set_terminal_status("Type help to see the commands.", 30U);
+    }
+    if (!starstruck_event_loop_set_terminal_focus(
+            &starstruck_event_loop_state,
+            starstruck_desktop_manager_state.active_app ==
+                STARSTRUCK_DESKTOP_APP_TERMINAL &&
+            starstruck_desktop_manager_state.window_visible != 0U))
+        kernel_panic("unable to update terminal keyboard focus");
+    debug_write("STARSTRUCKOS: active desktop app changed\r\n");
 }
 
 static void desktop_pointer_event(
@@ -2517,56 +2687,11 @@ static void desktop_pointer_event(
             /* The full redraw that is now queued draws the new hover too. */
             starstruck_desktop_hover = starstruck_desktop_hover_target(
                 &starstruck_desktop_layout_state, state->x, state->y);
-            if (previous_app != starstruck_desktop_manager_state.active_app) {
-                starstruck_explorer_rename_active = 0U;
-                starstruck_explorer_rename_buffer[0] = '\0';
-                starstruck_explorer_rename_length = 0U;
-                starstruck_explorer_delete_pending = 0U;
-                starstruck_explorer_status_hold = 0U;
-                if (starstruck_desktop_manager_state.active_app ==
-                        STARSTRUCK_DESKTOP_APP_SETTINGS &&
-                    starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SOUND)
-                    desktop_sound_refresh();
-                if (starstruck_desktop_manager_state.active_app ==
-                        STARSTRUCK_DESKTOP_APP_SETTINGS &&
-                    starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_UPDATES)
-                    desktop_updates_refresh();
-                if (starstruck_desktop_manager_state.active_app ==
-                        STARSTRUCK_DESKTOP_APP_SETTINGS &&
-                    starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SECURITY)
-                    desktop_security_refresh();
-                if (starstruck_desktop_manager_state.active_app ==
-                    STARSTRUCK_DESKTOP_APP_BROWSER) {
-                    if (starstruck_browser_initialized == 0U) {
-                        starstruck_browser_address[0] = '\0';
-                        starstruck_browser_address_length = 0U;
-                        starstruck_browser_address_focus = 1U;
-                        browser_set_text_page(
-                            "Start page",
-                            "Enter about:starstruckos, about:help, or a file:///path address.");
-                        starstruck_browser_initialized = 1U;
-                    } else {
-                        starstruck_browser_address_focus = 0U;
-                    }
-                }
-                /*
-                 * Start a fresh terminal only when it was not already open;
-                 * switching back to an open terminal keeps what it showed.
-                 */
-                if (starstruck_desktop_manager_state.active_app ==
-                        STARSTRUCK_DESKTOP_APP_TERMINAL &&
-                    (was_open & (1U << (STARSTRUCK_DESKTOP_APP_TERMINAL - 1U))) ==
-                        0U) {
-                    starstruck_tty_init(&starstruck_terminal);
-                    set_terminal_status("Type help", 9U);
-                }
-                if (!starstruck_event_loop_set_terminal_focus(
-                        &starstruck_event_loop_state,
-                        starstruck_desktop_manager_state.active_app ==
-                            STARSTRUCK_DESKTOP_APP_TERMINAL))
-                    kernel_panic("unable to update terminal keyboard focus");
-                debug_write("STARSTRUCKOS: active desktop app changed\\r\\n");
-            }
+            /* Minimizing or restoring the only window changes no app,
+             * but keyboard focus must still follow what is on screen. */
+            if (previous_app != starstruck_desktop_manager_state.active_app ||
+                was_visible != starstruck_desktop_manager_state.window_visible)
+                desktop_focus_changed(was_open);
             return;
         }
     }
@@ -2713,8 +2838,29 @@ static void desktop_keyboard_event(
     if (event == 0 || event->pressed == 0U)
         return;
 
+    /* Alt+Tab gives the focus to the window used before, as on Windows. */
+    if (starstruck_event_loop_is_alt_tab(event)) {
+        uint32_t was_open;
+        if (starstruck_desktop_manager_ready == 0U)
+            return;
+        was_open = starstruck_desktop_manager_open_apps(
+            &starstruck_desktop_manager_state);
+        if (starstruck_desktop_manager_switch(
+                &starstruck_desktop_manager_state,
+                &starstruck_desktop_layout_state)) {
+            (void)starstruck_desktop_layout_set_start_menu_open(
+                &starstruck_desktop_layout_state, 0U);
+            (void)starstruck_desktop_layout_set_audio_menu_open(
+                &starstruck_desktop_layout_state, 0U);
+            starstruck_audio_menu_state.dragging = 0U;
+            desktop_focus_changed(was_open);
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        return;
+    }
+
     /* Ctrl+Shift+Esc opens Task Manager from anywhere, as on Windows. */
-    if (starstruck_event_loop_is_system_shortcut(event)) {
+    if (starstruck_event_loop_is_task_manager_key(event)) {
         if (starstruck_desktop_manager_ready != 0U &&
             starstruck_desktop_manager_launch_app(
                 &starstruck_desktop_manager_state,
@@ -2763,7 +2909,7 @@ static void desktop_keyboard_event(
         else
             used = starstruck_calc_type(&starstruck_calculator_app, event->ascii);
         if (used)
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
         return;
     }
 
@@ -2803,7 +2949,7 @@ static void desktop_keyboard_event(
         if (action == STARSTRUCK_NOTEPAD_ACTION_SAVE)
             desktop_notepad_save();
         if (action != STARSTRUCK_NOTEPAD_ACTION_NONE)
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
         return;
     }
 
@@ -2816,20 +2962,20 @@ static void desktop_keyboard_event(
             starstruck_browser_address_focus = 1U;
             starstruck_browser_address_length = 0U;
             starstruck_browser_address[0] = '\0';
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
         if (starstruck_browser_address_focus == 0U)
             return;
         if (event->scancode == 0x01U) {
             starstruck_browser_address_focus = 0U;
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
         if (event->ascii == '\n') {
             browser_navigate();
             starstruck_browser_address_focus = 0U;
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
         if (event->ascii == '\b') {
@@ -2837,7 +2983,7 @@ static void desktop_keyboard_event(
                 --starstruck_browser_address_length;
                 starstruck_browser_address[
                     starstruck_browser_address_length] = '\0';
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
             }
             return;
         }
@@ -2848,7 +2994,7 @@ static void desktop_keyboard_event(
                 starstruck_browser_address_length++] = (char)event->ascii;
             starstruck_browser_address[
                 starstruck_browser_address_length] = '\0';
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
         }
         return;
     }
@@ -2887,7 +3033,7 @@ static void desktop_keyboard_event(
                     starstruck_explorer_rename_length] = '\0';
                 explorer_update_rename_status();
             }
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
 
@@ -2898,7 +3044,7 @@ static void desktop_keyboard_event(
             } else if (event->ascii == '\n') {
                 explorer_confirm_delete();
             }
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
 
@@ -2919,7 +3065,7 @@ static void desktop_keyboard_event(
                         previous_count < STARSTRUCK_EXPLORER_PAGE_SIZE ?
                         previous_count - 1U : STARSTRUCK_EXPLORER_PAGE_SIZE - 1U;
                 }
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x50U: /* Down */
                 if (starstruck_explorer_selected_row + 1U < visible)
@@ -2928,31 +3074,31 @@ static void desktop_keyboard_event(
                              &starstruck_explorer_page,
                              starstruck_explorer_entry_count, 1))
                     starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x49U: /* Page Up */
                 if (starstruck_explorer_page_move(
                         &starstruck_explorer_page,
                         starstruck_explorer_entry_count, -1))
                     starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x53U: /* Delete: require Enter confirmation */
                 starstruck_explorer_delete_pending = 1U;
                 explorer_set_status("Del? Enter=yes Esc=no", 21U);
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x51U: /* Page Down */
                 if (starstruck_explorer_page_move(
                         &starstruck_explorer_page,
                         starstruck_explorer_entry_count, 1))
                     starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x47U: /* Home */
                 starstruck_explorer_page = 0U;
                 starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             case 0x4FU: /* End */
                 starstruck_explorer_page = starstruck_explorer_page_count(
@@ -2964,7 +3110,7 @@ static void desktop_keyboard_event(
                 starstruck_explorer_selected_row = visible == 0U ? 0U :
                     (visible < STARSTRUCK_EXPLORER_PAGE_SIZE ?
                      visible - 1U : STARSTRUCK_EXPLORER_PAGE_SIZE - 1U);
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
                 return;
             default:
                 return;
@@ -2973,7 +3119,7 @@ static void desktop_keyboard_event(
 
         if (event->scancode == 0x3CU && event->extended == 0U) {
             explorer_begin_rename();
-            starstruck_desktop_redraw_pending = 1U;
+            desktop_window_changed();
             return;
         }
         if (event->ascii == '\b') {
@@ -2986,7 +3132,7 @@ static void desktop_keyboard_event(
                 starstruck_explorer_current_path[1] != '\0') {
                 (void)desktop_explorer_click(&up_click);
                 starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
             }
             return;
         }
@@ -3000,7 +3146,7 @@ static void desktop_keyboard_event(
                 (int32_t)(starstruck_explorer_selected_row + 1U) * 18;
             if (desktop_explorer_click(&open_click)) {
                 starstruck_explorer_selected_row = 0U;
-                starstruck_desktop_redraw_pending = 1U;
+                desktop_window_changed();
             }
             return;
         }
@@ -3013,8 +3159,11 @@ static void set_terminal_status(
     const char *value, size_t length)
 {
     size_t i;
+    /* Each message is a line of its own, so outputs never run together. */
     (void)starstruck_terminal_output_write(
         &starstruck_terminal_output_state, value, length);
+    (void)starstruck_terminal_output_write(
+        &starstruck_terminal_output_state, "\n", 1U);
     if (length >= sizeof(starstruck_terminal_status))
         length = sizeof(starstruck_terminal_status) - 1U;
     for (i = 0U; i < length; ++i)
@@ -3028,7 +3177,8 @@ static int terminal_command_help(
     (void)context;
     (void)arguments;
     (void)length;
-    set_terminal_status("help about clear echo pwd cd ls mkdir touch cat write rm mv", 59U);
+    set_terminal_status("Commands: help about clear echo uname", 37U);
+    set_terminal_status("Files: pwd cd ls mkdir touch cat write rm mv", 44U);
     return 0;
 }
 
@@ -3039,6 +3189,16 @@ static int terminal_command_about(
     (void)arguments;
     (void)length;
     set_terminal_status("StarstruckOS early desktop", 26U);
+    return 0;
+}
+
+static int terminal_command_uname(
+    void *context, const char *arguments, size_t length)
+{
+    (void)context;
+    (void)arguments;
+    (void)length;
+    set_terminal_status("StarstruckOS developer preview x86_64", 37U);
     return 0;
 }
 
@@ -3068,6 +3228,7 @@ static void desktop_command_line(void *context, const char *line, size_t length)
         {"about", terminal_command_about, 0},
         {"clear", terminal_command_clear, 0},
         {"echo", terminal_command_echo, 0},
+        {"uname", terminal_command_uname, 0},
         {"pwd", terminal_command_pwd, 0},
         {"cd", terminal_command_cd, 0},
         {"ls", terminal_command_ls, 0},
@@ -3079,13 +3240,26 @@ static void desktop_command_line(void *context, const char *line, size_t length)
         {"mv", terminal_command_mv, 0}
     };
     enum starstruck_shell_result result;
+    char prompt[STARSTRUCK_TERMINAL_APP_PROMPT_CAPACITY];
+    uint32_t prompt_length;
     (void)context;
+
+    /* Keep what was typed above its output, after the prompt, as Linux
+     * terminals and the Windows command prompt do. */
+    prompt_length = starstruck_terminal_app_prompt(
+        starstruck_explorer_current_path, prompt, sizeof(prompt));
+    (void)starstruck_terminal_output_write(
+        &starstruck_terminal_output_state, prompt, prompt_length);
+    (void)starstruck_terminal_output_write(
+        &starstruck_terminal_output_state, line, length);
+    (void)starstruck_terminal_output_write(
+        &starstruck_terminal_output_state, "\n", 1U);
 
     result = starstruck_shell_execute(
         line, length, commands,
         sizeof(commands) / sizeof(commands[0]));
     if (result == STARSTRUCK_SHELL_UNKNOWN_COMMAND)
-        set_terminal_status("Unknown command", 15U);
+        set_terminal_status("Unknown command. Type help to see the commands.", 47U);
     else if (result == STARSTRUCK_SHELL_INVALID ||
              result == STARSTRUCK_SHELL_HANDLER_FAILED)
         set_terminal_status("Command error", 13U);
@@ -3093,7 +3267,7 @@ static void desktop_command_line(void *context, const char *line, size_t length)
     debug_write("STARSTRUCKOS: terminal input: ");
     debug_write(line);
     debug_write("\r\n");
-    starstruck_desktop_redraw_pending = 1U;
+    desktop_window_changed();
 }
 
 static int desktop_input_pending(void)
@@ -3109,19 +3283,30 @@ static int desktop_input_pending(void)
 static uint64_t desktop_event_task(void *context)
 {
     size_t processed;
+    struct desktop_window_shape before, after;
     (void)context;
 
     for (;;) {
+        desktop_window_shape_read(&before);
         processed = starstruck_event_loop_step(
             &starstruck_event_loop_state,
             STARSTRUCK_EVENT_LOOP_MAX_EVENTS,
             desktop_command_line,
             0);
         /*
-         * Typing into the terminal changes its line, so redraw for that; a
-         * mouse move with the terminal open does not (hover redraws its own
-         * small area), so it must not cost a full-screen redraw.
+         * Typing only changes what is inside the open window, so keys queue
+         * a partial redraw of that window. If this step opened, closed or
+         * switched an app, or changed the window's size or state (a typed
+         * command can do that), the taskbar and desktop change too: redraw
+         * everything. Moving the window alone is handled by the drag code.
          */
+        desktop_window_shape_read(&after);
+        if (!desktop_window_shape_same(&before, &after))
+            starstruck_desktop_redraw_pending = 1U;
+        else if (starstruck_event_loop_state.terminal_keys != 0U &&
+                 starstruck_desktop_manager_state.active_app ==
+                    STARSTRUCK_DESKTOP_APP_TERMINAL)
+            desktop_window_changed();
         /*
          * Task Manager on screen: once a second, redraw only its window
          * body so the memory graph moves (a full redraw costs far more).
@@ -3135,10 +3320,7 @@ static uint64_t desktop_event_task(void *context)
                 desktop_add_damage(&body);
             }
         }
-        if (starstruck_desktop_redraw_pending != 0U ||
-            (starstruck_event_loop_state.terminal_keys != 0U &&
-             starstruck_desktop_manager_state.active_app ==
-                STARSTRUCK_DESKTOP_APP_TERMINAL)) {
+        if (starstruck_desktop_redraw_pending != 0U) {
             desktop_redraw();
             starstruck_desktop_redraw_pending = 0U;
         } else if (starstruck_desktop_damage_pending != 0U) {
@@ -5077,8 +5259,15 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
 
     mmio.registers = registers.virtual_base;
     mmio.dma_virtual = HDA_DMA_PAGE;
-    mmio.options = STARSTRUCK_HDA_OPTION_TEST_TONE | STARSTRUCK_HDA_OPTION_KEEP_ON |
-                   STARSTRUCK_HDA_OPTION_MIC_CHECK;
+    /* The test tone and the microphone check run only in the QEMU test
+     * run; a normal boot never opens the microphone. */
+    mmio.options = STARSTRUCK_HDA_OPTION_KEEP_ON;
+    if (starstruck_rust_qemu_self_test_requested()) {
+        mmio.options |= STARSTRUCK_HDA_OPTION_TEST_TONE | STARSTRUCK_HDA_OPTION_MIC_CHECK;
+        debug_write("STARSTRUCKOS: QEMU test run: HD Audio boot self-checks on (test tone, microphone check)\r\n");
+    } else {
+        debug_write("STARSTRUCKOS: HD Audio boot self-checks off: no test tone; microphone not opened\r\n");
+    }
     mmio.reserved = 0U;
     if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
             &starstruck_physical_memory, mmio.dma_virtual, &mmio.dma_physical)) {

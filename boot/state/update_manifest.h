@@ -34,11 +34,28 @@
      STARSTRUCK_UPDATE_MANIFEST_MAX_ENTRIES * STARSTRUCK_UPDATE_MANIFEST_ENTRY_SIZE + \
      STARSTRUCK_UPDATE_MANIFEST_SIGNATURE_SIZE)
 
+/*
+ * Bundle kinds (header offset 66). A system bundle is a whole release for the
+ * spare slot. A definitions bundle carries only Fyxa WRAITH's virus
+ * definitions (docs/security/WRAITH.md §5), so they can be updated between
+ * releases with the same keys and checks.
+ */
+#define STARSTRUCK_UPDATE_BUNDLE_SYSTEM 0u
+#define STARSTRUCK_UPDATE_BUNDLE_DEFINITIONS 1u
+
+/* WRAITH definitions file: fixed name, at most 16 MiB ("SSWD" format). */
+#define STARSTRUCK_UPDATE_DEFINITIONS_NAME "wraith.defs"
+#define STARSTRUCK_UPDATE_DEFINITIONS_MAX_SIZE (UINT64_C(16) << 20)
+#define STARSTRUCK_UPDATE_DEFINITIONS_MAGIC 0x44575353u /* "SSWD" little-endian */
+#define STARSTRUCK_UPDATE_DEFINITIONS_FORMAT 1u
+#define STARSTRUCK_UPDATE_DEFINITIONS_HEADER_SIZE 64u
+
 enum starstruck_update_file_role {
     STARSTRUCK_UPDATE_FILE_BOOT_MANIFEST = 1, /* the new release's boot.manifest */
     STARSTRUCK_UPDATE_FILE_KERNEL = 2,
     STARSTRUCK_UPDATE_FILE_INITRD = 3,
-    STARSTRUCK_UPDATE_FILE_SYSTEM = 4         /* other files of the release */
+    STARSTRUCK_UPDATE_FILE_SYSTEM = 4,        /* other files of the release */
+    STARSTRUCK_UPDATE_FILE_WRAITH_DEFINITIONS = 5 /* wraith.defs */
 };
 
 enum starstruck_update_manifest_result {
@@ -57,6 +74,8 @@ enum starstruck_update_manifest_result {
     STARSTRUCK_UPDATE_MANIFEST_ERR_NAME = 11,
     STARSTRUCK_UPDATE_MANIFEST_ERR_DUPLICATE_NAME = 12,
     STARSTRUCK_UPDATE_MANIFEST_ERR_TIMES = 13,       /* expires before it was issued */
+    STARSTRUCK_UPDATE_MANIFEST_ERR_KIND = 14,        /* unknown bundle kind, or fields
+                                                        that kind does not use are set */
     /* Trust problems. */
     STARSTRUCK_UPDATE_MANIFEST_ERR_UNKNOWN_KEY = 20,
     STARSTRUCK_UPDATE_MANIFEST_ERR_SIGNATURE = 21,
@@ -70,7 +89,8 @@ enum starstruck_update_manifest_result {
     STARSTRUCK_UPDATE_MANIFEST_ERR_SLOT_LAYOUT = 36,  /* needs a newer slot layout */
     /* File checks. */
     STARSTRUCK_UPDATE_MANIFEST_ERR_FILE_MISMATCH = 40,
-    STARSTRUCK_UPDATE_MANIFEST_ERR_BOOT_MANIFEST = 41 /* embedded boot manifest disagrees */
+    STARSTRUCK_UPDATE_MANIFEST_ERR_BOOT_MANIFEST = 41, /* embedded boot manifest disagrees */
+    STARSTRUCK_UPDATE_MANIFEST_ERR_DEFINITIONS = 42    /* wraith.defs header disagrees */
 };
 
 struct starstruck_update_manifest_entry {
@@ -85,6 +105,11 @@ struct starstruck_update_manifest {
     uint8_t key_id[STARSTRUCK_BOOT_MANIFEST_KEY_ID_SIZE];
     uint32_t security_version;
     uint16_t slot_layout_version;
+    uint16_t bundle_kind;          /* STARSTRUCK_UPDATE_BUNDLE_* */
+    /*
+     * System bundle: the release id. Definitions bundle: the definitions
+     * version, which must equal the version inside wraith.defs.
+     */
     uint64_t release_id;
     uint64_t minimum_from_release; /* installed release must be at least this */
     uint64_t issued_at;            /* seconds since 1970-01-01 UTC */
@@ -102,6 +127,8 @@ struct starstruck_update_context {
     uint32_t minimum_svn;          /* from update_slots.h */
     uint64_t installed_release_id; /* release in the default slot */
     uint16_t slot_layout_version;  /* newest slot layout this system can write */
+    /* Highest WRAITH definitions version accepted so far (WRAITH.md §5.3). */
+    uint64_t installed_definitions_version;
     uint64_t now;                  /* seconds since 1970, 0 if the clock is unknown */
     /*
      * Set only when the user chose, on this machine, to install a bundle
@@ -117,7 +144,8 @@ enum starstruck_update_manifest_result starstruck_update_manifest_parse(
 
 /*
  * Full check: structure, trusted key, signature, then the rules for this
- * machine (freshness, SVN, newer release, upgrade path, slot layout).
+ * machine: freshness, and for a system bundle SVN, newer release, upgrade
+ * path and slot layout; for a definitions bundle, newer definitions.
  * *out is filled only on success and zeroed on any failure.
  */
 enum starstruck_update_manifest_result starstruck_update_manifest_verify(
@@ -146,6 +174,17 @@ enum starstruck_update_manifest_result starstruck_update_manifest_check_boot_man
     const struct starstruck_update_manifest *update,
     const void *boot_manifest, size_t size,
     const struct starstruck_update_context *context);
+
+/*
+ * Checks a wraith.defs file's header against the update: magic "SSWD",
+ * format 1, header size 64, and for a definitions bundle a definitions
+ * version equal to the signed one. The full structure check is WRAITH's own
+ * (rust/wraith/src/definitions.rs); this only ties the file to the signature.
+ * On success *version (if not NULL) holds the file's definitions version.
+ */
+enum starstruck_update_manifest_result starstruck_update_manifest_check_definitions(
+    const struct starstruck_update_manifest *update,
+    const void *definitions, size_t size, uint64_t *version);
 
 /* Returns the first entry with the role, or NULL. */
 const struct starstruck_update_manifest_entry *starstruck_update_manifest_find(

@@ -112,6 +112,18 @@ is on, and it sends the next answer only after that flag is cleared. So the
 driver turns the bit on (no CPU interrupt follows, since the controller's
 global interrupt enable stays off) and clears the flag after every answer.
 
+**Boot self-checks run only in the QEMU test run (Dec 21, 2026).** The test
+tone and the microphone check below run only when the automated test run
+starts QEMU with `-fw_cfg name=opt/starstruck/selftest,string=1`
+(`rust/kernel/src/drivers/qemu_fw_cfg.rs`; QEMU's fw_cfg ports are only
+touched when the CPU reports QEMU's or KVM's hypervisor). A normal boot, in
+QEMU or on a real PC, plays no test tone and never opens the microphone; the
+log says "HD Audio boot self-checks off". The real StarstruckOS startup
+theme (`audio/source`, built by `scripts/build-audio.sh`) is not played at
+boot yet: it needs the sound file in the boot image or on disk and a player
+that streams more than one 4 KiB page, so for now a normal boot plays
+nothing.
+
 Test tone (step 4, Dec 15, 2026): when the codec is QEMU's virtual one
 (vendor 0x1AF4), the kernel also lends a 4 KiB sample page and Rust plays a
 quiet 750 Hz tone (peak about -18 dB below full scale) for a quarter of a
@@ -137,7 +149,8 @@ page as a ring. Closing it switches the jack off, takes the ADC off the
 stream and mutes it. The microphone is off unless something asks for it:
 listing a jack never switches it on.
 
-At start-up on QEMU's virtual codec only, the driver checks recording once:
+In the QEMU test run only, on QEMU's virtual codec, the driver checks
+recording once:
 it picks the first microphone (or else the first other input), wipes the
 sample page, records a tenth of a second, switches the input off and wipes
 the page again before handing it back. Nothing recorded is kept, looked at

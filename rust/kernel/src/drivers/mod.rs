@@ -9,7 +9,8 @@
 //! `hda` finds Intel High
 //! Definition Audio controllers, `hda_controller` and `hda_codec` start
 //! them and read their jacks, and `hda_stream` plays sound through them
-//! (`docs/architecture/audio.md`).
+//! (`docs/architecture/audio.md`). `qemu_fw_cfg` reads the one switch the
+//! QEMU test run sets to turn on the boot self-checks.
 
 pub mod device_list;
 pub mod display;
@@ -22,3 +23,4 @@ pub mod pointer;
 pub mod ps2_controller;
 pub mod ps2_keyboard;
 pub mod ps2_mouse;
+pub mod qemu_fw_cfg;

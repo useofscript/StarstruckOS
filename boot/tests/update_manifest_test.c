@@ -413,7 +413,10 @@ static void test_format(void)
     CHECK(edit_u8(12, 3) == STARSTRUCK_UPDATE_MANIFEST_ERR_SIZE);
     CHECK(edit_u8(16, 1) == STARSTRUCK_UPDATE_MANIFEST_ERR_RESERVED);
     CHECK(edit_u8(19, 0x80) == STARSTRUCK_UPDATE_MANIFEST_ERR_RESERVED);
-    CHECK(edit_u8(66, 1) == STARSTRUCK_UPDATE_MANIFEST_ERR_RESERVED);
+    /* Bundle kind: 1 (definitions) needs exactly one entry; others unknown. */
+    CHECK(edit_u8(66, 1) == STARSTRUCK_UPDATE_MANIFEST_ERR_ENTRY_COUNT);
+    CHECK(edit_u8(66, 2) == STARSTRUCK_UPDATE_MANIFEST_ERR_KIND);
+    CHECK(edit_u8(67, 1) == STARSTRUCK_UPDATE_MANIFEST_ERR_KIND);
     for (i = 68; i < 80; ++i)
         CHECK(edit_u8(i, 1) == STARSTRUCK_UPDATE_MANIFEST_ERR_RESERVED);
     /* Entry flags. */
@@ -440,8 +443,11 @@ static void test_format(void)
     base_manifest(&m);
     m.entries[2].role = 0;
     CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_ROLE);
-    m.entries[2].role = 5;
+    m.entries[2].role = 6;
     CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_ROLE);
+    /* Role 5 must be named wraith.defs. */
+    m.entries[2].role = STARSTRUCK_UPDATE_FILE_WRAITH_DEFINITIONS;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_NAME);
     m.entries[2].role = STARSTRUCK_UPDATE_FILE_KERNEL;
     CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_ROLE);
     m.entries[2].role = STARSTRUCK_UPDATE_FILE_BOOT_MANIFEST;
@@ -666,6 +672,220 @@ static void test_random(void)
     (void)passed;
 }
 
+/* ---- WRAITH definitions bundles ---------------------------------------- */
+
+static uint8_t defs_file[256];
+
+/* A file with a valid "SSWD" header (WRAITH.md §4); the tables are WRAITH's
+ * business, this checker only reads the header. */
+static void make_defs(uint64_t version, size_t size)
+{
+    size_t i;
+
+    memset(defs_file, 0, sizeof(defs_file));
+    memcpy(defs_file, "SSWD", 4);
+    defs_file[4] = 1;
+    defs_file[6] = 64;
+    for (i = 0; i < 8; ++i)
+        defs_file[8 + i] = (uint8_t)(version >> (8 * i));
+    defs_file[48] = (uint8_t)size;
+    defs_file[49] = (uint8_t)(size >> 8);
+    for (i = 64; i < size; ++i)
+        defs_file[i] = (uint8_t)(i * 5u);
+}
+
+static void defs_manifest(struct starstruck_update_manifest *m, uint64_t version)
+{
+    memset(m, 0, sizeof(*m));
+    memcpy(m->key_id, trusted.key_id, sizeof(m->key_id));
+    m->bundle_kind = STARSTRUCK_UPDATE_BUNDLE_DEFINITIONS;
+    m->release_id = version;
+    m->issued_at = ISSUED;
+    m->expires_at = EXPIRES;
+    m->entry_count = 1;
+    make_defs(version, 200);
+    set_entry(&m->entries[0], STARSTRUCK_UPDATE_FILE_WRAITH_DEFINITIONS,
+              STARSTRUCK_UPDATE_DEFINITIONS_NAME, defs_file, 200);
+}
+
+static void defs_context(struct starstruck_update_context *c)
+{
+    base_context(c);
+    c->installed_definitions_version = 40;
+    /* A definitions bundle ignores release rules entirely. */
+    c->minimum_svn = 99;
+    c->installed_release_id = 999;
+    c->slot_layout_version = 0;
+}
+
+static void test_definitions_bundle(void)
+{
+    struct starstruck_update_manifest m;
+    struct starstruck_update_manifest out;
+    struct starstruck_update_context c;
+    uint8_t bytes[MAXSZ];
+    size_t size;
+    uint64_t version = 7;
+
+    defs_manifest(&m, 41);
+    defs_context(&c);
+    size = build(&m, bytes, trusted_secret);
+    CHECK(size == 80u + 160u + 64u);
+    CHECK(bytes[66] == 1u && bytes[67] == 0u);
+    CHECK(starstruck_update_manifest_verify(bytes, size, &c, &out) == OK);
+    CHECK(out.bundle_kind == STARSTRUCK_UPDATE_BUNDLE_DEFINITIONS);
+    CHECK(out.release_id == 41u && out.entry_count == 1u);
+    CHECK(starstruck_update_manifest_find(&out, STARSTRUCK_UPDATE_FILE_BOOT_MANIFEST) == NULL);
+    CHECK(starstruck_update_manifest_check_definitions(&out, defs_file, 200, &version) == OK);
+    CHECK(version == 41u);
+
+    /* Only newer definitions (WRAITH.md §5.3). */
+    c.installed_definitions_version = 41;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_NOT_NEWER);
+    c.installed_definitions_version = 500;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_NOT_NEWER);
+    defs_context(&c);
+
+    /* Same freshness rules as a release. */
+    c.now = EXPIRES;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_EXPIRED);
+    c.now = 0;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_CLOCK_UNKNOWN);
+    c.allow_stale = 1;
+    CHECK(verify_with(&m, &c) == OK);
+    c.installed_definitions_version = 41;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_NOT_NEWER);
+    defs_context(&c);
+
+    /* Signed by an unknown key. */
+    size = build(&m, bytes, other_secret);
+    CHECK(starstruck_update_manifest_verify(bytes, size, &c, &out) ==
+          STARSTRUCK_UPDATE_MANIFEST_ERR_SIGNATURE);
+
+    /* Release fields must stay zero, and a version is required. */
+    defs_manifest(&m, 41);
+    m.security_version = 1;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_KIND);
+    defs_manifest(&m, 41);
+    m.minimum_from_release = 1;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_KIND);
+    defs_manifest(&m, 41);
+    m.slot_layout_version = 1;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_KIND);
+    defs_manifest(&m, 0);
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_KIND);
+
+    /* Exactly one entry, the definitions file, under its fixed name. */
+    defs_manifest(&m, 41);
+    m.entry_count = 2;
+    set_entry(&m.entries[1], STARSTRUCK_UPDATE_FILE_SYSTEM, "extra.bin", "x", 1);
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_ENTRY_COUNT);
+    defs_manifest(&m, 41);
+    m.entries[0].role = STARSTRUCK_UPDATE_FILE_KERNEL;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_ROLE);
+    defs_manifest(&m, 41);
+    m.entries[0].role = STARSTRUCK_UPDATE_FILE_SYSTEM;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_ROLE);
+    defs_manifest(&m, 41);
+    memset(m.entries[0].name, 0, sizeof(m.entries[0].name));
+    memcpy(m.entries[0].name, "kernel.elf", 10);
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_NAME);
+    defs_manifest(&m, 41);
+    m.entries[0].file_size = STARSTRUCK_UPDATE_DEFINITIONS_MAX_SIZE + 1u;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_FILE_SIZE);
+    m.entries[0].file_size = STARSTRUCK_UPDATE_DEFINITIONS_MAX_SIZE;
+    CHECK(verify_with(&m, &c) == OK);
+    m.entries[0].file_size = 63;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_FILE_SIZE);
+}
+
+static void test_definitions_file(void)
+{
+    struct starstruck_update_manifest m;
+    struct starstruck_update_manifest out;
+    struct starstruck_update_context c;
+    uint8_t bytes[MAXSZ];
+    size_t size;
+    uint64_t version = 99;
+
+    defs_manifest(&m, 41);
+    defs_context(&c);
+    size = build(&m, bytes, trusted_secret);
+    CHECK(starstruck_update_manifest_verify(bytes, size, &c, &out) == OK);
+
+    /* A changed byte anywhere fails the SHA-512 first. */
+    defs_file[150] ^= 1u;
+    CHECK(starstruck_update_manifest_check_definitions(&out, defs_file, 200, &version) ==
+          STARSTRUCK_UPDATE_MANIFEST_ERR_FILE_MISMATCH);
+    CHECK(version == 0u);
+    defs_file[150] ^= 1u;
+    CHECK(starstruck_update_manifest_check_definitions(&out, defs_file, 199, NULL) ==
+          STARSTRUCK_UPDATE_MANIFEST_ERR_FILE_MISMATCH);
+    CHECK(starstruck_update_manifest_check_definitions(NULL, defs_file, 200, NULL) ==
+          STARSTRUCK_UPDATE_MANIFEST_ERR_ARGUMENT);
+    CHECK(starstruck_update_manifest_check_definitions(&out, NULL, 200, NULL) ==
+          STARSTRUCK_UPDATE_MANIFEST_ERR_ARGUMENT);
+
+    /* Signed correctly, but the file says another version: refused, so a
+     * signed bundle can't smuggle older definitions under a newer number. */
+    defs_manifest(&m, 41);
+    make_defs(40, 200);
+    set_entry(&m.entries[0], STARSTRUCK_UPDATE_FILE_WRAITH_DEFINITIONS,
+              STARSTRUCK_UPDATE_DEFINITIONS_NAME, defs_file, 200);
+    size = build(&m, bytes, trusted_secret);
+    CHECK(starstruck_update_manifest_verify(bytes, size, &c, &out) == OK);
+    CHECK(starstruck_update_manifest_check_definitions(&out, defs_file, 200, &version) ==
+          STARSTRUCK_UPDATE_MANIFEST_ERR_DEFINITIONS);
+
+    /* Header problems, each signed into a fresh bundle. */
+    {
+        static const size_t offsets[] = { 0, 3, 4, 5, 6, 7, 48, 49 };
+        size_t k;
+
+        for (k = 0; k < sizeof(offsets) / sizeof(offsets[0]); ++k) {
+            defs_manifest(&m, 41);
+            defs_file[offsets[k]] ^= 0x40u;
+            set_entry(&m.entries[0], STARSTRUCK_UPDATE_FILE_WRAITH_DEFINITIONS,
+                      STARSTRUCK_UPDATE_DEFINITIONS_NAME, defs_file, 200);
+            size = build(&m, bytes, trusted_secret);
+            CHECK(starstruck_update_manifest_verify(bytes, size, &c, &out) == OK);
+            CHECK(starstruck_update_manifest_check_definitions(&out, defs_file, 200, NULL) ==
+                  STARSTRUCK_UPDATE_MANIFEST_ERR_DEFINITIONS);
+        }
+    }
+
+    /* Inside a system bundle: optional, at most one, its own version. */
+    base_manifest(&m);
+    base_context(&c);
+    make_defs(12345, 120);
+    set_entry(&m.entries[3], STARSTRUCK_UPDATE_FILE_WRAITH_DEFINITIONS,
+              STARSTRUCK_UPDATE_DEFINITIONS_NAME, defs_file, 120);
+    size = build(&m, bytes, trusted_secret);
+    CHECK(starstruck_update_manifest_verify(bytes, size, &c, &out) == OK);
+    CHECK(out.bundle_kind == STARSTRUCK_UPDATE_BUNDLE_SYSTEM);
+    CHECK(starstruck_update_manifest_check_definitions(&out, defs_file, 120, &version) == OK);
+    CHECK(version == 12345u);
+    m.entry_count = 5;
+    set_entry(&m.entries[4], STARSTRUCK_UPDATE_FILE_WRAITH_DEFINITIONS,
+              "wraith.defs", defs_file, 120);
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_DUPLICATE_NAME);
+    /* The name is reserved for the definitions file. */
+    base_manifest(&m);
+    set_entry(&m.entries[3], STARSTRUCK_UPDATE_FILE_SYSTEM,
+              STARSTRUCK_UPDATE_DEFINITIONS_NAME, defs_file, 120);
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_NAME);
+    /* No definitions in the bundle. */
+    base_manifest(&m);
+    size = build(&m, bytes, trusted_secret);
+    CHECK(starstruck_update_manifest_verify(bytes, size, &c, &out) == OK);
+    CHECK(starstruck_update_manifest_check_definitions(&out, defs_file, 120, NULL) ==
+          STARSTRUCK_UPDATE_MANIFEST_ERR_MISSING_FILE);
+    /* A definitions-only bundle is not a release: it has no kernel. */
+    defs_manifest(&m, 41);
+    m.bundle_kind = STARSTRUCK_UPDATE_BUNDLE_SYSTEM;
+    CHECK(verify_with(&m, &c) == STARSTRUCK_UPDATE_MANIFEST_ERR_ENTRY_COUNT);
+}
+
 int main(void)
 {
     size_t i;
@@ -691,6 +911,8 @@ int main(void)
     test_names();
     test_files();
     test_boot_manifest();
+    test_definitions_bundle();
+    test_definitions_file();
     test_random();
 
     if (failures != 0u) {

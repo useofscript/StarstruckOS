@@ -4,7 +4,7 @@
 
 /* Colours shared with Settings, the start menu and Explorer. */
 #define TASKMGR_INK 0x1B3A52U
-#define TASKMGR_MUTED 0x6A8399U
+#define TASKMGR_MUTED 0x4F6A80U /* as in Settings: readable small text */
 #define TASKMGR_ACCENT 0x2F7FC8U
 #define TASKMGR_PANE 0xC8E2F0U
 #define TASKMGR_FILL 0x3A8EDBU
@@ -28,6 +28,7 @@ void starstruck_taskmgr_init(struct starstruck_taskmgr_state *state)
         return;
     state->tab = STARSTRUCK_TASKMGR_TAB_APPS;
     state->selected_app = 0U;
+    state->first_row = 0U;
     state->history_count = 0U;
     state->history_next = 0U;
     for (i = 0U; i < STARSTRUCK_TASKMGR_HISTORY; ++i)
@@ -118,6 +119,15 @@ static uint32_t app_on_row(const struct starstruck_taskmgr_info *info,
     return 0U;
 }
 
+static uint32_t open_count(const struct starstruck_taskmgr_info *info)
+{
+    uint32_t app, count = 0U;
+    for (app = 1U; app <= STARSTRUCK_DESKTOP_APP_LAST; ++app)
+        if (app_open(info, app))
+            ++count;
+    return count;
+}
+
 /* How many list rows fit above the system line and the button. */
 static uint32_t visible_rows(uint32_t height)
 {
@@ -126,6 +136,36 @@ static uint32_t visible_rows(uint32_t height)
         return 0U;
     return (bottom - (uint32_t)STARSTRUCK_TASKMGR_ROW_Y) /
         (uint32_t)STARSTRUCK_TASKMGR_ROW_STEP;
+}
+
+/* The furthest the list can scroll, so its last row sits at the bottom. */
+static uint32_t max_first_row(const struct starstruck_taskmgr_info *info,
+                              uint32_t height)
+{
+    uint32_t count = open_count(info), rows = visible_rows(height);
+    return count > rows ? count - rows : 0U;
+}
+
+/* Up (0) or down (1) scroll button, relative to the body. */
+static int32_t scroll_x(uint32_t width, uint32_t which)
+{
+    int32_t down = (int32_t)width - 12 - (int32_t)STARSTRUCK_TASKMGR_SCROLL_WIDTH;
+    return which == 0U ? down - 4 - (int32_t)STARSTRUCK_TASKMGR_SCROLL_WIDTH : down;
+}
+
+static void draw_scroll_button(struct starstruck_renderer2d *renderer,
+                               int32_t x, int32_t y, int down, int enabled)
+{
+    int32_t i;
+    starstruck_renderer2d_round_rect(renderer, x, y, STARSTRUCK_TASKMGR_SCROLL_WIDTH,
+        STARSTRUCK_TASKMGR_SCROLL_HEIGHT, 5U, 0xFFFFFFU, enabled ? 235U : 120U);
+    /* A small solid arrow, made of shrinking rows. */
+    for (i = 0; i < 4; ++i) {
+        uint32_t span = (uint32_t)(7 - 2 * i);
+        int32_t ay = down ? y + 4 + i : y + 9 - i;
+        starstruck_renderer2d_fill(renderer, x + 7 + i, ay, span, 1U,
+            enabled ? TASKMGR_ACCENT : TASKMGR_DISABLED);
+    }
 }
 
 static void button_origin(uint32_t width, uint32_t height, int32_t *x, int32_t *y)
@@ -157,7 +197,7 @@ static void draw_apps(struct starstruck_renderer2d *renderer,
                       const struct starstruck_taskmgr_info *info)
 {
     char text[80];
-    uint32_t length, row, rows = visible_rows(height), shown = 0U;
+    uint32_t length, row, rows = visible_rows(height), shown = 0U, first;
     int32_t status_x = x + (int32_t)width - 150;
     int32_t bx, by;
     int selected_open;
@@ -167,8 +207,17 @@ static void draw_apps(struct starstruck_renderer2d *renderer,
     starstruck_renderer2d_blend(renderer, x + 8, y + 53, width - 16U, 1U,
         0x9FC3DCU, 140U);
 
+    first = state->first_row;
+    if (first > max_first_row(info, height))
+        first = max_first_row(info, height);
+    if (open_count(info) > rows) {
+        draw_scroll_button(renderer, x + scroll_x(width, 0U),
+            y + STARSTRUCK_TASKMGR_SCROLL_Y, 0, first > 0U);
+        draw_scroll_button(renderer, x + scroll_x(width, 1U),
+            y + STARSTRUCK_TASKMGR_SCROLL_Y, 1, first < max_first_row(info, height));
+    }
     for (row = 0U; row < rows; ++row) {
-        uint32_t app = app_on_row(info, row);
+        uint32_t app = app_on_row(info, first + row);
         int32_t row_y = y + STARSTRUCK_TASKMGR_ROW_Y +
             (int32_t)row * STARSTRUCK_TASKMGR_ROW_STEP;
         const char *status;
@@ -263,7 +312,9 @@ static void draw_performance(struct starstruck_renderer2d *renderer,
     }
     starstruck_renderer2d_text(renderer, gx, gy + (int32_t)graph_height + 6,
         "60 seconds ago", TASKMGR_MUTED, 1U);
-    starstruck_renderer2d_text(renderer, gx + (int32_t)graph_width - 18,
+    /* Right-aligned by its measured width so the word is never cut. */
+    starstruck_renderer2d_text(renderer, gx + (int32_t)graph_width -
+        (int32_t)starstruck_renderer2d_text_width("Now", 1U) - 2,
         gy + (int32_t)graph_height + 6, "Now", TASKMGR_MUTED, 1U);
 
     length = append_text(text, sizeof(text), 0U, "Up for ");
@@ -341,6 +392,27 @@ int starstruck_taskmgr_click(
     if (state->tab != STARSTRUCK_TASKMGR_TAB_APPS)
         return STARSTRUCK_TASKMGR_CLICK_NONE;
 
+    if (open_count(info) > visible_rows(height)) {
+        uint32_t which, limit = max_first_row(info, height);
+        if (state->first_row > limit)
+            state->first_row = (uint8_t)limit;
+        for (which = 0U; which < 2U; ++which) {
+            if (inside(x, y, scroll_x(width, which) - 2, STARSTRUCK_TASKMGR_SCROLL_Y - 3,
+                       STARSTRUCK_TASKMGR_SCROLL_WIDTH + 4U,
+                       STARSTRUCK_TASKMGR_SCROLL_HEIGHT + 6U)) {
+                if (which == 0U && state->first_row > 0U)
+                    --state->first_row;
+                else if (which == 1U && state->first_row < limit)
+                    ++state->first_row;
+                else
+                    return STARSTRUCK_TASKMGR_CLICK_NONE;
+                return STARSTRUCK_TASKMGR_CLICK_REDRAW;
+            }
+        }
+    } else {
+        state->first_row = 0U;
+    }
+
     button_origin(width, height, &bx, &by);
     if (inside(x, y, bx, by, STARSTRUCK_TASKMGR_BUTTON_WIDTH,
                STARSTRUCK_TASKMGR_BUTTON_HEIGHT)) {
@@ -360,7 +432,7 @@ int starstruck_taskmgr_click(
             (uint32_t)(y - STARSTRUCK_TASKMGR_ROW_Y) %
                 (uint32_t)STARSTRUCK_TASKMGR_ROW_STEP >= STARSTRUCK_TASKMGR_ROW_HEIGHT)
             return STARSTRUCK_TASKMGR_CLICK_NONE;
-        app = app_on_row(info, row);
+        app = app_on_row(info, (uint32_t)state->first_row + row);
         if (app == 0U || app == state->selected_app)
             return STARSTRUCK_TASKMGR_CLICK_NONE;
         state->selected_app = (uint8_t)app;

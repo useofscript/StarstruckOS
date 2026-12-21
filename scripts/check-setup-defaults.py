@@ -118,6 +118,7 @@ C_MIRRORS = {
     "LOCATION_SERVICES": "kernel/x86_64/settings_app.c (Privacy page)",
     "DIAGNOSTIC_HISTORY_LOCAL": "kernel/x86_64/settings_app.c (Privacy page)",
     "CRASH_REPORT_UPLOAD": "kernel/x86_64/settings_app.c (Privacy page)",
+    "PASSWORD_REQUIRED": "kernel/x86_64/settings_app.c (Accounts page)",
     "UPDATE_CHECK": "kernel/x86_64/update_source.c (Updates page)",
     "UPDATE_AUTO_INSTALL": "kernel/x86_64/update_source.c (Updates page)",
     "UPDATE_RECOVERY_POINT": "kernel/x86_64/update_source.c (Updates page)",

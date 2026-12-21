@@ -55,13 +55,13 @@ One window, a list of pages on the left, the chosen page on the right.
 | Page | What it shows | Works today? |
 | --- | --- | --- |
 | System | OS name and version, memory installed and in use, screen size, uptime | Yes, from the kernel's memory counters and boot info |
-| Personalization | Glass effects (Full, Light, Plain), accent colour, wallpaper | Plain/Light/Full maps to the render tiers (desktop-glass.md step 8); the switch is shown, the tier change comes with step 8 |
+| Personalization | Glass level, accent colour, wallpaper | Built as a screen: Glass picks Normal or Low power (the render tiers in desktop-glass.md 3.4; Full glass waits for a graphics driver) and takes effect with desktop-glass.md step 8. Accent colour has six choices and Settings already uses it; the rest of the desktop can read it next. Wallpaper shows the built-in night aurora; picture files wait for an image decoder |
 | Privacy | Telemetry (none, fixed), crash report upload, location, network time, local diagnostic history and how many days it is kept | Shows the defaults; changes last until restart until settings can be saved (P1 storage) |
 | Fyxa | Fyxa on or off, and what it may do | Shows the defaults; the permission rules exist (`fyxa_grants.rs`), the screen waits for a settings store |
 | Updates | Current version, last check, check for updates, install, restore point before installing | Screen only, placeholder data (see 3.2) |
 | Security | Secure boot state, recovery (Sentinel) ready or not, last problem found, make a recovery point | Screen only, placeholder data (see 3.2) |
-| Accounts | Your local account name, password required, recovery code | Screen only until credentials exist (P3) |
-| Time and language | Time zone (UTC default), network time (off), keyboard layout | Shows the defaults |
+| Accounts | Your local account name, password required, recovery code, computer name | Built as a screen: the account name (as in the start menu), the "ask for a password" switch (on, as in setup defaults), recovery code (none yet) and the computer name (starstruck). Sign-in, passwords and recovery codes come with user accounts (P3); the page says so |
+| Time and language | Time zone (UTC default), network time (off), keyboard layout, the date and time | Built: pick from 18 fixed zones (no summer time yet); network time is the same switch as on Privacy; keyboard shows English (US) until the keyboard driver has more layouts. The date and time wait for the kernel to read the PC's clock (3.1 item 8). Choices last until restart |
 
 Opened from the fifth taskbar icon (the grey one) and, once it has links,
 the start menu's right column.
@@ -242,6 +242,10 @@ What is still missing, to pass to Kernel core:
 6. **Kernel heap counters** (bytes in use and free) for the memory graph.
 7. **A build identity string** (version and build id) for Settings >
    System, the same one the crash record uses.
+8. **The PC's clock** (the real-time clock chip, read at boot and kept
+   up by the timer), as UTC seconds, so Settings > Time and language and a
+   taskbar clock can show the date and time in the chosen zone. Network
+   time stays off unless the owner turns it on.
 
 ### 3.2 From Security and recovery (for the Updates and Security pages)
 
@@ -315,7 +319,7 @@ the real thing in one line of `kernel.c`.
    Ctrl+Shift+Esc opens it from anywhere. CPU use waits for idle ticks
    from Kernel core (3.1). A start menu link follows separately.
 4. Done: Updates and Security pages, on clearly marked placeholder data.
-5. Accounts, Fyxa, Time and language pages.
+5. Accounts, Fyxa, Time and language pages. Time and language, Accounts and Personalization: done.
 6. Calculator and Notepad: done.
 7. File Explorer improvements, one at a time.
 8. Sound (2.6): the audio interface with the placeholder and the audio

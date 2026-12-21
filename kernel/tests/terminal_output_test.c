@@ -70,14 +70,17 @@ int main(void)
 
     starstruck_terminal_output_clear(&output);
     assert(output.count == 0U);
-    for (i = 0U; i < 10U; ++i) {
-        char digit = (char)('0' + i);
-        assert(starstruck_terminal_output_write(&output, &digit, 1U));
+    /* Two lines more than the ring holds: the oldest two drop off. */
+    for (i = 0U; i < STARSTRUCK_TERMINAL_OUTPUT_LINES + 2U; ++i) {
+        char letter = (char)('A' + i);
+        assert(starstruck_terminal_output_write(&output, &letter, 1U));
         assert(starstruck_terminal_output_write(&output, "\n", 1U));
     }
     assert(output.count == STARSTRUCK_TERMINAL_OUTPUT_LINES);
-    assert(strcmp(starstruck_terminal_output_line(&output, 0U), "2") == 0);
-    assert(strcmp(starstruck_terminal_output_line(&output, 7U), "9") == 0);
+    assert(starstruck_terminal_output_line(&output, 0U)[0] == 'C');
+    assert(starstruck_terminal_output_line(&output,
+        STARSTRUCK_TERMINAL_OUTPUT_LINES - 1U)[0] ==
+        (char)('A' + STARSTRUCK_TERMINAL_OUTPUT_LINES + 1U));
     assert(!starstruck_terminal_output_write(0, "x", 1U));
     assert(!starstruck_terminal_output_write(&output, 0, 1U));
     assert(!starstruck_terminal_output_write(

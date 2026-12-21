@@ -62,6 +62,13 @@ struct starstruck_settings_state {
     uint8_t privacy[STARSTRUCK_SETTINGS_PRIVACY_COUNT];
     /* Days the local diagnostic history is kept once turned on (default 14). */
     uint8_t diagnostic_history_days;
+    /* Index into the Time and language page's zone list (UTC at boot). */
+    uint8_t time_zone;
+    /* Accounts: ask for a password at sign-in (PASSWORD_REQUIRED=1). */
+    uint8_t password_required;
+    /* Personalization: glass level and accent colour (indexes). */
+    uint8_t glass;
+    uint8_t accent;
     /* Set once anything was changed, so the page can say it is not saved. */
     uint8_t changed;
 };
@@ -96,6 +103,36 @@ int starstruck_settings_click(
 /* Show a page (the sound menu's Advanced link opens Sound). 1 if valid. */
 int starstruck_settings_show_page(struct starstruck_settings_state *state,
                                   uint32_t page);
+
+/*
+ * Time and language. Zones are fixed offsets from UTC for now (no summer
+ * time); the clock that uses them waits for the kernel to read the PC's
+ * clock chip (builtin-apps.md 3.1).
+ */
+#define STARSTRUCK_SETTINGS_TIME_ZONE_COUNT 18U
+#define STARSTRUCK_SETTINGS_TIME_ZONE_UTC 7U
+/* The zone's name, such as "UTC+01:00 Berlin, Paris"; "" if out of range. */
+const char *starstruck_settings_time_zone_name(uint32_t zone);
+/* The zone's offset from UTC in minutes (New York is -300). */
+int32_t starstruck_settings_time_zone_offset(uint32_t zone);
+
+/*
+ * Personalization. Glass levels follow the render tiers in
+ * docs/architecture/desktop-glass.md 3.4; "Full glass" needs a graphics
+ * driver with blending, so it is not offered yet. The desktop can read
+ * the choice from the state's glass field once tiers exist (desktop-glass.md
+ * step 8); Settings itself already uses the accent colour.
+ */
+enum starstruck_settings_glass_level {
+    STARSTRUCK_SETTINGS_GLASS_NORMAL = 0,
+    STARSTRUCK_SETTINGS_GLASS_LOW_POWER,
+    STARSTRUCK_SETTINGS_GLASS_COUNT
+};
+#define STARSTRUCK_SETTINGS_ACCENT_COUNT 6U
+const char *starstruck_settings_glass_name(uint32_t glass);
+const char *starstruck_settings_accent_name(uint32_t accent);
+/* The accent's colour as 0xRRGGBB; the default sky blue if out of range. */
+uint32_t starstruck_settings_accent_rgb(uint32_t accent);
 
 /* Short helpers the draw code and the tests share. */
 const char *starstruck_settings_page_name(uint32_t page);
