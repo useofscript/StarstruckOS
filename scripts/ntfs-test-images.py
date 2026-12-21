@@ -116,9 +116,13 @@ def make_fragmented(outdir, scratch):
         "--label", name, image)
     mount = os.path.join(scratch, "mnt")
     os.makedirs(mount, exist_ok=True)
-    options = f"uid={os.getuid()},gid={os.getgid()},umask=022,allow_other"
+    # no_detach keeps the driver in the foreground, so waiting for it after
+    # unmounting means its last writes have reached the image.
+    options = f"uid={os.getuid()},gid={os.getgid()},umask=022,allow_other,no_detach"
     driver = subprocess.Popen(
-        ["sudo", "-n", "ntfs-3g", "-f", "-o", options, image, mount], env=ENV
+        ["sudo", "-n", "ntfs-3g", "-o", options, image, mount],
+        env=ENV,
+        stdout=subprocess.DEVNULL,
     )
     for _ in range(100):
         if os.path.ismount(mount):
