@@ -12,7 +12,12 @@ so a test can check the reader against an independent writer:
 For each image NAME it writes OUTDIR/NAME.img and OUTDIR/NAME.txt. The
 manifest's first line says what to expect: `read`, `inline` (some small
 files and folders are stored inside their inode, which the reader refuses),
-or `refuse ERROR` (mounting must fail with that error). Then comes one line
+or `refuse ERROR` (mounting must fail with that error). `read replayed`
+means the volume needs recovery and the listing is what it holds once its
+journal is replayed; the journals are written with debugfs's `jo`, `jw`
+and `jc` (journal open, write and close), which add transactions without
+replaying them, and e2fsck is run on a copy to check that Linux's replay
+gives the same files. Then comes one line
 per folder (`dir`, a tab, its path) and per file (its size in bytes, a tab,
 its path), with paths relative to the root. Every file's bytes come from its
 name (see `contents`), so the test can check them without a copy. The kernel
@@ -45,12 +50,18 @@ BASIC_FILES = [
 ]
 
 
+JOURNAL_MAGIC = bytes([0xC0, 0x3B, 0x39, 0x98])
+
+
 def contents(name, size):
     """The bytes of a test file: a pattern seeded from its UTF-8 name."""
     seed = sum(name.encode()) % 251
     data = bytearray((seed + i * 7 + (i >> 8)) & 0xFF for i in range(size))
     if name.startswith("sparse") and size > 2 * 4096:
         data[4096 : size - 4096] = bytes(size - 2 * 4096)
+    if name.startswith("journal magic") and size >= 4:
+        # Starts like a journal block, so the journal must escape it.
+        data[:4] = JOURNAL_MAGIC
     return bytes(data)
 
 
@@ -105,7 +116,9 @@ def make(outdir, name, size, mkfs_args, files, expect="read", after=None):
         listed = list(files)
         if after:
             listed = after(image, tree, listed)
-        if not expect.startswith("refuse"):
+        # A volume that needs recovery is not checked read-only: e2fsck
+        # would report the changes still in its journal.
+        if not expect.startswith("refuse") and after is not needs_recovery and "replayed" not in expect:
             run("e2fsck", "-fn", image)
         with open(os.path.join(outdir, name + ".txt"), "w", encoding="utf-8") as manifest:
             manifest.write(expect + "\n")
@@ -167,6 +180,161 @@ def check_meta_bg(image, tree, listed):
 def needs_recovery(image, tree, listed):
     debugfs(image, "feature needs_recovery")
     return listed
+
+
+def block_size(image):
+    stats = debugfs(image, "stats")
+    return int(stats.split("Block size:")[1].split()[0])
+
+
+def changed_blocks(old_image, new_image, size):
+    """Block numbers and new contents of the blocks that differ."""
+    found = []
+    with open(old_image, "rb") as old, open(new_image, "rb") as new:
+        number = 0
+        while True:
+            a = old.read(size)
+            b = new.read(size)
+            if not a:
+                return found
+            if a != b:
+                found.append((number, b))
+            number += 1
+
+
+def change_files(image, tree, listed, stage):
+    """Change the files on `image` with debugfs, as stage `stage` of a
+    volume's life; return the new listing."""
+    listed = list(listed)
+    commands = []
+
+    def add(path, size):
+        source = os.path.join(tree, f"stage{stage}-" + os.path.basename(path))
+        with open(source, "wb") as out:
+            out.write(contents(os.path.basename(path), size))
+        commands.append(f'write "{source}" "/{path}"')
+        listed.append((path, size))
+
+    if stage == 1:
+        commands.append('rm "/one.txt"')
+        listed = [entry for entry in listed if entry[0] != "one.txt"]
+        add("folder/added later.txt", 7000)
+        add("journal magic.bin", 4096 + 10)
+    elif stage == 2:
+        commands.append('rm "/tiny.txt"')
+        listed = [entry for entry in listed if entry[0] != "tiny.txt"]
+        add("second stage.txt", 3000)
+    else:
+        add("never committed.txt", 500)
+    debugfs(image, *commands)
+    return listed
+
+
+def journal(image, transactions, checksums):
+    """Write `transactions` into the journal of `image` without replaying
+    them. Each is (blocks, revoked block numbers, committed); `blocks` is a
+    list of (block number, new contents)."""
+    with tempfile.TemporaryDirectory() as scratch:
+        commands = ["jo -c" if checksums else "jo"]
+        for i, (blocks, revoked, committed) in enumerate(transactions):
+            data = os.path.join(scratch, f"t{i}")
+            with open(data, "wb") as out:
+                for _, block in blocks:
+                    out.write(block)
+            command = "jw"
+            if blocks:
+                command += " -b " + ",".join(str(number) for number, _ in blocks)
+            if revoked:
+                command += " -r " + ",".join(str(number) for number in revoked)
+            if not committed:
+                command += " -c"
+            commands.append(f"{command} {data}")
+        commands.append("jc")
+        debugfs(image, *commands)
+    stats = debugfs(image, "stats")
+    if "needs_recovery" not in stats:
+        sys.exit(f"{image} does not need recovery after writing its journal")
+
+
+def replayed_by_e2fsck(image, listed):
+    """Replay a copy of `image` with e2fsck and check that it then holds
+    exactly the files in `listed`."""
+    with tempfile.TemporaryDirectory() as scratch:
+        copy = os.path.join(scratch, "copy.img")
+        shutil.copyfile(image, copy)
+        result = subprocess.run(["e2fsck", "-fy", copy], capture_output=True, text=True)
+        if result.returncode not in (0, 1):
+            sys.exit(f"e2fsck could not replay {image}:\n{result.stdout}{result.stderr}")
+        run("e2fsck", "-fn", copy)
+        out = os.path.join(scratch, "out")
+        for path, size in listed:
+            debugfs(copy, f'dump "/{path}" "{out}"')
+            with open(out, "rb") as dumped:
+                if dumped.read() != contents(os.path.basename(path), size):
+                    sys.exit(f"{image}: after e2fsck, /{path} is not as expected")
+
+
+def replay(stages, committed, revoke_all=False, checksums=True, damage=False):
+    """An `after` hook: change the files in `stages` steps, journal each
+    step as one transaction (the first `committed` of them committed), and
+    leave the volume as it was before the first step. The listing is what
+    the volume holds once the journal is replayed."""
+
+    def hook(image, tree, listed):
+        size = block_size(image)
+        with tempfile.TemporaryDirectory() as scratch:
+            previous = os.path.join(scratch, "stage0.img")
+            shutil.copyfile(image, previous)
+            transactions = []
+            expected = listed
+            for stage in range(1, stages + 1):
+                current = os.path.join(scratch, f"stage{stage}.img")
+                shutil.copyfile(previous, current)
+                listed = change_files(current, tree, listed, stage)
+                blocks = changed_blocks(previous, current, size)
+                is_committed = stage <= committed
+                transactions.append((blocks, [], is_committed))
+                if is_committed:
+                    expected = listed
+                previous = current
+            if revoke_all:
+                revoked = sorted({number for blocks, _, _ in transactions for number, _ in blocks})
+                transactions.append(([], revoked, True))
+                expected = None
+        journal(image, transactions, checksums)
+        if expected is None:
+            expected = original
+        if damage:
+            corrupt_first_descriptor(image)
+        else:
+            replayed_by_e2fsck(image, expected)
+        return expected
+
+    original = None
+
+    def keep_original(image, tree, listed):
+        nonlocal original
+        original = list(listed)
+        return hook(image, tree, listed)
+
+    return keep_original
+
+
+def corrupt_first_descriptor(image):
+    """Flip a bit in the first descriptor block of the journal, inside a
+    committed transaction, so its checksum fails."""
+    dump = debugfs(image, "logdump")
+    marker = "(descriptor block) at block "
+    if marker not in dump:
+        sys.exit("no descriptor block in the journal")
+    log_block = int(dump.split(marker)[1].split()[0])
+    physical = int(debugfs(image, f"bmap <8> {log_block}").split()[-1])
+    size = block_size(image)
+    with open(image, "r+b") as disk:
+        disk.seek(physical * size + 20)
+        byte = disk.read(1)
+        disk.seek(physical * size + 20)
+        disk.write(bytes([byte[0] ^ 0x10]))
 
 
 def main():
@@ -241,15 +409,54 @@ def main():
     # Small files and folders stored inside their inode.
     make(outdir, "ext4-inline", 32 * MIB, ["-t", "ext4", "-O", "inline_data"], BASIC_FILES, expect="inline")
 
-    # A journal that still has to be replayed.
+    # Marked as needing recovery, but with an empty journal: nothing to
+    # replay.
     make(
         outdir,
-        "ext4-recovery",
+        "ext4-recovery-empty",
         32 * MIB,
         ["-t", "ext4"],
         BASIC_FILES[:3],
-        expect="refuse NeedsCheck",
         after=needs_recovery,
+    )
+
+    # Journals with changes Linux had committed but not yet written to
+    # their places: replayed in memory. Two committed steps and one that
+    # never committed, so the reader must stop before the last.
+    for name, mkfs_args, checksums in [
+        ("ext4-replay", ["-t", "ext4"], True),
+        ("ext4-replay-1k", ["-t", "ext4", "-b", "1024"], True),
+        ("ext4-replay-nocsum", ["-t", "ext4", "-O", "^metadata_csum,^64bit"], False),
+        ("ext3-replay", ["-t", "ext3"], False),
+    ]:
+        make(
+            outdir,
+            name,
+            32 * MIB,
+            mkfs_args,
+            BASIC_FILES,
+            expect="read replayed",
+            after=replay(stages=3, committed=2, checksums=checksums),
+        )
+    # Every journaled block revoked again: the volume as it was.
+    make(
+        outdir,
+        "ext4-replay-revoked",
+        32 * MIB,
+        ["-t", "ext4"],
+        BASIC_FILES,
+        expect="read replayed",
+        after=replay(stages=1, committed=1, revoke_all=True),
+    )
+    # A committed descriptor block that fails its checksum.
+    make(
+        outdir,
+        "ext4-replay-damaged",
+        32 * MIB,
+        ["-t", "ext4"],
+        BASIC_FILES,
+        expect="refuse NeedsCheck",
+        after=replay(stages=1, committed=1, damage=True),
     )
 
 

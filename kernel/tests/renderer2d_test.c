@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <string.h>
 #include <stdint.h>
 #include "renderer2d.h"
 #include "desktop_layout.h"
@@ -1009,6 +1010,67 @@ int main(void)
         /* Teal tile inside it (Task Manager), not the wallpaper. */
         cx = l6.dock[5].x + 5; cy = l6.dock[5].y + 24;
         assert(six[cy * 640 + cx] != five[cy * 640 + cx]);
+    }
+
+    /*
+     * A taskbar button's name label: it appears above the button under
+     * the pointer, stays inside the taskbar's redraw area, and redrawing
+     * only that area to show it matches a full redraw.
+     */
+    {
+        static uint32_t plain[640U * 400U], part[640U * 400U], full[640U * 400U];
+        struct starstruck_framebuffer_info tfb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_renderer2d rp, rq, rf;
+        struct starstruck_desktop_layout tl;
+        struct starstruck_desktop_rect area;
+        uint32_t i, changed = 0U;
+        tfb.width = 640U; tfb.height = 400U; tfb.pixels_per_scanline = 640U;
+        tfb.byte_size = sizeof(plain);
+        assert(starstruck_renderer2d_init(&rp, plain, sizeof(plain), &tfb));
+        assert(starstruck_renderer2d_init(&rq, part, sizeof(part), &tfb));
+        assert(starstruck_renderer2d_init(&rf, full, sizeof(full), &tfb));
+        assert(starstruck_desktop_layout_init(&tl, 640U, 400U));
+        assert(starstruck_desktop_taskbar_damage(&tl, &area));
+        assert(strcmp(starstruck_renderer2d_app_name(6U), "Task Manager") == 0);
+        assert(starstruck_renderer2d_app_name(0U)[0] == '\0');
+        assert(starstruck_renderer2d_app_name(9U)[0] == '\0');
+        starstruck_renderer2d_desktop_taskbar_hover(&rp, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_renderer2d_desktop_taskbar_hover(&rq, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        /* No button, no label. */
+        starstruck_renderer2d_taskbar_tooltip(&rq, &tl, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_renderer2d_taskbar_tooltip(&rq, &tl, 5U);
+        starstruck_renderer2d_taskbar_tooltip(&rq, 0, 2U);
+        for (i = 0U; i < 640U * 400U; ++i) assert(part[i] == plain[i]);
+        /* Pointer on the Terminal button: redraw only the taskbar area. */
+        starstruck_renderer2d_set_clip(&rq, area.x, area.y, area.width, area.height);
+        starstruck_renderer2d_desktop_taskbar_hover(&rq, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, 2U);
+        starstruck_renderer2d_taskbar_tooltip(&rq, &tl, 2U);
+        starstruck_renderer2d_clear_clip(&rq);
+        starstruck_renderer2d_desktop_taskbar_hover(&rf, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, 2U);
+        starstruck_renderer2d_taskbar_tooltip(&rf, &tl, 2U);
+        for (i = 0U; i < 640U * 400U; ++i) {
+            int32_t px = (int32_t)(i % 640U), py = (int32_t)(i / 640U);
+            assert(part[i] == full[i]);
+            if (full[i] != plain[i]) {
+                ++changed;
+                assert(px >= area.x && py >= area.y);
+                assert(px < area.x + (int32_t)area.width);
+                assert(py < area.y + (int32_t)area.height);
+            }
+        }
+        assert(changed != 0U);
+        /* The label itself: dark, above the glass, over the button. */
+        {
+            int32_t cx = tl.dock[2].x + 16;
+            int32_t cy = tl.shelf.y - (int32_t)STARSTRUCK_DESKTOP_TOOLTIP_GAP -
+                (int32_t)STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT + 3;
+            assert((full[cy * 640 + cx] & 0xFFU) < 0x60U);
+            assert(full[cy * 640 + cx] != plain[cy * 640 + cx]);
+        }
     }
 
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);

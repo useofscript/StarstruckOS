@@ -29,4 +29,15 @@ awk -v d="$duration" 'BEGIN { exit !(d >= 4.9 && d <= 5.1) }' || {
   echo "Official startup sound must be approximately five seconds (got $duration)." >&2
   exit 1
 }
+# The kernel's small copy of the startup theme (audio/boot/startup.ssbs).
+# When it no longer matches the theme, print its new contents so it can be
+# updated without installing the audio tools.
+python3 "$ROOT/scripts/encode-boot-sound.py" "$THEME/startup/starstruckos-startup.wav" \
+  "$ROOT/build/boot-sound.ssbs"
+if ! cmp -s "$ROOT/build/boot-sound.ssbs" "$ROOT/audio/boot/startup.ssbs"; then
+  echo "::warning::audio/boot/startup.ssbs does not match the startup theme. Its new contents follow as base64 between the BOOT SOUND lines; decode them with base64 -d into audio/boot/startup.ssbs."
+  echo "BEGIN BOOT SOUND BASE64"
+  base64 "$ROOT/build/boot-sound.ssbs"
+  echo "END BOOT SOUND BASE64"
+fi
 echo "StarstruckOS audio generation, event inventory, formats, and scripts passed."
