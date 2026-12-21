@@ -55,11 +55,20 @@
 //! not grow with the file. Back references, chunk lengths and output size
 //! are all checked; anything out of range is [`FsError::Corrupt`].
 //!
-//! Refused as [`FsError::Unsupported`] rather than misread: encrypted (EFS)
-//! files, compression on clusters over 4 KiB or with another unit size
-//! (Windows writes neither), and files with reparse points (symbolic links,
-//! junctions, and Windows' system-compressed files). Such files are still
-//! listed.
+//! Symbolic links and junctions (folder links), and the symbolic links WSL
+//! makes, are returned as [`NodeKind::Symlink`] and followed by lookups
+//! through the shared resolver in [`super::fs`], so they can never lead off
+//! this volume: `..` stops at the root, and an absolute Windows target such
+//! as `\??\C:\Users\me` is taken from this volume's root (`/Users/me`),
+//! since the drive letter it names is not known here. Links to a network
+//! share or to another volume by its GUID are not followed.
+//!
+//! Refused as [`FsError::Unsupported`] rather than misread, and still
+//! listed: encrypted (EFS) files, compression on clusters over 4 KiB or
+//! with another unit size (Windows writes neither), and files with other
+//! reparse points (OneDrive files not downloaded, Windows "compact" files,
+//! deduplicated files). [`NtfsFileSystem::special`] says which, with a
+//! plain-words description, so the desktop can tell the user why.
 //!
 //! The volume's dirty flag is reported ([`NtfsFileSystem::is_dirty`]) but
 //! does not stop reading. The journal (`$LogFile`) is not replayed, and the
@@ -69,7 +78,7 @@ use core::cmp::Ordering;
 
 use super::block::BlockDevice;
 use super::fs::{
-    DirCursor, DirEntry, FileSystem, FsError, MAX_NAME_LEN, MAX_PATH_DEPTH, Node, NodeKind,
+    DirCursor, DirEntry, FileSystem, FsError, MAX_LINK_PATH, MAX_NAME_LEN, Node, NodeKind,
 };
 
 const BLOCK_SIZE: usize = 512;
@@ -156,6 +165,79 @@ const LIST_NAME_UNITS: usize = 6;
 const LIST_NAME_OFFSET: usize = 7;
 const LIST_START_VCN: usize = 8;
 const LIST_REFERENCE: usize = 16;
+
+// Reparse point tags (the first four bytes of `$REPARSE_POINT`).
+const REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
+/// A junction, or a mount point for another volume.
+const REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+/// A symbolic link made by the Windows Subsystem for Linux.
+const REPARSE_TAG_LX_SYMLINK: u32 = 0xA000_001D;
+/// Windows' "compact" system compression.
+const REPARSE_TAG_WOF: u32 = 0x8000_0017;
+const REPARSE_TAG_DEDUP: u32 = 0x8000_0013;
+/// OneDrive and other cloud files, with a sub-type in bits 12..16.
+const REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+const REPARSE_TAG_CLOUD_MASK: u32 = 0xFFFF_0FFF;
+/// A symbolic link's target is relative to the link's folder.
+const SYMLINK_FLAG_RELATIVE: u32 = 1;
+const REPARSE_HEADER_LEN: u64 = 8;
+/// `\??\`, the prefix of a Windows link's absolute target.
+const NT_PREFIX: [u16; 4] = [0x5C, 0x3F, 0x3F, 0x5C];
+
+/// What kind of special file or folder an NTFS node is, so the desktop can
+/// say why a file cannot be opened, or show a link as a link.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NtfsSpecial {
+    /// An ordinary file or folder.
+    None,
+    /// A Windows symbolic link, followed by lookups.
+    SymbolicLink,
+    /// A junction (a link to a folder), followed by lookups.
+    Junction,
+    /// A symbolic link made by the Windows Subsystem for Linux, followed by
+    /// lookups.
+    LinuxLink,
+    /// A link or junction whose target is on another drive or a network
+    /// share, or has a name this reader cannot show, so it is not followed.
+    LinkElsewhere,
+    /// Encrypted by Windows (EFS): it can only be read on the Windows
+    /// account that encrypted it.
+    Encrypted,
+    /// Compressed by Windows' "compact" system compression.
+    SystemCompressed,
+    /// A OneDrive (or other cloud) file that is not downloaded.
+    CloudFile,
+    /// Kept in Windows Server's deduplication store.
+    Deduplicated,
+    /// Another kind of reparse point, with its tag.
+    Other(u32),
+}
+
+impl NtfsSpecial {
+    /// A short plain-words description for the user.
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::None => "ordinary file",
+            Self::SymbolicLink => "shortcut (symbolic link)",
+            Self::Junction => "folder shortcut (junction)",
+            Self::LinuxLink => "Linux shortcut (WSL symbolic link)",
+            Self::LinkElsewhere => "shortcut to another drive or a network share",
+            Self::Encrypted => "encrypted by Windows (EFS), can only be opened in Windows",
+            Self::SystemCompressed => "compressed by Windows (compact), cannot be opened yet",
+            Self::CloudFile => "cloud file that is not downloaded, open it in Windows first",
+            Self::Deduplicated => "deduplicated by Windows Server, cannot be opened",
+            Self::Other(_) => "special Windows file, cannot be opened",
+        }
+    }
+}
+
+/// What a reparse point turned out to be.
+enum Reparse {
+    /// A link to follow: its kind and the target's length in bytes.
+    Link(NtfsSpecial, usize),
+    /// Anything else.
+    Not(NtfsSpecial),
+}
 
 /// A mounted, read-only NTFS volume.
 pub struct NtfsFileSystem<D: BlockDevice> {
@@ -1769,6 +1851,28 @@ impl<D: BlockDevice> NtfsFileSystem<D> {
         self.version
     }
 
+    /// What kind of special file or folder `node` is: a link, or a file
+    /// this reader refuses (encrypted, cloud, system-compressed), so the
+    /// desktop can say why in plain words.
+    pub fn special(&mut self, node: &Node) -> Result<NtfsSpecial, FsError> {
+        let mut buf = [0u8; MAX_RECORD_SIZE];
+        let record_size = self.vol.record_size;
+        let record = self.vol.record(node.id, &mut buf[..record_size])?;
+        if record.has(AT_REPARSE_POINT)? {
+            return Ok(match self.vol.reparse(&record, node.id, None)? {
+                Some(Reparse::Link(kind, _) | Reparse::Not(kind)) => kind,
+                None => NtfsSpecial::None,
+            });
+        }
+        if record.flags & RECORD_IS_DIRECTORY == 0
+            && let Some(stream) = self.vol.stream(&record, node.id, AT_DATA, &[])?
+            && stream.flags() & ATTR_ENCRYPTED != 0
+        {
+            return Ok(NtfsSpecial::Encrypted);
+        }
+        Ok(NtfsSpecial::None)
+    }
+
     pub fn into_device(self) -> D {
         self.vol.device
     }
@@ -1872,6 +1976,15 @@ impl<D: BlockDevice> NtfsFileSystem<D> {
         let mut buf = [0u8; MAX_RECORD_SIZE];
         let record_size = self.vol.record_size;
         let record = self.vol.record(reference, &mut buf[..record_size])?;
+        if record.has(AT_REPARSE_POINT)?
+            && let Some(Reparse::Link(_, len)) = self.vol.reparse(&record, reference, None)?
+        {
+            return Ok(Node {
+                kind: NodeKind::Symlink,
+                size: len as u64,
+                id: reference,
+            });
+        }
         if record.flags & RECORD_IS_DIRECTORY != 0 {
             return Ok(Node {
                 kind: NodeKind::Directory,
@@ -1952,6 +2065,208 @@ impl<D: BlockDevice> NtfsFileSystem<D> {
 }
 
 impl<D: BlockDevice> Volume<D> {
+    /// Read the reparse point of the file whose base record is `record`
+    /// (file reference `base`), if it has one. For a link this reader
+    /// follows, the target is written into `out` when given, as a path on
+    /// this volume: `\` becomes `/`, and an absolute Windows target such
+    /// as `\??\C:\Users` becomes `/Users`.
+    fn reparse(
+        &mut self,
+        record: &Record<'_>,
+        base: u64,
+        out: Option<&mut [u8]>,
+    ) -> Result<Option<Reparse>, FsError> {
+        let Some(stream) = self.stream(record, base, AT_REPARSE_POINT, &[])? else {
+            return Ok(None);
+        };
+        let size = stream.size();
+        let mut header = [0u8; REPARSE_HEADER_LEN as usize];
+        if size < REPARSE_HEADER_LEN {
+            return Err(FsError::Corrupt);
+        }
+        self.read_stream(&stream, 0, &mut header)?;
+        let tag = le_u32(&header, 0);
+        let data_len = u64::from(le_u16(&header, 4));
+        let data_end = REPARSE_HEADER_LEN + data_len;
+        if data_end > size {
+            return Err(FsError::Corrupt);
+        }
+        let (kind, fields, relative) = match tag {
+            REPARSE_TAG_SYMLINK => {
+                let mut fields = [0u8; 12];
+                if data_len < 12 {
+                    return Err(FsError::Corrupt);
+                }
+                self.read_stream(&stream, REPARSE_HEADER_LEN, &mut fields)?;
+                let relative = le_u32(&fields, 8) & SYMLINK_FLAG_RELATIVE != 0;
+                (NtfsSpecial::SymbolicLink, fields, relative)
+            }
+            REPARSE_TAG_MOUNT_POINT => {
+                let mut fields = [0u8; 12];
+                if data_len < 8 {
+                    return Err(FsError::Corrupt);
+                }
+                self.read_stream(&stream, REPARSE_HEADER_LEN, &mut fields[..8])?;
+                (NtfsSpecial::Junction, fields, false)
+            }
+            REPARSE_TAG_LX_SYMLINK => {
+                return self.linux_link(&stream, data_end, out);
+            }
+            REPARSE_TAG_WOF => return Ok(Some(Reparse::Not(NtfsSpecial::SystemCompressed))),
+            REPARSE_TAG_DEDUP => return Ok(Some(Reparse::Not(NtfsSpecial::Deduplicated))),
+            _ if tag & REPARSE_TAG_CLOUD_MASK == REPARSE_TAG_CLOUD => {
+                return Ok(Some(Reparse::Not(NtfsSpecial::CloudFile)));
+            }
+            _ => return Ok(Some(Reparse::Not(NtfsSpecial::Other(tag)))),
+        };
+        // The names follow the fixed fields: 12 bytes for a symbolic
+        // link (which adds flags), 8 for a junction.
+        let names = REPARSE_HEADER_LEN + if kind == NtfsSpecial::Junction { 8 } else { 12 };
+        let offset = u64::from(le_u16(&fields, 0));
+        let len = u64::from(le_u16(&fields, 2));
+        let start = names + offset;
+        if len % 2 != 0 || start + len > data_end {
+            return Err(FsError::Corrupt);
+        }
+        Ok(Some(
+            match self.windows_target(&stream, start, (len / 2) as usize, relative, out)? {
+                Some(target) => Reparse::Link(kind, target),
+                None => Reparse::Not(NtfsSpecial::LinkElsewhere),
+            },
+        ))
+    }
+
+    /// A WSL symbolic link: a version number (2), then the target in
+    /// UTF-8, as Linux wrote it.
+    fn linux_link(
+        &mut self,
+        stream: &Stream<'_>,
+        data_end: u64,
+        out: Option<&mut [u8]>,
+    ) -> Result<Option<Reparse>, FsError> {
+        let start = REPARSE_HEADER_LEN + 4;
+        if data_end < start {
+            return Err(FsError::Corrupt);
+        }
+        let mut version = [0u8; 4];
+        self.read_stream(stream, REPARSE_HEADER_LEN, &mut version)?;
+        let len = (data_end - start) as usize;
+        if u32::from_le_bytes(version) != 2 || len == 0 || len > MAX_LINK_PATH {
+            return Ok(Some(Reparse::Not(NtfsSpecial::LinkElsewhere)));
+        }
+        let mut target = [0u8; MAX_LINK_PATH];
+        let target = &mut target[..len];
+        self.read_stream(stream, start, target)?;
+        if target.contains(&0) {
+            return Err(FsError::Corrupt);
+        }
+        if let Some(out) = out {
+            out.get_mut(..len)
+                .ok_or(FsError::InvalidPath)?
+                .copy_from_slice(target);
+        }
+        Ok(Some(Reparse::Link(NtfsSpecial::LinuxLink, len)))
+    }
+
+    /// Turn a Windows link target (`units` UTF-16 units of `stream` from
+    /// byte `start`) into a path on this volume, written into `out` when
+    /// given. Returns its length in UTF-8, or `None` when it cannot be
+    /// followed here: a target on a network share or a volume named by
+    /// its GUID, a drive-relative one (`C:foo`), or one with a name this
+    /// reader cannot show.
+    ///
+    /// An absolute target names a drive letter, which this volume may not
+    /// have now; it is taken as a path from this volume's root, so a link
+    /// never leads off the volume.
+    fn windows_target(
+        &mut self,
+        stream: &Stream<'_>,
+        start: u64,
+        units: usize,
+        relative: bool,
+        mut out: Option<&mut [u8]>,
+    ) -> Result<Option<usize>, FsError> {
+        let mut head = [0u16; 7];
+        let head_len = units.min(head.len());
+        for (index, unit) in head[..head_len].iter_mut().enumerate() {
+            let mut raw = [0u8; 2];
+            self.read_stream(stream, start + 2 * index as u64, &mut raw)?;
+            *unit = u16::from_le_bytes(raw);
+        }
+        let head = &head[..head_len];
+        let is_drive = |at: usize| {
+            head.get(at)
+                .is_some_and(|&unit| (u16::from(b'A')..=u16::from(b'Z')).contains(&(unit & !0x20)))
+                && head.get(at + 1) == Some(&u16::from(b':'))
+                && head.get(at + 2).is_none_or(|&unit| unit == 0x5C)
+        };
+        let skip = if head.starts_with(&NT_PREFIX) {
+            if !is_drive(4) {
+                return Ok(None);
+            }
+            6
+        } else if relative {
+            0
+        } else if is_drive(0) {
+            2
+        } else if head.first() == Some(&0x5C) && head.get(1) != Some(&0x5C) {
+            0
+        } else {
+            return Ok(None);
+        };
+        let mut len = 0;
+        let mut put = |bytes: &[u8], out: &mut Option<&mut [u8]>| -> Result<bool, FsError> {
+            if len + bytes.len() > MAX_LINK_PATH {
+                return Ok(false);
+            }
+            if let Some(out) = out.as_deref_mut() {
+                out.get_mut(len..len + bytes.len())
+                    .ok_or(FsError::InvalidPath)?
+                    .copy_from_slice(bytes);
+            }
+            len += bytes.len();
+            Ok(true)
+        };
+        if skip == units {
+            // The root of the drive.
+            return Ok(if put(b"/", &mut out)? {
+                Some(len)
+            } else {
+                None
+            });
+        }
+        let mut high: Option<u16> = None;
+        for index in skip..units {
+            let mut raw = [0u8; 2];
+            self.read_stream(stream, start + 2 * index as u64, &mut raw)?;
+            let unit = u16::from_le_bytes(raw);
+            let ch = match (high.take(), unit) {
+                (None, 0xD800..=0xDBFF) => {
+                    high = Some(unit);
+                    continue;
+                }
+                (Some(first), 0xDC00..=0xDFFF) => char::from_u32(
+                    0x10000 + ((u32::from(first) - 0xD800) << 10) + (u32::from(unit) - 0xDC00),
+                ),
+                (None, 0x5C) => Some('/'),
+                (None, 0) => return Err(FsError::Corrupt),
+                (None, _) => char::from_u32(u32::from(unit)),
+                (Some(_), _) => None,
+            };
+            let Some(ch) = ch else {
+                return Ok(None);
+            };
+            let mut utf8 = [0u8; 4];
+            if !put(ch.encode_utf8(&mut utf8).as_bytes(), &mut out)? {
+                return Ok(None);
+            }
+        }
+        if high.is_some() || len == 0 {
+            return Ok(None);
+        }
+        Ok(Some(len))
+    }
+
     /// The run list and size of a metadata file's unnamed `$DATA`, which
     /// must be plain, have no holes, be fully initialized and fit in `N`
     /// runs.
@@ -2064,28 +2379,28 @@ impl<D: BlockDevice> FileSystem for NtfsFileSystem<D> {
         }
     }
 
-    /// Like the default, but each step descends the directory's B-tree
-    /// instead of reading every entry.
-    fn lookup(&mut self, path: &[u8]) -> Result<Node, FsError> {
-        let mut node = self.root();
-        let mut depth = 0;
-        for part in path.split(|&byte| byte == b'/') {
-            if part.is_empty() || part == b"." {
-                continue;
-            }
-            if part == b".." || part.len() > MAX_NAME_LEN {
-                return Err(FsError::InvalidPath);
-            }
-            depth += 1;
-            if depth > MAX_PATH_DEPTH {
-                return Err(FsError::PathTooDeep);
-            }
-            if node.kind != NodeKind::Directory {
-                return Err(FsError::NotADirectory);
-            }
-            node = self.find_in_dir(&node, part)?;
+    /// Descends the directory's B-tree instead of reading every entry,
+    /// comparing names through the whole `$UpCase` table.
+    fn find_child(&mut self, dir: &Node, name: &[u8]) -> Result<Node, FsError> {
+        self.find_in_dir(dir, name)
+    }
+
+    /// Windows symbolic links and junctions, and WSL symbolic links. A
+    /// Windows target is given with `/` for `\`, and an absolute one from
+    /// this volume's root (see [`NtfsSpecial`]).
+    fn read_link(&mut self, link: &Node, buffer: &mut [u8]) -> Result<usize, FsError> {
+        if link.kind != NodeKind::Symlink {
+            return Err(FsError::Unsupported);
         }
-        Ok(node)
+        let len = usize::try_from(link.size).map_err(|_| FsError::InvalidPath)?;
+        let out = buffer.get_mut(..len).ok_or(FsError::InvalidPath)?;
+        let mut buf = [0u8; MAX_RECORD_SIZE];
+        let record_size = self.vol.record_size;
+        let record = self.vol.record(link.id, &mut buf[..record_size])?;
+        match self.vol.reparse(&record, link.id, Some(out))? {
+            Some(Reparse::Link(_, read)) if read == len => Ok(len),
+            _ => Err(FsError::Corrupt),
+        }
     }
 }
 
@@ -2356,6 +2671,52 @@ pub(crate) mod tests {
 
     fn utf16(name: &str) -> Vec<u16> {
         name.encode_utf16().collect()
+    }
+
+    /// A `$REPARSE_POINT` value: tag, data length, reserved, data.
+    fn reparse_value(tag: u32, data: &[u8]) -> Vec<u8> {
+        let mut out = tag.to_le_bytes().to_vec();
+        out.extend((data.len() as u16).to_le_bytes());
+        out.extend([0, 0]);
+        out.extend(data);
+        out
+    }
+
+    /// A Windows symbolic link (`flags` given) or junction (`None`) to
+    /// `target` (UTF-16 units), shown as `print`.
+    fn link_value(target: &[u16], print: &str, flags: Option<u32>) -> Vec<u8> {
+        let print = utf16(print);
+        let mut data = Vec::new();
+        data.extend(0u16.to_le_bytes());
+        data.extend(((target.len() * 2) as u16).to_le_bytes());
+        data.extend(((target.len() * 2) as u16).to_le_bytes());
+        data.extend(((print.len() * 2) as u16).to_le_bytes());
+        let tag = match flags {
+            Some(flags) => {
+                data.extend(flags.to_le_bytes());
+                REPARSE_TAG_SYMLINK
+            }
+            None => REPARSE_TAG_MOUNT_POINT,
+        };
+        for unit in target.iter().chain(&print) {
+            data.extend(unit.to_le_bytes());
+        }
+        reparse_value(tag, &data)
+    }
+
+    fn symlink(target: &str, relative: bool) -> Vec<u8> {
+        let flags = u32::from(relative) * SYMLINK_FLAG_RELATIVE;
+        link_value(&utf16(target), target, Some(flags))
+    }
+
+    fn junction(target: &str) -> Vec<u8> {
+        link_value(&utf16(target), target, None)
+    }
+
+    fn wsl_link(target: &str) -> Vec<u8> {
+        let mut data = 2u32.to_le_bytes().to_vec();
+        data.extend(target.bytes());
+        reparse_value(REPARSE_TAG_LX_SYMLINK, &data)
     }
 
     /// The up-case mapping the test images use. Armenian sits past the part
@@ -3196,6 +3557,24 @@ pub(crate) mod tests {
             self.dirs.insert(number, Vec::new());
             let reference = self.reference(number);
             self.add_child(parent, reference, utf16(name), 3, 0, true);
+            number
+        }
+
+        /// Add a file (or, when `dir`, a folder) with a reparse point
+        /// holding `value` and no data.
+        fn add_reparse(&mut self, parent: u64, name: &str, value: Vec<u8>, dir: bool) -> u64 {
+            let number = if dir {
+                self.add_dir(parent, name)
+            } else {
+                self.add_file(parent, name, b"")
+            };
+            let spec = self.records.get_mut(&number).unwrap();
+            spec.attrs.retain(|attr| attr.kind != AT_DATA);
+            spec.attrs.push(AttrSpec::resident(AT_REPARSE_POINT, value));
+            if !dir {
+                // What the index lists, as Windows lists a cloud file's size.
+                self.dirs.get_mut(&parent).unwrap().last_mut().unwrap().size = 10;
+            }
             number
         }
 
@@ -4492,6 +4871,188 @@ pub(crate) mod tests {
         assert_eq!(fs.read(&node, 4096, &mut out), Err(FsError::Corrupt));
     }
 
+    /// /docs/readme.txt and /docs/sub/deep.txt, and links to them.
+    fn linked() -> Image {
+        let mut image = Image::new();
+        let docs = image.add_dir(ROOT, "docs");
+        image.add_file(docs, "readme.txt", b"read me");
+        let sub = image.add_dir(docs, "sub");
+        image.add_file(sub, "deep.txt", b"deep down");
+        image.add_reparse(ROOT, "relative", symlink("docs\\readme.txt", true), false);
+        image.add_reparse(
+            ROOT,
+            "absolute",
+            symlink("\\??\\C:\\DOCS\\README.TXT", false),
+            false,
+        );
+        image.add_reparse(ROOT, "rooted", symlink("\\docs\\readme.txt", false), false);
+        image.add_reparse(ROOT, "drive", symlink("E:\\docs", false), true);
+        image.add_reparse(ROOT, "junction", junction("\\??\\D:\\docs"), true);
+        image.add_reparse(ROOT, "whole drive", junction("\\??\\C:\\"), true);
+        image.add_reparse(sub, "up", symlink("..\\readme.txt", true), false);
+        image.add_reparse(
+            sub,
+            "escape",
+            symlink("..\\..\\..\\..\\docs\\readme.txt", true),
+            false,
+        );
+        image.add_reparse(ROOT, "wsl", wsl_link("docs/sub/deep.txt"), false);
+        image.add_reparse(ROOT, "loop a", symlink("loop b", true), false);
+        image.add_reparse(ROOT, "loop b", symlink("loop a", true), false);
+        image.add_reparse(ROOT, "nowhere", symlink("missing.txt", true), false);
+        image
+    }
+
+    #[test]
+    fn follows_symbolic_links_and_junctions() {
+        let mut fs = linked().mount();
+        for path in [
+            "/relative",
+            "/absolute",
+            "/rooted",
+            "/drive/readme.txt",
+            "/junction/readme.txt",
+            "/whole drive/docs/readme.txt",
+            "/docs/sub/up",
+            "/docs/sub/escape",
+            "/junction/sub/up",
+        ] {
+            assert_eq!(read_all(&mut fs, path.as_bytes()), b"read me", "{path}");
+        }
+        assert_eq!(read_all(&mut fs, b"/wsl"), b"deep down");
+        assert_eq!(read_all(&mut fs, b"/JUNCTION/Sub/DEEP.txt"), b"deep down");
+
+        let link = fs.lookup_link(b"/absolute").unwrap();
+        assert_eq!(link.kind, NodeKind::Symlink);
+        let mut target = [0u8; 64];
+        let len = fs.read_link(&link, &mut target).unwrap();
+        assert_eq!(&target[..len], b"/DOCS/README.TXT");
+        assert_eq!(
+            fs.read_link(&link, &mut target[..3]),
+            Err(FsError::InvalidPath)
+        );
+        let junction = fs.lookup_link(b"/junction").unwrap();
+        let len = fs.read_link(&junction, &mut target).unwrap();
+        assert_eq!(&target[..len], b"/docs");
+        let mut cursor = DirCursor::default();
+        assert_eq!(
+            fs.read_dir(&junction, &mut cursor),
+            Err(FsError::NotADirectory)
+        );
+
+        let listed = list(&mut fs, b"/");
+        let kind_of = |name: &str| listed.iter().find(|entry| entry.0 == name).unwrap().1.kind;
+        assert_eq!(kind_of("junction"), NodeKind::Symlink);
+        assert_eq!(kind_of("docs"), NodeKind::Directory);
+
+        assert_eq!(fs.lookup(b"/loop a"), Err(FsError::PathTooDeep));
+        assert_eq!(fs.lookup(b"/nowhere"), Err(FsError::NotFound));
+        assert_eq!(fs.lookup(b"/docs/../relative"), Err(FsError::InvalidPath));
+
+        for (path, special) in [
+            ("/relative", NtfsSpecial::SymbolicLink),
+            ("/junction", NtfsSpecial::Junction),
+            ("/wsl", NtfsSpecial::LinuxLink),
+            ("/docs", NtfsSpecial::None),
+            ("/docs/readme.txt", NtfsSpecial::None),
+        ] {
+            let node = fs.lookup_link(path.as_bytes()).unwrap();
+            assert_eq!(fs.special(&node), Ok(special), "{path}");
+        }
+    }
+
+    #[test]
+    fn reports_special_files_it_cannot_open() {
+        let mut image = Image::new();
+        image.add_reparse(
+            ROOT,
+            "share",
+            symlink("\\??\\UNC\\server\\share", false),
+            false,
+        );
+        image.add_reparse(ROOT, "volume", junction("\\??\\Volume{1234}\\"), true);
+        image.add_reparse(ROOT, "drive relative", symlink("C:docs", false), false);
+        image.add_reparse(ROOT, "network", symlink("\\\\server\\share", false), false);
+        let half = [0x61, 0xD800, 0x62];
+        image.add_reparse(ROOT, "bad name", link_value(&half, "x", Some(1)), false);
+        // 342 three-byte characters: 1026 bytes once in UTF-8.
+        let long = utf16(&"日".repeat(342));
+        image.add_reparse(ROOT, "too long", link_value(&long, "x", Some(1)), false);
+        image.add_reparse(ROOT, "cloud", reparse_value(0x9000_601A, &[1, 2, 3]), false);
+        image.add_reparse(
+            ROOT,
+            "compact",
+            reparse_value(REPARSE_TAG_WOF, &[0; 16]),
+            false,
+        );
+        image.add_reparse(
+            ROOT,
+            "dedup",
+            reparse_value(REPARSE_TAG_DEDUP, &[0; 8]),
+            false,
+        );
+        image.add_reparse(ROOT, "alias", reparse_value(0x8000_001B, &[0; 8]), false);
+        let stream = image.store(&pattern(5000, 1), false);
+        image.add_stream(ROOT, "secret.bin", stream, ATTR_ENCRYPTED);
+        let mut fs = image.mount();
+        for (name, special) in [
+            ("share", NtfsSpecial::LinkElsewhere),
+            ("volume", NtfsSpecial::LinkElsewhere),
+            ("drive relative", NtfsSpecial::LinkElsewhere),
+            ("network", NtfsSpecial::LinkElsewhere),
+            ("bad name", NtfsSpecial::LinkElsewhere),
+            ("too long", NtfsSpecial::LinkElsewhere),
+            ("cloud", NtfsSpecial::CloudFile),
+            ("compact", NtfsSpecial::SystemCompressed),
+            ("dedup", NtfsSpecial::Deduplicated),
+            ("alias", NtfsSpecial::Other(0x8000_001B)),
+            ("secret.bin", NtfsSpecial::Encrypted),
+        ] {
+            let path = std::format!("/{name}");
+            let node = fs.lookup(path.as_bytes()).unwrap();
+            assert_ne!(node.kind, NodeKind::Symlink, "{name}");
+            assert_eq!(fs.special(&node), Ok(special), "{name}");
+            if node.kind == NodeKind::File {
+                assert_eq!(
+                    read_err(&mut fs, path.as_bytes()),
+                    Some(FsError::Unsupported),
+                    "{name}"
+                );
+            }
+            assert!(!special.describe().is_empty());
+        }
+    }
+
+    #[test]
+    fn refuses_damaged_reparse_points() {
+        let mut short_fields = symlink("a", true);
+        put_u16(&mut short_fields, 4, 10);
+        short_fields.truncate(18);
+        let mut past = symlink("abc", true);
+        put_u16(&mut past, 8 + 2, 40);
+        let mut odd = symlink("abc", true);
+        put_u16(&mut odd, 8 + 2, 3);
+        let cases = [
+            ("too short", vec![0x0C, 0, 0, 0xA0]),
+            ("data past the value", {
+                let mut value = symlink("abc", true);
+                put_u16(&mut value, 4, 200);
+                value
+            }),
+            ("link fields cut short", short_fields),
+            ("a name past the data", past),
+            ("half a character", odd),
+            ("a NUL in the target", symlink("a\0b", true)),
+            ("a NUL in a WSL target", wsl_link("a\0b")),
+        ];
+        for (what, value) in cases {
+            let mut image = Image::new();
+            image.add_reparse(ROOT, "bad", value, false);
+            let mut fs = image.mount();
+            assert_eq!(fs.lookup(b"/bad"), Err(FsError::Corrupt), "{what}");
+        }
+    }
+
     #[test]
     fn refuses_files_it_cannot_read_but_still_lists_them() {
         let mut image = sample();
@@ -4694,20 +5255,46 @@ pub(crate) mod tests {
             let manifest = std::fs::read_to_string(path.with_extension("txt")).unwrap();
             let mut fs = NtfsFileSystem::mount(Disk::new(std::fs::read(&path).unwrap()))
                 .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
-            let mut expected: Vec<(String, u64)> = manifest
-                .lines()
-                .map(|line| {
+            let mut expected: Vec<(String, u64)> = Vec::new();
+            let mut links: Vec<(String, String)> = Vec::new();
+            for line in manifest.lines() {
+                if let Some(link) = line.strip_prefix("link\t") {
+                    let (name, leads) = link.split_once('\t').unwrap();
+                    links.push((String::from(name), String::from(leads)));
+                } else {
                     let (size, name) = line.split_once('\t').unwrap();
-                    (String::from(name), size.parse().unwrap())
-                })
+                    expected.push((String::from(name), size.parse().unwrap()));
+                }
+            }
+            let entries = list(&mut fs, b"/");
+            let mut listed: Vec<(String, u64)> = entries
+                .iter()
+                .filter(|(_, node)| node.kind == NodeKind::File)
+                .map(|(name, node)| (name.clone(), node.size))
                 .collect();
-            let mut listed: Vec<(String, u64)> = list(&mut fs, b"/")
-                .into_iter()
-                .map(|(name, node)| (name, node.size))
+            let mut listed_links: Vec<&String> = entries
+                .iter()
+                .filter(|(_, node)| node.kind == NodeKind::Symlink)
+                .map(|(name, _)| name)
                 .collect();
             expected.sort();
             listed.sort();
             assert_eq!(listed, expected, "{}", path.display());
+            let mut link_names: Vec<&String> = links.iter().map(|(name, _)| name).collect();
+            link_names.sort();
+            listed_links.sort();
+            assert_eq!(listed_links, link_names, "{}", path.display());
+            for (name, leads) in &links {
+                let link = std::format!("/{name}");
+                let target = std::format!("/{leads}");
+                let found = fs.lookup(target.as_bytes()).unwrap();
+                assert_eq!(fs.lookup(link.as_bytes()).unwrap(), found, "{name}");
+                if found.kind == NodeKind::File {
+                    let file = target.rsplit('/').next().unwrap();
+                    let data = read_all(&mut fs, link.as_bytes());
+                    assert!(data == script_contents(file, found.size as usize), "{name}");
+                }
+            }
             for (name, size) in &expected {
                 let path_name = std::format!("/{name}");
                 let data = read_all(&mut fs, path_name.as_bytes());

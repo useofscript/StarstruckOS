@@ -152,6 +152,17 @@ pub trait FileSystem {
         Err(FsError::Unsupported)
     }
 
+    /// Find the entry called `name` in directory `dir`. [`lookup`] calls
+    /// this for each step of a path. By default it reads the directory's
+    /// entries until one matches through [`name_matches`]; formats with an
+    /// index (a B-tree or a hash) override it to go straight to the name.
+    ///
+    /// [`lookup`]: Self::lookup
+    /// [`name_matches`]: Self::name_matches
+    fn find_child(&mut self, dir: &Node, name: &[u8]) -> Result<Node, FsError> {
+        find_entry(self, dir, name)
+    }
+
     /// Whether a stored name matches a name being looked up. Exact by
     /// default; formats with case-insensitive names override it.
     fn name_matches(&self, stored: &[u8], wanted: &[u8]) -> bool {
@@ -246,7 +257,7 @@ fn resolve<F: FileSystem + ?Sized>(
         if node.kind != NodeKind::Directory {
             return Err(FsError::NotADirectory);
         }
-        let child = find_entry(fs, &node, part)?;
+        let child = fs.find_child(&node, part)?;
         if child.kind != NodeKind::Symlink || (!more && !follow_last) {
             parents[depth] = node;
             depth += 1;
