@@ -113,6 +113,63 @@ cp "$WORK/boot-old.manifest" "$WORK/swapped-bm/boot.manifest"
 expect_fail verify-swapped-boot-manifest "manifest: boot.manifest" \
     verify swapped-bm --installed 95 --now "$NOW"
 
+# --- Fyxa WRAITH definitions bundles (docs/security/WRAITH.md §5) ---
+# defs FILE VERSION: a definitions file with a valid "SSWD" header and some
+# body bytes (the full table check is WRAITH's own, in rust/wraith).
+defs() {
+    python3 -c '
+import struct, sys
+path, version = sys.argv[1], int(sys.argv[2])
+body = bytes((i * 7) & 0xFF for i in range(500))
+size = 64 + len(body)
+header = b"SSWD" + struct.pack("<HHQ", 1, 64, version) + bytes(32) + struct.pack("<I", size) + bytes(12)
+open(path, "wb").write(header + body)
+' "$1" "$2"
+}
+defs "$WORK/v41.defs" 41
+defs "$WORK/v40.defs" 40
+defs "$WORK/v0.defs" 0
+printf 'not definitions at all, just text that is long enough to be a header...' > "$WORK/text.defs"
+
+packdefs() {
+    out=$1; shift
+    "$TOOL" pack-definitions "$WORK/release.key" "$WORK/$out" --issued "$ISSUED" "$@"
+}
+expect_ok defs-pack-good packdefs defs41 --definitions "$WORK/v41.defs"
+for f in update.manifest wraith.defs; do
+    [ -f "$WORK/defs41/$f" ] || bad "defs-pack-good has $f"
+done
+[ "$(ls "$WORK/defs41" | wc -l)" -eq 2 ] || bad "defs bundle holds only two files"
+expect_fail defs-pack-not-sswd "no SSWD header" packdefs notsswd --definitions "$WORK/text.defs"
+expect_fail defs-pack-version-zero "version in the file is 0" packdefs v0 --definitions "$WORK/v0.defs"
+expect_fail defs-pack-missing "required" packdefs nodefs
+
+expect_ok defs-verify-good verify defs41 --definitions 40 --now "$NOW"
+expect_ok defs-verify-first verify defs41 --now "$NOW"
+expect_ok defs-verify-offline verify defs41 --definitions 40 --allow-stale
+expect_fail defs-verify-same "not newer" verify defs41 --definitions 41 --now "$NOW"
+expect_fail defs-verify-older "not newer" verify defs41 --definitions 900 --now "$NOW"
+expect_fail defs-verify-expired "expired" verify defs41 --now $((ISSUED + 31 * 86400))
+expect_fail defs-verify-other-key "not trusted" \
+    "$TOOL" verify-update "$WORK/other.pub" "$WORK/defs41" --now "$NOW"
+# Release rules do not apply to definitions.
+expect_ok defs-verify-ignores-release verify defs41 --installed 999 --minimum-svn 99 --now "$NOW"
+
+cp -r "$WORK/defs41" "$WORK/defs-tampered"
+printf 'x' | dd of="$WORK/defs-tampered/wraith.defs" bs=1 seek=300 conv=notrunc 2>/dev/null
+expect_fail defs-verify-tampered "manifest: wraith.defs" verify defs-tampered --now "$NOW"
+
+cp -r "$WORK/defs41" "$WORK/defs-swapped"
+cp "$WORK/v40.defs" "$WORK/defs-swapped/wraith.defs"
+expect_fail defs-verify-swapped-older "manifest: wraith.defs" verify defs-swapped --now "$NOW"
+
+# Shipped inside a whole release too.
+expect_ok defs-in-release pack withdefs --boot-manifest "$WORK/boot.manifest" \
+    --definitions "$WORK/v41.defs"
+expect_ok defs-in-release-verify verify withdefs --installed 95 --now "$NOW"
+expect_fail defs-in-release-bad "definitions file does not match" pack withbad \
+    --boot-manifest "$WORK/boot.manifest" --definitions "$WORK/text.defs"
+
 if [ "$failures" -ne 0 ]; then
     printf 'update pack tests: %d failed\n' "$failures" >&2
     exit 1

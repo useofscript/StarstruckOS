@@ -103,7 +103,8 @@ Limits: at most 262,144 hashes, 4,096 patterns, 65,536 names, 16 MiB in total. A
 ### 5.1 Delivery
 
 - **v1:** `wraith.defs` is an ordinary file (role `SYSTEM`) inside the signed base-system update bundle. The update manifest's Ed25519 signature and per-file SHA-512 (UPDATE_MANIFEST.md) already prove it came from the project and was not changed, and the updater checks all of that before writing anything. WRAITH adds **no** network code, **no** new key, and **no** new download path. Updates from a USB stick work the same way, so offline machines get definitions too.
-- **Later:** a small **definitions-only bundle** kind, so definitions can be updated between releases without a full system update. It reuses the same manifest format, keys, and checks; it needs the update manifest to accept a bundle that holds only a `wraith.defs` entry. That change is owned by this area.
+- **Between releases:** a small **definitions-only bundle** (update manifest kind 1), so definitions can be updated without a full system update. It reuses the same manifest format, keys and checks, and holds only `wraith.defs` (role 5). Its signed version must equal the version inside the file and be higher than the newest definitions already accepted. **Done** Dec 21, 2026: [UPDATE_MANIFEST.md](UPDATE_MANIFEST.md), made with `starstruck-boot-sign pack-definitions`.
+- In a full release, `wraith.defs` now has its own role (5) instead of plain `SYSTEM`, so WRAITH finds it by role.
 - **Install media** carry the definitions of their release, so WRAITH works from the first boot.
 
 ### 5.2 Loading
@@ -216,5 +217,6 @@ Each step is a small PR with host tests; steps 1 to 4 need nothing from other ar
 4a. Quarantine record format and masking. **Done** (`rust/wraith/src/quarantine.rs`).
 5. Whole-file scan function (hash + patterns in one pass) over a caller's reader, with the SHA-256 implementation passed in by the caller. **Done** (`rust/wraith/src/scan.rs`).
 5a. SHA-256 library decision added to CRYPTO_DECISION.md. **Done** (RustCrypto `sha2`, `rust/wraith/src/sha256.rs`).
-6. Definitions-only update bundle kind.
+6. Definitions-only update bundle kind. **Done** (update manifest kind 1, `pack-definitions`).
+6a. Loading rule from §5.2 and §5.3 as tested logic: accept a new file only if it is newer, keep the stored copy after a roll back.
 7. The WRAITH service and scanner worker, once processes, IPC, the broker and Storage exist.
