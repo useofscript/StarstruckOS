@@ -83,7 +83,9 @@ A plan is refused whole, and nothing runs, if any of these fail:
   it is the last step. The executor restarts after it, so nothing may come
   after it.
 
-Then the executor calls `check_targets` with its inventory. Each target must
+Then the executor calls `check_targets` with its inventory, and
+`sentinel_findings::check_plan` with Sentinel's findings: every step must be
+backed by a finding ([SENTINEL_FINDINGS.md](SENTINEL_FINDINGS.md)). Each target must
 exist and fit its kind: a slot that holds a working system, a cache Sentinel
 knows how to rebuild, a settings file with a checked copy, a driver version
 with a checked copy, a service that startup does not need, a known volume, or

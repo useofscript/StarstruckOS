@@ -11,6 +11,7 @@ pub mod kernel_stack;
 pub mod kernel_stack_backing;
 pub mod repair_journal;
 pub mod repair_plan;
+pub mod sentinel_findings;
 pub mod setup_ffi;
 pub mod setup_flow;
 pub mod setup_state;
