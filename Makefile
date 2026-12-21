@@ -1075,6 +1075,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 		-device virtio-blk-pci,drive=vblk1,disable-legacy=on \
 		-device ich9-intel-hda -device hda-duplex,audiodev=snd0,cad=0 -audiodev wav,id=snd0,path=$(BUILD)/hda-tone.wav \
 		-device hda-micro,audiodev=snd1,cad=1 -audiodev none,id=snd1 \
+		-fw_cfg name=opt/starstruck/selftest,string=1 \
 		-display none -serial none -monitor none -debugcon file:$(BUILD)/uefi-debug.log \
 		-global isa-debugcon.iobase=0xe9 -no-reboot -no-shutdown; result=$$?; set -e; \
 	if [ "$$result" -ne 124 ]; then cat $(BUILD)/uefi-debug.log; echo "QEMU UEFI run exited unexpectedly: $$result"; exit 1; fi
@@ -1103,6 +1104,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: HD Audio output: SPEAKERS (codec 1, pin [0-9]*)" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio speakers"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: HD Audio input: MICROPHONE (codec 1, pin [0-9]*)" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio microphone"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: HD Audio started; codecs: 2; outputs: 2; inputs: 2; kept on for volume control" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio start-up"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: QEMU test run: HD Audio boot self-checks on (test tone, microphone check)" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: the test run's self-check switch"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: HD Audio test tone played: 750 Hz, [0-9]* bytes from converter [0-9]* to pin [0-9]* in [0-9]* ms" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio test tone"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: HD Audio microphone check: recorded [0-9]* bytes from codec 1 pin 5 in [0-9]* ms; recording wiped, microphone off" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: HD Audio microphone check"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: sound menu lists HD Audio jacks: 4" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: sound menu lists the HD Audio jacks"; cat $(BUILD)/uefi-debug.log; exit 1; }

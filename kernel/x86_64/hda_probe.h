@@ -75,6 +75,15 @@ uint32_t starstruck_rust_hda_pci_probe(
  */
 #define STARSTRUCK_HDA_OPTION_MIC_CHECK 4U
 
+/*
+ * 1 only when the automated QEMU test run asked for the boot self-checks
+ * (QEMU's -fw_cfg name=opt/starstruck/selftest,string=1). Then, and only
+ * then, boot plays the test tone and runs the microphone check. A normal
+ * boot never opens the microphone. Always 0 on real hardware
+ * (rust/kernel/src/drivers/qemu_fw_cfg.rs).
+ */
+int starstruck_rust_qemu_self_test_requested(void);
+
 /* Whether an output was kept on (struct starstruck_hda_report.live.status). */
 #define STARSTRUCK_HDA_LIVE_NOT_ASKED 0U
 #define STARSTRUCK_HDA_LIVE_ON 1U
