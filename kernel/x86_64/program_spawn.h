@@ -35,6 +35,12 @@
 #define STARSTRUCK_X64_SPAWN_ENOMEM (-12)
 #define STARSTRUCK_X64_SPAWN_EINVAL (-22)
 
+/* Values of last_failure_step. */
+#define STARSTRUCK_X64_SPAWN_STEP_NONE 0U
+#define STARSTRUCK_X64_SPAWN_STEP_RECORD 1U
+#define STARSTRUCK_X64_SPAWN_STEP_ADDRESS_SPACE 2U
+#define STARSTRUCK_X64_SPAWN_STEP_LAUNCH 3U
+
 struct starstruck_x64_scheduler;
 struct starstruck_vmm;
 struct starstruck_pmm;
@@ -53,6 +59,9 @@ struct starstruck_x64_spawner {
     void *release_context;
     struct starstruck_x64_spawned_program
         *children[STARSTRUCK_X64_SPAWN_MAX_CHILDREN];
+    /* Where the last failed spawn stopped, for boot diagnostics. */
+    uint32_t last_failure_step;
+    int32_t last_launch_result;
     uint32_t initialized;
 };
 

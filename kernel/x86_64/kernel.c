@@ -4057,17 +4057,29 @@ static void run_spawn_smoke(void)
     uint32_t length = 0U;
     uint64_t task_id = 0U, reaped_id = 0U, status = 0U;
     unsigned int runs = 0U;
-    int32_t reaped;
+    int32_t reaped, spawned;
     size_t image_size = (size_t)(
         (uintptr_t)starstruck_spawn_smoke_image_end -
         (uintptr_t)starstruck_spawn_smoke_image_start);
 
     if (starstruck_rust_handle_table_init(kernel_table) != STARSTRUCK_HANDLE_OK ||
         starstruck_x64_channel_connect(&starstruck_channel_pool_state,
-            kernel_table, kernel_table, &mine, &theirs) != 0 ||
-        starstruck_x64_spawn(&starstruck_spawner_state,
-            starstruck_spawn_smoke_image_start, image_size,
-            kernel_table, &theirs, 1U, &task_id) != 0 ||
+            kernel_table, kernel_table, &mine, &theirs) != 0)
+        kernel_panic("unable to connect the spawn smoke channel");
+    spawned = starstruck_x64_spawn(&starstruck_spawner_state,
+        starstruck_spawn_smoke_image_start, image_size,
+        kernel_table, &theirs, 1U, &task_id);
+    if (spawned != 0) {
+        debug_write("STARSTRUCKOS: spawn failed: error -");
+        debug_write_u64((uint64_t)(-(int64_t)spawned));
+        debug_write(", step ");
+        debug_write_u64(starstruck_spawner_state.last_failure_step);
+        debug_write(", launch result ");
+        debug_write_u64((uint64_t)(uint32_t)starstruck_spawner_state.last_launch_result);
+        debug_write("\r\n");
+        kernel_panic("unable to spawn the smoke program");
+    }
+    if (
         /* The passed end left the kernel's table. */
         starstruck_rust_handle_table_validate(kernel_table) != 1 ||
         starstruck_rust_handle_describe(kernel_table, theirs,

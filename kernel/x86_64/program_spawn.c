@@ -103,6 +103,8 @@ int starstruck_x64_spawner_init(
     spawner->release_context = release_context;
     for (i = 0U; i < STARSTRUCK_X64_SPAWN_MAX_CHILDREN; ++i)
         spawner->children[i] = NULL;
+    spawner->last_failure_step = STARSTRUCK_X64_SPAWN_STEP_NONE;
+    spawner->last_launch_result = 0;
     spawner->initialized = 1U;
     return 1;
 }
@@ -169,18 +171,22 @@ int32_t starstruck_x64_spawn(
     if (slot == STARSTRUCK_X64_SPAWN_MAX_CHILDREN)
         return STARSTRUCK_X64_SPAWN_EAGAIN;
 
+    spawner->last_failure_step = STARSTRUCK_X64_SPAWN_STEP_RECORD;
     record = record_alloc(spawner);
     if (record == NULL)
         return STARSTRUCK_X64_SPAWN_ENOMEM;
+    spawner->last_failure_step = STARSTRUCK_X64_SPAWN_STEP_ADDRESS_SPACE;
     if (!starstruck_address_space_create(&record->space, spawner->kernel_vmm,
             spawner->pmm, STARSTRUCK_X64_SPAWN_TABLE_PAGES)) {
         (void)record_free(spawner, record);
         return STARSTRUCK_X64_SPAWN_ENOMEM;
     }
 
+    spawner->last_failure_step = STARSTRUCK_X64_SPAWN_STEP_LAUNCH;
     result = starstruck_x64_user_process_launch_elf(spawner->scheduler,
         &record->process, &record->handles, &record->space, image, image_size,
         NULL, 0U, NULL, 0U, 0x202U, moved, handle_count, &task_id);
+    spawner->last_launch_result = result;
     if (result != STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_OK) {
         if (result == STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_CLEANUP ||
             !starstruck_address_space_destroy(&record->space) ||
@@ -199,6 +205,7 @@ int32_t starstruck_x64_spawn(
 
     record->task_id = task_id;
     spawner->children[slot] = record;
+    spawner->last_failure_step = STARSTRUCK_X64_SPAWN_STEP_NONE;
     *task_id_out = task_id;
     return 0;
 }
