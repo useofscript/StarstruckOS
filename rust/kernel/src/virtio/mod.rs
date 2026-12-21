@@ -16,6 +16,7 @@ pub mod gpu;
 pub mod pci;
 pub mod queue;
 pub mod transport;
+pub mod user_data_ffi;
 
 pub use blk::{BlkError, BlkTransport, DmaRegion, VirtioBlk, VirtioBlockDevice};
 pub use pci::{

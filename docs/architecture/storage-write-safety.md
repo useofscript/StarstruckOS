@@ -109,6 +109,10 @@ Done so far (`storage/ext2.rs`, host-tested):
 
 Not done yet: writing to ext2 at boot.
 
+## User data store
+
+The desktop's saved state (files, notes and settings) is one file, `/STARSTRUCK/USERDATA.BIN`, on the FAT16 or FAT32 volume of a disk marked for user data (`storage/user_data.rs`). Every save replaces the whole file with `replace_file`, so the rules above give it one commit point: after a crash the file holds the complete previous save or the complete new one. The first save makes `/STARSTRUCK` (with `create_dir`) if needed and then the file (with `create_file`); a crash there leaves nothing saved or the complete save. Crash tests cover both cases at every crash point. A volume left dirty by a crash keeps its last save readable and refuses further saves (`NeedsCheck`), as "Volume state" requires.
+
 ## Planned pull requests
 
 1. `flush()` in the block contract, a recording crash-test device, and `VIRTIO_BLK_F_FLUSH` support in the virtio-blk driver.
