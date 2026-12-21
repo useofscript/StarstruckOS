@@ -96,8 +96,11 @@ once. Delete asks first: press Delete again or Enter. The status bar
 shows how many items there are, the last message, and Prev / "Page 1 of
 2" / Next only when there is more than one page.
 
-Next, in small steps: a right-click menu (Open, Rename, Delete), Back and
-Forward, and a breadcrumb path. Search waits for storage indexing to
+A right click on an item selects it and offers Open, Rename and Delete; on
+empty space it offers New folder and New file. The menu stays inside the
+window; a click elsewhere or any key closes it.
+
+Next, in small steps: Back and Forward, and a breadcrumb path. Search waits for storage indexing to
 exist. Names with spaces and bigger files wait for Storage.
 
 ### 2.4 Updates and Security screens

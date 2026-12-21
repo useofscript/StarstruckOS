@@ -41,6 +41,28 @@ enum starstruck_explorer_button {
     STARSTRUCK_EXPLORER_BUTTON_COUNT
 };
 
+/* What the right-click menu offers. */
+enum starstruck_explorer_menu_item {
+    STARSTRUCK_EXPLORER_MENU_OPEN = 0,
+    STARSTRUCK_EXPLORER_MENU_RENAME,
+    STARSTRUCK_EXPLORER_MENU_DELETE,
+    STARSTRUCK_EXPLORER_MENU_NEW_FOLDER,
+    STARSTRUCK_EXPLORER_MENU_NEW_FILE,
+    STARSTRUCK_EXPLORER_MENU_COUNT
+};
+
+#define STARSTRUCK_EXPLORER_MENU_WIDTH 132U
+#define STARSTRUCK_EXPLORER_MENU_ROW 22
+
+/* The right-click menu: on an item (Open, Rename, Delete) or on empty
+   space (New folder, New file). x and y are relative to the body. */
+struct starstruck_explorer_menu {
+    uint8_t open;
+    uint8_t on_item;
+    int16_t x;
+    int16_t y;
+};
+
 enum starstruck_explorer_hit_kind {
     STARSTRUCK_EXPLORER_HIT_NONE = 0,
     /* index: an enum starstruck_explorer_button */
@@ -50,7 +72,9 @@ enum starstruck_explorer_hit_kind {
     STARSTRUCK_EXPLORER_HIT_PREVIOUS_PAGE,
     STARSTRUCK_EXPLORER_HIT_NEXT_PAGE,
     /* index: 0 = This PC ("/"), N = the Nth top-level folder shown */
-    STARSTRUCK_EXPLORER_HIT_PLACE
+    STARSTRUCK_EXPLORER_HIT_PLACE,
+    /* index: an enum starstruck_explorer_menu_item */
+    STARSTRUCK_EXPLORER_HIT_MENU
 };
 
 struct starstruck_explorer_hit {
@@ -74,6 +98,7 @@ struct starstruck_explorer_view {
     /* 1: a rename waits for Enter or Esc. 2: a delete waits for Enter,
        Esc or a second press of Delete (the only button still live). */
     uint8_t busy;
+    struct starstruck_explorer_menu menu;
 };
 
 void starstruck_explorer_draw(
@@ -81,7 +106,20 @@ void starstruck_explorer_draw(
     int32_t x, int32_t y, uint32_t width, uint32_t height,
     const struct starstruck_explorer_view *view);
 
-/* What a left click at (x, y), relative to the body, lands on. */
+/*
+ * Open the right-click menu at (x, y) in a body of width x height, kept
+ * inside the body. on_item: the click was on an item (already selected).
+ */
+void starstruck_explorer_menu_open(struct starstruck_explorer_menu *menu,
+                                   uint32_t width, uint32_t height,
+                                   int32_t x, int32_t y, int on_item);
+
+/* The menu's items in order; returns how many (2 or 3). */
+uint32_t starstruck_explorer_menu_items(const struct starstruck_explorer_menu *menu,
+                                        uint8_t items[STARSTRUCK_EXPLORER_MENU_COUNT]);
+
+/* What a left click at (x, y), relative to the body, lands on. While the
+   menu is open only its rows answer; anywhere else is NONE (close it). */
 struct starstruck_explorer_hit starstruck_explorer_hit_test(
     const struct starstruck_explorer_view *view,
     uint32_t width, uint32_t height, int32_t x, int32_t y);
