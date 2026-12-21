@@ -50,9 +50,9 @@
 //! `compact` write) are decompressed as they are read: NTFS compresses in
 //! units of 16 clusters, each all holes, stored whole, or a run of chunks
 //! that each decompress to 4 KiB. A read decompresses only the chunks it
-//! covers, from a 512-byte window of compressed bytes into a one-chunk
-//! cache, so memory stays fixed and reading a file in small pieces does not
-//! decompress a chunk twice. Back references, chunk lengths and output size
+//! covers, from a 512-byte window of compressed bytes into one 4 KiB chunk
+//! buffer on the stack, so nothing is added to the mount and memory does
+//! not grow with the file. Back references, chunk lengths and output size
 //! are all checked; anything out of range is [`FsError::Corrupt`].
 //!
 //! Refused as [`FsError::Unsupported`] rather than misread: encrypted (EFS)
@@ -165,15 +165,6 @@ pub struct NtfsFileSystem<D: BlockDevice> {
     dirty: bool,
     version: (u8, u8),
     index: IndexCache,
-    chunk: ChunkCache,
-}
-
-/// The last LZNT1 chunk decompressed, so reading a compressed file a few
-/// bytes at a time does not decompress each chunk again.
-struct ChunkCache {
-    /// File reference and chunk number of `data`.
-    key: Option<(u64, u64)>,
-    data: [u8; LZNT1_CHUNK],
 }
 
 /// Compressed bytes being read from a stream, a window at a time.
@@ -1200,18 +1191,20 @@ impl<D: BlockDevice> Volume<D> {
         }
     }
 
-    /// Read bytes of an LZNT1-compressed stream. `key` names the stream in
-    /// `cache`.
+    /// Read bytes of an LZNT1-compressed stream.
     ///
     /// NTFS compresses a stream in units of 16 clusters. A unit is either
     /// all holes (zeros), stored whole (its last cluster is not a hole), or
     /// compressed: its first clusters hold LZNT1 chunks, each of which
     /// decompresses to 4 KiB, and the rest are holes.
+    ///
+    /// The chunk being decompressed lives in this function's frame, which
+    /// is kept out of [`FileSystem::read`] so reading an ordinary file
+    /// does not pay for it on the stack.
+    #[inline(never)]
     fn read_compressed(
         &mut self,
         stream: &Stream<'_>,
-        key: u64,
-        cache: &mut ChunkCache,
         offset: u64,
         out: &mut [u8],
     ) -> Result<(), FsError> {
@@ -1228,6 +1221,8 @@ impl<D: BlockDevice> Volume<D> {
             return Err(FsError::Corrupt);
         }
         let chunk_bytes = LZNT1_CHUNK as u64;
+        let mut decompressed = [0u8; LZNT1_CHUNK];
+        let mut held: Option<u64> = None;
         let mut done = 0;
         while done < out.len() {
             let position = offset + done as u64;
@@ -1242,8 +1237,8 @@ impl<D: BlockDevice> Volume<D> {
             }
             let piece = &mut piece[..from_disk];
             let chunk = position / chunk_bytes;
-            if cache.key == Some((key, chunk)) {
-                piece.copy_from_slice(&cache.data[within..within + from_disk]);
+            if held == Some(chunk) {
+                piece.copy_from_slice(&decompressed[within..within + from_disk]);
                 continue;
             }
             let unit = position >> unit_shift;
@@ -1253,12 +1248,11 @@ impl<D: BlockDevice> Volume<D> {
             } else if !self.is_hole(stream, first + (1 << COMPRESSION_UNIT_SHIFT) - 1)? {
                 self.read_raw(stream, position, piece)?;
             } else {
-                cache.key = None;
                 let unit_start = unit << unit_shift;
                 let index = (position - unit_start) / chunk_bytes;
-                self.decompress_chunk(stream, unit_start, unit_bytes, index, &mut cache.data)?;
-                cache.key = Some((key, chunk));
-                piece.copy_from_slice(&cache.data[within..within + from_disk]);
+                self.decompress_chunk(stream, unit_start, unit_bytes, index, &mut decompressed)?;
+                held = Some(chunk);
+                piece.copy_from_slice(&decompressed[within..within + from_disk]);
             }
         }
         Ok(())
@@ -1268,6 +1262,7 @@ impl<D: BlockDevice> Volume<D> {
     /// `unit_start` into `out`. Chunks are found by walking the chunk
     /// headers from the start of the unit; a zero header ends the unit, and
     /// the chunks after it (and the bytes a chunk does not fill) are zeros.
+    #[inline(never)]
     fn decompress_chunk(
         &mut self,
         stream: &Stream<'_>,
@@ -1761,10 +1756,6 @@ impl<D: BlockDevice> NtfsFileSystem<D> {
                 key: None,
                 data: [0; MAX_RECORD_SIZE],
             },
-            chunk: ChunkCache {
-                key: None,
-                data: [0; LZNT1_CHUNK],
-            },
         })
     }
 
@@ -2047,8 +2038,7 @@ impl<D: BlockDevice> FileSystem for NtfsFileSystem<D> {
             // uncompressed.
             self.vol.read_stream(&stream, offset, out)?;
         } else {
-            self.vol
-                .read_compressed(&stream, file.id, &mut self.chunk, offset, out)?;
+            self.vol.read_compressed(&stream, offset, out)?;
         }
         Ok(wanted)
     }
