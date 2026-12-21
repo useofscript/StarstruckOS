@@ -61,8 +61,14 @@ copied out of the caller's memory before the switch.
 `spawn` returns a process handle (kind 2, right `WAIT`) for the child.
 `process_wait(handle, status_out)` (system call 9) stores the child's exit
 status (a u64) and returns 0 once the child has ended, reaping it then if
-the kernel has not yet; while it runs it returns `-EAGAIN` (there is no
-sleeping wait yet, so a program yields and asks again). The status buffer
+the kernel has not yet. While the child runs, the caller sleeps: it asks to
+be woken (`starstruck_x64_spawn_object_watch`), blocks, and the kernel's
+reaper (`starstruck_x64_spawn_reap_exited`, run by the bootstrap loop) wakes
+it once the child is finished; it then looks the handle up again and reads
+the status. A sleeping program uses no processor time. Nothing else runs
+between the check and the sleep, because kernel code is never paused, so a
+child's end cannot be missed. If the kernel cannot put the caller to sleep,
+it returns `-EAGAIN` as before. The status buffer
 is checked before the child is touched, so a bad buffer never loses the
 status. The child's task id stays inside the kernel.
 
@@ -84,10 +90,10 @@ spawner and about 3.4 KB of code.
 
 ## Next steps
 
-1. Run programs after boot, not only in boot tests: the kernel's idle loop
-   should run ready programs and reap exited children, and a timer should
-   stop a program that never yields.
-2. A sleeping `process_wait` (and channel receive) once the scheduler can
-   put a task to sleep until something happens.
+1. Done (Dec 21, 2026): programs run after boot, the bootstrap loop reaps
+   exited children, and the timer pauses a program that never yields
+   (`cooperative-scheduler.md`).
+2. Done for `process_wait` (Dec 21, 2026). A sleeping channel receive is
+   next.
 3. Start programs from files on disk once Storage can hand the kernel a
    file, instead of only from an image in memory.

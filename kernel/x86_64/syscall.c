@@ -506,12 +506,28 @@ static int64_t syscall_process_wait(
     table = starstruck_x64_user_process_handles(process);
     if (table == NULL)
         return -STARSTRUCK_SYSCALL_EBADF;
-    result = starstruck_rust_handle_lookup(table, (uint32_t)checked,
-        STARSTRUCK_X64_OBJECT_KIND_PROCESS, STARSTRUCK_X64_PROCESS_RIGHT_WAIT,
-        &object);
-    if (result != STARSTRUCK_HANDLE_OK)
-        return result;
-    result = starstruck_x64_spawn_object_wait(context->spawner, object, &status);
+    for (;;) {
+        /* Look the handle up again after each sleep. */
+        result = starstruck_rust_handle_lookup(table, (uint32_t)checked,
+            STARSTRUCK_X64_OBJECT_KIND_PROCESS,
+            STARSTRUCK_X64_PROCESS_RIGHT_WAIT, &object);
+        if (result != STARSTRUCK_HANDLE_OK)
+            return result;
+        result = starstruck_x64_spawn_object_wait(
+            context->spawner, object, &status);
+        if (result != STARSTRUCK_X64_SPAWN_EAGAIN_WAIT)
+            break;
+        /*
+         * The child still runs: sleep until the kernel reaps it. No other
+         * task runs between the check above and the sleep (kernel code is
+         * never paused), so its end cannot be missed. If sleeping is not
+         * possible, report -EAGAIN as before.
+         */
+        if (!starstruck_x64_spawn_object_watch(context->spawner, object,
+                context->scheduler->current_task_id) ||
+            !starstruck_x64_scheduler_block_current(context->scheduler))
+            return result;
+    }
     if (result != 0)
         return result;
     if (!starstruck_address_space_copy_to_user(
