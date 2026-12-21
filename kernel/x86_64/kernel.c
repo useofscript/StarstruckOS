@@ -45,6 +45,7 @@
 #include "vfs.h"
 #include "user_data.h"
 #include "user_data_disk.h"
+#include "user_data_store.h"
 #include "explorer_paging.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
@@ -6168,14 +6169,19 @@ static struct starstruck_user_settings starstruck_user_data_saved_settings;
 
 /*
  * Room for the largest state the desktop can have: 63 items, each with a
- * 31-byte name and 256 bytes of contents, plus the settings and headers.
+ * 31-byte name and 256 bytes of contents, plus the settings, both setup
+ * records, the longest account names and the headers.
  */
 #define USER_DATA_BUFFER_SIZE 20480U
 _Static_assert(STARSTRUCK_USER_DATA_HEADER_SIZE + 6U +
                    (STARSTRUCK_VFS_MAX_NODES - 1U) *
                        (6U + (STARSTRUCK_VFS_NAME_CAPACITY - 1U) +
                         STARSTRUCK_VFS_CONTENT_CAPACITY) +
-                   6U + STARSTRUCK_USER_DATA_PRIVACY_MAX <=
+                   6U + STARSTRUCK_USER_DATA_PRIVACY_MAX +
+                   4U + 1U + STARSTRUCK_USER_DATA_SETUP_SLOTS *
+                                 STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE +
+                   4U + 2U + STARSTRUCK_USER_DATA_USER_NAME_MAX +
+                   STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX <=
                USER_DATA_BUFFER_SIZE,
                "user data buffer holds the largest saved state");
 _Static_assert(USER_DATA_BUFFER_SIZE <= STARSTRUCK_USER_DATA_MAX, "user data buffer limit");
@@ -6211,16 +6217,49 @@ static void user_data_remember_disk(
         starstruck_user_data_test = USER_DATA_TEST_REPORT;
 }
 
+/* The setup-state record and account name (user_data_store.h), as loaded
+ * or last saved through those calls. Only those fields are used here. */
+static struct starstruck_user_settings starstruck_user_data_identity;
+
+static void user_data_bytes_zero(void *at, size_t length)
+{
+    volatile uint8_t *bytes = (volatile uint8_t *)at;
+    size_t i;
+
+    for (i = 0U; i < length; ++i)
+        bytes[i] = 0U;
+}
+
+static void user_data_identity_copy(struct starstruck_user_settings *to,
+                                    const struct starstruck_user_settings *from)
+{
+    uint32_t slot, i;
+
+    to->setup_slots = from->setup_slots;
+    for (slot = 0U; slot < STARSTRUCK_USER_DATA_SETUP_SLOTS; ++slot) {
+        for (i = 0U; i < STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE; ++i)
+            to->setup_record[slot][i] = from->setup_record[slot][i];
+    }
+    to->user_name_length = from->user_name_length;
+    to->display_name_length = from->display_name_length;
+    for (i = 0U; i < STARSTRUCK_USER_DATA_USER_NAME_MAX; ++i)
+        to->user_name[i] = i < from->user_name_length ? from->user_name[i] : '\0';
+    for (i = 0U; i < STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX; ++i)
+        to->display_name[i] = i < from->display_name_length ? from->display_name[i] : '\0';
+}
+
 static void user_data_settings_from_app(struct starstruck_user_settings *out)
 {
     uint32_t i;
 
+    user_data_bytes_zero(out, sizeof(*out));
     out->privacy_count = STARSTRUCK_SETTINGS_PRIVACY_COUNT;
     for (i = 0U; i < STARSTRUCK_USER_DATA_PRIVACY_MAX; ++i)
         out->privacy[i] = i < STARSTRUCK_SETTINGS_PRIVACY_COUNT
             ? (starstruck_settings_app.privacy[i] != 0U ? 1U : 0U)
             : 0U;
     out->diagnostic_history_days = starstruck_settings_app.diagnostic_history_days;
+    user_data_identity_copy(out, &starstruck_user_data_identity);
 }
 
 static void user_data_settings_to_app(const struct starstruck_user_settings *in)
@@ -6230,18 +6269,20 @@ static void user_data_settings_to_app(const struct starstruck_user_settings *in)
     for (i = 0U; i < STARSTRUCK_SETTINGS_PRIVACY_COUNT; ++i)
         starstruck_settings_app.privacy[i] = in->privacy[i];
     starstruck_settings_app.diagnostic_history_days = in->diagnostic_history_days;
+    user_data_identity_copy(&starstruck_user_data_identity, in);
 }
 
+/* Both come from user_data_settings_from_app or a copy of one, so every
+ * byte is set (the struct is all bytes, with no padding). */
 static int user_data_settings_same(const struct starstruck_user_settings *a,
                                    const struct starstruck_user_settings *b)
 {
-    uint32_t i;
+    const uint8_t *x = (const uint8_t *)a;
+    const uint8_t *y = (const uint8_t *)b;
+    size_t i;
 
-    if (a->privacy_count != b->privacy_count ||
-        a->diagnostic_history_days != b->diagnostic_history_days)
-        return 0;
-    for (i = 0U; i < STARSTRUCK_USER_DATA_PRIVACY_MAX; ++i) {
-        if (a->privacy[i] != b->privacy[i])
+    for (i = 0U; i < sizeof(*a); ++i) {
+        if (x[i] != y[i])
             return 0;
     }
     return 1;
@@ -6306,6 +6347,39 @@ static void user_data_test_report(void)
     debug_write("; history days ");
     debug_write_u64(starstruck_settings_app.diagnostic_history_days);
     debug_write("\r\n");
+    {
+        static const char hex[] = "0123456789abcdef";
+        uint8_t record[STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE];
+        char user[STARSTRUCK_USER_DATA_USER_NAME_MAX + 1U];
+        char display[STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX + 1U];
+        char line[2U * STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE + 1U];
+        uint32_t slot;
+
+        for (slot = 0U; slot < STARSTRUCK_USER_DATA_SETUP_SLOTS; ++slot) {
+            uint32_t j;
+
+            if (starstruck_user_data_setup_load(slot, record) != STARSTRUCK_USER_DATA_STORE_OK)
+                continue;
+            for (j = 0U; j < STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE; ++j) {
+                line[2U * j] = hex[record[j] >> 4];
+                line[2U * j + 1U] = hex[record[j] & 15U];
+            }
+            line[2U * STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE] = '\0';
+            debug_write(slot == STARSTRUCK_USER_DATA_SETUP_SLOT_A
+                ? "STARSTRUCKOS: user data setup record: slot A "
+                : "STARSTRUCKOS: user data setup record: slot B ");
+            debug_write(line);
+            debug_write("\r\n");
+        }
+        if (starstruck_user_data_account_load(user, sizeof(user), display, sizeof(display)) ==
+            STARSTRUCK_USER_DATA_STORE_OK) {
+            debug_write("STARSTRUCKOS: user data account: user ");
+            debug_write(user);
+            debug_write("; display ");
+            debug_write(display);
+            debug_write("\r\n");
+        }
+    }
 }
 
 /*
@@ -6429,12 +6503,13 @@ static void user_data_load(void)
 }
 
 /*
- * After each pass of the desktop task: if Files or Settings changed since
- * the last save, save everything in one crash-safe step. A failed save
- * stops saving (the apps then say changes last until restart) and keeps
- * the last good save on the disk.
+ * If Files, Settings, the setup-state record or the account name changed
+ * since the last save, save everything in one crash-safe step. Returns 1
+ * when the disk holds the current state (saved now, or nothing changed),
+ * 0 otherwise. A failed save stops saving (the apps then say changes last
+ * until restart) and keeps the last good save on the disk.
  */
-static void user_data_sync(void)
+static int user_data_save_now(void)
 {
     struct virtio_blk_file_job job;
     struct starstruck_user_settings now;
@@ -6444,18 +6519,18 @@ static void user_data_sync(void)
     size_t length;
 
     if (starstruck_user_data_state != STARSTRUCK_USER_DATA_ON)
-        return;
+        return 0;
     user_data_settings_from_app(&now);
     if (starstruck_vfs_state.generation == starstruck_user_data_saved_generation &&
         user_data_settings_same(&now, &starstruck_user_data_saved_settings))
-        return;
+        return 1;
     length = starstruck_user_data_encode(&starstruck_vfs_state, &now,
         starstruck_user_data_buffer, sizeof(starstruck_user_data_buffer));
     if (length == 0U) {
         debug_write("STARSTRUCKOS: user data could not be packed; saving is off\r\n");
         user_data_set_state(STARSTRUCK_USER_DATA_PAUSED);
         starstruck_desktop_redraw_pending = 1U;
-        return;
+        return 0;
     }
     job.target = 0;
     job.data = starstruck_user_data_buffer;
@@ -6478,7 +6553,7 @@ static void user_data_sync(void)
             debug_write("STARSTRUCKOS: user data not saved; saving is off\r\n");
         user_data_set_state(STARSTRUCK_USER_DATA_PAUSED);
         starstruck_desktop_redraw_pending = 1U;
-        return;
+        return 0;
     }
     starstruck_user_data_saved_generation = starstruck_vfs_state.generation;
     starstruck_user_data_saved_settings = now;
@@ -6487,6 +6562,96 @@ static void user_data_sync(void)
     debug_write(job.user_data.found != 0U ? ": first save; " : ": replaced; ");
     debug_write_u64(job.user_data.bytes);
     debug_write(" bytes written, flushed and read back\r\n");
+    return 1;
+}
+
+/* After each pass of the desktop task: save whatever changed. */
+static void user_data_sync(void)
+{
+    (void)user_data_save_now();
+}
+
+/* Save calls for the setup-state record and account name: see
+ * user_data_store.h. */
+uint32_t starstruck_user_data_setup_save(uint32_t slot, const uint8_t *record)
+{
+    uint32_t i;
+
+    if (slot >= STARSTRUCK_USER_DATA_SETUP_SLOTS || record == 0)
+        return STARSTRUCK_USER_DATA_STORE_INVALID;
+    for (i = 0U; i < STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE; ++i)
+        starstruck_user_data_identity.setup_record[slot][i] = record[i];
+    starstruck_user_data_identity.setup_slots |= (uint8_t)(1U << slot);
+    return user_data_save_now() ? STARSTRUCK_USER_DATA_STORE_OK
+                                : STARSTRUCK_USER_DATA_STORE_UNTIL_RESTART;
+}
+
+uint32_t starstruck_user_data_setup_load(uint32_t slot, uint8_t *record)
+{
+    uint32_t i;
+
+    if (slot >= STARSTRUCK_USER_DATA_SETUP_SLOTS || record == 0)
+        return STARSTRUCK_USER_DATA_STORE_INVALID;
+    if ((starstruck_user_data_identity.setup_slots & (1U << slot)) == 0U)
+        return STARSTRUCK_USER_DATA_STORE_NOTHING_SAVED;
+    for (i = 0U; i < STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE; ++i)
+        record[i] = starstruck_user_data_identity.setup_record[slot][i];
+    return STARSTRUCK_USER_DATA_STORE_OK;
+}
+
+/* Length of `text` if it ends within `max` bytes, else max + 1. */
+static size_t user_data_text_length(const char *text, size_t max)
+{
+    size_t length = 0U;
+
+    while (length <= max && text[length] != '\0')
+        ++length;
+    return length;
+}
+
+uint32_t starstruck_user_data_account_save(const char *user_name, const char *display_name)
+{
+    size_t user_length, display_length, i;
+
+    if (user_name == 0 || display_name == 0)
+        return STARSTRUCK_USER_DATA_STORE_INVALID;
+    user_length = user_data_text_length(user_name, STARSTRUCK_USER_DATA_USER_NAME_MAX);
+    display_length = user_data_text_length(display_name, STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX);
+    if (user_length == 0U || user_length > STARSTRUCK_USER_DATA_USER_NAME_MAX ||
+        display_length > STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX ||
+        !starstruck_user_data_valid_account_text(user_name, user_length) ||
+        !starstruck_user_data_valid_account_text(display_name, display_length))
+        return STARSTRUCK_USER_DATA_STORE_INVALID;
+    for (i = 0U; i < STARSTRUCK_USER_DATA_USER_NAME_MAX; ++i)
+        starstruck_user_data_identity.user_name[i] = i < user_length ? user_name[i] : '\0';
+    for (i = 0U; i < STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX; ++i)
+        starstruck_user_data_identity.display_name[i] =
+            i < display_length ? display_name[i] : '\0';
+    starstruck_user_data_identity.user_name_length = (uint8_t)user_length;
+    starstruck_user_data_identity.display_name_length = (uint8_t)display_length;
+    return user_data_save_now() ? STARSTRUCK_USER_DATA_STORE_OK
+                                : STARSTRUCK_USER_DATA_STORE_UNTIL_RESTART;
+}
+
+uint32_t starstruck_user_data_account_load(
+    char *user_name, size_t user_capacity, char *display_name, size_t display_capacity)
+{
+    const struct starstruck_user_settings *id = &starstruck_user_data_identity;
+    uint32_t i;
+
+    if (user_name == 0 || display_name == 0 ||
+        user_capacity < STARSTRUCK_USER_DATA_USER_NAME_MAX + 1U ||
+        display_capacity < STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX + 1U)
+        return STARSTRUCK_USER_DATA_STORE_INVALID;
+    if (id->user_name_length == 0U)
+        return STARSTRUCK_USER_DATA_STORE_NOTHING_SAVED;
+    for (i = 0U; i < id->user_name_length; ++i)
+        user_name[i] = id->user_name[i];
+    user_name[i] = '\0';
+    for (i = 0U; i < id->display_name_length; ++i)
+        display_name[i] = id->display_name[i];
+    display_name[i] = '\0';
+    return STARSTRUCK_USER_DATA_STORE_OK;
 }
 
 /*
@@ -6521,6 +6686,35 @@ static void user_data_test_save(void)
     starstruck_settings_app.changed = 1U;
     debug_write("STARSTRUCKOS: user data test made a folder, a file, a note and a "
                 "settings change\r\n");
+    /* A setup-state record as setup_state.rs lays one out (sequence 1,
+     * complete, schema 1) in slot B, and an account name, through the calls
+     * Security and recovery and the desktop use. Each saves at once. */
+    {
+        uint8_t record[STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE];
+        uint32_t crc;
+
+        for (i = 0U; i < sizeof(record); ++i)
+            record[i] = 0U;
+        record[0] = 'S'; record[1] = 'S'; record[2] = 'S'; record[3] = 'U';
+        record[4] = 1U;     /* format version */
+        record[6] = 32U;    /* size */
+        record[8] = 1U;     /* sequence */
+        record[16] = 3U;    /* complete */
+        record[20] = 1U;    /* schema version */
+        crc = starstruck_user_data_crc32(record, 28U);
+        record[28] = (uint8_t)crc;
+        record[29] = (uint8_t)(crc >> 8);
+        record[30] = (uint8_t)(crc >> 16);
+        record[31] = (uint8_t)(crc >> 24);
+        if (starstruck_user_data_setup_save(STARSTRUCK_USER_DATA_SETUP_SLOT_B, record) !=
+                STARSTRUCK_USER_DATA_STORE_OK ||
+            starstruck_user_data_account_save("tester", "Test User") !=
+                STARSTRUCK_USER_DATA_STORE_OK) {
+            debug_write("STARSTRUCKOS: user data test could not save setup state or account\r\n");
+            return;
+        }
+        debug_write("STARSTRUCKOS: user data test saved a setup record and an account name\r\n");
+    }
 }
 
 /*

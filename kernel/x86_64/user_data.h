@@ -24,6 +24,15 @@
  *         the name, then `size` bytes of contents (files only).
  *   tag 2, settings: u8 count, `count` privacy switches (0 or 1),
  *         u8 days the local diagnostic history is kept.
+ *   tag 3, setup state (only written once a record was saved): u8 which
+ *         slots hold a record (bit 0 slot A, bit 1 slot B), then 64 bytes:
+ *         slot A's 32-byte record, then slot B's (zeros for an empty slot).
+ *         The records are Security and recovery's setup-state record
+ *         (rust/kernel/src/setup_state.rs) and are kept byte for byte;
+ *         that code checks them, not this one.
+ *   tag 4, account (only written once a name was saved): u8 user name
+ *         length (1 to 32), u8 display name length (0 to 255), the user
+ *         name, then the display name. No control bytes. Never a password.
  *
  * Decoding checks everything (lengths, checksum, names, sizes, that each
  * parent is an earlier folder, no two items with one name in a folder)
@@ -36,13 +45,28 @@
 #define STARSTRUCK_USER_DATA_VERSION 1U
 #define STARSTRUCK_USER_DATA_HEADER_SIZE 16U
 #define STARSTRUCK_USER_DATA_PRIVACY_MAX 16U
+#define STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE 32U
+#define STARSTRUCK_USER_DATA_SETUP_SLOTS 2U
+#define STARSTRUCK_USER_DATA_USER_NAME_MAX 32U
+#define STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX 255U
 
-/* The Settings choices that are saved. */
+/* Everything saved besides Files: Settings choices, setup state, account. */
 struct starstruck_user_settings {
     uint8_t privacy_count;
     uint8_t privacy[STARSTRUCK_USER_DATA_PRIVACY_MAX];
     uint8_t diagnostic_history_days;
+    /* Bit 0: setup_record[0] (slot A) holds a record; bit 1: slot B. */
+    uint8_t setup_slots;
+    uint8_t setup_record[STARSTRUCK_USER_DATA_SETUP_SLOTS][STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE];
+    /* No account name saved while user_name_length is 0. Not terminated. */
+    uint8_t user_name_length;
+    uint8_t display_name_length;
+    char user_name[STARSTRUCK_USER_DATA_USER_NAME_MAX];
+    char display_name[STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX];
 };
+
+/* 1 if `name` (`length` bytes) can be saved as an account name. */
+int starstruck_user_data_valid_account_text(const char *name, size_t length);
 
 /*
  * Pack `fs` and `settings` into `out`. Returns the length, or 0 if it
@@ -58,7 +82,8 @@ size_t starstruck_user_data_encode(
  * Check `data` and, only if all of it is valid, replace the contents of
  * `fs` with the saved files and overwrite the saved fields of `settings`
  * (switches past the saved count keep the caller's values). Returns 1 on
- * success, 0 (with `fs` and `settings` unchanged) otherwise.
+ * success, 0 (with `fs` and `settings` unchanged) otherwise. A save with no
+ * setup-state or account section leaves those fields as the caller set them.
  */
 int starstruck_user_data_decode(
     const uint8_t *data,

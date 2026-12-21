@@ -2,6 +2,10 @@
 
 #define SECTION_FILES 1U
 #define SECTION_SETTINGS 2U
+#define SECTION_SETUP 3U
+#define SECTION_ACCOUNT 4U
+#define SETUP_SECTION_SIZE \
+    (1U + STARSTRUCK_USER_DATA_SETUP_SLOTS * STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE)
 #define SECTION_HEADER_SIZE 4U
 #define ITEM_HEADER_SIZE 6U
 
@@ -60,6 +64,45 @@ static int valid_name(const uint8_t *name, size_t length)
     return 1;
 }
 
+int starstruck_user_data_valid_account_text(const char *name, size_t length)
+{
+    size_t i;
+
+    if (name == 0 && length != 0U)
+        return 0;
+    for (i = 0U; i < length; ++i) {
+        uint8_t byte = (uint8_t)name[i];
+        if (byte < 0x20U || byte == 0x7FU)
+            return 0;
+    }
+    return 1;
+}
+
+/* The setup-state and account fields of `settings` can be saved. */
+static int valid_identity(const struct starstruck_user_settings *settings)
+{
+    uint32_t slot, i;
+
+    if (settings->setup_slots > 3U ||
+        settings->user_name_length > STARSTRUCK_USER_DATA_USER_NAME_MAX ||
+        (settings->user_name_length == 0U && settings->display_name_length != 0U) ||
+        !starstruck_user_data_valid_account_text(settings->user_name,
+            settings->user_name_length) ||
+        !starstruck_user_data_valid_account_text(settings->display_name,
+            settings->display_name_length))
+        return 0;
+    /* An empty slot is all zeros, so equal states pack to equal bytes. */
+    for (slot = 0U; slot < STARSTRUCK_USER_DATA_SETUP_SLOTS; ++slot) {
+        if ((settings->setup_slots & (1U << slot)) != 0U)
+            continue;
+        for (i = 0U; i < STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE; ++i) {
+            if (settings->setup_record[slot][i] != 0U)
+                return 0;
+        }
+    }
+    return 1;
+}
+
 static size_t node_name_length(const struct starstruck_vfs_node *node)
 {
     size_t length = 0U;
@@ -98,7 +141,8 @@ size_t starstruck_user_data_encode(
 
     if (fs == 0 || settings == 0 || out == 0 || fs->count == 0U ||
         fs->count > STARSTRUCK_VFS_MAX_NODES ||
-        settings->privacy_count > STARSTRUCK_USER_DATA_PRIVACY_MAX)
+        settings->privacy_count > STARSTRUCK_USER_DATA_PRIVACY_MAX ||
+        !valid_identity(settings))
         return 0U;
     if (capacity > STARSTRUCK_USER_DATA_MAX)
         capacity = STARSTRUCK_USER_DATA_MAX;
@@ -166,6 +210,42 @@ size_t starstruck_user_data_encode(
     for (i = 0U; i < settings->privacy_count; ++i)
         out[at++] = settings->privacy[i] != 0U ? 1U : 0U;
     out[at++] = settings->diagnostic_history_days;
+
+    /* Setup state, once Security and recovery saved a record. */
+    if (settings->setup_slots != 0U) {
+        uint32_t slot, j;
+
+        if (capacity - at < SECTION_HEADER_SIZE + SETUP_SECTION_SIZE)
+            return 0U;
+        out[at] = SECTION_SETUP;
+        out[at + 1] = 0U;
+        put16(out + at + 2, SETUP_SECTION_SIZE);
+        at += SECTION_HEADER_SIZE;
+        out[at++] = settings->setup_slots;
+        for (slot = 0U; slot < STARSTRUCK_USER_DATA_SETUP_SLOTS; ++slot) {
+            for (j = 0U; j < STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE; ++j)
+                out[at++] = settings->setup_record[slot][j];
+        }
+    }
+
+    /* Account name, once one was saved. */
+    if (settings->user_name_length != 0U) {
+        size_t size = 2U + settings->user_name_length + settings->display_name_length;
+        size_t j;
+
+        if (capacity - at < SECTION_HEADER_SIZE + size)
+            return 0U;
+        out[at] = SECTION_ACCOUNT;
+        out[at + 1] = 0U;
+        put16(out + at + 2, (uint32_t)size);
+        at += SECTION_HEADER_SIZE;
+        out[at++] = settings->user_name_length;
+        out[at++] = settings->display_name_length;
+        for (j = 0U; j < settings->user_name_length; ++j)
+            out[at++] = (uint8_t)settings->user_name[j];
+        for (j = 0U; j < settings->display_name_length; ++j)
+            out[at++] = (uint8_t)settings->display_name[j];
+    }
 
     out[0] = user_data_magic[0];
     out[1] = user_data_magic[1];
@@ -269,6 +349,36 @@ static int check_settings(const uint8_t *data, size_t length)
     return data[1U + count] != 0U;
 }
 
+static int check_setup(const uint8_t *data, size_t length)
+{
+    uint32_t slot, i;
+
+    if (length != SETUP_SECTION_SIZE || data[0] == 0U || data[0] > 3U)
+        return 0;
+    for (slot = 0U; slot < STARSTRUCK_USER_DATA_SETUP_SLOTS; ++slot) {
+        if ((data[0] & (1U << slot)) != 0U)
+            continue;
+        for (i = 0U; i < STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE; ++i) {
+            if (data[1U + slot * STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE + i] != 0U)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static int check_account(const uint8_t *data, size_t length)
+{
+    uint32_t user, display;
+
+    if (length < 2U)
+        return 0;
+    user = data[0];
+    display = data[1];
+    return user != 0U && user <= STARSTRUCK_USER_DATA_USER_NAME_MAX &&
+        length == 2U + user + display &&
+        starstruck_user_data_valid_account_text((const char *)data + 2U, user + display);
+}
+
 int starstruck_user_data_decode(
     const uint8_t *data,
     size_t length,
@@ -278,6 +388,8 @@ int starstruck_user_data_decode(
     struct saved_item items[STARSTRUCK_VFS_MAX_NODES - 1U];
     const uint8_t *files = 0;
     const uint8_t *saved_settings = 0;
+    const uint8_t *saved_setup = 0;
+    const uint8_t *saved_account = 0;
     uint32_t item_count = 0U;
     size_t body_length, at;
     uint32_t i;
@@ -316,6 +428,14 @@ int starstruck_user_data_decode(
             if (saved_settings != 0 || !check_settings(data + at, section_length))
                 return 0;
             saved_settings = data + at;
+        } else if (tag == SECTION_SETUP) {
+            if (saved_setup != 0 || !check_setup(data + at, section_length))
+                return 0;
+            saved_setup = data + at;
+        } else if (tag == SECTION_ACCOUNT) {
+            if (saved_account != 0 || !check_account(data + at, section_length))
+                return 0;
+            saved_account = data + at;
         }
         at += section_length;
     }
@@ -357,6 +477,26 @@ int starstruck_user_data_decode(
         for (i = 0U; i < count && i < settings->privacy_count; ++i)
             settings->privacy[i] = saved_settings[1U + i];
         settings->diagnostic_history_days = saved_settings[1U + count];
+    }
+    if (saved_setup != 0) {
+        uint32_t slot, j;
+
+        settings->setup_slots = saved_setup[0];
+        for (slot = 0U; slot < STARSTRUCK_USER_DATA_SETUP_SLOTS; ++slot) {
+            for (j = 0U; j < STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE; ++j)
+                settings->setup_record[slot][j] =
+                    saved_setup[1U + slot * STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE + j];
+        }
+    }
+    if (saved_account != 0) {
+        uint32_t j;
+
+        settings->user_name_length = saved_account[0];
+        settings->display_name_length = saved_account[1];
+        for (j = 0U; j < settings->user_name_length; ++j)
+            settings->user_name[j] = (char)saved_account[2U + j];
+        for (j = 0U; j < settings->display_name_length; ++j)
+            settings->display_name[j] = (char)saved_account[2U + settings->user_name_length + j];
     }
     return 1;
 }
