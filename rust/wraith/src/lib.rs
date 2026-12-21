@@ -10,7 +10,9 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod category;
 pub mod definitions;
+pub mod downloads;
 pub mod launch;
 pub mod loading;
 pub mod matcher;
