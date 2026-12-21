@@ -594,9 +594,9 @@ void starstruck_settings_draw(
         break;
     }
 
-    if (state->changed != 0U)
+    if (state->changed != 0U && (info == 0 || info->keeps_after_restart == 0U))
         starstruck_renderer2d_text(renderer, content_x, y + (int32_t)height - 20,
-            "Changes last until restart for now.", SETTINGS_MUTED, 1U);
+            "Lost at restart: no disk to save on.", SETTINGS_MUTED, 1U);
 }
 
 int starstruck_settings_show_page(struct starstruck_settings_state *state,

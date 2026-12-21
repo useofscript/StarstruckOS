@@ -56,7 +56,7 @@ One window, a list of pages on the left, the chosen page on the right.
 | --- | --- | --- |
 | System | OS name and version, memory installed and in use, screen size, uptime | Yes, from the kernel's memory counters and boot info |
 | Personalization | Glass level, accent colour, wallpaper | Built as a screen: Glass picks Normal or Low power (the render tiers in desktop-glass.md 3.4; Full glass waits for a graphics driver) and takes effect with desktop-glass.md step 8. Accent colour has six choices and Settings already uses it; the rest of the desktop can read it next. Wallpaper shows the built-in night aurora; picture files wait for an image decoder |
-| Privacy | Telemetry (none, fixed), crash report upload, location, network time, local diagnostic history and how many days it is kept | Shows the defaults; changes last until restart until settings can be saved (P1 storage) |
+| Privacy | Telemetry (none, fixed), crash report upload, location, network time, local diagnostic history and how many days it is kept | Shows the defaults; with a user data disk the switches and history days are saved and kept after restart (storage.md, "User data store"), otherwise they last until restart |
 | Fyxa | Fyxa on or off, and what it may do | Shows the defaults; the permission rules exist (`fyxa_grants.rs`), the screen waits for a settings store |
 | Updates | Current version, last check, check for updates, install, restore point before installing | Screen only, placeholder data (see 3.2) |
 | Security | Secure boot state, recovery (Sentinel) ready or not, last problem found, make a recovery point | Screen only, placeholder data (see 3.2) |
@@ -139,7 +139,7 @@ it yet, so it would wrongly say "off" on every machine.
 
 | App | Why | Waits for |
 | --- | --- | --- |
-| Notepad (Text Editor) | Everyone expects one; Explorer already has an editor inside it, so this frees it into its own window (built) | Bigger and lasting notes wait for P1 persistent storage |
+| Notepad (Text Editor) | Everyone expects one; Explorer already has an editor inside it, so this frees it into its own window (built) | Saved notes are kept after restart when a user data disk is attached; bigger notes wait for a bigger VFS |
 | Calculator | Small, expected, zero RAM to speak of (built: 48 bytes of state) | Nothing |
 | About this PC | One page: version, memory, CPU, screen; the same data as Settings > System | Nothing |
 | Storage (disk usage) | Shows what fills the disk | P1 persistent storage |

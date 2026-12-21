@@ -13,6 +13,17 @@ int main(void)
 
     assert(starstruck_vfs_init(&fs));
     assert(fs.count == 6U);
+    /* Changes count up; refused ones and reads do not. */
+    assert(fs.generation == 0U);
+    assert(starstruck_vfs_create_file(&fs, "/", "counted.txt"));
+    assert(fs.generation == 1U);
+    assert(!starstruck_vfs_create_file(&fs, "/", "counted.txt"));
+    assert(starstruck_vfs_write_file(&fs, "/counted.txt", "x", 1U));
+    assert(starstruck_vfs_rename(&fs, "/counted.txt", "renamed.txt"));
+    assert(starstruck_vfs_read_file(&fs, "/renamed.txt", buffer, sizeof(buffer), &length));
+    assert(starstruck_vfs_delete(&fs, "/renamed.txt"));
+    assert(!starstruck_vfs_delete(&fs, "/renamed.txt"));
+    assert(fs.generation == 4U);
     assert(starstruck_vfs_list_directory(
         &fs, "/", entries, 8U, &count));
     assert(count == 4U);

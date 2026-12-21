@@ -45,7 +45,7 @@ The current repository has advanced beyond the original BIOS bootstrap:
 | User execution | User-process preparation, ring-3 entry/IRETQ and syscall smoke-test targets exist | Not a complete general-purpose process, credential, or application runtime |
 | Graphics | GOP framebuffer handoff, software renderer, desktop/window-management components | No GPU acceleration, full display-driver stack or production compositor |
 | Built-in applications | Terminal, Explorer, local Browser shell and App Store catalog/launch actions | Browser has no internet networking; package installation is not implemented |
-| Filesystem | Bounded RAM-only VFS | No persistent block storage; current VFS is deliberately small and volatile |
+| Filesystem | Bounded RAM VFS, saved to a user data disk when one is attached (QEMU) | The VFS stays small (64 items, 256-byte files); saved work needs a disk marked for user data, QEMU only |
 | Rust | Pinned toolchain, `no_std` kernel crate, Rust task/runtime/context and extended-state components linked into the kernel build | Kernel remains mixed C/Rust; migration is incremental |
 | Fyxa Sentinel | Recovery architecture and validation contracts | No independently bootable recovery image or autonomous repair engine |
 | Audio | Reproducible source-based system sound assets and staging scripts | No kernel audio driver or integrated sound server/session manager |
@@ -170,6 +170,8 @@ Suggested PR sequence:
 3. Verify flush ordering and reboot persistence; inspect the image after QEMU exits with standard ext2 tools.
 4. Keep the FAT path and all read-only FAT/exFAT/NTFS tests green, including refusal paths for unsupported or unsafe writes.
 5. Document the exact ext2 feature limits and failure behavior before exposing ext2 writes to ordinary applications.
+
+Saved work (Dec 21, 2026): with a user data disk attached (`make run-uefi` makes one), Files, the notes Notepad saves there and the Settings Privacy choices are saved after each change and loaded at the next start, in one crash-safe file on a FAT16 volume (`storage/user_data.rs`, `kernel/x86_64/user_data.c`). `make test-uefi` checks a save, a restart that loads it, and that a restart with no changes writes nothing. QEMU only. Not saved yet: unsaved Notepad text, window positions, sound volume and other pages' choices. A save cut off by a crash keeps the previous save readable but turns saving off until the disk is checked; an automatic check is next.
 
 Do not start package installation, user-account persistence, or system-update transactions until storage, process isolation, the privilege broker, and rollback prerequisites exist. Windows program execution (P7 beyond W1) likewise waits for persistent storage and the general process loader.
 
