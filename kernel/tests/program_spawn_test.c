@@ -42,11 +42,27 @@ static struct {
     struct starstruck_handle_table *table;
 } launched[FAKE_RECORDS];
 
+static uint8_t fake_image_pages[16U * 4096U] __attribute__((aligned(4096)));
+static int image_pages_used;
+static uint64_t image_page_count;
+
 int starstruck_pmm_alloc_contiguous(
     struct starstruck_pmm *pmm, uint64_t page_count, uint64_t *base_out)
 {
     unsigned i;
-    assert(pmm == &fake_pmm && page_count == 2U);
+    assert(pmm == &fake_pmm);
+    if (page_count != 2U) {
+        /* An image buffer for spawn_from_user. */
+        assert(page_count >= 1U && page_count <= 16U && !image_pages_used);
+        ++alloc_calls;
+        if (alloc_fails)
+            return 0;
+        image_pages_used = 1;
+        image_page_count = page_count;
+        memset(fake_image_pages, 0xA5, sizeof(fake_image_pages));
+        *base_out = (uint64_t)(uintptr_t)fake_image_pages;
+        return 1;
+    }
     ++alloc_calls;
     if (alloc_fails)
         return 0;
@@ -65,7 +81,14 @@ int starstruck_pmm_free_contiguous(
     struct starstruck_pmm *pmm, uint64_t base, uint64_t page_count)
 {
     unsigned i;
-    assert(pmm == &fake_pmm && page_count == 2U);
+    assert(pmm == &fake_pmm);
+    if (base == (uint64_t)(uintptr_t)fake_image_pages) {
+        assert(image_pages_used && page_count == image_page_count);
+        image_pages_used = 0;
+        ++free_calls;
+        return 1;
+    }
+    assert(page_count == 2U);
     for (i = 0U; i < FAKE_RECORDS; ++i) {
         if ((uint64_t)(uintptr_t)fake_pages[i] == base) {
             assert(page_used[i]);
@@ -91,6 +114,28 @@ int starstruck_vmm_unmap_allocated_page(
 {
     assert(vmm == &fake_vmm && pmm == &fake_pmm && physical != 0U);
     ++unmap_calls;
+    return 1;
+}
+
+/* The calling program's memory, for spawn_from_user. */
+#define FAKE_USER_BASE 0x700000010000ULL
+static uint8_t fake_user_memory[16384];
+static struct starstruck_address_space fake_user_space;
+static int copy_fail_at;
+static unsigned copy_calls;
+static const void *last_image_seen;
+
+int starstruck_address_space_copy_from_user(
+    struct starstruck_address_space *space, void *destination,
+    uint64_t source, size_t length)
+{
+    assert(space == &fake_user_space);
+    ++copy_calls;
+    if (copy_fail_at != 0 && (int)copy_calls == copy_fail_at)
+        return 0;
+    assert(source >= FAKE_USER_BASE &&
+        source - FAKE_USER_BASE + length <= sizeof(fake_user_memory));
+    memcpy(destination, fake_user_memory + (source - FAKE_USER_BASE), length);
     return 1;
 }
 
@@ -141,6 +186,7 @@ int starstruck_x64_user_process_launch_elf(
     assert(argv == NULL && argc == 0U && envp == NULL && envc == 0U);
     assert(requested_rflags == 0x202U);
     ++launch_calls;
+    last_image_seen = image;
     if (launch_result != STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_OK)
         return launch_result;
     assert(starstruck_rust_handle_table_init(handles) == STARSTRUCK_HANDLE_OK);
@@ -160,6 +206,29 @@ int starstruck_x64_user_process_launch_elf(
     }
     *task_id_out = ++next_task_id;
     return STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_OK;
+}
+
+/* Root switching is the scheduler's (tested there); count the pairing. */
+static unsigned root_enters, root_leaves;
+
+int starstruck_x64_scheduler_enter_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    assert(scheduler == &fake_scheduler && root_enters == root_leaves);
+    ++root_enters;
+    section->active = 1U;
+    return 1;
+}
+
+void starstruck_x64_scheduler_leave_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    assert(scheduler == &fake_scheduler && section->active == 1U);
+    section->active = 0U;
+    ++root_leaves;
+    assert(root_leaves == root_enters);
 }
 
 int starstruck_x64_scheduler_get_exit_status(
@@ -217,6 +286,7 @@ static void reset(void)
     memset(page_used, 0, sizeof(page_used));
     memset(launched, 0, sizeof(launched));
     alloc_calls = free_calls = map_calls = unmap_calls = 0U;
+    root_enters = root_leaves = 0U;
     alloc_fails = 0;
     map_fail_at = 0;
     create_calls = destroy_calls = 0U;
@@ -258,6 +328,8 @@ static void test_spawn_moves_handles_in_order_and_reap_releases_them(void)
             order, 2U, &task_id) == 0);
     }
     assert(task_id == 101U && launch_calls == 1U);
+    /* The load ran between one enter and one leave of the kernel's root. */
+    assert(root_enters == 1U && root_leaves == 1U);
     assert(starstruck_x64_spawn_live_children(&spawner) == 1U);
     /* Moved: gone from the parent, nothing released, the rest untouched. */
     assert(starstruck_rust_handle_table_validate(&parent) == 1);
@@ -385,6 +457,83 @@ static void test_child_limit_and_failed_reap(void)
         STARSTRUCK_X64_SPAWN_MAX_CHILDREN - 1U);
 }
 
+static void test_spawn_from_user_copies_then_wipes_the_image(void)
+{
+    uint32_t handle;
+    uint64_t task_id = 0U;
+    size_t i;
+    reset();
+    memset(fake_user_memory, 0, sizeof(fake_user_memory));
+    copy_fail_at = 0;
+    copy_calls = 0U;
+    image_pages_used = 0;
+    handle = parent_insert(0x666U, 3U);
+    /* Image at offset 0x100 (9000 bytes, three pages); handles at 0x3800.
+     * (Three pages keeps the fake able to tell it from a two-page record.) */
+    for (i = 0U; i < 9000U; ++i)
+        fake_user_memory[0x100U + i] = (uint8_t)(i * 7U);
+    memcpy(fake_user_memory + 0x3800U, &handle, sizeof(handle));
+
+    assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
+        FAKE_USER_BASE + 0x100U, 9000U, FAKE_USER_BASE + 0x3800U, 1U,
+        &task_id) == 0);
+    assert(task_id == 101U && copy_calls == 2U);
+    /* The loader read the kernel copy, not the program's memory. */
+    assert(last_image_seen == (const void *)fake_image_pages);
+    assert(image_page_count == 3U && !image_pages_used);
+    for (i = 0U; i < 9000U; ++i)
+        assert(fake_image_pages[i] == 0U);
+    assert(starstruck_rust_handle_table_validate(&parent) == 0);
+}
+
+static void test_spawn_from_user_failures(void)
+{
+    uint32_t handle;
+    uint64_t task_id = 0U;
+    reset();
+    memset(fake_user_memory, 0, sizeof(fake_user_memory));
+    image_pages_used = 0;
+    handle = parent_insert(0x999U, 3U);
+    memcpy(fake_user_memory + 0x1800U, &handle, sizeof(handle));
+
+    assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
+        FAKE_USER_BASE, STARSTRUCK_X64_SPAWN_MAX_IMAGE + 1U, 0U, 0U,
+        &task_id) == STARSTRUCK_X64_SPAWN_E2BIG);
+    assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
+        FAKE_USER_BASE, 0U, 0U, 0U, &task_id) == STARSTRUCK_X64_SPAWN_EINVAL);
+
+    /* Unreadable handle list: nothing allocated. */
+    copy_calls = 0U;
+    copy_fail_at = 1;
+    assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
+        FAKE_USER_BASE, 64U, FAKE_USER_BASE + 0x1800U, 1U, &task_id) ==
+        STARSTRUCK_X64_SPAWN_EFAULT);
+    assert(alloc_calls == 0U);
+
+    /* Unreadable image: the buffer is given back. */
+    copy_calls = 0U;
+    copy_fail_at = 2;
+    assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
+        FAKE_USER_BASE, 64U, FAKE_USER_BASE + 0x1800U, 1U, &task_id) ==
+        STARSTRUCK_X64_SPAWN_EFAULT);
+    assert(alloc_calls == 1U && free_calls == 1U && !image_pages_used);
+
+    /* No memory for the buffer. */
+    copy_fail_at = 0;
+    alloc_fails = 1;
+    assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
+        FAKE_USER_BASE, 64U, 0U, 0U, &task_id) == STARSTRUCK_X64_SPAWN_ENOMEM);
+    alloc_fails = 0;
+
+    /* A spawn error comes back as it is, after the buffer is freed. */
+    launch_result = STARSTRUCK_X64_USER_PROCESS_ELF_LAUNCH_ERROR_ELF;
+    assert(starstruck_x64_spawn_from_user(&spawner, &fake_user_space, &parent,
+        FAKE_USER_BASE, 64U, FAKE_USER_BASE + 0x1800U, 1U, &task_id) ==
+        STARSTRUCK_X64_SPAWN_ENOEXEC);
+    assert(!image_pages_used);
+    assert(starstruck_rust_handle_table_validate(&parent) == 1);
+}
+
 int main(void)
 {
     assert(!starstruck_x64_spawner_init(&spawner, NULL, &fake_vmm, &fake_pmm,
@@ -393,5 +542,7 @@ int main(void)
     test_bad_handles_and_arguments_change_nothing();
     test_failures_give_memory_and_handles_back();
     test_child_limit_and_failed_reap();
+    test_spawn_from_user_copies_then_wipes_the_image();
+    test_spawn_from_user_failures();
     return 0;
 }

@@ -1,9 +1,10 @@
 # Starting programs with handles ("spawn")
 
 Status: the kernel can start a program from a static ELF image and move
-handles into it (`kernel/x86_64/program_spawn.{h,c}`, Dec 21, 2026). The
-boot smoke "spawn with handles" uses it. Programs cannot call it yet; a
-system call for that is the next step.
+handles into it (`kernel/x86_64/program_spawn.{h,c}`, Dec 21, 2026), and
+programs can do the same with the `spawn` system call (number 8). Boot
+smokes: "spawn with handles" (the kernel starts a program) and "spawn
+system call" (a ring-3 program starts another one and talks to it).
 
 ## What it does
 
@@ -31,6 +32,36 @@ reaps the task, closes the child's handles (dropping their references through
 the release callback), destroys its address space and frees its record. It
 returns the child's task id and exit status.
 
+## The `spawn` system call
+
+`spawn(image, image_size, handles, handle_count)`: RDI is the address of a
+static ELF image in the caller's memory, RSI its size (1 byte to 64 KiB),
+RDX the address of a u32 array of the caller's handles and R10 how many
+(0 to 8). Returns 0, or a negative errno.
+
+1. Rust (`check_spawn` in `rust/kernel/src/syscall_args.rs`) checks the
+   numbers first: size (`-EINVAL` for 0, `-E2BIG` over 64 KiB), count
+   (`-EINVAL` over 8), then that both ranges lie in the user window
+   (`-EFAULT`).
+2. The kernel copies the handle list, then the image, out of the caller's
+   memory through the address space's checked copy (`-EFAULT` if a page is
+   missing). The image goes into pages taken only for the call; they are
+   wiped and given back before the call returns, whatever happened.
+3. It then spawns as above. The passed handles move to the child.
+
+The loading itself runs under the kernel's page tables, not the calling
+program's: `address_space` only lets the kernel write a program's pages
+while the kernel's root or that program's own root is active.
+`starstruck_x64_spawn` switches with
+`starstruck_x64_scheduler_enter_kernel_root` / `_leave_kernel_root`, which
+keep interrupts off and the scheduler's record of the active root correct,
+and switch back before the call returns. The image and handle list are
+copied out of the caller's memory before the switch.
+
+The child's task id stays inside the kernel; the program only learns
+whether the start worked. Talking to the child goes through the channels
+it was given. For now the kernel reaps exited children itself.
+
 ## Memory
 
 Child records are not a fixed array in the kernel image. Each record (address
@@ -41,8 +72,8 @@ spawner and about 3.4 KB of code.
 
 ## Next steps
 
-1. A `spawn` system call: a program passes an ELF image from its own memory
-   and a list of its handles, so programs can start helpers and connect to
-   them without the kernel doing it for them.
-2. Let a parent learn when its child exits (for example through a channel or
-   a wait call), instead of only the kernel reaping children.
+1. Reap exited children automatically while the system runs (today the
+   boot smokes reap them), and let a parent learn when its child exits (for
+   example through a channel or a wait call).
+2. Start programs from files on disk once Storage can hand the kernel a
+   file, instead of only from an image in memory.

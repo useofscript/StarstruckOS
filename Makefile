@@ -674,6 +674,8 @@ test-x64-scheduler: $(BUILD)/rust-kernel-host.a | $(BUILD)
 		kernel/x86_64/scheduler.c kernel/x86_64/task_runtime.c \
 		kernel/x86_64/tss.c kernel/x86_64/task_manager.c kernel/x86_64/xstate.c kernel/x86_64/task_context.c \
 		kernel/x86_64/address_space.c kernel/x86_64/user_process.c kernel/x86_64/user_process_reap.c kernel/x86_64/user_entry.c kernel/x86_64/syscall.c \
+		kernel/x86_64/program_spawn.c kernel/x86_64/user_process_elf_launch.c kernel/x86_64/user_elf.c \
+		kernel/x86_64/user_process_launch.c kernel/x86_64/user_stack.c \
 		kernel/x86_64/user_iret_frame.c kernel/x86_64/user_iret_enter.S kernel/x86_64/boot_page_tables.c \
 		kernel/x86_64/task_context_switch.S kernel/x86_64/kernel_stack_backing.c \
 		kernel/x86_64/kernel_stack.c kernel/x86_64/virtual_range.c \
@@ -1143,6 +1145,7 @@ $(BUILD)/kernel64-syscall-entry.o: kernel/x86_64/syscall_entry.c kernel/x86_64/s
 $(BUILD)/kernel64-syscall-entry-asm.o: kernel/x86_64/syscall_entry.S | $(BUILD)
 	as --64 $< -o $@
 
+$(BUILD)/kernel64-syscall.o: kernel/x86_64/program_spawn.h
 $(BUILD)/kernel64-syscall.o: kernel/x86_64/syscall.c kernel/x86_64/syscall.h kernel/x86_64/syscall_args.h kernel/x86_64/channel.h kernel/x86_64/handle_table.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_fault.h kernel/x86_64/address_space.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
@@ -1377,6 +1380,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: self-test text cleared from the Terminal" $(BUILD)/uefi-debug.log || { echo "Self-test text was not cleared from the user's Terminal"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: two-program channel smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing two-program channel marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: spawn with handles smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing spawn with handles marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: spawn system call smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing spawn system call marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 user page-fault containment smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user page-fault containment marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 hardware IRQ0 return and cleanup smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing ring-3 hardware IRQ return marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: user-mode AVX task-state isolation smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user-mode AVX state isolation marker"; cat $(BUILD)/uefi-debug.log; exit 1; }

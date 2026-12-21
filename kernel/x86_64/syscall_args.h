@@ -20,6 +20,7 @@
 #define STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_CREATE 5U
 #define STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_SEND 6U
 #define STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_RECEIVE 7U
+#define STARSTRUCK_X64_SYSCALL_KIND_SPAWN 8U
 #define STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN 0xFFFFFFFFU
 
 /* Map a raw RAX value to one of the STARSTRUCK_X64_SYSCALL_KIND_* values. */
@@ -60,5 +61,13 @@ int64_t starstruck_rust_syscall_channel_send_check(
  */
 int64_t starstruck_rust_syscall_channel_receive_check(
     uint64_t handle, uint64_t buffer, uint64_t capacity, uint64_t *window_out);
+
+/*
+ * spawn(image, image_size, handles, handle_count): 0, or -EINVAL (size 0 or
+ * more than 8 handles), -E2BIG (image over 64 KiB) or -EFAULT (a range
+ * outside the user window). Only numbers are checked; no memory is read.
+ */
+int64_t starstruck_rust_syscall_spawn_check(
+    uint64_t image, uint64_t image_size, uint64_t handles, uint64_t handle_count);
 
 #endif

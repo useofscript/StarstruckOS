@@ -104,6 +104,30 @@ void starstruck_x64_scheduler_exit_user_process(
     struct starstruck_x64_scheduler *scheduler,
     uint64_t status) __attribute__((noreturn));
 
+/*
+ * Kernel work on another program's address space, such as loading a new
+ * program from inside a system call, writes that space's pages through the
+ * kernel's own mappings. address_space allows this only while the kernel's
+ * page tables or the target's own are active, not a third program's. So
+ * such work runs between enter and leave: enter saves the active page-table
+ * root and the interrupt flag, turns interrupts off and switches to the
+ * kernel's root; leave switches back and restores both. The scheduler's
+ * record of the active root stays true throughout. Nothing may yield or
+ * touch the previous program's memory in between.
+ */
+struct starstruck_x64_kernel_root_section {
+    uint64_t saved_root;
+    uint64_t interrupt_flags;
+    uint32_t active;
+};
+
+int starstruck_x64_scheduler_enter_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section);
+void starstruck_x64_scheduler_leave_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section);
+
 /* Read a completed user-process status before its task is reaped. */
 int starstruck_x64_scheduler_get_exit_status(
     const struct starstruck_x64_scheduler *scheduler,

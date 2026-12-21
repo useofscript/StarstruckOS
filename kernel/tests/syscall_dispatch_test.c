@@ -43,6 +43,36 @@ static int copy_out_should_fail;
 static unsigned int copy_out_calls;
 static struct starstruck_channel_pool test_channels;
 
+/* The spawner itself is tested in program_spawn_test; here only the call. */
+static unsigned spawn_calls;
+static int32_t spawn_result;
+static struct starstruck_handle_table *spawn_table;
+static uint64_t spawn_args[4];
+static int spawner_tag;
+
+int32_t starstruck_x64_spawn_from_user(
+    struct starstruck_x64_spawner *spawner,
+    struct starstruck_address_space *user_space,
+    struct starstruck_handle_table *parent_handles,
+    uint64_t image,
+    size_t image_size,
+    uint64_t handles,
+    size_t handle_count,
+    uint64_t *task_id_out)
+{
+    assert(spawner == (struct starstruck_x64_spawner *)(void *)&spawner_tag);
+    assert(user_space == starstruck_x64_user_process_address_space(&test_process));
+    assert(task_id_out != NULL);
+    ++spawn_calls;
+    spawn_table = parent_handles;
+    spawn_args[0] = image;
+    spawn_args[1] = (uint64_t)image_size;
+    spawn_args[2] = handles;
+    spawn_args[3] = (uint64_t)handle_count;
+    *task_id_out = 77U;
+    return spawn_result;
+}
+
 struct starstruck_handle_table *starstruck_x64_user_process_handles(
     const struct starstruck_x64_user_process *process)
 {
@@ -258,7 +288,7 @@ static int64_t dispatch_write(
 static void test_successful_stdout_and_stderr(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -275,7 +305,7 @@ static void test_successful_stdout_and_stderr(void)
 static void test_rejects_invalid_descriptor_and_length(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -290,7 +320,7 @@ static void test_rejects_invalid_descriptor_and_length(void)
 static void test_rejects_bad_user_memory_and_copy_failure(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -307,7 +337,7 @@ static void test_rejects_bad_user_memory_and_copy_failure(void)
 static void test_reports_output_failure_and_zero_length(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -324,7 +354,7 @@ static void test_reports_output_failure_and_zero_length(void)
 static void test_rejects_kernel_origin_frame_without_mutation(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -342,7 +372,7 @@ static void test_rejects_kernel_origin_frame_without_mutation(void)
 static void test_yield_success_and_scheduler_failure(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -364,7 +394,7 @@ static void test_yield_success_and_scheduler_failure(void)
 static void test_unknown_syscall_returns_enosys(void)
 {
     struct starstruck_x64_syscall_context context = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame;
     reset_fixture();
@@ -385,7 +415,7 @@ static struct starstruck_x64_syscall_context handle_context(void)
 {
     return (struct starstruck_x64_syscall_context){
         &test_scheduler, capture_write, &captured_length,
-        count_retain, count_release, &object_context_tag, NULL
+        count_retain, count_release, &object_context_tag, NULL, NULL
     };
 }
 
@@ -482,7 +512,7 @@ static void test_handle_arguments_are_checked_first(void)
 static void test_handle_calls_need_object_ops_and_a_table(void)
 {
     struct starstruck_x64_syscall_context bare = {
-        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL
+        &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_syscall_context half = handle_context();
     struct starstruck_x64_syscall_context context = handle_context();
@@ -542,7 +572,7 @@ static struct starstruck_x64_syscall_context channel_context(void)
     return (struct starstruck_x64_syscall_context){
         &test_scheduler, capture_write, &captured_length,
         starstruck_x64_kernel_object_retain, starstruck_x64_kernel_object_release,
-        &test_channels, &test_channels
+        &test_channels, &test_channels, NULL
     };
 }
 
@@ -699,7 +729,7 @@ static void test_channel_create_failures_leave_nothing_behind(void)
     struct starstruck_x64_syscall_context mismatched = channel_context();
     struct starstruck_x64_syscall_context bare = {
         &test_scheduler, capture_write, &captured_length, NULL, NULL, NULL,
-        &test_channels
+        &test_channels, NULL
     };
     uint32_t filler = 0U, a, b;
     reset_fixture();
@@ -820,6 +850,52 @@ static void test_connect_is_all_or_nothing(void)
     assert(starstruck_rust_handle_table_validate(&test_handles) == 2);
 }
 
+static int64_t dispatch_spawn(struct starstruck_x64_syscall_context *context,
+    uint64_t image, uint64_t size, uint64_t handles, uint64_t count)
+{
+    struct starstruck_x64_interrupt_frame frame;
+    reset_frame(&frame);
+    frame.rax = STARSTRUCK_X64_SYSCALL_SPAWN;
+    frame.rdi = image;
+    frame.rsi = size;
+    frame.rdx = handles;
+    frame.r10 = count;
+    assert(starstruck_x64_syscall_dispatch(context, &frame));
+    return (int64_t)frame.rax;
+}
+
+static void test_spawn_checks_arguments_then_calls_the_spawner(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    struct starstruck_x64_syscall_context none = channel_context();
+    reset_fixture();
+    spawn_calls = 0U;
+    spawn_result = 0;
+    context.spawner = (struct starstruck_x64_spawner *)(void *)&spawner_tag;
+
+    assert(dispatch_spawn(&none, TEST_USER_BUFFER, 64U, 0U, 0U) == -38);
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 0U, 0U, 0U) == -22);
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U * 1024U + 1U, 0U, 0U) == -7);
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, TEST_USER_OUT, 9U) == -22);
+    assert(dispatch_spawn(&context, 0x1000U, 64U, 0U, 0U) == -14);
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0x1000U, 1U) == -14);
+    process_has_handles = 0;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, TEST_USER_OUT, 1U) == -9);
+    assert(spawn_calls == 0U);
+
+    /* No handles to pass needs no table; the spawner sees the arguments. */
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == 0);
+    assert(spawn_calls == 1U && spawn_table == NULL);
+    process_has_handles = 1;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 200U, TEST_USER_OUT, 2U) == 0);
+    assert(spawn_calls == 2U && spawn_table == &test_handles);
+    assert(spawn_args[0] == TEST_USER_BUFFER && spawn_args[1] == 200U &&
+        spawn_args[2] == TEST_USER_OUT && spawn_args[3] == 2U);
+    /* The task id stays in the kernel; errors come back as they are. */
+    spawn_result = -12;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -12);
+}
+
 static void test_kernel_object_callbacks(void)
 {
     uint32_t a = 0U, b = 0U;
@@ -861,6 +937,7 @@ int main(void)
     test_channel_rights_kinds_and_arguments();
     test_channel_create_failures_leave_nothing_behind();
     test_kernel_object_callbacks();
+    test_spawn_checks_arguments_then_calls_the_spawner();
     test_connect_puts_one_end_in_each_table();
     test_connect_is_all_or_nothing();
     return 0;

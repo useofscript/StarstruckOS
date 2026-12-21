@@ -52,6 +52,29 @@ int starstruck_x64_user_process_schedule(
     return 1;
 }
 
+/* Root switching is the scheduler's (tested there); count the pairing. */
+static unsigned root_enters, root_leaves;
+
+int starstruck_x64_scheduler_enter_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    assert(scheduler == &fake_scheduler && root_enters == root_leaves);
+    ++root_enters;
+    section->active = 1U;
+    return 1;
+}
+
+void starstruck_x64_scheduler_leave_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    assert(scheduler == &fake_scheduler && section->active == 1U);
+    section->active = 0U;
+    ++root_leaves;
+    assert(root_leaves == root_enters);
+}
+
 int starstruck_x64_scheduler_get_exit_status(
     const struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id, uint64_t *status_out)
@@ -181,10 +204,64 @@ static void test_failed_spawns_give_every_page_back(void)
     assert(starstruck_pmm_validate(&pmm));
 }
 
+static void test_spawn_from_a_programs_memory(void)
+{
+    static struct starstruck_address_space parent_space;
+    struct starstruck_x64_spawner spawner;
+    struct starstruck_handle_table parent;
+    const uint64_t image_va = STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x10000U;
+    const uint64_t list_va = STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x20000U;
+    uint64_t physical = 0U, free_before = 0U, task_id = 0U, reaped_id = 0U;
+    uint64_t status = 0U;
+    uint32_t handle = 0U;
+
+    schedule_ok = 1;
+    released = 0U;
+    memset(&parent_space, 0, sizeof(parent_space));
+    assert(starstruck_address_space_create(&parent_space, &kernel_vmm, &pmm, 16U));
+    assert(starstruck_address_space_allocate_user_page(&parent_space, image_va,
+        &physical));
+    assert(starstruck_address_space_allocate_user_page(&parent_space, list_va,
+        &physical));
+    assert(starstruck_address_space_copy_to_user(&parent_space, image_va,
+        starstruck_spawn_smoke_image_start, image_size()));
+    assert(starstruck_x64_spawner_init(&spawner, &fake_scheduler, &kernel_vmm,
+        &pmm, count_release, &released));
+    assert(starstruck_rust_handle_table_init(&parent) == STARSTRUCK_HANDLE_OK);
+    assert(starstruck_rust_handle_insert(&parent, 1U, 3U, 0x999U, &handle) ==
+        STARSTRUCK_HANDLE_OK);
+    assert(starstruck_address_space_copy_to_user(&parent_space, list_va,
+        &handle, sizeof(handle)));
+    free_before = pmm.free_pages;
+
+    assert(starstruck_x64_spawn_from_user(&spawner, &parent_space, &parent,
+        image_va, image_size(), list_va, 1U, &task_id) == 0);
+    assert(starstruck_rust_handle_table_validate(&parent) == 0);
+    /* The image buffer is already back; the child's pages are not. */
+    assert(pmm.free_pages < free_before);
+
+    /* A list that runs past the program's memory is refused. */
+    {
+        uint64_t unused = 0U;
+        assert(starstruck_x64_spawn_from_user(&spawner, &parent_space, &parent,
+            image_va, image_size(), list_va + 0x1000U, 1U, &unused) ==
+            STARSTRUCK_X64_SPAWN_EFAULT);
+    }
+
+    exited_task = task_id;
+    assert(starstruck_x64_spawn_reap_exited(&spawner, &reaped_id, &status) == 1);
+    assert(reaped_id == task_id);
+    assert(released == 1U && last_released == 0x999U);
+    assert(pmm.free_pages == free_before);
+    assert(starstruck_address_space_destroy(&parent_space));
+    assert(starstruck_pmm_validate(&pmm));
+}
+
 int main(void)
 {
     initialize_memory();
     test_spawn_run_reap_gives_every_page_back();
     test_failed_spawns_give_every_page_back();
+    test_spawn_from_a_programs_memory();
     return 0;
 }

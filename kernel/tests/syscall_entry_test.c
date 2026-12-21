@@ -58,7 +58,7 @@ int main(void)
     struct starstruck_x64_scheduler scheduler = {0};
     uint8_t output_state = 0U;
     struct starstruck_x64_syscall_context context = {
-        &scheduler, test_write, &output_state, NULL, NULL, NULL, NULL
+        &scheduler, test_write, &output_state, NULL, NULL, NULL, NULL, NULL
     };
     struct starstruck_x64_interrupt_frame frame = {0};
 

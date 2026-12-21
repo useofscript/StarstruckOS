@@ -17,6 +17,7 @@ int starstruck_x64_syscall_entry_configure(
     starstruck_syscall_context.release_object = context->release_object;
     starstruck_syscall_context.object_context = context->object_context;
     starstruck_syscall_context.channels = context->channels;
+    starstruck_syscall_context.spawner = context->spawner;
     starstruck_syscall_context_configured = 1U;
     return 1;
 }

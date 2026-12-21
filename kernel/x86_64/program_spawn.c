@@ -34,32 +34,56 @@ static void zero_record(struct starstruck_x64_spawned_program *record)
         bytes[i] = 0U;
 }
 
-static struct starstruck_x64_spawned_program *record_alloc(
-    struct starstruck_x64_spawner *spawner)
+/* Contiguous kernel pages, mapped at their physical address, or 0. */
+static uint64_t kernel_pages_alloc(
+    struct starstruck_x64_spawner *spawner, uint32_t page_count)
 {
     uint64_t physical = 0U;
     uint32_t mapped = 0U;
-    struct starstruck_x64_spawned_program *record;
 
     if (!starstruck_pmm_alloc_contiguous(
-            spawner->pmm, SPAWN_RECORD_PAGES, &physical) || physical == 0U)
-        return NULL;
-    for (; mapped < SPAWN_RECORD_PAGES; ++mapped) {
+            spawner->pmm, page_count, &physical) || physical == 0U)
+        return 0U;
+    for (; mapped < page_count; ++mapped) {
         if (!starstruck_vmm_map_allocated_page(spawner->kernel_vmm, spawner->pmm,
                 physical + (uint64_t)mapped * STARSTRUCK_VMM_PAGE_SIZE))
             break;
     }
-    if (mapped != SPAWN_RECORD_PAGES) {
+    if (mapped != page_count) {
         while (mapped > 0U) {
             --mapped;
             (void)starstruck_vmm_unmap_allocated_page(spawner->kernel_vmm,
                 spawner->pmm,
                 physical + (uint64_t)mapped * STARSTRUCK_VMM_PAGE_SIZE);
         }
-        (void)starstruck_pmm_free_contiguous(
-            spawner->pmm, physical, SPAWN_RECORD_PAGES);
-        return NULL;
+        (void)starstruck_pmm_free_contiguous(spawner->pmm, physical, page_count);
+        return 0U;
     }
+    return physical;
+}
+
+static int kernel_pages_free(
+    struct starstruck_x64_spawner *spawner, uint64_t physical,
+    uint32_t page_count)
+{
+    uint32_t i;
+
+    for (i = 0U; i < page_count; ++i) {
+        if (!starstruck_vmm_unmap_allocated_page(spawner->kernel_vmm,
+                spawner->pmm, physical + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE))
+            return 0;
+    }
+    return starstruck_pmm_free_contiguous(spawner->pmm, physical, page_count);
+}
+
+static struct starstruck_x64_spawned_program *record_alloc(
+    struct starstruck_x64_spawner *spawner)
+{
+    struct starstruck_x64_spawned_program *record;
+    uint64_t physical = kernel_pages_alloc(spawner, SPAWN_RECORD_PAGES);
+
+    if (physical == 0U)
+        return NULL;
     record = (struct starstruck_x64_spawned_program *)(uintptr_t)physical;
     zero_record(record);
     record->record_physical = physical;
@@ -71,16 +95,9 @@ static int record_free(
     struct starstruck_x64_spawned_program *record)
 {
     uint64_t physical = record->record_physical;
-    uint32_t i;
 
     zero_record(record);
-    for (i = 0U; i < SPAWN_RECORD_PAGES; ++i) {
-        if (!starstruck_vmm_unmap_allocated_page(spawner->kernel_vmm,
-                spawner->pmm, physical + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE))
-            return 0;
-    }
-    return starstruck_pmm_free_contiguous(
-        spawner->pmm, physical, SPAWN_RECORD_PAGES);
+    return kernel_pages_free(spawner, physical, SPAWN_RECORD_PAGES);
 }
 
 int starstruck_x64_spawner_init(
@@ -123,7 +140,41 @@ static int32_t launch_error(int result)
     }
 }
 
+static int32_t spawn_in_kernel_root(
+    struct starstruck_x64_spawner *spawner,
+    const void *image,
+    size_t image_size,
+    struct starstruck_handle_table *parent_handles,
+    const uint32_t handles[],
+    size_t handle_count,
+    uint64_t *task_id_out);
+
 int32_t starstruck_x64_spawn(
+    struct starstruck_x64_spawner *spawner,
+    const void *image,
+    size_t image_size,
+    struct starstruck_handle_table *parent_handles,
+    const uint32_t handles[],
+    size_t handle_count,
+    uint64_t *task_id_out)
+{
+    struct starstruck_x64_kernel_root_section section;
+    int32_t result;
+
+    if (task_id_out != NULL)
+        *task_id_out = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
+    if (spawner == NULL || spawner->initialized != 1U)
+        return STARSTRUCK_X64_SPAWN_EINVAL;
+    /* The loader writes the child's pages: run under the kernel's root. */
+    if (!starstruck_x64_scheduler_enter_kernel_root(spawner->scheduler, &section))
+        return STARSTRUCK_X64_SPAWN_EINVAL;
+    result = spawn_in_kernel_root(spawner, image, image_size, parent_handles,
+        handles, handle_count, task_id_out);
+    starstruck_x64_scheduler_leave_kernel_root(spawner->scheduler, &section);
+    return result;
+}
+
+static int32_t spawn_in_kernel_root(
     struct starstruck_x64_spawner *spawner,
     const void *image,
     size_t image_size,
@@ -208,6 +259,59 @@ int32_t starstruck_x64_spawn(
     spawner->last_failure_step = STARSTRUCK_X64_SPAWN_STEP_NONE;
     *task_id_out = task_id;
     return 0;
+}
+
+int32_t starstruck_x64_spawn_from_user(
+    struct starstruck_x64_spawner *spawner,
+    struct starstruck_address_space *user_space,
+    struct starstruck_handle_table *parent_handles,
+    uint64_t image,
+    size_t image_size,
+    uint64_t handles,
+    size_t handle_count,
+    uint64_t *task_id_out)
+{
+    uint32_t handle_values[STARSTRUCK_X64_SPAWN_MAX_HANDLES];
+    uint64_t buffer;
+    uint32_t pages;
+    int32_t result;
+    size_t i;
+
+    if (task_id_out != NULL)
+        *task_id_out = STARSTRUCK_X64_USER_PROCESS_INVALID_TASK_ID;
+    if (spawner == NULL || spawner->initialized != 1U || user_space == NULL ||
+        task_id_out == NULL || image_size == 0U ||
+        handle_count > STARSTRUCK_X64_SPAWN_MAX_HANDLES)
+        return STARSTRUCK_X64_SPAWN_EINVAL;
+    if (image_size > STARSTRUCK_X64_SPAWN_MAX_IMAGE)
+        return STARSTRUCK_X64_SPAWN_E2BIG;
+    if (handle_count != 0U &&
+        !starstruck_address_space_copy_from_user(user_space, handle_values,
+            handles, handle_count * sizeof(handle_values[0])))
+        return STARSTRUCK_X64_SPAWN_EFAULT;
+
+    pages = (uint32_t)((image_size + STARSTRUCK_VMM_PAGE_SIZE - 1U) /
+        STARSTRUCK_VMM_PAGE_SIZE);
+    buffer = kernel_pages_alloc(spawner, pages);
+    if (buffer == 0U)
+        return STARSTRUCK_X64_SPAWN_ENOMEM;
+    if (!starstruck_address_space_copy_from_user(user_space,
+            (void *)(uintptr_t)buffer, image, image_size))
+        result = STARSTRUCK_X64_SPAWN_EFAULT;
+    else
+        result = starstruck_x64_spawn(spawner, (const void *)(uintptr_t)buffer,
+            image_size, parent_handles, handle_values, handle_count,
+            task_id_out);
+
+    /* Leave nothing of the image behind in pages that go back to the pool. */
+    for (i = 0U; i < image_size; ++i)
+        ((volatile uint8_t *)(uintptr_t)buffer)[i] = 0U;
+    /*
+     * A failed free means the pages stay out of use. The spawn's own result
+     * still stands: a child that started keeps running with its handles.
+     */
+    (void)kernel_pages_free(spawner, buffer, pages);
+    return result;
 }
 
 int32_t starstruck_x64_spawn_reap_exited(

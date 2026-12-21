@@ -86,4 +86,88 @@ starstruck_spawn_smoke_image_start:
 starstruck_spawn_smoke_image_end:
 .size starstruck_spawn_smoke_image_start, starstruck_spawn_smoke_image_end - starstruck_spawn_smoke_image_start
 
+/*
+ * A parent program for the spawn system call smoke. The kernel maps the ELF
+ * image above, unchanged, read-only at SPAWN_PARENT_IMAGE_VA in the parent's
+ * memory. The parent makes a channel, starts the image with spawn (system
+ * call 8), passing one end, checks that the end left its own table, sends
+ * "ping", waits for "pong" and exits with 0x53. Anything else exits 0xE5.
+ * 0(%rsp) holds the channel's two handles; 16(%rsp) is a 64-byte buffer.
+ */
+.set SPAWN_PARENT_IMAGE_VA, 0x700000003000
+
+.balign 16
+.global starstruck_spawn_parent_start
+.global starstruck_spawn_parent_end
+.type starstruck_spawn_parent_start, @object
+starstruck_spawn_parent_start:
+    subq $96, %rsp
+    /* channel_create(rsp) */
+    movl $5, %eax
+    movq %rsp, %rdi
+    int $0x80
+    testq %rax, %rax
+    jne .Lparent_failed
+    movl 0(%rsp), %r12d
+    movl 4(%rsp), %r13d
+
+    /* spawn(image, size, &second end, 1) */
+    movl $8, %eax
+    movabsq $SPAWN_PARENT_IMAGE_VA, %rdi
+    movl $(.Lend - .Lelf), %esi
+    leaq 4(%rsp), %rdx
+    movl $1, %r10d
+    int $0x80
+    testq %rax, %rax
+    jne .Lparent_failed
+
+    /* The passed end moved to the child: closing it here must fail. */
+    movl $3, %eax
+    movq %r13, %rdi
+    int $0x80
+    cmpq $-9, %rax
+    jne .Lparent_failed
+
+    /* channel_send(first end, "ping", 4) */
+    movl $6, %eax
+    movq %r12, %rdi
+    leaq .Lparent_ping(%rip), %rsi
+    movl $4, %edx
+    int $0x80
+    testq %rax, %rax
+    jne .Lparent_failed
+
+    movl $64, %r14d
+.Lparent_wait:
+    movl $7, %eax
+    movq %r12, %rdi
+    leaq 16(%rsp), %rsi
+    movl $64, %edx
+    int $0x80
+    cmpq $-11, %rax
+    jne .Lparent_got
+    movl $2, %eax
+    int $0x80
+    decl %r14d
+    jnz .Lparent_wait
+    jmp .Lparent_failed
+.Lparent_got:
+    cmpq $4, %rax
+    jne .Lparent_failed
+    cmpl $0x676E6F70, 16(%rsp)
+    jne .Lparent_failed
+    movl $0, %eax
+    movl $0x53, %edi
+    int $0x80
+    ud2
+.Lparent_failed:
+    movl $0, %eax
+    movl $0xE5, %edi
+    int $0x80
+    ud2
+.Lparent_ping:
+    .ascii "ping"
+starstruck_spawn_parent_end:
+.size starstruck_spawn_parent_start, starstruck_spawn_parent_end - starstruck_spawn_parent_start
+
 .section .note.GNU-stack,"",@progbits

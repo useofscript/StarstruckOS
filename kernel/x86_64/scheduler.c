@@ -316,6 +316,43 @@ void starstruck_x64_scheduler_exit_user_process(
     scheduler_terminate_current(1);
 }
 
+int starstruck_x64_scheduler_enter_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    uint64_t kernel_root;
+
+    if (section == NULL)
+        return 0;
+    section->active = 0U;
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U || scheduler->kernel_vmm == NULL)
+        return 0;
+    kernel_root = scheduler->kernel_vmm->root_physical_address;
+    section->interrupt_flags = scheduler_irq_save_disable();
+    section->saved_root = scheduler->active_cr3;
+    if (scheduler->active_cr3 != kernel_root) {
+        scheduler_load_cr3(kernel_root);
+        scheduler->active_cr3 = kernel_root;
+    }
+    section->active = 1U;
+    return 1;
+}
+
+void starstruck_x64_scheduler_leave_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    if (scheduler == NULL || section == NULL || section->active != 1U)
+        return;
+    if (scheduler->active_cr3 != section->saved_root) {
+        scheduler_load_cr3(section->saved_root);
+        scheduler->active_cr3 = section->saved_root;
+    }
+    section->active = 0U;
+    scheduler_irq_restore(section->interrupt_flags);
+}
+
 int starstruck_x64_scheduler_get_exit_status(
     const struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id,

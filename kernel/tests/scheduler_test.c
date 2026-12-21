@@ -68,9 +68,22 @@ static uint64_t task_stack_top(uint64_t task_id)
 
 static uint64_t task_a(void *argument)
 {
+    struct starstruck_x64_kernel_root_section section;
     assert(argument == (void *)(uintptr_t)0xA1U);
     assert(tss.rsp0 == task_stack_top(task_a_id));
     assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
+    /* Kernel work on another space runs under the kernel's root, then back. */
+    assert(starstruck_x64_scheduler_enter_kernel_root(&scheduler, &section));
+    assert(section.active == 1U);
+    assert(scheduler.active_cr3 == vmm.root_physical_address);
+    starstruck_x64_scheduler_leave_kernel_root(&scheduler, &section);
+    assert(section.active == 0U);
+    assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
+    /* A second leave does nothing. */
+    starstruck_x64_scheduler_leave_kernel_root(&scheduler, &section);
+    assert(scheduler.active_cr3 == test_space.vmm.root_physical_address);
+    assert(!starstruck_x64_scheduler_enter_kernel_root(NULL, &section));
+    assert(!starstruck_x64_scheduler_enter_kernel_root(&scheduler, NULL));
     assert(stage == 0U);
     stage = 1U;
     assert(starstruck_x64_scheduler_yield_current(&scheduler));
