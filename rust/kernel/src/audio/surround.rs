@@ -32,7 +32,7 @@ const RING: usize = 32;
 const RING_MASK: usize = RING - 1;
 /// Filter coefficients are Q14, gains Q15.
 const COEFFICIENT_SHIFT: u32 = 14;
-const GAIN_SHIFT: u32 = 15;
+pub(crate) const GAIN_SHIFT: u32 = 15;
 
 /// One virtual speaker as heard by one ear.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -168,7 +168,7 @@ const EAR_FILTERS: [[EarFilter; 2]; CHANNELS_7_1] = [
 /// How loud each input channel is in the headphone mix (Q15). Chosen so a
 /// full-scale signal on every channel at once only just reaches full scale
 /// after the head filters' gain, and saturation catches the rest.
-const GAINS_7_1: [i32; CHANNELS_7_1] = [
+pub(crate) const GAINS_7_1: [i32; CHANNELS_7_1] = [
     13_107, // FL 0.40
     13_107, // FR
     11_469, // FC 0.35
@@ -181,7 +181,7 @@ const GAINS_7_1: [i32; CHANNELS_7_1] = [
 
 /// Stereo input: left and right go to the front pair, and a quieter copy to
 /// the back pair for a sense of space.
-const GAINS_STEREO_FRONT: i32 = 19_661; // 0.60
+pub(crate) const GAINS_STEREO_FRONT: i32 = 19_661; // 0.60
 const GAINS_STEREO_BACK: i32 = 7_864; // 0.24
 
 /// Rear shading: a gentle low-pass on the back speakers (about 5 kHz), since
@@ -212,7 +212,7 @@ pub struct Surround {
 
 const _: () = assert!(size_of::<Surround>() < 1024);
 
-fn saturate(value: i64) -> i16 {
+pub(crate) fn saturate(value: i64) -> i16 {
     value.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
 }
 

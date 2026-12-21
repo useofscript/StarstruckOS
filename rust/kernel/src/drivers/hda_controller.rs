@@ -1975,16 +1975,26 @@ mod tests {
                 hda_stream::FORMAT_48K_16BIT_STEREO
             ))
         );
-        // What came out is the tone: stereo pairs, quiet peak, not silence.
+        // What came out is the page, looped: the tone from the side-left
+        // virtual speaker through surround. Both ears hear it, the left
+        // louder; quiet, and not silence.
         assert!(hw.recorded.len() as u32 >= TONE_TARGET_BYTES / 2);
-        for pair in hw.recorded.chunks(2) {
-            assert_eq!(pair[0], pair[1]);
+        let mut expected = FakeHda::new();
+        hda_stream::prepare_tone(&mut expected, SAMPLE_PHYS);
+        let page = expected.samples.len();
+        for (index, &sample) in hw.recorded.iter().enumerate() {
+            assert_eq!(sample, expected.samples[index % page]);
         }
+        let level = |ear: usize| -> i64 {
+            hw.recorded
+                .chunks(2)
+                .map(|pair| i64::from(pair[ear]).abs())
+                .sum()
+        };
+        assert!(level(1) > 0);
+        assert!(level(0) * 10 > level(1) * 13, "left louder");
         let peak = hw.recorded.iter().map(|s| s.unsigned_abs()).max().unwrap();
-        assert_eq!(peak, 4096);
-        for (frame, pair) in hw.recorded.chunks(2).enumerate().take(2048) {
-            assert_eq!(pair[0], hda_stream::tone_sample(frame));
-        }
+        assert!(peak > 1000 && peak < 4096);
         // Everything put back: stream stopped and untagged, jack off,
         // converter detached and muted, controller in reset.
         assert!(!hw.running);
