@@ -42,6 +42,12 @@ jobs:
           python3 scripts/ntfs-test-images.py "$RUNNER_TEMP/ntfs-images"
           STARSTRUCK_NTFS_IMAGES="$RUNNER_TEMP/ntfs-images" cargo +1.100.1 test --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu storage::ntfs::tests::reads_images_made_by_mkntfs -- --exact
 
+      - name: Read ext2, ext3 and ext4 volumes made by e2fsprogs
+        run: |
+          sudo apt-get install -y --no-install-recommends e2fsprogs
+          python3 scripts/ext4-test-images.py "$RUNNER_TEMP/ext4-images"
+          STARSTRUCK_EXT4_IMAGES="$RUNNER_TEMP/ext4-images" cargo +1.100.1 test --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu storage::ext4::tests::reads_images_made_by_mkfs -- --exact
+
       - name: Build Rust static library for C ABI tests
         run: cargo +1.100.1 build --manifest-path rust/Cargo.toml --locked -p starstruck-kernel --lib --target x86_64-unknown-linux-gnu --release
 
