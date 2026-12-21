@@ -117,6 +117,8 @@ It holds **no personal data**: no names, no time stamps beyond the sequence numb
 
 Implemented (pure logic, no I/O yet) in `rust/kernel/src/setup_state.rs`: the 32-byte little-endian layout, decoding with every field and the CRC-32 checked, encoding, dual-slot selection (the newer valid copy wins; ties prefer slot A, as for boot state), choosing the slot to write next, and the §2 boot decision (`decide`). Host tests cover every field error, every single-bit flip, short and blank buffers, sequence wrap-around, a write torn at every byte, and the full decision table. Wiring it to storage waits for the protected system store.
 
+C interface for the boot code (`rust/kernel/src/setup_ffi.rs`): `starstruck_setup_state_decide` takes the two saved copies as read from disk (null or damaged is fine; they are checked) and whether an account exists, and says whether to run setup, show the login screen, log a record mismatch, or offer recovery; `starstruck_setup_state_next_record` builds the next IN_PROGRESS or COMPLETE record and names the slot to write it to, never the one holding the current record. Where the two copies live on disk is Storage's to define (docs/security/STORAGE_NEEDS.md); once Storage's save and load call is on main, the kernel wires setup to it so setup shows only on the first boot.
+
 ### 5.2 Stores written at Finish
 
 | Store | Holds | Who may write it afterwards |

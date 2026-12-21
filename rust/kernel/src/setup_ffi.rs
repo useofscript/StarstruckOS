@@ -1,6 +1,8 @@
-//! C ABI for first-boot setup: the flow rules in [`crate::setup_flow`] and the
-//! name rules in [`crate::account_names`], for the setup screens drawn by
-//! `kernel/x86_64/setup_screen.c`.
+//! C ABI for first-boot setup: the flow rules in [`crate::setup_flow`], the
+//! name rules in [`crate::account_names`] and the setup-state record in
+//! [`crate::setup_state`], for the setup screens drawn by
+//! `kernel/x86_64/setup_screen.c` and the boot code that will load and save
+//! the record once Storage gives it a place on disk.
 //!
 //! The flow state lives in caller-owned storage of
 //! [`SETUP_FLOW_STORAGE_BYTES`] bytes, aligned to 8, that only these functions
@@ -11,6 +13,9 @@ use crate::account_names::{
     NameError, check_computer_name, check_display_name, check_user_name, suggest_user_name,
 };
 use crate::setup_flow::{Action, Effects, FlowError, Screen, SetupFlow};
+use crate::setup_state::{
+    RECORD_SIZE, SetupDecision, SetupState, SetupStateRecord, Slot, decide, select, slot_to_write,
+};
 
 /// Bytes of storage the caller provides for one flow (aligned to 8).
 pub const SETUP_FLOW_STORAGE_BYTES: usize = 16;
@@ -362,6 +367,119 @@ pub unsafe extern "C" fn starstruck_suggest_user_name(
     text.len()
 }
 
+/// Boot decisions from [`starstruck_setup_state_decide`].
+pub const SETUP_DECIDE_RUN_SETUP: u32 = 1;
+pub const SETUP_DECIDE_LOGIN: u32 = 2;
+pub const SETUP_DECIDE_LOGIN_RECORD_MISMATCH: u32 = 3;
+pub const SETUP_DECIDE_RECOVERY_NEEDED: u32 = 4;
+
+/// Record states for [`starstruck_setup_state_next_record`].
+pub const SETUP_RECORD_IN_PROGRESS: u32 = 2;
+pub const SETUP_RECORD_COMPLETE: u32 = 3;
+
+/// Slots, as numbers for C.
+pub const SETUP_SLOT_A: u32 = 1;
+pub const SETUP_SLOT_B: u32 = 2;
+
+/// # Safety
+/// `bytes` must be null, or point to `length` readable bytes.
+unsafe fn slot_bytes<'a>(bytes: *const u8, length: usize) -> &'a [u8] {
+    if bytes.is_null() {
+        return &[];
+    }
+    // A record is 32 bytes; never read more than one record's worth.
+    let length = length.min(RECORD_SIZE);
+    // SAFETY: caller promises `length` readable bytes; we read no more.
+    unsafe { core::slice::from_raw_parts(bytes, length) }
+}
+
+/// # Safety
+/// As [`slot_bytes`], for both slots.
+unsafe fn current_record(
+    slot_a: *const u8,
+    a_length: usize,
+    slot_b: *const u8,
+    b_length: usize,
+) -> Option<(Slot, SetupStateRecord)> {
+    // SAFETY: forwarded caller contract.
+    let (a, b) = unsafe { (slot_bytes(slot_a, a_length), slot_bytes(slot_b, b_length)) };
+    select(a, b)
+}
+
+/// What to start at boot, from the two saved record copies as read from
+/// disk (either may be null or damaged: it is checked here) and whether a
+/// human account exists. Returns a `SETUP_DECIDE_*` value.
+///
+/// # Safety
+/// Each slot pointer must be null, or point to that many readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_setup_state_decide(
+    slot_a: *const u8,
+    a_length: usize,
+    slot_b: *const u8,
+    b_length: usize,
+    has_account: u32,
+) -> u32 {
+    // SAFETY: forwarded caller contract.
+    let current = unsafe { current_record(slot_a, a_length, slot_b, b_length) };
+    match decide(current.as_ref().map(|(_, record)| record), has_account != 0) {
+        SetupDecision::RunSetup => SETUP_DECIDE_RUN_SETUP,
+        SetupDecision::LoginScreen => SETUP_DECIDE_LOGIN,
+        SetupDecision::LoginScreenRecordMismatch => SETUP_DECIDE_LOGIN_RECORD_MISMATCH,
+        SetupDecision::RecoveryNeeded => SETUP_DECIDE_RECOVERY_NEEDED,
+    }
+}
+
+/// Build the next record (`SETUP_RECORD_IN_PROGRESS` or
+/// `SETUP_RECORD_COMPLETE`) after the current one in the two slots, write its
+/// 32 bytes to `out` and the slot to write it to (`SETUP_SLOT_*`, never the
+/// slot holding the current record) to `slot_out`. Returns 1, or 0 for a bad
+/// argument (nothing written).
+///
+/// # Safety
+/// Each slot pointer must be null, or point to that many readable bytes;
+/// `out` must point to `out_capacity` writable bytes and `slot_out` to a
+/// writable `u32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_setup_state_next_record(
+    slot_a: *const u8,
+    a_length: usize,
+    slot_b: *const u8,
+    b_length: usize,
+    state: u32,
+    out: *mut u8,
+    out_capacity: usize,
+    slot_out: *mut u32,
+) -> u32 {
+    let state = match state {
+        SETUP_RECORD_IN_PROGRESS => SetupState::InProgress,
+        SETUP_RECORD_COMPLETE => SetupState::Complete,
+        _ => return 0,
+    };
+    if out.is_null() || slot_out.is_null() || out_capacity < RECORD_SIZE {
+        return 0;
+    }
+    // SAFETY: forwarded caller contract.
+    let current = unsafe { current_record(slot_a, a_length, slot_b, b_length) };
+    let record = SetupStateRecord::next(
+        current.as_ref().map(|(_, record)| record),
+        state,
+        crate::setup_state::MAX_SCHEMA_VERSION,
+    );
+    let slot = slot_to_write(current.map(|(slot, _)| slot));
+    let bytes = record.encode();
+    // SAFETY: `out` has at least RECORD_SIZE writable bytes and `slot_out`
+    // is a writable u32, both checked above.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), out, RECORD_SIZE);
+        *slot_out = match slot {
+            Slot::A => SETUP_SLOT_A,
+            Slot::B => SETUP_SLOT_B,
+        };
+    }
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,6 +629,140 @@ mod tests {
             assert_eq!(
                 starstruck_suggest_user_name(b"Ronan".as_ptr(), 5, core::ptr::null_mut(), 33),
                 0
+            );
+        }
+    }
+
+    unsafe fn next(a: Option<&[u8; 32]>, b: Option<&[u8; 32]>, state: u32) -> ([u8; 32], u32) {
+        let mut out = [0u8; 32];
+        let mut slot = 0u32;
+        let (pa, pb) = (
+            a.map_or(core::ptr::null(), |x| x.as_ptr()),
+            b.map_or(core::ptr::null(), |x| x.as_ptr()),
+        );
+        assert_eq!(
+            unsafe {
+                starstruck_setup_state_next_record(
+                    pa,
+                    32,
+                    pb,
+                    32,
+                    state,
+                    out.as_mut_ptr(),
+                    32,
+                    &mut slot,
+                )
+            },
+            1
+        );
+        (out, slot)
+    }
+
+    unsafe fn decide_c(a: Option<&[u8; 32]>, b: Option<&[u8; 32]>, account: u32) -> u32 {
+        let (pa, pb) = (
+            a.map_or(core::ptr::null(), |x| x.as_ptr()),
+            b.map_or(core::ptr::null(), |x| x.as_ptr()),
+        );
+        unsafe { starstruck_setup_state_decide(pa, 32, pb, 32, account) }
+    }
+
+    #[test]
+    fn setup_runs_once_through_the_c_interface() {
+        unsafe {
+            // A fresh disk: nothing saved, no account.
+            assert_eq!(decide_c(None, None, 0), SETUP_DECIDE_RUN_SETUP);
+            // First input: IN_PROGRESS goes to slot A.
+            let (rec1, slot1) = next(None, None, SETUP_RECORD_IN_PROGRESS);
+            assert_eq!(slot1, SETUP_SLOT_A);
+            assert_eq!(decide_c(Some(&rec1), None, 0), SETUP_DECIDE_RUN_SETUP);
+            // Finish: COMPLETE goes to the other slot, B.
+            let (rec2, slot2) = next(Some(&rec1), None, SETUP_RECORD_COMPLETE);
+            assert_eq!(slot2, SETUP_SLOT_B);
+            assert_eq!(decide_c(Some(&rec1), Some(&rec2), 1), SETUP_DECIDE_LOGIN);
+            // A torn write of B leaves A: setup again, never a lost account.
+            let mut torn = rec2;
+            torn[20] ^= 1;
+            assert_eq!(
+                decide_c(Some(&rec1), Some(&torn), 0),
+                SETUP_DECIDE_RUN_SETUP
+            );
+            // Complete but the account is gone: recovery, not setup.
+            assert_eq!(
+                decide_c(Some(&rec1), Some(&rec2), 0),
+                SETUP_DECIDE_RECOVERY_NEEDED
+            );
+            // Account but no record: login, never a second setup.
+            assert_eq!(decide_c(None, None, 1), SETUP_DECIDE_LOGIN_RECORD_MISMATCH);
+            // The next write after B goes back to A.
+            let (_, slot3) = next(Some(&rec1), Some(&rec2), SETUP_RECORD_COMPLETE);
+            assert_eq!(slot3, SETUP_SLOT_A);
+        }
+    }
+
+    #[test]
+    fn record_interface_refuses_bad_arguments() {
+        let mut out = [0xEEu8; 32];
+        let mut slot = 0u32;
+        unsafe {
+            let null = core::ptr::null();
+            assert_eq!(
+                starstruck_setup_state_next_record(
+                    null,
+                    0,
+                    null,
+                    0,
+                    1,
+                    out.as_mut_ptr(),
+                    32,
+                    &mut slot
+                ),
+                0
+            );
+            assert_eq!(
+                starstruck_setup_state_next_record(
+                    null,
+                    0,
+                    null,
+                    0,
+                    3,
+                    out.as_mut_ptr(),
+                    31,
+                    &mut slot
+                ),
+                0
+            );
+            assert_eq!(
+                starstruck_setup_state_next_record(
+                    null,
+                    0,
+                    null,
+                    0,
+                    3,
+                    core::ptr::null_mut(),
+                    32,
+                    &mut slot
+                ),
+                0
+            );
+            assert_eq!(
+                starstruck_setup_state_next_record(
+                    null,
+                    0,
+                    null,
+                    0,
+                    3,
+                    out.as_mut_ptr(),
+                    32,
+                    core::ptr::null_mut()
+                ),
+                0
+            );
+            assert_eq!(out, [0xEE; 32]);
+            // Short or oversized slot buffers are read as at most one record.
+            let short = [0u8; 4];
+            assert_eq!(
+                starstruck_setup_state_decide(short.as_ptr(), 4, null, 1000, 0),
+                SETUP_DECIDE_RUN_SETUP
             );
         }
     }
