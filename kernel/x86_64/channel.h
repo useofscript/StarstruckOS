@@ -66,6 +66,10 @@ int32_t starstruck_rust_channel_receive(
     size_t capacity,
     uint32_t *length_out);
 
+/* The other endpoint of the same channel (what this one sends reaches), or
+ * 0 for a malformed id. Says nothing about whether either end is open. */
+uint32_t starstruck_rust_channel_peer(uint32_t endpoint);
+
 /* Number of live channels, or STARSTRUCK_CHANNEL_EINVAL if the pool is bad. */
 int32_t starstruck_rust_channel_pool_validate(
     const struct starstruck_channel_pool *pool);

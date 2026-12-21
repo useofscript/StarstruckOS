@@ -4,9 +4,8 @@
  * kernel can start it with the same ELF loader that real programs will use.
  *
  * The program: the kernel hands it one channel end as its first handle
- * (0x10001). It waits for "ping" (yielding while nothing has arrived, at most
- * 64 times), answers "pong" and exits with 0x52. Anything unexpected exits
- * with 0xE4.
+ * (0x10001). It waits for "ping" (channel receive sleeps until it arrives),
+ * answers "pong" and exits with 0x52. Anything unexpected exits with 0xE4.
  */
 .set SPAWN_IMAGE_BASE, 0x700000400000
 
@@ -43,22 +42,15 @@ starstruck_spawn_smoke_image_start:
 .Lcode:
     subq $80, %rsp
     movl $0x10001, %r12d
-    movl $64, %r13d
-.Lwait:
-    /* channel_receive(first handle, buffer, 64) */
+    /*
+     * channel_receive(first handle, buffer, 64) sleeps until "ping" is
+     * there, so -EAGAIN (it never slept) counts as a failure.
+     */
     movl $7, %eax
     movq %r12, %rdi
     leaq 16(%rsp), %rsi
     movl $64, %edx
     int $0x80
-    cmpq $-11, %rax
-    jne .Lgot
-    movl $2, %eax
-    int $0x80
-    decl %r13d
-    jnz .Lwait
-    jmp .Lfailed
-.Lgot:
     cmpq $4, %rax
     jne .Lfailed
     cmpl $0x676E6970, 16(%rsp)
@@ -141,21 +133,12 @@ starstruck_spawn_parent_start:
     testq %rax, %rax
     jne .Lparent_failed
 
-    movl $64, %r14d
-.Lparent_wait:
+    /* channel_receive sleeps until "pong" arrives; -EAGAIN is a failure. */
     movl $7, %eax
     movq %r12, %rdi
     leaq 16(%rsp), %rsi
     movl $64, %edx
     int $0x80
-    cmpq $-11, %rax
-    jne .Lparent_got
-    movl $2, %eax
-    int $0x80
-    decl %r14d
-    jnz .Lparent_wait
-    jmp .Lparent_failed
-.Lparent_got:
     cmpq $4, %rax
     jne .Lparent_failed
     cmpl $0x676E6F70, 16(%rsp)

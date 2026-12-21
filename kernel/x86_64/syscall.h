@@ -40,9 +40,26 @@ struct starstruck_x64_spawner;
  * object callbacks: channels live in the pool, child programs in the
  * spawner. Either may be NULL; handles of that kind are then refused.
  */
+/* One task asleep in channel receive on one endpoint; task_id 0 is free. */
+struct starstruck_x64_channel_waiter {
+    uint32_t endpoint;
+    uint32_t reserved;
+    uint64_t task_id;
+};
+
+/* Two endpoints per channel slot (STARSTRUCK_CHANNEL_SLOTS is 8). */
+#define STARSTRUCK_X64_CHANNEL_WAITERS 16U
+
 struct starstruck_x64_kernel_objects {
     struct starstruck_channel_pool *channels;
     struct starstruck_x64_spawner *spawner;
+    /*
+     * Wakes receivers when a message arrives or the other end closes; may
+     * be NULL, and then nobody sleeps in channel receive.
+     */
+    struct starstruck_x64_scheduler *scheduler;
+    struct starstruck_x64_channel_waiter
+        channel_waiters[STARSTRUCK_X64_CHANNEL_WAITERS];
 };
 
 typedef int (*starstruck_x64_syscall_write_fn)(

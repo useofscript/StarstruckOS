@@ -229,7 +229,9 @@ static struct starstruck_handle_table starstruck_user_smoke_peer_handles;
 static struct starstruck_x64_spawner starstruck_spawner_state;
 /* What handles can name: the context of the kernel's object callbacks. */
 static struct starstruck_x64_kernel_objects starstruck_kernel_objects = {
-    &starstruck_channel_pool_state, &starstruck_spawner_state
+    .channels = &starstruck_channel_pool_state,
+    .spawner = &starstruck_spawner_state,
+    .scheduler = &starstruck_scheduler_state,
 };
 static struct starstruck_x64_user_process starstruck_user_fault_process;
 static struct starstruck_x64_user_process starstruck_user_irq_process;

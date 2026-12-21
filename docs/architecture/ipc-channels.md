@@ -55,8 +55,19 @@ kernel use more memory.
 |---:|---|---|
 | 5 | `channel_create(pair_out)` | 0 after storing two u32 handles at `pair_out`, or `-EFAULT` (not 8 writable user bytes), `-EMFILE` (fewer than two free handle slots), `-ENFILE` (all 8 channels in use) |
 | 6 | `channel_send(handle, buffer, length)` | 0, or `-EBADF`, `-EINVAL` (handle is not a channel), `-EACCES` (no send right), `-EMSGSIZE` (over 64 bytes), `-EFAULT`, `-EAGAIN` (other end's inbox full), `-EPIPE` (other end closed) |
-| 7 | `channel_receive(handle, buffer, capacity)` | the message length, or `-EBADF`, `-EINVAL`, `-EACCES` (no receive right), `-EFAULT`, `-EAGAIN` (empty, other end open), `-EPIPE` (empty, other end closed), `-EMSGSIZE` (capacity too small) |
+| 7 | `channel_receive(handle, buffer, capacity)` | the message length, or `-EBADF`, `-EINVAL`, `-EACCES` (no receive right), `-EFAULT`, `-EPIPE` (empty, other end closed), `-EMSGSIZE` (capacity too small), `-EAGAIN` only if the kernel could not put the caller to sleep |
 
+- **Sleeping receive:** when the inbox is empty and the other end is open,
+  `channel_receive` puts the caller to sleep and checks again once woken.
+  A send from the other end, or that end closing (its last handle closed or
+  its program torn down), wakes it; a closed end then gives `-EPIPE`. Each
+  endpoint has at most one sleeping receiver, kept in a 16-entry table in
+  `struct starstruck_x64_kernel_objects` (`channel_waiters`), and the peer
+  endpoint comes from `starstruck_rust_channel_peer`. Nothing else runs
+  between the check and the sleep, because kernel code is never paused, so a
+  message cannot be missed. Wakes may be spurious, since the receiver checks
+  again. Messages the kernel itself sends straight into the pool do not wake
+  anyone; the kernel only does that before a program starts.
 - **Handles and rights:** each new handle has kind 1 (channel) and two
   rights, send (1) and receive (2). `duplicate` can make a copy with fewer
   rights, for example a send-only handle to give to another program later.
