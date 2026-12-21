@@ -55,7 +55,7 @@ One window, a list of pages on the left, the chosen page on the right.
 | Page | What it shows | Works today? |
 | --- | --- | --- |
 | System | OS name and version, memory installed and in use, screen size, uptime | Yes, from the kernel's memory counters and boot info |
-| Personalization | Glass effects (Full, Light, Plain), accent colour, wallpaper | Plain/Light/Full maps to the render tiers (desktop-glass.md step 8); the switch is shown, the tier change comes with step 8 |
+| Personalization | Glass level, accent colour, wallpaper | Built as a screen: Glass picks Normal or Low power (the render tiers in desktop-glass.md 3.4; Full glass waits for a graphics driver) and takes effect with desktop-glass.md step 8. Accent colour has six choices and Settings already uses it; the rest of the desktop can read it next. Wallpaper shows the built-in night aurora; picture files wait for an image decoder |
 | Privacy | Telemetry (none, fixed), crash report upload, location, network time, local diagnostic history and how many days it is kept | Shows the defaults; changes last until restart until settings can be saved (P1 storage) |
 | Fyxa | Fyxa on or off, and what it may do | Shows the defaults; the permission rules exist (`fyxa_grants.rs`), the screen waits for a settings store |
 | Updates | Current version, last check, check for updates, install, restore point before installing | Screen only, placeholder data (see 3.2) |
@@ -319,7 +319,7 @@ the real thing in one line of `kernel.c`.
    Ctrl+Shift+Esc opens it from anywhere. CPU use waits for idle ticks
    from Kernel core (3.1). A start menu link follows separately.
 4. Done: Updates and Security pages, on clearly marked placeholder data.
-5. Accounts, Fyxa, Time and language pages. Time and language and Accounts: done.
+5. Accounts, Fyxa, Time and language pages. Time and language, Accounts and Personalization: done.
 6. Calculator and Notepad: done.
 7. File Explorer improvements, one at a time.
 8. Sound (2.6): the audio interface with the placeholder and the audio

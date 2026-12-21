@@ -37,6 +37,7 @@ static void test_defaults_match_first_boot(void)
     assert(state.time_zone == STARSTRUCK_SETTINGS_TIME_ZONE_UTC);
     /* PASSWORD_REQUIRED=1 */
     assert(state.password_required == 1U);
+    assert(state.glass == STARSTRUCK_SETTINGS_GLASS_NORMAL && state.accent == 0U);
     assert(starstruck_settings_time_zone_offset(state.time_zone) == 0);
     assert(state.privacy[STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL] == 1U);
     assert(state.diagnostic_history_days == 14U);
@@ -205,6 +206,42 @@ static void test_accounts_page(void)
         STARSTRUCK_SETTINGS_ROW_Y + 2 * STARSTRUCK_SETTINGS_ROW_STEP + 12) == 0);
 }
 
+static void test_personalization_page(void)
+{
+    struct starstruck_settings_state state;
+    uint32_t i;
+    int32_t next_x = (int32_t)BODY_W - 12 - 20 + 8;
+    int32_t back_x = next_x - 24;
+    int32_t glass_y = STARSTRUCK_SETTINGS_ROW_Y + 4 + 8;
+    int32_t accent_y = glass_y + STARSTRUCK_SETTINGS_ROW_STEP;
+
+    /* Every choice has a name; the default accent is the old sky blue. */
+    for (i = 0U; i < STARSTRUCK_SETTINGS_GLASS_COUNT; ++i)
+        assert(starstruck_settings_glass_name(i)[0] != '\0');
+    for (i = 0U; i < STARSTRUCK_SETTINGS_ACCENT_COUNT; ++i)
+        assert(starstruck_settings_accent_name(i)[0] != '\0');
+    assert(starstruck_settings_accent_rgb(0U) == 0x2F7FC8U);
+    assert(starstruck_settings_accent_rgb(99U) == 0x2F7FC8U);
+    assert(starstruck_settings_glass_name(99U)[0] == '\0');
+
+    starstruck_settings_init(&state);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, next_x, accent_y) == 0);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, 40,
+        nav_y(STARSTRUCK_SETTINGS_PAGE_PERSONALIZATION)) == 1);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, next_x, glass_y) == 1);
+    assert(state.glass == STARSTRUCK_SETTINGS_GLASS_LOW_POWER && state.changed == 1U);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, next_x, glass_y) == 1);
+    assert(state.glass == STARSTRUCK_SETTINGS_GLASS_NORMAL);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, back_x, accent_y) == 1);
+    assert(state.accent == STARSTRUCK_SETTINGS_ACCENT_COUNT - 1U);
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, next_x, accent_y) == 1);
+    assert(state.accent == 0U);
+    assert(state.glass == STARSTRUCK_SETTINGS_GLASS_NORMAL);
+    /* The wallpaper row has nothing to press. */
+    assert(starstruck_settings_click(&state, BODY_W, BODY_H, next_x,
+        accent_y + STARSTRUCK_SETTINGS_ROW_STEP) == 0);
+}
+
 static void test_draw_stays_in_body(void)
 {
     struct starstruck_framebuffer_info info = screen_info();
@@ -254,6 +291,7 @@ int main(void)
     test_privacy_switches();
     test_time_page();
     test_accounts_page();
+    test_personalization_page();
     test_draw_stays_in_body();
     puts("x86-64 Settings app tests passed");
     return 0;
