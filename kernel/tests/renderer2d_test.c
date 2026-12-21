@@ -323,7 +323,10 @@ int main(void)
                 {"home", 0U, STARSTRUCK_VFS_DIRECTORY},
                 {"welcome.txt", 24U, STARSTRUCK_VFS_FILE}
             };
-            uint32_t before = desktop_buffer[180U * 640U + 220U];
+            /* The Terminal draws its own body now (terminal_app.c), so
+             * clear the probe pixel and check Explorer draws over it. */
+            uint32_t before = 0U;
+            desktop_buffer[180U * 640U + 220U] = before;
             starstruck_renderer2d_app_window(
                 &renderer, 60, 55, 520U, 290U, 1U,
                 "/", entries, 2U, 0U, 0U, 0U, 0, 0, 0U, 0U, "READY", "", 0, "", 0, 0, 0, 0U, 0U);

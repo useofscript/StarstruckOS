@@ -1760,38 +1760,10 @@ void starstruck_renderer2d_app_window(
                 "Ctrl+L edit address",
             0x45677AU, 1U);
     } else if (app_id == 3U) {
-        starstruck_renderer2d_round_rect(
-            renderer, body_x + 8, body_y + 8, body_width - 16U,
-            body_height - 16U, 6U, 0x101C28U, 248U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 18, body_y + 18,
-            "StarstruckOS terminal", 0xD8F3FFU, 1U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 18, body_y + 42,
-            "Input:", 0x7DE0A5U, 1U);
-        if (terminal_input != 0)
-            starstruck_renderer2d_text_mono(
-                renderer, body_x + 60, body_y + 42,
-                terminal_input, 0xFFFFFFU);
-        if (terminal_output != 0) {
-            size_t i;
-            size_t count = terminal_output->count <
-                STARSTRUCK_TERMINAL_OUTPUT_LINES ?
-                terminal_output->count : STARSTRUCK_TERMINAL_OUTPUT_LINES;
-            for (i = 0U; i < count; ++i) {
-                const char *line =
-                    starstruck_terminal_output_line(terminal_output, i);
-                if (line != 0)
-                    starstruck_renderer2d_text_mono(
-                        renderer, body_x + 18,
-                        body_y + 64 + (int32_t)i * 18,
-                        line, 0xA8D6E8U);
-            }
-        } else if (terminal_status != 0) {
-            starstruck_renderer2d_text_mono(
-                renderer, body_x + 18, body_y + 64,
-                terminal_status, 0xA8D6E8U);
-        }
+        /* The Terminal draws itself (terminal_app.c), over this body. */
+        (void)terminal_input;
+        (void)terminal_output;
+        (void)terminal_status;
     } else if (app_id == 4U) {
         uint32_t card_width = (body_width - 32U) / 2U;
         int32_t catalog_x = body_x + 34 + (int32_t)card_width;
