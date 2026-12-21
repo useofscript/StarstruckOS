@@ -61,7 +61,7 @@ One window, a list of pages on the left, the chosen page on the right.
 | Updates | Current version, last check, check for updates, install, restore point before installing | Screen only, placeholder data (see 3.2) |
 | Security | Secure boot state, recovery (Sentinel) ready or not, last problem found, make a recovery point | Screen only, placeholder data (see 3.2) |
 | Accounts | Your local account name, password required, recovery code | Screen only until credentials exist (P3) |
-| Time and language | Time zone (UTC default), network time (off), keyboard layout | Shows the defaults |
+| Time and language | Time zone (UTC default), network time (off), keyboard layout, the date and time | Built: pick from 18 fixed zones (no summer time yet); network time is the same switch as on Privacy; keyboard shows English (US) until the keyboard driver has more layouts. The date and time wait for the kernel to read the PC's clock (3.1 item 8). Choices last until restart |
 
 Opened from the fifth taskbar icon (the grey one) and, once it has links,
 the start menu's right column.
@@ -242,6 +242,10 @@ What is still missing, to pass to Kernel core:
 6. **Kernel heap counters** (bytes in use and free) for the memory graph.
 7. **A build identity string** (version and build id) for Settings >
    System, the same one the crash record uses.
+8. **The PC's clock** (the real-time clock chip, read at boot and kept
+   up by the timer), as UTC seconds, so Settings > Time and language and a
+   taskbar clock can show the date and time in the chosen zone. Network
+   time stays off unless the owner turns it on.
 
 ### 3.2 From Security and recovery (for the Updates and Security pages)
 
@@ -315,7 +319,7 @@ the real thing in one line of `kernel.c`.
    Ctrl+Shift+Esc opens it from anywhere. CPU use waits for idle ticks
    from Kernel core (3.1). A start menu link follows separately.
 4. Done: Updates and Security pages, on clearly marked placeholder data.
-5. Accounts, Fyxa, Time and language pages.
+5. Accounts, Fyxa, Time and language pages. Time and language: done.
 6. Calculator and Notepad: done.
 7. File Explorer improvements, one at a time.
 8. Sound (2.6): the audio interface with the placeholder and the audio

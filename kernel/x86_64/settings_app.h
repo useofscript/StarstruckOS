@@ -62,6 +62,8 @@ struct starstruck_settings_state {
     uint8_t privacy[STARSTRUCK_SETTINGS_PRIVACY_COUNT];
     /* Days the local diagnostic history is kept (setup default 14). */
     uint8_t diagnostic_history_days;
+    /* Index into the Time and language page's zone list (UTC at boot). */
+    uint8_t time_zone;
     /* Set once anything was changed, so the page can say it is not saved. */
     uint8_t changed;
 };
@@ -96,6 +98,18 @@ int starstruck_settings_click(
 /* Show a page (the sound menu's Advanced link opens Sound). 1 if valid. */
 int starstruck_settings_show_page(struct starstruck_settings_state *state,
                                   uint32_t page);
+
+/*
+ * Time and language. Zones are fixed offsets from UTC for now (no summer
+ * time); the clock that uses them waits for the kernel to read the PC's
+ * clock chip (builtin-apps.md 3.1).
+ */
+#define STARSTRUCK_SETTINGS_TIME_ZONE_COUNT 18U
+#define STARSTRUCK_SETTINGS_TIME_ZONE_UTC 7U
+/* The zone's name, such as "UTC+01:00 Berlin, Paris"; "" if out of range. */
+const char *starstruck_settings_time_zone_name(uint32_t zone);
+/* The zone's offset from UTC in minutes (New York is -300). */
+int32_t starstruck_settings_time_zone_offset(uint32_t zone);
 
 /* Short helpers the draw code and the tests share. */
 const char *starstruck_settings_page_name(uint32_t page);
