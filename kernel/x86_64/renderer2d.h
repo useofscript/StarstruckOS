@@ -192,6 +192,13 @@ void starstruck_renderer2d_app_window(
     size_t browser_content_length,
     uint8_t browser_address_focus);
 /*
+ * Aero Snap's see-through preview of where a dragged window will land if
+ * it is let go now. Drawn under the dragged window.
+ */
+void starstruck_renderer2d_snap_preview(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height);
+/*
  * The name of the app on taskbar button `slot`, in a small dark label just
  * above the button, as Windows shows while the pointer rests on it. Draw it
  * last so nothing covers it; a slot with no button draws nothing.

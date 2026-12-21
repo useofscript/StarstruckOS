@@ -1506,6 +1506,27 @@ const char *starstruck_renderer2d_app_name(uint32_t app)
     return starstruck_desktop_app_title(app);
 }
 
+void starstruck_renderer2d_snap_preview(
+    struct starstruck_renderer2d *renderer,
+    int32_t x, int32_t y, uint32_t width, uint32_t height)
+{
+    if (renderer == NULL || renderer->info == NULL || width < 24U ||
+        height < 24U)
+        return;
+    /* Frosted, faintly blue glass with a bright rim: where it will go. */
+    starstruck_renderer2d_frost(renderer, x, y, width, height, 4U);
+    starstruck_renderer2d_round_rect(renderer, x, y, width, height, 12U,
+        0x9FD2F5U, 70U);
+    starstruck_renderer2d_round_rect(renderer, x, y, width, 2U, 1U,
+        0xFFFFFFU, 170U);
+    starstruck_renderer2d_round_rect(renderer, x, y + (int32_t)height - 2,
+        width, 2U, 1U, 0xFFFFFFU, 120U);
+    starstruck_renderer2d_blend(renderer, x, y + 2, 2U, height - 4U,
+        0xFFFFFFU, 140U);
+    starstruck_renderer2d_blend(renderer, x + (int32_t)width - 2, y + 2, 2U,
+        height - 4U, 0xFFFFFFU, 140U);
+}
+
 void starstruck_renderer2d_taskbar_tooltip(
     struct starstruck_renderer2d *renderer,
     const struct starstruck_desktop_layout *layout, uint32_t slot)
