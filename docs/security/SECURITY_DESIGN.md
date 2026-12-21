@@ -190,6 +190,10 @@ Sentinel must diagnose and run every supported repair with **no model at all**. 
 
 - The **executor** runs approved steps one at a time, journals each one, verifies the result, and rolls back on failure.
 
+### 6.2.1 No restart loops
+
+The loader stops trying a crashing recovery image after two starts, tries the fallback recovery image twice, then waits on a screen that asks for a recovery USB stick. After three trips into recovery with no healthy start between them, Sentinel asks before every fix. See [RECOVERY_GUARD.md](RECOVERY_GUARD.md).
+
 ### 6.3 Local only
 
 - Models run on the CPU by default (GPU optional). Model packages are signed like any other base-system component, size-bounded, and stored in the Sentinel Vault.

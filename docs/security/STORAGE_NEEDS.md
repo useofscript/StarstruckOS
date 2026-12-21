@@ -26,6 +26,7 @@ Small records that must survive power cuts. Every record below uses the same pat
 | Key list copy ("SSKL") | up to 1,152 bytes | loader, updater | updater | [KEY_LIST.md](KEY_LIST.md) |
 | Highest key list sequence | 8 bytes | loader, updater | updater | [KEY_LIST.md](KEY_LIST.md) |
 | Pinned root key(s) and rotation number | 32 bytes per root (1 to 2) + 8 bytes | loader, updater | installer; updater on a root rotation | [KEY_LIST.md](KEY_LIST.md) |
+| Recovery loop guard ("SSRG") | 2 × 32 bytes | loader, kernel, Sentinel | loader (before starting recovery, and the boot menu's "Try recovery again"), Sentinel when recovery is up, kernel after the health checkpoint | [RECOVERY_GUARD.md](RECOVERY_GUARD.md) |
 | WRAITH highest definitions version | 8 bytes | WRAITH service | WRAITH service | [WRAITH.md §5.3](WRAITH.md#53-no-going-back) |
 
 The key list copy, the highest sequence and the pinned root(s) must be **written together** (one commit), so a power cut never leaves a new sequence next to an old list.
