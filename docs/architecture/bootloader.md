@@ -123,7 +123,7 @@ Each `entry=<name>` starts a new named entry. Up to four entries are accepted. E
 
 Kernel and initrd paths must be absolute UEFI-style paths, use backslashes, and contain no empty, `.`, or `..` path components. Values are length-bounded; control characters, duplicate fields, duplicate entry names, invalid paths, and unknown keys are rejected. A malformed configuration causes the UEFI application to retain safe defaults rather than partially applying settings.
 
-The current parser validates the entry table and the default-entry reference, but the menu still presents its fixed diagnostic/restart/power-off actions. The parsed kernel paths are not opened or executed yet. The ELF64 loader and dynamic boot-entry UI remain later milestones.
+The menu lists every entry from the configuration, in file order and by its `title`, followed by Restart and Shut down. The chosen entry's kernel goes through the same signature check and ELF64 loader as the default entry.
 
 Themes and visual customization belong in a later presentation layer. They must not complicate the trusted image-loading path.
 
@@ -205,17 +205,16 @@ No milestone should be described as universal or production-ready until its supp
 
 ## 15. Current UEFI boot-menu implementation status
 
-The experimental UEFI application now presents a text boot menu after reading its bounded configuration file.
+Updated Dec 21, 2026, after the first new-user test found the menu hard to read and the Recovery entry missing.
 
-- Up and Down arrows move the selection; Enter confirms it; Escape selects the diagnostic default.
-- The default timeout is three seconds. A valid `timeout=` value from 0 through 30 is accepted; 0 waits indefinitely. Missing, malformed, or out-of-range values fall back to three seconds.
-- A standalone parser validates version, default-entry references, timeout, named entries, bounded titles, kernel/initrd paths, and command-line text. It rejects duplicate fields, unknown keys, path traversal, unsupported syntax, and over-limit input.
-- The available actions are diagnostic continuation, firmware reboot, and firmware power-off. Reboot and power-off use the UEFI Runtime Services reset interface.
-- The diagnostic continuation is deliberately **not a kernel boot**. The ELF64 kernel loader, initrd loader, and `ExitBootServices` handoff have not yet been implemented.
-- If keyboard input or the timer service is unavailable, the application uses the safe diagnostic default rather than blocking on an unavailable menu interface.
-- OVMF CI verifies menu display, the default timeout path, and injected keyboard navigation. Host unit tests cover valid and malformed configuration records. Real-firmware validation remains outstanding.
+- **Items.** One item per configuration entry, shown by its `title` (shipped: "Start StarstruckOS" and "Recovery"), then Restart and Shut down. Without a valid configuration there is one start item, "Start StarstruckOS", which keeps the safe diagnostic default. Before this change the menu was a fixed list (load default kernel, restart, power off) and never showed the configured entries, which is why Recovery was missing. Item building is in `boot/uefi/boot_menu.c`.
+- **Look.** When the firmware has a graphics screen, the menu is drawn through the firmware's Blt call with the desktop's 20 px Arimo heading font (`kernel/x86_64/font_atlas.h`), enlarged 1x to 3x by screen height (2x on 1280x800 and 1920x1080): a dark background, the selected item on a blue bar, a short hint line and the countdown below. Only the lines that change are redrawn. Without graphics it falls back to the text console with the same items. The font adds about 16 KB to the loader image and no RAM to the running kernel.
+- **Keys.** Up and Down move the selection and stop the countdown, so the user has time to read; Enter confirms; Escape picks the default entry.
+- **Timeout.** Three seconds by default; `timeout=` 0 through 30, where 0 waits for a key.
+- **A start that fails.** If an entry the user picked by hand cannot start before the firmware handoff (for example `recovery.elf` is not built yet), the menu comes back with a plain message ("Recovery is not installed on this computer yet.") and no countdown. Automatic starts (countdown or Escape) keep the old fallback to diagnostics. The signature policy and its refusals are unchanged.
+- **Tests.** `make test-uefi-boot-menu` (host) checks the item list, sizes and that drawing never writes outside its strip. `make test-uefi` checks the graphics marker and that both entries are listed, and its keyboard runs pick Shut down from a menu without a configuration and pick Recovery, come back to the menu, then Shut down.
 
-This is a functional menu and configuration-validation prototype, not a completed boot manager. The parsed default entry is not yet mapped to the fixed menu actions, and kernel/initrd paths are not loaded. The next loader milestone must consume the validated entry metadata in a bounded ELF64 loader.
+Recovery itself (Fyxa Sentinel, see `fyxa-sentinel.md`) is not built yet; the entry is listed so it is ready when it is.
 
 ## 16. Current ELF64 loader-core implementation status
 

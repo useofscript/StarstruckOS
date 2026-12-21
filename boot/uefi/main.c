@@ -12,6 +12,7 @@
 #include "x64_transition.h"
 #include "framebuffer.h"
 #include "gop.h"
+#include "boot_menu.h"
 #include "frame_metadata.h"
 #include "boot_signature.h"
 #include "trusted_keys.h"
@@ -878,14 +879,183 @@ static EFI_STATUS stage_default_kernel(
         artifacts.boot_info_address);
 }
 
+/*
+ * The boot menu (docs/architecture/bootloader.md, "Boot menu"). With a
+ * graphics screen it is drawn large with the desktop font; without one it
+ * falls back to the firmware's text console with the same items.
+ */
+struct boot_menu_view {
+    const struct starstruck_boot_menu *menu;
+    struct starstruck_gop_screen screen;
+    BOOLEAN graphics;
+    UINT32 *strip;
+    UINT32 zoom;
+    UINT32 small_zoom;
+    UINT32 left;
+    UINT32 column_width;
+    UINT32 title_y;
+    UINT32 title_height;
+    UINT32 hint_y;
+    UINT32 line_height;
+    UINT32 small_line_height;
+    UINT32 first_item_y;
+    UINT32 item_height;
+    UINT32 footer_y;
+    UINT32 status_y;
+    const char *status;
+};
+
+static VOID text_append(char *buffer, UINTN capacity, UINTN *length, const char *text)
+{
+    while (text != NULL && *text != '\0' && *length + 1U < capacity)
+        buffer[(*length)++] = *text++;
+    buffer[*length] = '\0';
+}
+
+static VOID text_append_number(char *buffer, UINTN capacity, UINTN *length, UINTN value)
+{
+    char digits[21];
+    UINTN count = 0U;
+    do {
+        digits[count++] = (char)('0' + (value % 10U));
+        value /= 10U;
+    } while (value != 0U && count < sizeof(digits));
+    while (count > 0U && *length + 1U < capacity)
+        buffer[(*length)++] = digits[--count];
+    buffer[*length] = '\0';
+}
+
+static VOID countdown_text(UINTN remaining, char *buffer, UINTN capacity)
+{
+    UINTN length = 0U;
+    buffer[0] = '\0';
+    text_append(buffer, capacity, &length, "Starting in ");
+    text_append_number(buffer, capacity, &length, remaining);
+    text_append(buffer, capacity, &length,
+        remaining == 1U ? " second. Press an arrow key to wait." :
+                          " seconds. Press an arrow key to wait.");
+}
+
+static VOID boot_menu_line(
+    struct boot_menu_view *view, UINT32 y, UINT32 height, UINT32 text_x,
+    const char *text, UINT32 zoom, UINT32 foreground, UINT32 background)
+{
+    if (!view->graphics || view->strip == NULL || height == 0U)
+        return;
+    if (y >= view->screen.height || height > view->screen.height - y)
+        return;
+    (void)starstruck_boot_menu_draw_text(view->strip, view->column_width, height,
+        text_x, text != NULL ? text : "", zoom, foreground, background);
+    (void)starstruck_gop_screen_put(&view->screen, view->strip,
+        view->left, y, view->column_width, height);
+}
+
+static VOID boot_menu_draw_item(struct boot_menu_view *view, UINTN index, BOOLEAN selected)
+{
+    boot_menu_line(view,
+        view->first_item_y + (UINT32)index * view->item_height,
+        view->item_height, 16U * view->zoom,
+        view->menu->items[index].label, view->zoom,
+        selected ? 0xFFFFFFU : STARSTRUCK_BOOT_MENU_TEXT,
+        selected ? STARSTRUCK_BOOT_MENU_HIGHLIGHT : STARSTRUCK_BOOT_MENU_BACKGROUND);
+}
+
+static VOID boot_menu_draw_footer(
+    struct boot_menu_view *view, BOOLEAN counting, UINTN remaining)
+{
+    char text[128];
+    text[0] = '\0';
+    if (counting)
+        countdown_text(remaining, text, sizeof(text));
+    boot_menu_line(view, view->footer_y, view->small_line_height, 0U, text,
+        view->small_zoom, STARSTRUCK_BOOT_MENU_DIM_TEXT,
+        STARSTRUCK_BOOT_MENU_BACKGROUND);
+}
+
+static BOOLEAN boot_menu_open_graphics(
+    EFI_SYSTEM_TABLE *system_table, struct boot_menu_view *view)
+{
+    UINT32 width, height, block_height, strip_height;
+    UINTN count = view->menu->count;
+    EFI_STATUS status;
+
+    if (!starstruck_gop_screen_open(system_table->BootServices, &view->screen))
+        return FALSE;
+    width = view->screen.width;
+    height = view->screen.height;
+    if (width < 320U || height < 240U)
+        return FALSE;
+
+    view->zoom = starstruck_boot_menu_zoom(width, height);
+    view->small_zoom = (view->zoom + 1U) / 2U;
+    view->line_height = starstruck_boot_menu_line_height(view->zoom);
+    view->small_line_height = starstruck_boot_menu_line_height(view->small_zoom);
+    view->title_height = starstruck_boot_menu_line_height(view->zoom + 1U);
+    view->item_height = view->line_height + 12U * view->zoom;
+    view->column_width = width - width / 4U;
+    if (view->column_width > 560U * view->zoom)
+        view->column_width = 560U * view->zoom;
+    view->left = (width - view->column_width) / 2U;
+
+    block_height = view->title_height + 8U * view->zoom +
+        view->small_line_height + 24U * view->zoom +
+        (UINT32)count * view->item_height + 24U * view->zoom +
+        2U * view->small_line_height;
+    view->title_y = block_height < height ? (height - block_height) / 2U : 0U;
+    view->hint_y = view->title_y + view->title_height + 8U * view->zoom;
+    view->first_item_y = view->hint_y + view->small_line_height + 24U * view->zoom;
+    view->footer_y = view->first_item_y + (UINT32)count * view->item_height +
+        24U * view->zoom;
+    view->status_y = view->footer_y + view->small_line_height;
+    if (view->status_y + view->small_line_height > height)
+        return FALSE;
+
+    strip_height = view->title_height > view->item_height ?
+        view->title_height : view->item_height;
+    status = uefi_call_wrapper(system_table->BootServices->AllocatePool, 3,
+        EfiLoaderData,
+        (UINTN)view->column_width * strip_height * sizeof(UINT32),
+        (VOID **)&view->strip);
+    if (EFI_ERROR(status) || view->strip == NULL) {
+        view->strip = NULL;
+        return FALSE;
+    }
+    return TRUE;
+}
+
 static VOID draw_boot_menu(
     EFI_SYSTEM_TABLE *system_table,
+    struct boot_menu_view *view,
     UINTN selected,
     UINTN remaining,
     BOOLEAN show_countdown)
 {
-    if (system_table == NULL || system_table->ConOut == NULL) {
+    UINTN i;
+
+    if (system_table == NULL || system_table->ConOut == NULL || view == NULL)
         return;
+
+    if (view->graphics) {
+        if (!starstruck_gop_screen_fill(&view->screen, 0U, 0U,
+                view->screen.width, view->screen.height,
+                STARSTRUCK_BOOT_MENU_BACKGROUND)) {
+            view->graphics = FALSE;
+        } else {
+            boot_menu_line(view, view->title_y, view->title_height, 0U,
+                "StarstruckOS", view->zoom + 1U, STARSTRUCK_BOOT_MENU_TEXT,
+                STARSTRUCK_BOOT_MENU_BACKGROUND);
+            boot_menu_line(view, view->hint_y, view->small_line_height, 0U,
+                "Choose with the arrow keys, then press Enter.",
+                view->small_zoom, STARSTRUCK_BOOT_MENU_DIM_TEXT,
+                STARSTRUCK_BOOT_MENU_BACKGROUND);
+            for (i = 0U; i < view->menu->count; ++i)
+                boot_menu_draw_item(view, i, i == selected);
+            boot_menu_draw_footer(view, show_countdown, remaining);
+            boot_menu_line(view, view->status_y, view->small_line_height, 0U,
+                view->status, view->small_zoom, STARSTRUCK_BOOT_MENU_WARNING,
+                STARSTRUCK_BOOT_MENU_BACKGROUND);
+            return;
+        }
     }
 
     (void)uefi_call_wrapper(
@@ -893,43 +1063,72 @@ static VOID draw_boot_menu(
         1,
         system_table->ConOut);
 
-    console_write(system_table, L"StarstruckOS Boot Manager\r\n");
-    console_write(system_table, L"Use Up/Down to select, Enter to confirm.\r\n\r\n");
-
-    console_write(system_table, selected == 0U ? L"> " : L"  ");
-    console_write(system_table, L"Load default kernel\r\n");
-
-    console_write(system_table, selected == 1U ? L"> " : L"  ");
-    console_write(system_table, L"Restart computer\r\n");
-
-    console_write(system_table, selected == 2U ? L"> " : L"  ");
-    console_write(system_table, L"Power off computer\r\n\r\n");
-
+    console_write(system_table, L"StarstruckOS\r\n");
+    console_write(system_table, L"Choose with the arrow keys, then press Enter.\r\n\r\n");
+    for (i = 0U; i < view->menu->count; ++i) {
+        console_write(system_table, i == selected ? L"> " : L"  ");
+        console_write_ascii(system_table, view->menu->items[i].label);
+        console_write(system_table, L"\r\n");
+    }
+    console_write(system_table, L"\r\n");
     if (show_countdown) {
-        console_write(system_table, L"Automatic selection in ");
-        console_write_number(system_table, remaining);
-        console_write(system_table, L" seconds.\r\n");
-    } else {
-        console_write(system_table, L"Automatic selection disabled.\r\n");
+        char text[128];
+        countdown_text(remaining, text, sizeof(text));
+        console_write_ascii(system_table, text);
+        console_write(system_table, L"\r\n");
+    }
+    if (view->status != NULL) {
+        console_write_ascii(system_table, view->status);
+        console_write(system_table, L"\r\n");
     }
 }
 
+static VOID stop_timer(EFI_SYSTEM_TABLE *system_table, EFI_EVENT *timer_event)
+{
+    if (*timer_event == NULL)
+        return;
+    (void)uefi_call_wrapper(
+        system_table->BootServices->SetTimer,
+        3,
+        *timer_event,
+        TimerCancel,
+        0);
+    (void)uefi_call_wrapper(
+        system_table->BootServices->CloseEvent,
+        1,
+        *timer_event);
+    *timer_event = NULL;
+}
+
+/*
+ * Shows the menu until an item is chosen. *by_timeout is TRUE when the
+ * countdown, Esc or a failed menu chose the default item for the user.
+ * Pressing an arrow key stops the countdown so the user has time to read.
+ */
 static EFI_STATUS show_boot_menu(
     EFI_SYSTEM_TABLE *system_table,
+    const struct starstruck_boot_menu *menu,
     UINTN timeout,
-    UINTN *selected_option)
+    const char *status_text,
+    UINTN *selected_item,
+    BOOLEAN *by_timeout)
 {
     EFI_STATUS status;
     EFI_EVENT timer_event = NULL;
     EFI_EVENT events[2];
     UINTN event_count = 1U;
-    UINTN selected = 0U;
+    UINTN selected;
     UINTN remaining = timeout;
+    struct boot_menu_view view;
 
     if (system_table == NULL || system_table->BootServices == NULL ||
-        system_table->ConIn == NULL || selected_option == NULL) {
+        system_table->ConIn == NULL || selected_item == NULL ||
+        by_timeout == NULL || menu == NULL || menu->count == 0U ||
+        menu->default_item >= menu->count) {
         return EFI_UNSUPPORTED;
     }
+    selected = menu->default_item;
+    *by_timeout = FALSE;
 
     if (timeout > 0U) {
         status = uefi_call_wrapper(
@@ -965,7 +1164,22 @@ static EFI_STATUS show_boot_menu(
         events[1] = timer_event;
     }
 
-    draw_boot_menu(system_table, selected, remaining, event_count == 2U);
+    view.menu = menu;
+    view.strip = NULL;
+    view.status = status_text;
+    view.graphics = boot_menu_open_graphics(system_table, &view);
+    if (system_table->ConOut != NULL)
+        (void)uefi_call_wrapper(system_table->ConOut->EnableCursor, 2,
+            system_table->ConOut, FALSE);
+    if (view.graphics) {
+        debug_write("STARSTRUCK UEFI: boot menu drawn with graphics; text zoom ");
+        debug_write_u32(view.zoom);
+        debug_write("\r\n");
+    } else {
+        debug_write("STARSTRUCK UEFI: boot menu drawn on the text console\r\n");
+    }
+
+    draw_boot_menu(system_table, &view, selected, remaining, event_count == 2U);
     debug_write("STARSTRUCK UEFI: boot menu displayed\r\n");
 
     for (;;) {
@@ -986,17 +1200,22 @@ static EFI_STATUS show_boot_menu(
                 --remaining;
             }
             if (remaining == 0U) {
-                selected = 0U;
+                selected = menu->default_item;
+                *by_timeout = TRUE;
                 debug_write("STARSTRUCK UEFI: boot menu timeout; default entry selected\r\n");
                 status = EFI_SUCCESS;
                 break;
             }
-            draw_boot_menu(system_table, selected, remaining, TRUE);
+            if (view.graphics)
+                boot_menu_draw_footer(&view, TRUE, remaining);
+            else
+                draw_boot_menu(system_table, &view, selected, remaining, TRUE);
             continue;
         }
 
         {
             EFI_INPUT_KEY key;
+            UINTN previous = selected;
             status = uefi_call_wrapper(
                 system_table->ConIn->ReadKeyStroke,
                 2,
@@ -1006,47 +1225,60 @@ static EFI_STATUS show_boot_menu(
                 continue;
             }
 
-            if (key.ScanCode == SCAN_UP) {
-                selected = selected == 0U ? 2U : selected - 1U;
-                draw_boot_menu(system_table, selected, remaining, event_count == 2U);
-            } else if (key.ScanCode == SCAN_DOWN) {
-                selected = (selected + 1U) % 3U;
-                draw_boot_menu(system_table, selected, remaining, event_count == 2U);
+            if (key.ScanCode == SCAN_UP || key.ScanCode == SCAN_DOWN) {
+                BOOLEAN was_counting = event_count == 2U;
+                if (key.ScanCode == SCAN_UP)
+                    selected = selected == 0U ? menu->count - 1U : selected - 1U;
+                else
+                    selected = (selected + 1U) % menu->count;
+                if (was_counting) {
+                    stop_timer(system_table, &timer_event);
+                    event_count = 1U;
+                    debug_write("STARSTRUCK UEFI: boot menu countdown stopped by a key press\r\n");
+                }
+                if (view.graphics) {
+                    boot_menu_draw_item(&view, previous, FALSE);
+                    boot_menu_draw_item(&view, selected, TRUE);
+                    if (was_counting)
+                        boot_menu_draw_footer(&view, FALSE, 0U);
+                } else {
+                    draw_boot_menu(system_table, &view, selected, remaining, FALSE);
+                }
             } else if (key.UnicodeChar == CHAR_CARRIAGE_RETURN) {
                 status = EFI_SUCCESS;
                 break;
             } else if (key.ScanCode == SCAN_ESC) {
-                selected = 0U;
+                selected = menu->default_item;
+                *by_timeout = TRUE;
                 status = EFI_SUCCESS;
                 break;
             }
         }
     }
 
-    if (timer_event != NULL) {
+    stop_timer(system_table, &timer_event);
+    if (view.strip != NULL) {
         (void)uefi_call_wrapper(
-            system_table->BootServices->SetTimer,
-            3,
-            timer_event,
-            TimerCancel,
-            0);
-        (void)uefi_call_wrapper(
-            system_table->BootServices->CloseEvent,
-            1,
-            timer_event);
+            system_table->BootServices->FreePool, 1, view.strip);
     }
+    /* Later loader messages start on a clean screen, not over the menu. */
+    if (system_table->ConOut != NULL)
+        (void)uefi_call_wrapper(system_table->ConOut->ClearScreen, 1,
+            system_table->ConOut);
 
     if (EFI_ERROR(status)) {
         return status;
     }
 
-    *selected_option = selected;
-    if (selected == 0U) {
-        debug_write("STARSTRUCK UEFI: diagnostic entry selected\r\n");
-    } else if (selected == 1U) {
+    *selected_item = selected;
+    if (menu->items[selected].action == STARSTRUCK_BOOT_MENU_RESTART) {
         debug_write("STARSTRUCK UEFI: reboot entry selected\r\n");
-    } else {
+    } else if (menu->items[selected].action == STARSTRUCK_BOOT_MENU_SHUT_DOWN) {
         debug_write("STARSTRUCK UEFI: power-off entry selected\r\n");
+    } else {
+        debug_write("STARSTRUCK UEFI: start entry selected: ");
+        debug_write(menu->items[selected].label);
+        debug_write("\r\n");
     }
     return EFI_SUCCESS;
 }
@@ -1061,7 +1293,14 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
     CHAR8 config_buffer[STARSTRUCK_CONFIG_MAX_SIZE + 1U];
     UINTN config_size = STARSTRUCK_CONFIG_MAX_SIZE + 1U;
     UINTN timeout = STARSTRUCK_CONFIG_DEFAULT_TIMEOUT;
-    UINTN selected_option = 0U;
+    UINTN selected_item = 0U;
+    BOOLEAN by_timeout = FALSE;
+    enum starstruck_boot_menu_action action = STARSTRUCK_BOOT_MENU_START;
+    struct starstruck_boot_menu menu;
+    const struct starstruck_boot_config *menu_config = NULL;
+    const char *menu_status = NULL;
+    char menu_status_text[128];
+    UINTN menu_timeout;
     struct starstruck_boot_config parsed_config;
     BOOLEAN config_valid = FALSE;
     struct starstruck_x64_map_range loader_sections[STARSTRUCK_PE_MAX_SECTIONS];
@@ -1159,31 +1398,62 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
         (void)uefi_call_wrapper(config->Close, 1, config);
     }
 
-    status = show_boot_menu(system_table, timeout, &selected_option);
-    if (EFI_ERROR(status)) {
-        debug_write("STARSTRUCK UEFI: menu input unavailable; safe diagnostic default selected\r\n");
-        selected_option = 0U;
+    if (config_valid)
+        menu_config = &parsed_config;
+    if (!starstruck_boot_menu_build(menu_config, &menu)) {
+        menu_config = NULL;
+        (void)starstruck_boot_menu_build(NULL, &menu);
     }
+    debug_write("STARSTRUCK UEFI: boot menu lists ");
+    debug_write_u32((UINT32)(menu.count - 2U));
+    debug_write(" start entries\r\n");
 
-    if (selected_option == 0U && config_valid &&
-        parsed_config.default_entry < parsed_config.entry_count) {
-        status = stage_default_kernel(
+    menu_timeout = timeout;
+    for (;;) {
+        EFI_STATUS stage_status;
+        const struct starstruck_boot_menu_item *item;
+        UINTN length = 0U;
+
+        status = show_boot_menu(system_table, &menu, menu_timeout, menu_status,
+            &selected_item, &by_timeout);
+        if (EFI_ERROR(status)) {
+            debug_write("STARSTRUCK UEFI: menu input unavailable; safe diagnostic default selected\r\n");
+            selected_item = menu.default_item;
+            by_timeout = TRUE;
+        }
+        item = &menu.items[selected_item];
+        action = item->action;
+        if (action != STARSTRUCK_BOOT_MENU_START || menu_config == NULL || root == NULL)
+            break;
+
+        stage_status = stage_default_kernel(
             image_handle,
             &root,
             system_table,
-            &parsed_config.entries[parsed_config.default_entry],
+            &menu_config->entries[item->entry],
             loader_sections, loader_section_count);
-        if (EFI_ERROR(status)) {
-            console_write(system_table, L"Kernel staging failed; continuing to diagnostics.\r\n");
-            debug_write("STARSTRUCK UEFI: kernel staging failed; diagnostic fallback selected\r\n");
-        }
+        if (!EFI_ERROR(stage_status))
+            break;
+        console_write(system_table, L"Kernel staging failed; continuing to diagnostics.\r\n");
+        debug_write("STARSTRUCK UEFI: kernel staging failed; diagnostic fallback selected\r\n");
+        /* Automatic starts keep the old fallback; a hand-picked one goes back. */
+        if (by_timeout || root == NULL)
+            break;
+        text_append(menu_status_text, sizeof(menu_status_text), &length, item->label);
+        text_append(menu_status_text, sizeof(menu_status_text), &length,
+            stage_status == EFI_NOT_FOUND ?
+                " is not installed on this computer yet." :
+                " could not start.");
+        menu_status = menu_status_text;
+        menu_timeout = 0U;
+        debug_write("STARSTRUCK UEFI: chosen entry did not start; back to the boot menu\r\n");
     }
 
     if (root != NULL) {
         (void)uefi_call_wrapper(root->Close, 1, root);
     }
 
-    if (selected_option == 1U) {
+    if (action == STARSTRUCK_BOOT_MENU_RESTART) {
         console_write(system_table, L"Restarting computer.\r\n");
         (void)uefi_call_wrapper(
             system_table->RuntimeServices->ResetSystem,
@@ -1195,7 +1465,7 @@ EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
         return EFI_DEVICE_ERROR;
     }
 
-    if (selected_option == 2U) {
+    if (action == STARSTRUCK_BOOT_MENU_SHUT_DOWN) {
         console_write(system_table, L"Powering off computer.\r\n");
         (void)uefi_call_wrapper(
             system_table->RuntimeServices->ResetSystem,
