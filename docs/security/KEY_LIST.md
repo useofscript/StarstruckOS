@@ -54,7 +54,38 @@ Then `starstruck_key_list_keys_for(list, use, check_time, now, ...)` gives the k
 
 - **Updater** (`check_time` on): checks the key list shipped with the update or stored on the machine, then checks the bundle with `keys_for(UPDATE)` or `keys_for(DEFINITIONS)` for a definitions-only bundle. After a successful update it stores the list's sequence as the new minimum.
 - **Loader** (`check_time` off): checks the stored list against the pinned root and the stored minimum sequence, then checks the boot manifest with `keys_for(BOOT)`. It ignores time on purpose: a PC with a dead clock battery must still boot. A leaked key is withdrawn through the sequence, which needs no clock.
-- **Release tooling**: the signing tool gets commands to make and check a key list (next step).
+- **Release tooling**: `starstruck-boot-sign key-list` and `verify-key-list` (below).
+
+## Making a key list
+
+The root key is made once, on an offline machine, with `keygen`. Neither it nor any release key ever goes in the repository.
+
+```sh
+# On the offline machine: list 1 allows key A for everything and key B for updates, for a year.
+starstruck-boot-sign key-list root.key list-1.kl --sequence 1 \
+    --key release-a.pub boot,update,definitions 365 \
+    --key release-b.pub update 365 [--days 90]
+
+# Key B leaked: list 2 leaves it out.
+starstruck-boot-sign key-list root.key list-2.kl --sequence 2 \
+    --key release-a.pub boot,update,definitions 365
+
+# Check a list as the updater would (or as the loader would, with --no-time).
+starstruck-boot-sign verify-key-list root.pub list-2.kl --minimum-sequence 1
+
+# Check an update bundle through a list: PUBLIC is then the root key.
+starstruck-boot-sign verify-update root.pub update-100 --installed 95 --key-list list-2.kl
+```
+
+`key-list` reads each release key's 32-byte public file, gives it a window from `--issued` (default now) for the given number of days, and signs the list with the root. It checks the result with the machine's own code before writing, and refuses to overwrite a file. `verify-update --key-list` picks the keys allowed for that kind of bundle (system update or WRAITH definitions).
+
+`make test-update-pack` covers 25 key list cases with throwaway keys:
+- good lists, and a newer list that withdraws a key;
+- a missing sequence or key, bad uses, the root listed as a release key, the same key listed twice;
+- an older list refused, with and without time checks;
+- an expired list, an unknown root, an edited list;
+- an update by a withdrawn key, and a definitions bundle by a key without that use;
+- a key whose own window has ended.
 
 ## Choices made (and why)
 
@@ -67,6 +98,5 @@ Then `starstruck_key_list_keys_for(list, use, check_time, now, ...)` gives the k
 
 ## Still to do
 
-- Signing tool commands: `key-list` (make and sign with the root) and `verify-key-list`.
 - Wiring: loader and updater take their keys from the stored list; the protected state area stores the list and its highest sequence (needs Storage, [UPDATE_SLOTS.md](UPDATE_SLOTS.md#what-this-needs-from-storage)).
 - Root rotation: a release that pins the new root next to the old one, signed under the old chain, so later lists can be signed by the new root (SECURITY_DESIGN.md §5.2).

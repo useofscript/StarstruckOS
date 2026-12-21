@@ -42,6 +42,22 @@
  *       listed file, the boot manifest and the definitions header.
  *       --definitions is the highest definitions version already installed.
  *
+ *   key-list ROOT_SECRET OUT --sequence N --key PUBLIC USES DAYS ...
+ *            [--days D] [--issued T]
+ *       Writes a key list signed by the offline root key (docs/security/
+ *       KEY_LIST.md). Each --key names a release key's public file, what it
+ *       may sign (USES: boot, update, definitions, comma-separated) and for
+ *       how many days from --issued (default now). The list itself expires
+ *       after --days (default 90). OUT must not exist. Withdraw a key by
+ *       writing a list with a higher --sequence that leaves it out.
+ *
+ *   verify-key-list ROOT_PUBLIC LIST [--minimum-sequence N] [--now T | --no-time]
+ *       Checks a key list the way the updater (or, with --no-time, the
+ *       loader) will, and prints its keys.
+ *
+ *   With verify-update, --key-list LIST makes PUBLIC the root key: the
+ *   bundle's signer must be in the list, allowed for that kind of bundle.
+ *
  * Builds on Linux; uses only the C library and the vendored Monocypher.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -58,6 +74,8 @@
 #include "boot_manifest.h"
 #include "boot_manifest_writer.h"
 #include "boot_verify.h"
+#include "key_list.h"
+#include "key_list_writer.h"
 #include "monocypher-ed25519.h"
 #include "monocypher.h"
 #include "update_manifest.h"
@@ -462,6 +480,8 @@ static const char *update_result_name(enum starstruck_update_manifest_result r)
     }
 }
 
+static const char *key_list_result_name(enum starstruck_key_list_result r);
+
 /* Checks every listed file in dir, then the boot manifest. */
 static enum starstruck_update_manifest_result check_bundle_files(
     const char *dir, const struct starstruck_update_manifest *m,
@@ -707,10 +727,14 @@ static int cmd_verify_update(int argc, char **argv)
     uint64_t value;
     int have_now = 0;
     int i;
+    const char *key_list_path = NULL;
+    uint64_t minimum_sequence = 0;
+    struct starstruck_boot_key list_keys[STARSTRUCK_KEY_LIST_MAX_KEYS];
 
     if (argc < 2)
         return fail("usage: verify-update PUBLIC DIR [--installed N] [--minimum-svn N] "
-                    "[--layout N] [--definitions N] [--now T | --allow-stale]", NULL);
+                    "[--layout N] [--definitions N] [--key-list LIST [--minimum-sequence N]] "
+                    "[--now T | --allow-stale]", NULL);
     memset(&context, 0, sizeof(context));
     context.slot_layout_version = 1;
     for (i = 2; i < argc; ++i) {
@@ -720,10 +744,16 @@ static int cmd_verify_update(int argc, char **argv)
             context.allow_stale = 1;
             continue;
         }
+        if (strcmp(opt, "--key-list") == 0 && i + 1 < argc) {
+            key_list_path = argv[++i];
+            continue;
+        }
         if (i + 1 >= argc || parse_u64(argv[i + 1], UINT64_MAX, &value) != 0)
             return fail("unknown option or bad number", opt);
         ++i;
-        if (strcmp(opt, "--installed") == 0) {
+        if (strcmp(opt, "--minimum-sequence") == 0) {
+            minimum_sequence = value;
+        } else if (strcmp(opt, "--installed") == 0) {
             context.installed_release_id = value;
         } else if (strcmp(opt, "--minimum-svn") == 0 && value <= UINT32_MAX) {
             context.minimum_svn = (uint32_t)value;
@@ -749,6 +779,43 @@ static int cmd_verify_update(int argc, char **argv)
     if (join_path(path, sizeof(path), argv[1], UPDATE_MANIFEST_FILE) != 0 ||
         read_file(path, &data, &size, STARSTRUCK_UPDATE_MANIFEST_MAX_SIZE) != 0)
         return fail("cannot read update.manifest (or too large)", argv[1]);
+    if (key_list_path != NULL) {
+        /* PUBLIC is the root; the signer must be in the list for this kind. */
+        struct starstruck_key_list list;
+        struct starstruck_key_list_policy policy;
+        struct starstruck_update_manifest peek;
+        enum starstruck_key_list_result kr;
+        uint8_t *list_data = NULL;
+        size_t list_size = 0;
+        uint32_t use;
+
+        if (read_file(key_list_path, &list_data, &list_size, STARSTRUCK_KEY_LIST_MAX_SIZE) != 0) {
+            free(data);
+            return fail("cannot read the key list (or too large)", key_list_path);
+        }
+        memset(&policy, 0, sizeof(policy));
+        policy.roots = &key;
+        policy.root_count = 1;
+        policy.minimum_sequence = minimum_sequence;
+        policy.check_time = !context.allow_stale;
+        policy.now = context.now;
+        kr = starstruck_key_list_verify(list_data, list_size, &policy, &list);
+        free(list_data);
+        if (kr != STARSTRUCK_KEY_LIST_OK) {
+            free(data);
+            (void)fprintf(stderr, "starstruck-boot-sign: key list refused: %s (result %d)\n",
+                          key_list_result_name(kr), (int)kr);
+            return 1;
+        }
+        use = STARSTRUCK_KEY_USE_UPDATE;
+        if (starstruck_update_manifest_parse(data, size, &peek) == STARSTRUCK_UPDATE_MANIFEST_OK &&
+            peek.bundle_kind == STARSTRUCK_UPDATE_BUNDLE_DEFINITIONS)
+            use = STARSTRUCK_KEY_USE_DEFINITIONS;
+        context.key_count = starstruck_key_list_keys_for(&list, use, policy.check_time,
+                                                         context.now, list_keys,
+                                                         STARSTRUCK_KEY_LIST_MAX_KEYS);
+        context.keys = list_keys;
+    }
     r = starstruck_update_manifest_verify(data, size, &context, &m);
     free(data);
     if (r == STARSTRUCK_UPDATE_MANIFEST_OK)
@@ -880,11 +947,242 @@ static int cmd_pack_definitions(int argc, char **argv)
     return 0;
 }
 
+static const char *key_list_result_name(enum starstruck_key_list_result r)
+{
+    switch (r) {
+    case STARSTRUCK_KEY_LIST_OK: return "ok";
+    case STARSTRUCK_KEY_LIST_ERR_UNKNOWN_ROOT: return "signed by a root that is not trusted";
+    case STARSTRUCK_KEY_LIST_ERR_SIGNATURE: return "signature does not match";
+    case STARSTRUCK_KEY_LIST_ERR_OLDER: return "older than the newest list already accepted";
+    case STARSTRUCK_KEY_LIST_ERR_CLOCK_UNKNOWN: return "clock unknown (use --now or --no-time)";
+    case STARSTRUCK_KEY_LIST_ERR_EXPIRED: return "expired";
+    case STARSTRUCK_KEY_LIST_ERR_NOT_YET_VALID: return "issued in the future";
+    case STARSTRUCK_KEY_LIST_ERR_ROOT_LISTED: return "the root key is listed as a release key";
+    case STARSTRUCK_KEY_LIST_ERR_DUPLICATE: return "a key is listed twice";
+    default: return "malformed key list";
+    }
+}
+
+/* "boot,update,definitions" -> STARSTRUCK_KEY_USE_* bits; 0 if bad. */
+static uint32_t parse_uses(const char *text)
+{
+    uint32_t uses = 0;
+    const char *p = text;
+
+    while (*p != '\0') {
+        size_t len = strcspn(p, ",");
+        uint32_t bit = 0;
+
+        if (len == 4 && strncmp(p, "boot", 4) == 0)
+            bit = STARSTRUCK_KEY_USE_BOOT;
+        else if (len == 6 && strncmp(p, "update", 6) == 0)
+            bit = STARSTRUCK_KEY_USE_UPDATE;
+        else if (len == 11 && strncmp(p, "definitions", 11) == 0)
+            bit = STARSTRUCK_KEY_USE_DEFINITIONS;
+        if (bit == 0u || (uses & bit) != 0u)
+            return 0;
+        uses |= bit;
+        p += len;
+        if (*p == ',') {
+            ++p;
+            if (*p == '\0')
+                return 0;
+        }
+    }
+    return uses;
+}
+
+static void print_uses(uint32_t uses)
+{
+    const char *sep = "";
+
+    if (uses & STARSTRUCK_KEY_USE_BOOT) { (void)printf("%sboot", sep); sep = ","; }
+    if (uses & STARSTRUCK_KEY_USE_UPDATE) { (void)printf("%supdate", sep); sep = ","; }
+    if (uses & STARSTRUCK_KEY_USE_DEFINITIONS) { (void)printf("%sdefinitions", sep); }
+}
+
+static int cmd_key_list(int argc, char **argv)
+{
+    struct starstruck_key_list l;
+    struct starstruck_key_list check;
+    struct starstruck_key_list_policy policy;
+    struct starstruck_boot_key root;
+    enum starstruck_key_list_result r;
+    const char *key_files[STARSTRUCK_KEY_LIST_MAX_KEYS];
+    uint32_t key_uses[STARSTRUCK_KEY_LIST_MAX_KEYS];
+    uint64_t key_days[STARSTRUCK_KEY_LIST_MAX_KEYS];
+    uint32_t key_count = 0;
+    uint8_t secret_key[64];
+    uint8_t out[STARSTRUCK_KEY_LIST_MAX_SIZE];
+    uint64_t value;
+    uint64_t days = 90;
+    size_t size;
+    uint32_t k;
+    int have_sequence = 0, have_issued = 0;
+    int i;
+
+    if (argc < 2)
+        return fail("usage: key-list ROOT_SECRET OUT --sequence N --key PUBLIC USES DAYS ... "
+                    "[--days D] [--issued T]", NULL);
+    memset(&l, 0, sizeof(l));
+    for (i = 2; i < argc; ++i) {
+        const char *opt = argv[i];
+
+        if (strcmp(opt, "--key") == 0 && i + 3 < argc) {
+            if (key_count >= STARSTRUCK_KEY_LIST_MAX_KEYS)
+                return fail("too many keys (at most 16)", NULL);
+            key_files[key_count] = argv[i + 1];
+            key_uses[key_count] = parse_uses(argv[i + 2]);
+            if (key_uses[key_count] == 0u)
+                return fail("bad uses (boot, update, definitions, comma-separated)", argv[i + 2]);
+            if (parse_u64(argv[i + 3], 3660u, &key_days[key_count]) != 0 ||
+                key_days[key_count] == 0u)
+                return fail("bad key days (1 to 3660)", argv[i + 3]);
+            ++key_count;
+            i += 3;
+            continue;
+        }
+        if (i + 1 >= argc || parse_u64(argv[i + 1], UINT64_MAX, &value) != 0)
+            return fail("unknown option or bad number", opt);
+        ++i;
+        if (strcmp(opt, "--sequence") == 0 && value != 0u) {
+            l.sequence = value;
+            have_sequence = 1;
+        } else if (strcmp(opt, "--days") == 0 && value >= 1u && value <= 3660u) {
+            days = value;
+        } else if (strcmp(opt, "--issued") == 0 && value != 0u) {
+            l.issued_at = value;
+            have_issued = 1;
+        } else {
+            return fail("unknown option or value out of range", opt);
+        }
+    }
+    if (!have_sequence)
+        return fail("--sequence (1 or more) is required", NULL);
+    if (key_count == 0u)
+        return fail("at least one --key is required", NULL);
+    if (!have_issued)
+        l.issued_at = (uint64_t)time(NULL);
+    l.expires_at = l.issued_at + days * UINT64_C(86400);
+
+    for (k = 0; k < key_count; ++k) {
+        struct starstruck_key_list_entry *e = &l.keys[k];
+
+        if (read_exact(key_files[k], e->public_key, sizeof(e->public_key)) != 0)
+            return fail("public key must be a 32-byte file", key_files[k]);
+        e->usage = key_uses[k];
+        e->not_before = l.issued_at;
+        e->not_after = l.issued_at + key_days[k] * UINT64_C(86400);
+    }
+    l.key_count = key_count;
+
+    if (read_exact(argv[0], secret_key, sizeof(secret_key)) != 0)
+        return fail("root secret key must be a 64-byte file", argv[0]);
+    memcpy(root.public_key, secret_key + 32, sizeof(root.public_key));
+    starstruck_boot_key_id(root.public_key, root.key_id);
+    memcpy(l.root_key_id, root.key_id, sizeof(l.root_key_id));
+
+    size = starstruck_key_list_write(&l, out, sizeof(out));
+    if (size == 0u) {
+        crypto_wipe(secret_key, sizeof(secret_key));
+        return fail("cannot build key list", NULL);
+    }
+    crypto_ed25519_sign(out + size - STARSTRUCK_KEY_LIST_SIGNATURE_SIZE, secret_key,
+                        out, size - STARSTRUCK_KEY_LIST_SIGNATURE_SIZE);
+    crypto_wipe(secret_key, sizeof(secret_key));
+
+    /* Check it exactly as a machine will, without time rules. */
+    memset(&policy, 0, sizeof(policy));
+    policy.roots = &root;
+    policy.root_count = 1;
+    r = starstruck_key_list_verify(out, size, &policy, &check);
+    if (r != STARSTRUCK_KEY_LIST_OK) {
+        (void)fprintf(stderr, "starstruck-boot-sign: %s\n", key_list_result_name(r));
+        return fail("the list did not pass the machine's own check; nothing was written", NULL);
+    }
+    if (write_new_file(argv[1], out, size, 0644, 1) != 0)
+        return fail("cannot write the key list (it must not exist yet)", argv[1]);
+    (void)printf("key list: sequence %llu, %u key(s), expires %llu\n",
+                 (unsigned long long)l.sequence, (unsigned)l.key_count,
+                 (unsigned long long)l.expires_at);
+    return 0;
+}
+
+static int cmd_verify_key_list(int argc, char **argv)
+{
+    struct starstruck_key_list l;
+    struct starstruck_key_list_policy policy;
+    struct starstruck_boot_key root;
+    enum starstruck_key_list_result r;
+    uint8_t *data = NULL;
+    size_t size = 0;
+    uint64_t value;
+    int have_now = 0;
+    uint32_t k;
+    int i;
+
+    if (argc < 2)
+        return fail("usage: verify-key-list ROOT_PUBLIC LIST [--minimum-sequence N] "
+                    "[--now T | --no-time]", NULL);
+    memset(&policy, 0, sizeof(policy));
+    policy.check_time = 1;
+    for (i = 2; i < argc; ++i) {
+        const char *opt = argv[i];
+
+        if (strcmp(opt, "--no-time") == 0) {
+            policy.check_time = 0;
+            continue;
+        }
+        if (i + 1 >= argc || parse_u64(argv[i + 1], UINT64_MAX, &value) != 0)
+            return fail("unknown option or bad number", opt);
+        ++i;
+        if (strcmp(opt, "--minimum-sequence") == 0) {
+            policy.minimum_sequence = value;
+        } else if (strcmp(opt, "--now") == 0) {
+            policy.now = value;
+            have_now = 1;
+        } else {
+            return fail("unknown option or value out of range", opt);
+        }
+    }
+    if (policy.check_time && !have_now)
+        policy.now = (uint64_t)time(NULL);
+    if (read_exact(argv[0], root.public_key, sizeof(root.public_key)) != 0)
+        return fail("root public key must be a 32-byte file", argv[0]);
+    starstruck_boot_key_id(root.public_key, root.key_id);
+    policy.roots = &root;
+    policy.root_count = 1;
+    if (read_file(argv[1], &data, &size, STARSTRUCK_KEY_LIST_MAX_SIZE) != 0)
+        return fail("cannot read the key list (or too large)", argv[1]);
+    r = starstruck_key_list_verify(data, size, &policy, &l);
+    free(data);
+    if (r != STARSTRUCK_KEY_LIST_OK) {
+        (void)fprintf(stderr, "starstruck-boot-sign: key list refused: %s (result %d)\n",
+                      key_list_result_name(r), (int)r);
+        return 1;
+    }
+    (void)printf("verified key list: sequence %llu, expires %llu, %u key(s)\n",
+                 (unsigned long long)l.sequence, (unsigned long long)l.expires_at,
+                 (unsigned)l.key_count);
+    for (k = 0; k < l.key_count; ++k) {
+        unsigned int b;
+
+        (void)printf("  key ");
+        for (b = 0; b < STARSTRUCK_BOOT_MANIFEST_KEY_ID_SIZE; ++b)
+            (void)printf("%02x", l.keys[k].key_id[b]);
+        (void)printf(" uses ");
+        print_uses(l.keys[k].usage);
+        (void)printf(" from %llu until %llu\n", (unsigned long long)l.keys[k].not_before,
+                     (unsigned long long)l.keys[k].not_after);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2)
         return fail("usage: keygen | keys-c | sign | verify | pack-update | verify-update | "
-                    "pack-definitions "
+                    "pack-definitions | key-list | verify-key-list "
                     "(see source header)", NULL);
     if (strcmp(argv[1], "keygen") == 0)
         return cmd_keygen(argc - 2, argv + 2);
@@ -900,5 +1198,9 @@ int main(int argc, char **argv)
         return cmd_verify_update(argc - 2, argv + 2);
     if (strcmp(argv[1], "pack-definitions") == 0)
         return cmd_pack_definitions(argc - 2, argv + 2);
+    if (strcmp(argv[1], "key-list") == 0)
+        return cmd_key_list(argc - 2, argv + 2);
+    if (strcmp(argv[1], "verify-key-list") == 0)
+        return cmd_verify_key_list(argc - 2, argv + 2);
     return fail("unknown command", argv[1]);
 }
