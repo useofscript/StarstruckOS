@@ -120,6 +120,8 @@ int starstruck_renderer2d_init(
             renderer->taskbar_apps[i] = (uint8_t)(i + 1U);
         renderer->taskbar_count = STARSTRUCK_DESKTOP_PINNED_SLOTS;
     }
+    renderer->clock_time[0] = '\0';
+    renderer->clock_date[0] = '\0';
     return 1;
 }
 
@@ -173,6 +175,24 @@ void starstruck_renderer2d_set_context_hover(
     if (renderer != NULL)
         renderer->hover_context = row <= STARSTRUCK_DESKTOP_CONTEXT_ITEMS ?
             row : 0U;
+}
+
+static void copy_short(char *to, const char *from, uint32_t room)
+{
+    uint32_t i = 0U;
+    if (from != NULL)
+        for (; i + 1U < room && from[i] != '\0'; ++i)
+            to[i] = from[i];
+    to[i] = '\0';
+}
+
+void starstruck_renderer2d_set_clock(struct starstruck_renderer2d *renderer,
+    const char *time, const char *date)
+{
+    if (renderer == NULL)
+        return;
+    copy_short(renderer->clock_time, time, sizeof renderer->clock_time);
+    copy_short(renderer->clock_date, date, sizeof renderer->clock_date);
 }
 
 void starstruck_renderer2d_set_hover_control(
@@ -1369,6 +1389,7 @@ static void draw_aero_background(
     uint32_t total, group_total, group_x, icons_x;
     uint32_t shelf_h = STARSTRUCK_DESKTOP_SHELF_HEIGHT;
     uint32_t floor_y, reflect_rows;
+    int32_t clock_x = -1;
     int has_orb;
     uint32_t buttons = renderer != NULL ? renderer->taskbar_count : 0U;
     uint32_t i;
@@ -1402,8 +1423,14 @@ static void draw_aero_background(
     shelf_y = height - shelf_h - STARSTRUCK_DESKTOP_SHELF_MARGIN;
     /* The tray for the speaker button grows the glass to the right; the
      * icons stay centred (desktop_layout.c makes the same choice). */
-    if (has_orb && shelf_x + shelf_width + STARSTRUCK_DESKTOP_TRAY_WIDTH + 12U <= width)
+    if (has_orb && shelf_x + shelf_width + STARSTRUCK_DESKTOP_TRAY_WIDTH + 12U <= width) {
         shelf_width += STARSTRUCK_DESKTOP_TRAY_WIDTH;
+        /* And the clock after it, where it fits (the same rule again). */
+        if (shelf_x + shelf_width + STARSTRUCK_DESKTOP_CLOCK_WIDTH + 12U <= width) {
+            clock_x = (int32_t)(shelf_x + shelf_width) - 6;
+            shelf_width += STARSTRUCK_DESKTOP_CLOCK_WIDTH;
+        }
+    }
     floor_y = shelf_y + (uint32_t)STARSTRUCK_DESKTOP_ICON_TOP + icon_size + 1U;
     reflect_rows = shelf_y + shelf_h - 3U - (floor_y + 2U);
     /*
@@ -1482,6 +1509,26 @@ static void draw_aero_background(
         if ((running_mask & (1U << i)) != 0U || focused_slot == i)
             draw_running_bar(renderer, icons_x + i * (icon_size + gap),
                 shelf_y, icon_size, focused_slot == i);
+    }
+    /*
+     * The clock: time over date, right-aligned in its area, white with a
+     * soft dark shadow so it reads on the bright glass (layout's `clock`).
+     */
+    if (clock_x >= 0) {
+        int32_t right = clock_x + (int32_t)STARSTRUCK_DESKTOP_CLOCK_WIDTH - 12;
+        const char *lines[2] = { renderer->clock_time, renderer->clock_date };
+        uint32_t k;
+        for (k = 0U; k < 2U; ++k) {
+            int32_t tx = right - (int32_t)starstruck_renderer2d_text_width(
+                lines[k], 1U);
+            int32_t ty = (int32_t)shelf_y + 10 + (int32_t)k * 15;
+            if (lines[k][0] == '\0')
+                continue;
+            starstruck_renderer2d_text(renderer, tx + 1, ty + 1, lines[k],
+                0x0A2440U, 1U);
+            starstruck_renderer2d_text(renderer, tx, ty, lines[k],
+                0xFFFFFFU, 1U);
+        }
     }
 
     if (preview_window != 0) {

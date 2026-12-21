@@ -167,6 +167,8 @@ static int layout_init(
     for (i = 0U; i < STARSTRUCK_DESKTOP_CONTEXT_ITEMS; ++i)
         layout->context_items[i] = (struct starstruck_desktop_rect){0};
     layout->volume_button = (struct starstruck_desktop_rect){0};
+    layout->has_clock = 0U;
+    layout->clock = (struct starstruck_desktop_rect){0};
     layout->audio_menu = (struct starstruck_desktop_rect){0};
 
     if (width >= 320U && height >= 160U) {
@@ -197,6 +199,16 @@ static int layout_init(
             layout->volume_button.height = STARSTRUCK_DESKTOP_VOLUME_SIZE;
             layout->shelf.width += STARSTRUCK_DESKTOP_TRAY_WIDTH;
             layout->has_volume = 1U;
+            /* The clock after the speaker, when the screen has room. */
+            if ((uint32_t)layout->shelf.x + layout->shelf.width +
+                    STARSTRUCK_DESKTOP_CLOCK_WIDTH + 12U <= width) {
+                layout->clock.x = layout->shelf.x + (int32_t)layout->shelf.width - 6;
+                layout->clock.y = layout->shelf.y + 6;
+                layout->clock.width = STARSTRUCK_DESKTOP_CLOCK_WIDTH;
+                layout->clock.height = 30U;
+                layout->shelf.width += STARSTRUCK_DESKTOP_CLOCK_WIDTH;
+                layout->has_clock = 1U;
+            }
         }
 
         group_start = (width - group_total) / 2U;

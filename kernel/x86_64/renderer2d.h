@@ -42,6 +42,10 @@ struct starstruck_renderer2d {
     uint32_t taskbar_count;
     /* Right-click menu row under the pointer (1-4), or 0. */
     uint32_t hover_context;
+    /* The taskbar clock's two lines ("7:42 PM", "12/21/2026"); empty
+     * until the kernel has read the PC's clock. */
+    char clock_time[12];
+    char clock_date[12];
 };
 
 /* App ids the taskbar can show: Files 1 to Notepad 8 (desktop_manager.h). */
@@ -138,6 +142,9 @@ void starstruck_renderer2d_set_clip(
     struct starstruck_renderer2d *renderer,
     int32_t x, int32_t y, uint32_t width, uint32_t height);
 void starstruck_renderer2d_clear_clip(struct starstruck_renderer2d *renderer);
+/* The taskbar clock's text; NULL or "" leaves that line empty. */
+void starstruck_renderer2d_set_clock(struct starstruck_renderer2d *renderer,
+    const char *time, const char *date);
 /* Light up the start orb or a caption button on the next draws (or none). */
 void starstruck_renderer2d_set_hover_control(
     struct starstruck_renderer2d *renderer, uint32_t control);

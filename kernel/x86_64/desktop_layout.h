@@ -89,6 +89,11 @@
  * on the screen; the glass grows to the right.
  */
 #define STARSTRUCK_DESKTOP_TRAY_WIDTH 40U
+/*
+ * The clock and date at the tray's right end: two short lines, as on
+ * Windows. It is left off a screen too narrow for it.
+ */
+#define STARSTRUCK_DESKTOP_CLOCK_WIDTH 74U
 #define STARSTRUCK_DESKTOP_VOLUME_SIZE 28U
 #define STARSTRUCK_DESKTOP_VOLUME_TOP 6
 /* The audio menu above the speaker (audio_menu.h draws it at this size). */
@@ -210,6 +215,8 @@ struct starstruck_desktop_layout {
     uint8_t has_audio_menu;
     uint8_t audio_menu_open;
     struct starstruck_desktop_rect volume_button;
+    uint8_t has_clock;
+    struct starstruck_desktop_rect clock;
     struct starstruck_desktop_rect audio_menu;
 };
 
