@@ -16,6 +16,7 @@
 #define STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE 5U
 #define STARSTRUCK_X64_SYSCALL_CHANNEL_SEND 6U
 #define STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE 7U
+#define STARSTRUCK_X64_SYSCALL_SPAWN 8U
 #define STARSTRUCK_X64_SYSCALL_MAX_WRITE 4096U
 
 /* Kernel object kinds held in handles, and the rights of a channel handle. */
@@ -27,6 +28,7 @@
 
 struct starstruck_channel_pool;
 struct starstruck_handle_table;
+struct starstruck_x64_spawner;
 
 typedef int (*starstruck_x64_syscall_write_fn)(
     void *context, const char *bytes, size_t length);
@@ -58,6 +60,8 @@ struct starstruck_x64_syscall_context {
      * otherwise they return -ENOSYS.
      */
     struct starstruck_channel_pool *channels;
+    /* Starts programs for spawn; NULL makes spawn return -ENOSYS. */
+    struct starstruck_x64_spawner *spawner;
 };
 
 /*

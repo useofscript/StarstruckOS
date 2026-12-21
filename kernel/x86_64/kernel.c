@@ -120,6 +120,8 @@ extern const uint8_t starstruck_user_channel_pong_start[];
 extern const uint8_t starstruck_user_channel_pong_end[];
 extern const uint8_t starstruck_spawn_smoke_image_start[];
 extern const uint8_t starstruck_spawn_smoke_image_end[];
+extern const uint8_t starstruck_spawn_parent_start[];
+extern const uint8_t starstruck_spawn_parent_end[];
 extern const uint8_t starstruck_user_irq_smoke_exit[];
 
 static struct starstruck_pmm starstruck_physical_memory;
@@ -4502,6 +4504,126 @@ static void run_spawn_smoke(void)
     debug_write("STARSTRUCKOS: spawn with handles smoke passed\r\n");
 }
 
+/* Where the spawn system call smoke places the child's ELF image. */
+#define STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x3000ULL)
+
+/*
+ * A ring-3 program starts another program itself. The kernel loads a parent
+ * program and puts the child's ELF file, read-only, in its memory. The
+ * parent makes a channel, calls spawn (system call 8) with one end, sends
+ * "ping" and waits for "pong". The kernel only runs the scheduler and reaps
+ * both programs; afterwards no channel, handle or child record is left.
+ */
+static void run_spawn_syscall_smoke(void)
+{
+    struct starstruck_x64_user_process *parent = &starstruck_user_xstate_a_process;
+    uint64_t code_physical = 0U, stack_physical = 0U, image_physical = 0U;
+    uint64_t parent_status = UINT64_MAX, child_status = UINT64_MAX;
+    uint64_t child_id = 0U;
+    int parent_status_valid = 0, child_reaped = 0;
+    unsigned int runs = 0U;
+    size_t parent_size = (size_t)(
+        (uintptr_t)starstruck_spawn_parent_end -
+        (uintptr_t)starstruck_spawn_parent_start);
+    size_t image_size = (size_t)(
+        (uintptr_t)starstruck_spawn_smoke_image_end -
+        (uintptr_t)starstruck_spawn_smoke_image_start);
+
+    if (parent_size == 0U || parent_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        image_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        !starstruck_address_space_create(
+            &starstruck_smoke_space,
+            &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE, &code_physical) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_SMOKE_STACK_PAGE, &stack_physical) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE, &image_physical) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            starstruck_spawn_parent_start, parent_size) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_smoke_space, STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE,
+            starstruck_spawn_smoke_image_start, image_size) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_smoke_space, STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ) ||
+        !starstruck_x64_user_process_prepare(
+            parent, &starstruck_smoke_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE, STARSTRUCK_USER_SMOKE_STACK_TOP, 0x202U) ||
+        starstruck_rust_handle_table_init(&starstruck_user_smoke_handles) !=
+            STARSTRUCK_HANDLE_OK ||
+        !starstruck_x64_user_process_attach_handles(
+            parent, &starstruck_user_smoke_handles) ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state, parent, user_smoke_entry, parent,
+            &starstruck_user_xstate_a_task_id))
+        kernel_panic("unable to prepare the spawn system call smoke");
+    if (code_physical == 0U || stack_physical == 0U || image_physical == 0U)
+        kernel_panic("spawn system call smoke pages lack physical backing");
+
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
+    __asm__ __volatile__("cli" : : : "memory");
+    for (;;) {
+        int32_t reaped = starstruck_x64_spawn_reap_exited(
+            &starstruck_spawner_state, &child_id, &child_status);
+        if (reaped < 0)
+            kernel_panic("spawn system call smoke could not reap the child");
+        if (reaped == 1)
+            child_reaped = 1;
+        if (child_reaped &&
+            starstruck_x64_scheduler_get_exit_status(
+                &starstruck_scheduler_state, starstruck_user_xstate_a_task_id,
+                &parent_status))
+            break;
+        if (++runs > 200U ||
+            !starstruck_x64_scheduler_run(&starstruck_scheduler_state)) {
+            debug_write("STARSTRUCKOS: spawn system call smoke stuck: children ");
+            debug_write_u64(starstruck_x64_spawn_live_children(
+                &starstruck_spawner_state));
+            debug_write(", last spawn step ");
+            debug_write_u64(starstruck_spawner_state.last_failure_step);
+            debug_write("\r\n");
+            kernel_panic("spawn system call smoke did not finish");
+        }
+    }
+
+    if (starstruck_x64_user_process_reap(
+            &starstruck_scheduler_state, parent, starstruck_user_xstate_a_task_id,
+            starstruck_x64_kernel_object_release, &starstruck_channel_pool_state,
+            &parent_status, &parent_status_valid) !=
+            STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
+        parent_status_valid != 1 || parent_status != 0x53U ||
+        child_status != 0x52U ||
+        starstruck_x64_spawn_live_children(&starstruck_spawner_state) != 0U ||
+        starstruck_rust_channel_pool_validate(&starstruck_channel_pool_state) != 0 ||
+        starstruck_rust_handle_table_validate(&starstruck_user_smoke_handles) != 0 ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_space)) {
+        debug_write("STARSTRUCKOS: spawn system call smoke: parent status ");
+        debug_write_u64(parent_status);
+        debug_write(", child status ");
+        debug_write_u64(child_status);
+        debug_write("\r\n");
+        kernel_panic("spawn system call smoke exchange or cleanup failed");
+    }
+
+    debug_write("STARSTRUCKOS: spawn system call smoke passed\r\n");
+}
+
 #define STARSTRUCK_USER_FAULT_CODE_PAGE \
     (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x4000ULL)
 #define STARSTRUCK_USER_FAULT_STACK_PAGE \
@@ -5055,6 +5177,8 @@ static __attribute__((noreturn)) void start_desktop_session(
     starstruck_syscall_context.release_object = starstruck_x64_kernel_object_release;
     starstruck_syscall_context.object_context = &starstruck_channel_pool_state;
     starstruck_syscall_context.channels = &starstruck_channel_pool_state;
+    /* Initialized with the scheduler below, before any program can run. */
+    starstruck_syscall_context.spawner = &starstruck_spawner_state;
     if (!starstruck_x64_syscall_entry_configure(&starstruck_syscall_context))
         kernel_panic("unable to configure syscall dispatcher context");
     debug_write("STARSTRUCKOS: syscall dispatcher context configured; DPL3 gate reserved for the fixed ring-3 smoke\r\n");
@@ -5104,6 +5228,7 @@ static __attribute__((noreturn)) void start_desktop_session(
     run_user_mode_smoke();
     run_user_channel_smoke();
     run_spawn_smoke();
+    run_spawn_syscall_smoke();
     run_user_fault_smoke();
     run_user_irq_return_smoke();
     run_user_xstate_smoke();

@@ -96,8 +96,7 @@ channel.
 
 ## Next steps
 
-1. Let a program start another program and pass it a handle. The kernel side
-   exists (`program-spawn.md`): the kernel can start a program and move a
-   channel end into it. A system call for programs comes next.
+1. Programs can start another program and pass it a channel end with
+   `spawn` (system call 8, `program-spawn.md`).
 2. A blocking receive once the scheduler can put a task to sleep, so a
    waiting program stops yielding in a loop.

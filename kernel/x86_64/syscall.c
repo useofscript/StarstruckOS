@@ -3,6 +3,7 @@
 #include "address_space.h"
 #include "channel.h"
 #include "handle_table.h"
+#include "program_spawn.h"
 #include "syscall_args.h"
 #include "user_fault.h"
 #include "user_process.h"
@@ -396,6 +397,32 @@ static int64_t syscall_channel_receive(
     return (int64_t)received;
 }
 
+static int64_t syscall_spawn(
+    struct starstruck_x64_syscall_context *context,
+    struct starstruck_x64_user_process *process,
+    uint64_t image,
+    uint64_t image_size,
+    uint64_t handles,
+    uint64_t handle_count)
+{
+    struct starstruck_handle_table *table;
+    uint64_t task_id = 0U;
+    int64_t checked;
+
+    if (context->spawner == NULL)
+        return -STARSTRUCK_SYSCALL_ENOSYS;
+    checked = starstruck_rust_syscall_spawn_check(
+        image, image_size, handles, handle_count);
+    if (checked != 0)
+        return checked;
+    table = starstruck_x64_user_process_handles(process);
+    if (handle_count != 0U && table == NULL)
+        return -STARSTRUCK_SYSCALL_EBADF;
+    return starstruck_x64_spawn_from_user(context->spawner,
+        starstruck_x64_user_process_address_space(process), table,
+        image, (size_t)image_size, handles, (size_t)handle_count, &task_id);
+}
+
 int starstruck_x64_syscall_dispatch(
     struct starstruck_x64_syscall_context *context,
     struct starstruck_x64_interrupt_frame *frame)
@@ -437,6 +464,10 @@ int starstruck_x64_syscall_dispatch(
     case STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_RECEIVE:
         result = syscall_channel_receive(context, process,
             frame->rdi, frame->rsi, frame->rdx);
+        break;
+    case STARSTRUCK_X64_SYSCALL_KIND_SPAWN:
+        result = syscall_spawn(context, process,
+            frame->rdi, frame->rsi, frame->rdx, frame->r10);
         break;
     default:
         result = -STARSTRUCK_SYSCALL_ENOSYS;

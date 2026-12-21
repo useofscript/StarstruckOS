@@ -25,14 +25,18 @@
 
 #define STARSTRUCK_X64_SPAWN_MAX_CHILDREN 4U
 #define STARSTRUCK_X64_SPAWN_MAX_HANDLES 8U
+/* Largest image the spawn system call copies from a program's memory. */
+#define STARSTRUCK_X64_SPAWN_MAX_IMAGE (64U * 1024U)
 /* Page-table pages reserved for each child's address space. */
 #define STARSTRUCK_X64_SPAWN_TABLE_PAGES 16U
 
 #define STARSTRUCK_X64_SPAWN_EIO (-5)
+#define STARSTRUCK_X64_SPAWN_E2BIG (-7)
 #define STARSTRUCK_X64_SPAWN_ENOEXEC (-8)
 #define STARSTRUCK_X64_SPAWN_EBADF (-9)
 #define STARSTRUCK_X64_SPAWN_EAGAIN (-11)
 #define STARSTRUCK_X64_SPAWN_ENOMEM (-12)
+#define STARSTRUCK_X64_SPAWN_EFAULT (-14)
 #define STARSTRUCK_X64_SPAWN_EINVAL (-22)
 
 /* Values of last_failure_step. */
@@ -45,6 +49,7 @@ struct starstruck_x64_scheduler;
 struct starstruck_vmm;
 struct starstruck_pmm;
 struct starstruck_handle_table;
+struct starstruck_address_space;
 struct starstruck_x64_spawned_program;
 
 typedef void (*starstruck_x64_spawn_release_fn)(
@@ -89,6 +94,24 @@ int32_t starstruck_x64_spawn(
     size_t image_size,
     struct starstruck_handle_table *parent_handles,
     const uint32_t handles[],
+    size_t handle_count,
+    uint64_t *task_id_out);
+
+/*
+ * The spawn system call's work: copy the handle list and the ELF image out
+ * of the calling program's memory (`user_space`), then spawn as above. The
+ * image goes into pages taken from the physical memory manager only for the
+ * length of the call (the loader copies it into the child), then wiped and
+ * given back. Returns 0 or a negative errno as starstruck_x64_spawn, plus
+ * -EFAULT (unreadable memory) and -E2BIG (image over the limit).
+ */
+int32_t starstruck_x64_spawn_from_user(
+    struct starstruck_x64_spawner *spawner,
+    struct starstruck_address_space *user_space,
+    struct starstruck_handle_table *parent_handles,
+    uint64_t image,
+    size_t image_size,
+    uint64_t handles,
     size_t handle_count,
     uint64_t *task_id_out);
 

@@ -28,6 +28,10 @@ pub const SYSCALL_CHANNEL_SEND: u64 = 6;
 /// `channel_receive(handle, buffer, capacity)`: take the oldest message and
 /// return its length.
 pub const SYSCALL_CHANNEL_RECEIVE: u64 = 7;
+/// `spawn(image, image_size, handles, handle_count)`: start a program from a
+/// static ELF image in the caller's memory and move `handle_count` handles
+/// (a u32 array at `handles`) into it; returns 0.
+pub const SYSCALL_SPAWN: u64 = 8;
 
 /// Largest byte count one `write` call may copy.
 pub const MAX_WRITE: u64 = 4096;
@@ -41,6 +45,7 @@ pub const USER_LIMIT: u64 = 0x0000_8000_0000_0000;
 
 /// Positive errno values. Syscalls return them negated in RAX.
 pub const EIO: i64 = 5;
+pub const E2BIG: i64 = 7;
 pub const EBADF: i64 = 9;
 pub const EFAULT: i64 = 14;
 pub const EINVAL: i64 = 22;
@@ -51,6 +56,13 @@ pub const EMSGSIZE: i64 = 90;
 pub const MAX_MESSAGE: u64 = crate::channel::CHANNEL_MESSAGE_MAX as u64;
 /// Bytes `channel_create` writes: two u32 handles.
 pub const CHANNEL_PAIR_BYTES: u64 = 8;
+
+/// Largest ELF image `spawn` copies from the caller. Matches
+/// `STARSTRUCK_X64_SPAWN_MAX_IMAGE` in `program_spawn.h`.
+pub const MAX_SPAWN_IMAGE: u64 = 64 * 1024;
+/// Most handles one `spawn` may pass. Matches
+/// `STARSTRUCK_X64_SPAWN_MAX_HANDLES` in `program_spawn.h`.
+pub const MAX_SPAWN_HANDLES: u64 = 8;
 
 /// Largest value a handle can have; handles are 32-bit.
 pub const MAX_HANDLE: u64 = u32::MAX as u64;
@@ -76,6 +88,7 @@ pub enum SyscallKind {
     ChannelCreate = 5,
     ChannelSend = 6,
     ChannelReceive = 7,
+    Spawn = 8,
     Unknown = u32::MAX,
 }
 
@@ -91,6 +104,7 @@ pub const fn decode(number: u64) -> SyscallKind {
         SYSCALL_CHANNEL_CREATE => SyscallKind::ChannelCreate,
         SYSCALL_CHANNEL_SEND => SyscallKind::ChannelSend,
         SYSCALL_CHANNEL_RECEIVE => SyscallKind::ChannelReceive,
+        SYSCALL_SPAWN => SyscallKind::Spawn,
         _ => SyscallKind::Unknown,
     }
 }
@@ -218,9 +232,34 @@ pub const fn check_channel_receive(
     }
 }
 
+/// Check `spawn(image, image_size, handles, handle_count)` before any user
+/// memory is read: size (`EINVAL` for 0, `E2BIG` above `MAX_SPAWN_IMAGE`),
+/// then count (`EINVAL` above `MAX_SPAWN_HANDLES`), then both ranges
+/// (`EFAULT`). The handle array may be anything when the count is 0.
+pub const fn check_spawn(
+    image: u64,
+    image_size: u64,
+    handles: u64,
+    handle_count: u64,
+) -> Result<(), i64> {
+    if image_size == 0 {
+        return Err(EINVAL);
+    }
+    if image_size > MAX_SPAWN_IMAGE {
+        return Err(E2BIG);
+    }
+    if handle_count > MAX_SPAWN_HANDLES {
+        return Err(EINVAL);
+    }
+    if let Err(errno) = check_user_range(image, image_size) {
+        return Err(errno);
+    }
+    check_user_range(handles, handle_count * 4)
+}
+
 /// C ABI: decode a syscall number. Returns 0 (exit), 1 (write), 2 (yield),
 /// 3 (close), 4 (duplicate), 5 (channel_create), 6 (channel_send),
-/// 7 (channel_receive), or `0xFFFF_FFFF` for an unknown number.
+/// 7 (channel_receive), 8 (spawn), or `0xFFFF_FFFF` for an unknown number.
 #[unsafe(no_mangle)]
 pub extern "C" fn starstruck_rust_syscall_decode(number: u64) -> u32 {
     decode(number) as u32
@@ -317,6 +356,20 @@ pub unsafe extern "C" fn starstruck_rust_syscall_channel_receive_check(
     }
 }
 
+/// C ABI: check `spawn` arguments. Returns 0 or a negative errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_syscall_spawn_check(
+    image: u64,
+    image_size: u64,
+    handles: u64,
+    handle_count: u64,
+) -> i64 {
+    match check_spawn(image, image_size, handles, handle_count) {
+        Ok(()) => 0,
+        Err(errno) => -errno,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,8 +386,9 @@ mod tests {
         assert_eq!(decode(5), SyscallKind::ChannelCreate);
         assert_eq!(decode(6), SyscallKind::ChannelSend);
         assert_eq!(decode(7), SyscallKind::ChannelReceive);
+        assert_eq!(decode(8), SyscallKind::Spawn);
         for number in [
-            8,
+            9,
             (1 << 32) | 5,
             0x80,
             (1 << 32) | 3,
@@ -358,7 +412,25 @@ mod tests {
         assert_eq!(starstruck_rust_syscall_decode(5), 5);
         assert_eq!(starstruck_rust_syscall_decode(6), 6);
         assert_eq!(starstruck_rust_syscall_decode(7), 7);
-        assert_eq!(starstruck_rust_syscall_decode(8), u32::MAX);
+        assert_eq!(starstruck_rust_syscall_decode(8), 8);
+        assert_eq!(starstruck_rust_syscall_decode(9), u32::MAX);
+    }
+
+    #[test]
+    fn spawn_checks_size_then_count_then_ranges() {
+        assert_eq!(check_spawn(BUFFER, 64, BUFFER, 1), Ok(()));
+        assert_eq!(check_spawn(BUFFER, MAX_SPAWN_IMAGE, 0, 0), Ok(()));
+        assert_eq!(check_spawn(BUFFER, 0, BUFFER, 1), Err(EINVAL));
+        assert_eq!(check_spawn(0, MAX_SPAWN_IMAGE + 1, 0, 9), Err(E2BIG));
+        assert_eq!(check_spawn(0, 64, 0, MAX_SPAWN_HANDLES + 1), Err(EINVAL));
+        assert_eq!(check_spawn(0, 64, BUFFER, 1), Err(EFAULT));
+        assert_eq!(check_spawn(USER_LIMIT - 8, 64, BUFFER, 1), Err(EFAULT));
+        assert_eq!(check_spawn(BUFFER, 64, USER_LIMIT - 4, 2), Err(EFAULT));
+        assert_eq!(starstruck_rust_syscall_spawn_check(BUFFER, 64, 0, 0), 0);
+        assert_eq!(
+            starstruck_rust_syscall_spawn_check(BUFFER, MAX_SPAWN_IMAGE + 1, 0, 0),
+            -E2BIG
+        );
     }
 
     #[test]

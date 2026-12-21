@@ -33,8 +33,14 @@ static void test_decode_matches_syscall_numbers(void)
         STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_SEND);
     assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_CHANNEL_RECEIVE) ==
         STARSTRUCK_X64_SYSCALL_KIND_CHANNEL_RECEIVE);
-    assert(starstruck_rust_syscall_decode(8U) ==
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_SPAWN) ==
+        STARSTRUCK_X64_SYSCALL_KIND_SPAWN);
+    assert(starstruck_rust_syscall_decode(9U) ==
         STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
+    assert(starstruck_rust_syscall_spawn_check(
+        STARSTRUCK_ADDRESS_SPACE_USER_BASE, 64U, 0U, 0U) == 0);
+    assert(starstruck_rust_syscall_spawn_check(
+        STARSTRUCK_ADDRESS_SPACE_USER_BASE, 64U * 1024U + 1U, 0U, 0U) == -7);
     assert(starstruck_rust_syscall_handle_check(0U) == -9);
     assert(starstruck_rust_syscall_handle_check(UINT32_MAX) == (int64_t)UINT32_MAX);
     assert(starstruck_rust_syscall_handle_check((uint64_t)UINT32_MAX + 1U) == -9);

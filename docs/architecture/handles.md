@@ -123,7 +123,7 @@ there.
 
 ## Next steps
 
-1. Let a program start another program and hand it a handle. The kernel
-   can already do this (`program-spawn.md`); passed handles move into the
-   child at its first handles. A system call for programs comes next.
+1. Programs can start another program and hand it handles with `spawn`
+   (system call 8, `program-spawn.md`); passed handles move into the child
+   at its first handles. Next: tell a parent when its child exits.
 2. More object kinds (shared memory regions, files) as they are built.
