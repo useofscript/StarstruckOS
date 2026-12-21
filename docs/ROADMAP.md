@@ -1,6 +1,6 @@
 # StarstruckOS Roadmap
 
-**Status reviewed:** 2026-12-17  
+**Status reviewed:** 2026-12-21  
 **Default branch:** `main`  
 **Direction:** Rust-first, x86-64, UEFI-first, privacy-first, low-memory, performance-measured.
 
@@ -158,6 +158,18 @@ Goal: run ordinary Windows `.exe` programs as unprivileged applications next to 
 - Licensing: Wine (LGPL-2.1-or-later) and ReactOS (mostly GPL-2.0) may be studied for API behaviour, but their code is not copied without a deliberate licence decision; leaked Microsoft source is never used.
 
 **Exit criteria (first milestone, W2):** a MinGW-built 64-bit console program loaded from the QEMU disk prints its output and exits with its status code in the UEFI boot test, running as an unprivileged process.
+
+### P8 — Server edition (long term)
+
+Goal: a headless build of StarstruckOS for rack servers, starting with Dell PowerEdge R740 machines (two Xeon Scalable sockets, ECC RAM, iDRAC9), that runs network services such as the Guts & Bolts game servers as isolated services. Same kernel and base system as the desktop, built without the desktop; same vision (small, fast, private, secure). Nothing here is implemented; StarstruckOS cannot run server software today and has never booted on a server. Design: `docs/architecture/server-edition.md`.
+
+- Direction (decided Dec 21, 2026): Linux software is rebuilt from source against a native POSIX layer (a musl-based C library and a C++ library on StarstruckOS system calls), not run through Linux binary emulation; services run in native sandboxes under a service manager, not Docker; the TCP/IP stack is layered `no_std` Rust; the first console is iDRAC Serial-over-LAN, then an SSH-compatible admin service that is off by default; updates reuse the signed A/B slots (P5).
+- Missing today: more than one CPU (no APIC, SMP or preemption), NUMA, machine-check/ECC handling, any networking, a real serial driver (the kernel logs to QEMU's debug port only), USB input, a journaled filesystem, NVMe and RAID, threads, a POSIX API and a service manager.
+- Stages: S1 headless boot in QEMU with a 16550 serial console, ACPI parsing and a server performance-budget machine; S2 SMP; S3 NUMA, large RAM and machine checks; S4 virtio-net and the TCP/IP stack; S5 journaled filesystem, NVMe and mirroring; S6 the POSIX layer, then Guts & Bolts' C++ servers built from source in the QEMU boot test; S7 service manager, sandboxes, remote admin and remote signed updates; S8 the first real R740 (its own network card and disk controller, USB keyboard for the iDRAC console); S9 a JavaScript runtime and Postgres, long term and optional.
+- Depends on P1 (storage), P3 (processes, credentials, broker), P4 (drivers and networking) and P5 (updates). Only S1 can start now.
+- The design note lists what each area (kernel core, drivers, storage, security and recovery, desktop) must supply, and what the owner can do with the machines meanwhile (run a mainstream Linux server distribution, where the Guts & Bolts servers already build).
+
+**Exit criteria (first milestone, S6):** in a QEMU server machine with several cores and two NUMA nodes, StarstruckOS boots headless to a serial console and runs `GutsAndBoltsServer`, built from source, as an unprivileged service that accepts TCP connections from the test harness.
 
 ## 4. Immediate implementation sequence
 
