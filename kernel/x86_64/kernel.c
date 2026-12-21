@@ -27,6 +27,7 @@
 #include "desktop_layout.h"
 #include "desktop_manager.h"
 #include "settings_app.h"
+#include "setup_screen.h"
 #include "task_manager_app.h"
 #include "calculator_app.h"
 #include "notepad_app.h"
@@ -165,6 +166,13 @@ static struct starstruck_sound_page starstruck_sound_page_state;
  */
 static struct starstruck_update_placeholder starstruck_update_sample;
 static struct starstruck_update_backend starstruck_update_backend_state;
+/*
+ * First-boot setup (docs/security/FIRST_BOOT_SETUP.md). Every boot is a
+ * first boot for now: there is no saved setup record or account store yet,
+ * so setup runs before the desktop and its choices last until restart.
+ */
+static struct starstruck_setup_state starstruck_setup_app;
+static uint8_t starstruck_setup_active;
 static struct starstruck_updates_page starstruck_updates_page_state;
 /*
  * Settings > Security. Until Security and recovery connect their service,
@@ -2290,9 +2298,16 @@ static void desktop_draw_app_window(struct starstruck_renderer2d *target,
 
 static void desktop_draw_scene(struct starstruck_renderer2d *target)
 {
+    if (starstruck_setup_active != 0U) {
+        starstruck_setup_draw(target, &starstruck_setup_app);
+        return;
+    }
+
     /* Locked: the lock screen is all there is, whatever is redrawn. */
     if (starstruck_desktop_locked != 0U) {
-        starstruck_renderer2d_lock_screen(target, "Script");
+        starstruck_renderer2d_lock_screen(target,
+            starstruck_renderer2d_account_name()[0] != '\0' ?
+                starstruck_renderer2d_account_name() : "Owner");
         return;
     }
     starstruck_renderer2d_set_hover_control(target,
@@ -2921,6 +2936,55 @@ static void desktop_power_request(void)
         desktop_shut_down();
 }
 
+/*
+ * Setup finished: hand its choices to the desktop's apps, wipe setup's own
+ * copy (names and any password are gone from setup's memory) and show the
+ * desktop. Nothing is written anywhere yet.
+ */
+static void setup_finish(void)
+{
+    const struct starstruck_setup_choices *choices = &starstruck_setup_app.choices;
+    struct starstruck_update_backend *updates = &starstruck_update_backend_state;
+
+    starstruck_settings_app.privacy[STARSTRUCK_SETTINGS_LOCATION_SERVICES] =
+        choices->location_services;
+    starstruck_settings_app.privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC] =
+        choices->network_time_sync;
+    starstruck_settings_app.privacy[STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL] =
+        choices->diagnostic_history;
+    starstruck_settings_app.time_zone = choices->time_zone;
+    if (updates->command != NULL) {
+        (void)updates->command(updates->context,
+            STARSTRUCK_UPDATE_SET_AUTO_CHECK, choices->update_check);
+        (void)updates->command(updates->context,
+            STARSTRUCK_UPDATE_SET_INSTALL_AUTOMATIC, choices->update_auto_install);
+        (void)updates->command(updates->context,
+            STARSTRUCK_UPDATE_SET_RECOVERY_POINT, choices->update_recovery_point);
+    }
+    starstruck_renderer2d_set_account_name(starstruck_setup_app.display_name);
+    starstruck_setup_wipe(&starstruck_setup_app);
+    starstruck_setup_active = 0U;
+    debug_write("STARSTRUCKOS: first-boot setup finished; choices kept in memory until restart\r\n");
+    starstruck_desktop_redraw_pending = 1U;
+}
+
+static void setup_pointer_event(
+    const struct starstruck_mouse_event *event,
+    const struct starstruck_pointer_state *state)
+{
+    if ((event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+        (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+        starstruck_setup_click(&starstruck_setup_app,
+            starstruck_desktop_renderer.info->width,
+            starstruck_desktop_renderer.info->height, state->x, state->y)) {
+        if (starstruck_setup_finished(&starstruck_setup_app))
+            setup_finish();
+        starstruck_desktop_redraw_pending = 1U;
+        return;
+    }
+    cursor_draw_at(state->x, state->y);
+}
+
 static void desktop_pointer_event(
     void *context,
     const struct starstruck_mouse_event *event,
@@ -2933,6 +2997,11 @@ static void desktop_pointer_event(
     uint32_t was_open = 0U;
     int changed = 0;
     (void)context;
+
+    if (starstruck_setup_active != 0U) {
+        setup_pointer_event(event, state);
+        return;
+    }
 
     /* Locked: only a press counts, and it unlocks. */
     if (starstruck_desktop_locked != 0U) {
@@ -3314,6 +3383,18 @@ static void desktop_keyboard_event(
     (void)context;
     if (event == 0)
         return;
+
+    /* Setup takes every key until it is finished; no shortcuts skip it. */
+    if (starstruck_setup_active != 0U) {
+        if (event->pressed != 0U &&
+            starstruck_setup_key(&starstruck_setup_app, event->ascii,
+                event->scancode, event->extended, event->modifiers)) {
+            if (starstruck_setup_finished(&starstruck_setup_app))
+                setup_finish();
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        return;
+    }
 
     /* Locked: a key press unlocks, and does nothing else. */
     if (starstruck_desktop_locked != 0U) {
@@ -4787,6 +4868,22 @@ static __attribute__((noreturn)) void start_desktop_session(
         /* Read once so the taskbar speaker shows the volume from the start. */
         (void)starstruck_audio_menu_refresh(&starstruck_audio_menu_state,
             &starstruck_audio_backend_state);
+        /* No saved setup record or account exists yet (setup_state.rs
+         * decide(None, false) is RunSetup), so first-boot setup runs. */
+        starstruck_setup_init(&starstruck_setup_app);
+        /* With a user data disk the Privacy switches were just loaded from
+         * it and are saved again: setup starts from them and says so. */
+        if (starstruck_user_data_state == STARSTRUCK_USER_DATA_ON) {
+            starstruck_setup_app.privacy_saved = 1U;
+            starstruck_setup_app.choices.location_services =
+                starstruck_settings_app.privacy[STARSTRUCK_SETTINGS_LOCATION_SERVICES];
+            starstruck_setup_app.choices.network_time_sync =
+                starstruck_settings_app.privacy[STARSTRUCK_SETTINGS_NETWORK_TIME_SYNC];
+            starstruck_setup_app.choices.diagnostic_history =
+                starstruck_settings_app.privacy[STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL];
+        }
+        starstruck_setup_active = 1U;
+        debug_write("STARSTRUCKOS: first-boot setup shown; no saved setup record or account yet\r\n");
         starstruck_desktop_redraw_pending = 1U;
     } else {
         if (!starstruck_pointer_state_init(&starstruck_pointer, 640U, 400U))

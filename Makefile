@@ -868,7 +868,8 @@ $(BUILD)/kernel64-desktop-manager.o: kernel/x86_64/desktop_manager.c kernel/x86_
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -c $< -o $@
 
 $(BUILD)/kernel64-settings-app.o: kernel/x86_64/settings_app.c kernel/x86_64/settings_app.h kernel/x86_64/mascot.h kernel/x86_64/renderer2d.h kernel/x86_64/desktop_layout.h boot/include/boot_info.h | $(BUILD)
-	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $(BUILD)/kernel64-settings-app-only.o
+	$(LD) -r $(BUILD)/kernel64-settings-app-only.o $(BUILD)/kernel64-setup-screen.o -o $@
 
 # Settings app (docs/architecture/builtin-apps.md): host tests. Added to
 # `test` with its own rule line so the shared target lists stay untouched.
@@ -880,6 +881,27 @@ test-x64-settings-app: | $(BUILD)
 		kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c boot/uefi/framebuffer.c \
 		kernel/tests/settings_app_test.c -o $(BUILD)/x64_settings_app_test
 	$(BUILD)/x64_settings_app_test
+
+# First-boot setup screens (security area). Linked into the Settings app's
+# object with `ld -r`, and its extra prerequisites listed on their own rule
+# lines, so the long shared kernel link and dependency lines stay untouched.
+$(BUILD)/kernel64-setup-screen.o: kernel/x86_64/setup_screen.c kernel/x86_64/setup_screen.h kernel/x86_64/settings_app.h kernel/x86_64/renderer2d.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
+$(BUILD)/kernel64.o: kernel/x86_64/setup_screen.h
+$(BUILD)/kernel64-settings-app.o: $(BUILD)/kernel64-setup-screen.o
+$(BUILD)/rust-kernel-host.a $(BUILD)/rust-xstate.a: rust/kernel/src/setup_ffi.rs rust/kernel/src/setup_flow.rs rust/kernel/src/account_names.rs
+
+# First-boot setup screens (docs/security/FIRST_BOOT_SETUP.md): host tests,
+# with the Rust flow and name rules linked in. Own rule line, as above.
+.PHONY: test-x64-setup-screen
+test: test-x64-setup-screen
+test-x64-setup-screen: $(BUILD)/rust-kernel-host.a | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
+		kernel/x86_64/setup_screen.c kernel/x86_64/settings_app.c kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c \
+		kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c kernel/x86_64/desktop_layout.c boot/uefi/framebuffer.c \
+		kernel/tests/setup_screen_test.c $(BUILD)/rust-kernel-host.a $(RUST_HOST_GC_LDFLAGS) \
+		-o $(BUILD)/x64_setup_screen_test
+	$(BUILD)/x64_setup_screen_test
 
 $(BUILD)/kernel64-task-manager-app.o: kernel/x86_64/task_manager_app.c kernel/x86_64/task_manager_app.h kernel/x86_64/settings_app.h kernel/x86_64/desktop_manager.h kernel/x86_64/renderer2d.h kernel/x86_64/desktop_layout.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
