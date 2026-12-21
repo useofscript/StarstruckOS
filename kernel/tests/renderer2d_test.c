@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <string.h>
 #include <stdint.h>
 #include "renderer2d.h"
 #include "desktop_layout.h"
@@ -42,9 +43,30 @@ static void hover_diff(const uint32_t *a, const uint32_t *b,
 }
 
 /* The desktop as the kernel draws it, with the window and menu from layout. */
+/*
+ * A window whose text changes as keys are typed: the Browser's address
+ * bar. (File Explorer and the Terminal draw their own bodies in
+ * explorer_app.c and terminal_app.c, so the shared window code cannot
+ * show their text changing.)
+ */
 static void typed_scene(struct starstruck_renderer2d *r,
     const struct starstruck_desktop_layout *layout,
     const char *input, const char *output)
+{
+    (void)output;
+    starstruck_renderer2d_desktop_taskbar_hover(r, 1U << 1, 1U,
+        STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    starstruck_renderer2d_app_window(
+        r, layout->window.x, layout->window.y,
+        layout->window.width, layout->window.height, 2U,
+        "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
+        "", "", 0, "",
+        input, "Start page", "", 0U, 1U);
+    starstruck_renderer2d_start_menu(r, layout);
+}
+
+static void layout_scene(struct starstruck_renderer2d *r,
+    const struct starstruck_desktop_layout *layout)
 {
     starstruck_renderer2d_desktop_taskbar_hover(r, 1U << 2, 2U,
         STARSTRUCK_DESKTOP_DOCK_SLOTS);
@@ -52,20 +74,14 @@ static void typed_scene(struct starstruck_renderer2d *r,
         r, layout->window.x, layout->window.y,
         layout->window.width, layout->window.height, 3U,
         "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
-        "HELP", input, 0, output,
+        "HELP", "", 0, "HELP ABOUT CLEAR ECHO",
         0, 0, 0, 0U, 0U);
     starstruck_renderer2d_start_menu(r, layout);
 }
 
-static void layout_scene(struct starstruck_renderer2d *r,
-    const struct starstruck_desktop_layout *layout)
-{
-    typed_scene(r, layout, "", "HELP ABOUT CLEAR ECHO");
-}
-
 /*
  * Typing changes only what is inside the open window. Draw the window with
- * one terminal line, then redraw only the window's area (grown as the
+ * one line of text, then redraw only the window's area (grown as the
  * kernel grows it) with new text, and check that matches a full redraw.
  */
 static void check_window_typing(uint32_t *full, uint32_t *part,
@@ -81,18 +97,18 @@ static void check_window_typing(uint32_t *full, uint32_t *part,
     assert(starstruck_desktop_layout_init(&layout, fb->width, fb->height));
     assert(starstruck_desktop_layout_set_start_menu_open(&layout, menu_open));
     assert(starstruck_desktop_layout_set_window(&layout, x, y, width, height));
-    typed_scene(&rp, &layout, "ec", "HELP ABOUT CLEAR ECHO");
+    typed_scene(&rp, &layout, "about:he", "");
     damage = layout.window;
     assert(starstruck_desktop_expand_damage(&layout, &damage));
     starstruck_renderer2d_set_clip(&rp, damage.x, damage.y,
         damage.width, damage.height);
-    typed_scene(&rp, &layout, "echo hi", "hi");
+    typed_scene(&rp, &layout, "about:help", "");
     starstruck_renderer2d_clear_clip(&rp);
-    typed_scene(&rf, &layout, "ec", "HELP ABOUT CLEAR ECHO");
+    typed_scene(&rf, &layout, "about:he", "");
     for (i = 0U; i < fb->width * fb->height; ++i)
         if (part[i] != full[i]) ++differ;
     assert(differ != 0U); /* the new text really changed some pixels */
-    typed_scene(&rf, &layout, "echo hi", "hi");
+    typed_scene(&rf, &layout, "about:help", "");
     for (i = 0U; i < fb->width * fb->height; ++i) assert(part[i] == full[i]);
 }
 
@@ -191,6 +207,63 @@ static void test_text(void)
              x < STARSTRUCK_RENDERER2D_MONO_ADVANCE * 4U; ++x)
             if (pixels[y * 200U + x] != 0U) ++lit;
     assert(lit > 0U);
+}
+
+/* The desktop with a second window under the focused one. */
+static void stacked_scene(struct starstruck_renderer2d *r,
+    const struct starstruck_desktop_layout *layout,
+    const struct starstruck_desktop_rect *under)
+{
+    starstruck_renderer2d_desktop_taskbar_hover(r, (1U << 2) | 1U, 2U,
+        STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    starstruck_renderer2d_app_window(r, under->x, under->y,
+        under->width, under->height, 1U,
+        "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
+        "READY", "", 0, "", 0, 0, 0, 0U, 0U);
+    starstruck_renderer2d_app_window(
+        r, layout->window.x, layout->window.y,
+        layout->window.width, layout->window.height, 3U,
+        "/", 0, 0U, 0U, 0U, 0U, 0, 0, 0U, 0U,
+        "HELP", "", 0, "HELP ABOUT CLEAR ECHO",
+        0, 0, 0, 0U, 0U);
+}
+
+/*
+ * Drag the focused window across a window under it: redraw only where it
+ * was and is (16 px wider), grown to take in the lower window's glass
+ * title bar, and check that matches a full redraw.
+ */
+static void check_move_over(uint32_t *full, uint32_t *part,
+    const struct starstruck_framebuffer_info *fb,
+    int32_t ax, int32_t ay, int32_t bx, int32_t by)
+{
+    struct starstruck_renderer2d rf, rp;
+    struct starstruck_desktop_layout layout;
+    struct starstruck_desktop_rect under = {120, 60, 300U, 180U};
+    struct starstruck_desktop_rect bar = under, damage, a, b;
+    uint32_t i;
+    bar.height = STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT;
+    assert(starstruck_renderer2d_init(&rf, full, fb->byte_size, fb));
+    assert(starstruck_renderer2d_init(&rp, part, fb->byte_size, fb));
+    assert(starstruck_desktop_layout_init(&layout, fb->width, fb->height));
+    assert(starstruck_desktop_layout_set_window(&layout, ax, ay, 260U, 160U));
+    a = layout.window;
+    stacked_scene(&rp, &layout, &under);
+    assert(starstruck_desktop_layout_set_window(&layout, bx, by, 260U, 160U));
+    b = layout.window;
+    damage.x = (a.x < b.x ? a.x : b.x) - 16;
+    damage.y = (a.y < b.y ? a.y : b.y) - 16;
+    damage.width = (uint32_t)((a.x > b.x ? a.x : b.x) -
+        (a.x < b.x ? a.x : b.x)) + 260U + 32U;
+    damage.height = (uint32_t)((a.y > b.y ? a.y : b.y) -
+        (a.y < b.y ? a.y : b.y)) + 160U + 32U;
+    assert(starstruck_desktop_expand_damage_with(&layout, &damage, &bar, 1U));
+    starstruck_renderer2d_set_clip(&rp, damage.x, damage.y,
+        damage.width, damage.height);
+    stacked_scene(&rp, &layout, &under);
+    starstruck_renderer2d_clear_clip(&rp);
+    stacked_scene(&rf, &layout, &under);
+    for (i = 0U; i < fb->width * fb->height; ++i) assert(part[i] == full[i]);
 }
 
 int main(void)
@@ -884,6 +957,8 @@ int main(void)
         dfb.height = 400U;
         dfb.pixels_per_scanline = 640U;
         dfb.byte_size = sizeof(full);
+        check_move_over(full, part, &dfb, 300, 120, 240, 90);
+        check_move_over(full, part, &dfb, 200, 20, 260, 40);
         check_window_move(full, part, &dfb, 60, 40, 90, 70, 300U, 180U, 0U);
         check_window_move(full, part, &dfb, 90, 70, 60, 40, 300U, 180U, 0U);
         check_window_move(full, part, &dfb, 60, 40, 70, 140, 400U, 220U, 0U);
@@ -896,6 +971,106 @@ int main(void)
         check_window_typing(full, part, &dfb, 60, 140, 400U, 220U, 0U);
         check_window_typing(full, part, &dfb,
             probe.start_menu.x + 40, 20, 300U, 180U, 1U);
+    }
+
+    /*
+     * A button for every open app: with Task Manager open the taskbar has
+     * six buttons, and the drawn sixth icon sits where the layout's sixth
+     * button is, so clicks land on what is drawn.
+     */
+    {
+        static uint32_t five[640U * 400U], six[640U * 400U];
+        struct starstruck_framebuffer_info tfb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_renderer2d r5, r6;
+        struct starstruck_desktop_layout l6;
+        const uint8_t apps[6] = {1U, 2U, 3U, 4U, 5U, 6U};
+        const uint8_t bad[5] = {1U, 2U, 3U, 9U, 5U};
+        int32_t cx, cy;
+        tfb.width = 640U; tfb.height = 400U; tfb.pixels_per_scanline = 640U;
+        tfb.byte_size = sizeof(five);
+        assert(starstruck_renderer2d_init(&r5, five, sizeof(five), &tfb));
+        assert(starstruck_renderer2d_init(&r6, six, sizeof(six), &tfb));
+        assert(r5.taskbar_count == 5U && r5.taskbar_apps[4] == 5U);
+        assert(!starstruck_renderer2d_set_taskbar(&r6, apps, 4U));
+        assert(!starstruck_renderer2d_set_taskbar(&r6, apps, 9U));
+        assert(!starstruck_renderer2d_set_taskbar(&r6, bad, 5U));
+        assert(!starstruck_renderer2d_set_taskbar(&r6, 0, 6U));
+        assert(!starstruck_renderer2d_set_taskbar(0, apps, 6U));
+        assert(r6.taskbar_count == 5U);
+        assert(starstruck_renderer2d_set_taskbar(&r6, apps, 6U));
+        assert(starstruck_desktop_layout_init(&l6, 640U, 400U));
+        assert(starstruck_desktop_layout_set_dock_count(&l6, 6U));
+        starstruck_renderer2d_desktop_background_taskbar(&r5, 0U, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_renderer2d_desktop_background_taskbar(&r6, 1U << 5, 5U);
+        /* The icon's white rim at the layout's sixth button. */
+        cx = l6.dock[5].x + 1;
+        cy = l6.dock[5].y + (int32_t)l6.dock[5].height / 2;
+        assert((six[cy * 640 + cx] & 0xFFU) > 0xC0U);
+        assert(six[cy * 640 + cx] != five[cy * 640 + cx]);
+        /* Teal tile inside it (Task Manager), not the wallpaper. */
+        cx = l6.dock[5].x + 5; cy = l6.dock[5].y + 24;
+        assert(six[cy * 640 + cx] != five[cy * 640 + cx]);
+    }
+
+    /*
+     * A taskbar button's name label: it appears above the button under
+     * the pointer, stays inside the taskbar's redraw area, and redrawing
+     * only that area to show it matches a full redraw.
+     */
+    {
+        static uint32_t plain[640U * 400U], part[640U * 400U], full[640U * 400U];
+        struct starstruck_framebuffer_info tfb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);
+        struct starstruck_renderer2d rp, rq, rf;
+        struct starstruck_desktop_layout tl;
+        struct starstruck_desktop_rect area;
+        uint32_t i, changed = 0U;
+        tfb.width = 640U; tfb.height = 400U; tfb.pixels_per_scanline = 640U;
+        tfb.byte_size = sizeof(plain);
+        assert(starstruck_renderer2d_init(&rp, plain, sizeof(plain), &tfb));
+        assert(starstruck_renderer2d_init(&rq, part, sizeof(part), &tfb));
+        assert(starstruck_renderer2d_init(&rf, full, sizeof(full), &tfb));
+        assert(starstruck_desktop_layout_init(&tl, 640U, 400U));
+        assert(starstruck_desktop_taskbar_damage(&tl, &area));
+        assert(strcmp(starstruck_renderer2d_app_name(6U), "Task Manager") == 0);
+        assert(starstruck_renderer2d_app_name(0U)[0] == '\0');
+        assert(starstruck_renderer2d_app_name(9U)[0] == '\0');
+        starstruck_renderer2d_desktop_taskbar_hover(&rp, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_renderer2d_desktop_taskbar_hover(&rq, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        /* No button, no label. */
+        starstruck_renderer2d_taskbar_tooltip(&rq, &tl, STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        starstruck_renderer2d_taskbar_tooltip(&rq, &tl, 5U);
+        starstruck_renderer2d_taskbar_tooltip(&rq, 0, 2U);
+        for (i = 0U; i < 640U * 400U; ++i) assert(part[i] == plain[i]);
+        /* Pointer on the Terminal button: redraw only the taskbar area. */
+        starstruck_renderer2d_set_clip(&rq, area.x, area.y, area.width, area.height);
+        starstruck_renderer2d_desktop_taskbar_hover(&rq, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, 2U);
+        starstruck_renderer2d_taskbar_tooltip(&rq, &tl, 2U);
+        starstruck_renderer2d_clear_clip(&rq);
+        starstruck_renderer2d_desktop_taskbar_hover(&rf, 0U,
+            STARSTRUCK_DESKTOP_DOCK_SLOTS, 2U);
+        starstruck_renderer2d_taskbar_tooltip(&rf, &tl, 2U);
+        for (i = 0U; i < 640U * 400U; ++i) {
+            int32_t px = (int32_t)(i % 640U), py = (int32_t)(i / 640U);
+            assert(part[i] == full[i]);
+            if (full[i] != plain[i]) {
+                ++changed;
+                assert(px >= area.x && py >= area.y);
+                assert(px < area.x + (int32_t)area.width);
+                assert(py < area.y + (int32_t)area.height);
+            }
+        }
+        assert(changed != 0U);
+        /* The label itself: dark, above the glass, over the button. */
+        {
+            int32_t cx = tl.dock[2].x + 16;
+            int32_t cy = tl.shelf.y - (int32_t)STARSTRUCK_DESKTOP_TOOLTIP_GAP -
+                (int32_t)STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT + 3;
+            assert((full[cy * 640 + cx] & 0xFFU) < 0x60U);
+            assert(full[cy * 640 + cx] != plain[cy * 640 + cx]);
+        }
     }
 
     fb = info(STARSTRUCK_PIXEL_FORMAT_BGRX8);

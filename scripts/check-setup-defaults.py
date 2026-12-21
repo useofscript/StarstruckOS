@@ -83,6 +83,7 @@ MUST_BE_OFF = (
     "NETWORK_CONNECT_DURING_SETUP",
     "RECOVERY_CODE_PRESELECTED",
     "LOCATION_SERVICES",
+    "DIAGNOSTIC_HISTORY_LOCAL",
     "TELEMETRY",
     "CRASH_REPORT_UPLOAD",
     "UPDATE_CHECK",
@@ -99,6 +100,29 @@ MUST_BE_ON = (
     "PASSWORD_REQUIRED",
     "UPDATE_RECOVERY_POINT",
 )
+
+# Fyxa permissions that are on in the list but do nothing until the owner
+# turns Fyxa itself on (FYXA_ENABLED, which must default to off). Reading is
+# free; acting is not.
+ONLY_AFTER_FYXA_ON = (
+    "FYXA_READ_SYSTEM_HEALTH",
+    "FYXA_SUGGEST_FIXES",
+)
+
+# On/off settings and the code outside this file that keeps its own copy of
+# the default. Each copy must have a host test that compares it with this
+# file (see kernel/tests/setup_defaults_conf.h), so a default can't be changed
+# in one place only.
+C_MIRRORS = {
+    "NETWORK_TIME_SYNC": "kernel/x86_64/settings_app.c (Privacy page)",
+    "LOCATION_SERVICES": "kernel/x86_64/settings_app.c (Privacy page)",
+    "DIAGNOSTIC_HISTORY_LOCAL": "kernel/x86_64/settings_app.c (Privacy page)",
+    "CRASH_REPORT_UPLOAD": "kernel/x86_64/settings_app.c (Privacy page)",
+    "PASSWORD_REQUIRED": "kernel/x86_64/settings_app.c (Accounts page)",
+    "UPDATE_CHECK": "kernel/x86_64/update_source.c (Updates page)",
+    "UPDATE_AUTO_INSTALL": "kernel/x86_64/update_source.c (Updates page)",
+    "UPDATE_RECOVERY_POINT": "kernel/x86_64/update_source.c (Updates page)",
+}
 
 
 class DefaultsError(Exception):
@@ -131,7 +155,29 @@ def parse(text):
     return values
 
 
+def check_tables():
+    """Every on/off setting must be sorted into exactly one group, so a new
+    privacy switch can't be added without deciding that it starts off."""
+    groups = (MUST_BE_OFF, MUST_BE_ON, ONLY_AFTER_FYXA_ON)
+    for key, validate in SCHEMA.items():
+        if validate is not boolean:
+            continue
+        count = sum(key in group for group in groups)
+        if count != 1:
+            raise DefaultsError(
+                f"{key} is an on/off setting in {count} groups; put it in exactly "
+                "one of MUST_BE_OFF, MUST_BE_ON or ONLY_AFTER_FYXA_ON"
+            )
+    for key in ONLY_AFTER_FYXA_ON:
+        if "FYXA_ENABLED" not in MUST_BE_OFF:
+            raise DefaultsError(f"{key} is only safe while FYXA_ENABLED defaults to off")
+    for key in C_MIRRORS:
+        if key not in SCHEMA:
+            raise DefaultsError(f"C_MIRRORS names unknown key {key}")
+
+
 def check(text):
+    check_tables()
     values = parse(text)
     unknown = sorted(set(values) - set(SCHEMA))
     if unknown:
@@ -158,9 +204,10 @@ def check(text):
 
 GOOD = "\n".join(
     ["FORMAT_VERSION=1", "LANGUAGE=from-install-media", "KEYBOARD_LAYOUT=from-language",
-     "TIME_ZONE=UTC", "COMPUTER_NAME=starstruck", "DIAGNOSTIC_HISTORY_LOCAL=1",
-     "DIAGNOSTIC_HISTORY_DAYS=14", "UPDATE_REMINDER_DAYS=30", "FYXA_READ_SYSTEM_HEALTH=1",
-     "FYXA_SUGGEST_FIXES=1", "FYXA_RECOVERY_HELP=follow", "FYXA_IDLE_UNLOAD_MINUTES=5"]
+     "TIME_ZONE=UTC", "COMPUTER_NAME=starstruck",
+     "DIAGNOSTIC_HISTORY_DAYS=14", "UPDATE_REMINDER_DAYS=30",
+     "FYXA_RECOVERY_HELP=follow", "FYXA_IDLE_UNLOAD_MINUTES=5"]
+    + [f"{key}=1" for key in ONLY_AFTER_FYXA_ON]
     + [f"{key}=0" for key in MUST_BE_OFF]
     + [f"{key}=1" for key in MUST_BE_ON]
 ) + "\n"
@@ -202,6 +249,20 @@ def self_test():
         print(f"FAIL {name}: accepted bad input")
 
     expect_ok("good file", GOOD)
+    expect_error("diagnostic history on", with_line("DIAGNOSTIC_HISTORY_LOCAL", "1"),
+                 "must default to 0")
+    # An on/off setting that nobody sorted into a group is refused.
+    SCHEMA["NEW_PRIVACY_SWITCH"] = boolean
+    try:
+        expect_error("unsorted switch", GOOD + "NEW_PRIVACY_SWITCH=0\n", "exactly one of")
+    finally:
+        del SCHEMA["NEW_PRIVACY_SWITCH"]
+    MUST_BE_ON_SAVED = globals()["MUST_BE_ON"]
+    globals()["MUST_BE_ON"] = MUST_BE_ON_SAVED + ("TELEMETRY",)
+    try:
+        expect_error("switch in two groups", GOOD, "in 2 groups")
+    finally:
+        globals()["MUST_BE_ON"] = MUST_BE_ON_SAVED
     expect_ok("comments and blank lines", "# note\n\n" + GOOD)
     for key in MUST_BE_OFF:
         expect_error(f"{key} on", with_line(key, "1"), "must default to 0")

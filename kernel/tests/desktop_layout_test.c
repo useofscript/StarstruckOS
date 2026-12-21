@@ -165,11 +165,13 @@ int main(void)
         assert(starstruck_desktop_hover_slot(0, 0, 0) ==
                STARSTRUCK_DESKTOP_DOCK_SLOTS);
         assert(starstruck_desktop_taskbar_damage(&layout, &damage));
-        /* The shelf, the orb's halo just above it and the shadow below. */
-        assert(damage.x == layout.shelf.x && damage.y == layout.shelf.y - 4);
+        /* The shelf, a button's name label (and the orb's halo) above it,
+         * and the shadow below. */
+        assert(damage.x == layout.shelf.x &&
+               damage.y == layout.shelf.y - (int32_t)STARSTRUCK_DESKTOP_TOOLTIP_REACH);
         assert(damage.width == layout.shelf.width);
-        assert(damage.height == layout.shelf.height + 4U +
-               STARSTRUCK_DESKTOP_SHELF_MARGIN);
+        assert(damage.height == layout.shelf.height +
+               STARSTRUCK_DESKTOP_TOOLTIP_REACH + STARSTRUCK_DESKTOP_SHELF_MARGIN);
         assert(damage.y + (int32_t)damage.height == 800);
         assert(!starstruck_desktop_taskbar_damage(&layout, 0));
         assert(!starstruck_desktop_taskbar_damage(0, &damage));
@@ -280,12 +282,17 @@ int main(void)
         /* Wholly off the screen: nothing to redraw. */
         d.x = 2000; d.y = 10; d.width = 10U; d.height = 10U;
         assert(!starstruck_desktop_expand_damage(&layout, &d));
-        /* Touching the taskbar strip: the whole strip is taken in. */
-        d.x = 600; d.y = bar.y - 10; d.width = 40U; d.height = 20U;
+        /* Touching the taskbar's glass: the whole strip is taken in (not
+         * the name label's space above it, which is not glass). */
+        d.x = 600; d.y = layout.shelf.y - 10; d.width = 40U; d.height = 20U;
         assert(starstruck_desktop_expand_damage(&layout, &d));
         assert(d.x == bar.x && d.width == bar.width);
-        assert(d.y == bar.y - 10 &&
+        assert(d.y == layout.shelf.y - 10 &&
                d.y + (int32_t)d.height == bar.y + (int32_t)bar.height);
+        /* Only in the label's space: left as it is. */
+        d.x = 600; d.y = layout.shelf.y - 20; d.width = 40U; d.height = 10U;
+        assert(starstruck_desktop_expand_damage(&layout, &d));
+        assert(d.x == 600 && d.width == 40U);
         /* Touching the open start menu takes the whole menu in (it ends
          * just above the taskbar strip, so the strip stays out). */
         assert(starstruck_desktop_layout_set_start_menu_open(&layout, 1U));
@@ -304,20 +311,88 @@ int main(void)
         assert(starstruck_desktop_expand_damage(&layout, &d));
         assert(d.x == 300 && d.y == 200 && d.width == 420U &&
                d.height == STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT);
-        assert(starstruck_desktop_layout_set_window(&layout, 300,
-                   bar.y - 20, 400U, 60U));
-        d.x = 310; d.y = bar.y - 18; d.width = 10U; d.height = 4U;
-        assert(starstruck_desktop_expand_damage(&layout, &d));
         {
+            /* The glass starts at the orb halo, 4 px above the shelf. */
+            const int32_t glass_y = layout.shelf.y - 4;
             int32_t left = bar.x < 300 ? bar.x : 300;
             int32_t right = bar.x + (int32_t)bar.width > 700 ?
                 bar.x + (int32_t)bar.width : 700;
+            assert(starstruck_desktop_layout_set_window(&layout, 300,
+                       glass_y - 20, 400U, 60U));
+            d.x = 310; d.y = glass_y - 18; d.width = 10U; d.height = 4U;
+            assert(starstruck_desktop_expand_damage(&layout, &d));
             assert(d.x == left && d.x + (int32_t)d.width == right);
-            assert(d.y == bar.y - 20 &&
+            assert(d.y == glass_y - 20 &&
                    d.y + (int32_t)d.height == bar.y + (int32_t)bar.height);
         }
         assert(!starstruck_desktop_expand_damage(&layout, 0));
         assert(!starstruck_desktop_expand_damage(0, &d));
+        /* Title bars of windows under the focused one are taken in too. */
+        {
+            struct starstruck_desktop_rect under[2] = {
+                {100, 100, 200U, STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT},
+                {900, 100, 200U, STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT}
+            };
+            struct starstruck_desktop_rect many[
+                STARSTRUCK_DESKTOP_MAX_EXTRA_SURFACES + 1U];
+            starstruck_desktop_layout_hide_window(&layout);
+            d.x = 150; d.y = 110; d.width = 10U; d.height = 40U;
+            assert(starstruck_desktop_expand_damage_with(&layout, &d, under, 2U));
+            assert(d.x == 100 && d.y == 100 && d.width == 200U &&
+                   d.height == 50U);
+            /* Without them, the same area stays as it was. */
+            d.x = 150; d.y = 110; d.width = 10U; d.height = 40U;
+            assert(starstruck_desktop_expand_damage(&layout, &d));
+            assert(d.x == 150 && d.width == 10U);
+            assert(!starstruck_desktop_expand_damage_with(&layout, &d, 0, 1U));
+            assert(!starstruck_desktop_expand_damage_with(&layout, &d, many,
+                   STARSTRUCK_DESKTOP_MAX_EXTRA_SURFACES + 1U));
+        }
+    }
+
+    /* Five to eight taskbar buttons; the glass and menus move to fit. */
+    {
+        struct starstruck_desktop_layout t;
+        int32_t five_orb;
+        uint32_t five_wide;
+        assert(starstruck_desktop_layout_init(&t, 1280U, 800U));
+        assert(t.dock_count == STARSTRUCK_DESKTOP_PINNED_SLOTS);
+        assert(t.dock[5].width == 0U);
+        five_orb = t.orb.x;
+        five_wide = t.shelf.width;
+        assert(starstruck_desktop_layout_set_window(&t, 100, 100, 400U, 200U));
+        assert(starstruck_desktop_layout_set_start_menu_open(&t, 1U));
+        assert(!starstruck_desktop_layout_set_dock_count(&t, 4U));
+        assert(!starstruck_desktop_layout_set_dock_count(&t, 9U));
+        assert(!starstruck_desktop_layout_set_dock_count(0, 6U));
+        assert(starstruck_desktop_layout_set_dock_count(&t, 8U));
+        assert(t.dock_count == 8U);
+        /* Three more buttons: 3 x (32 + 10) px wider, still centred. */
+        assert(t.shelf.width == five_wide + 3U * (STARSTRUCK_DESKTOP_ICON_SIZE +
+               STARSTRUCK_DESKTOP_ICON_GAP));
+        assert(t.orb.x == five_orb - 63);
+        assert(t.dock[7].x == t.dock[6].x + 42 && t.dock[7].width == 32U);
+        /* The window and the open start menu stay. */
+        assert(t.has_window == 1U && t.window.x == 100 && t.window.width == 400U);
+        assert(t.start_menu_open == 1U && t.start_menu.x == t.orb.x - 8);
+        assert(starstruck_desktop_layout_set_start_menu_open(&t, 0U));
+        assert(starstruck_desktop_hit_test(&t, t.dock[5].x + 4, t.dock[5].y + 4) ==
+               STARSTRUCK_DESKTOP_HIT_DOCK_5);
+        assert(starstruck_desktop_hit_test(&t, t.dock[7].x + 4, t.dock[7].y + 4) ==
+               STARSTRUCK_DESKTOP_HIT_DOCK_7);
+        assert(starstruck_desktop_hover_slot(&t, t.dock[6].x + 4, t.dock[6].y + 4) == 6U);
+        assert(starstruck_desktop_hover_target(&t, t.dock[6].x + 4, t.dock[6].y + 4) ==
+               STARSTRUCK_DESKTOP_HIT_DOCK_6);
+        assert(starstruck_desktop_hit_dock_slot(STARSTRUCK_DESKTOP_HIT_DOCK_0) == 0U);
+        assert(starstruck_desktop_hit_dock_slot(STARSTRUCK_DESKTOP_HIT_DOCK_4) == 4U);
+        assert(starstruck_desktop_hit_dock_slot(STARSTRUCK_DESKTOP_HIT_DOCK_7) == 7U);
+        assert(starstruck_desktop_hit_dock_slot(STARSTRUCK_DESKTOP_HIT_START_ORB) ==
+               STARSTRUCK_DESKTOP_DOCK_SLOTS);
+        /* Back to five: the extra buttons are gone. */
+        assert(starstruck_desktop_layout_set_dock_count(&t, 5U));
+        assert(t.shelf.width == five_wide && t.orb.x == five_orb);
+        assert(starstruck_desktop_hit_test(&t, t.dock[4].x + 50, t.dock[4].y + 4) !=
+               STARSTRUCK_DESKTOP_HIT_DOCK_5);
     }
 
     puts("x86-64 desktop layout and hit-test tests passed");

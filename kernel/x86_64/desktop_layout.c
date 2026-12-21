@@ -51,15 +51,77 @@ static void place_window(struct starstruck_desktop_layout *layout,
         STARSTRUCK_DESKTOP_CAPTION_HEIGHT};
 }
 
+static enum starstruck_desktop_hit dock_hit(uint32_t slot)
+{
+    if (slot < STARSTRUCK_DESKTOP_PINNED_SLOTS)
+        return (enum starstruck_desktop_hit)(STARSTRUCK_DESKTOP_HIT_DOCK_0 + slot);
+    return (enum starstruck_desktop_hit)(STARSTRUCK_DESKTOP_HIT_DOCK_5 +
+        (slot - STARSTRUCK_DESKTOP_PINNED_SLOTS));
+}
+
+uint32_t starstruck_desktop_hit_dock_slot(enum starstruck_desktop_hit hit)
+{
+    if (hit >= STARSTRUCK_DESKTOP_HIT_DOCK_0 &&
+        hit <= STARSTRUCK_DESKTOP_HIT_DOCK_4)
+        return (uint32_t)(hit - STARSTRUCK_DESKTOP_HIT_DOCK_0);
+    if (hit >= STARSTRUCK_DESKTOP_HIT_DOCK_5 &&
+        hit <= STARSTRUCK_DESKTOP_HIT_DOCK_7)
+        return STARSTRUCK_DESKTOP_PINNED_SLOTS +
+            (uint32_t)(hit - STARSTRUCK_DESKTOP_HIT_DOCK_5);
+    return STARSTRUCK_DESKTOP_DOCK_SLOTS;
+}
+
+static int layout_init(
+    struct starstruck_desktop_layout *layout,
+    uint32_t width,
+    uint32_t height,
+    uint32_t dock_count);
+
 int starstruck_desktop_layout_init(
     struct starstruck_desktop_layout *layout,
     uint32_t width,
     uint32_t height)
 {
+    return layout_init(layout, width, height, STARSTRUCK_DESKTOP_PINNED_SLOTS);
+}
+
+int starstruck_desktop_layout_set_dock_count(
+    struct starstruck_desktop_layout *layout, uint32_t count)
+{
+    struct starstruck_desktop_rect window;
+    uint8_t has_window, start_open, audio_open;
+    if (layout == 0 || count < STARSTRUCK_DESKTOP_PINNED_SLOTS ||
+        count > STARSTRUCK_DESKTOP_DOCK_SLOTS)
+        return 0;
+    if (count == layout->dock_count)
+        return 1;
+    window = layout->window;
+    has_window = layout->has_window;
+    start_open = layout->start_menu_open;
+    audio_open = layout->audio_menu_open;
+    if (!layout_init(layout, layout->width, layout->height, count))
+        return 0;
+    if (has_window != 0U) {
+        place_window(layout, window.x, window.y, window.width, window.height);
+        layout->has_window = 1U;
+    } else {
+        layout->has_window = 0U;
+    }
+    layout->start_menu_open = start_open != 0U && layout->has_start_menu != 0U;
+    layout->audio_menu_open = audio_open != 0U && layout->has_audio_menu != 0U;
+    return 1;
+}
+
+static int layout_init(
+    struct starstruck_desktop_layout *layout,
+    uint32_t width,
+    uint32_t height,
+    uint32_t dock_count)
+{
     uint32_t i;
     uint32_t dock_width = STARSTRUCK_DESKTOP_ICON_SIZE;
     uint32_t dock_gap = STARSTRUCK_DESKTOP_ICON_GAP;
-    uint32_t dock_total = dock_width * 5U + dock_gap * 4U;
+    uint32_t dock_total = dock_width * dock_count + dock_gap * (dock_count - 1U);
     uint32_t group_total;
     uint32_t group_start;
     uint32_t dock_start;
@@ -71,6 +133,7 @@ int starstruck_desktop_layout_init(
 
     layout->width = width;
     layout->height = height;
+    layout->dock_count = dock_count;
     layout->has_shelf = 0U;
     layout->has_window = 0U;
     layout->shelf = (struct starstruck_desktop_rect){0};
@@ -97,7 +160,7 @@ int starstruck_desktop_layout_init(
 
     if (width >= 320U && height >= 160U) {
         /*
-         * The start orb sits left of the five icons and the whole group is
+         * The start orb sits left of the buttons and the whole group is
          * centred on the shelf, with SHELF_PAD pixels of glass either side.
          */
         group_total = dock_total;
@@ -136,7 +199,7 @@ int starstruck_desktop_layout_init(
             layout->has_orb = 1U;
             dock_start += STARSTRUCK_DESKTOP_ORB_SIZE + dock_gap;
         }
-        for (i = 0U; i < STARSTRUCK_DESKTOP_DOCK_SLOTS; ++i) {
+        for (i = 0U; i < dock_count; ++i) {
             layout->dock[i].x =
                 (int32_t)(dock_start + i * (dock_width + dock_gap));
             layout->dock[i].y = layout->shelf.y + STARSTRUCK_DESKTOP_ICON_TOP;
@@ -289,10 +352,9 @@ enum starstruck_desktop_hit starstruck_desktop_hit_test(
     if (layout->has_shelf != 0U) {
         if (layout->has_orb != 0U && contains(&layout->orb, x, y))
             return STARSTRUCK_DESKTOP_HIT_START_ORB;
-        for (i = 0U; i < STARSTRUCK_DESKTOP_DOCK_SLOTS; ++i) {
+        for (i = 0U; i < layout->dock_count; ++i) {
             if (contains(&layout->dock[i], x, y))
-                return (enum starstruck_desktop_hit)
-                    (STARSTRUCK_DESKTOP_HIT_DOCK_0 + i);
+                return dock_hit(i);
         }
         if (layout->has_volume != 0U && contains(&layout->volume_button, x, y))
             return STARSTRUCK_DESKTOP_HIT_VOLUME;
@@ -335,11 +397,8 @@ uint32_t starstruck_desktop_hover_slot(
     int32_t x,
     int32_t y)
 {
-    enum starstruck_desktop_hit hit = starstruck_desktop_hit_test(layout, x, y);
-    if (hit >= STARSTRUCK_DESKTOP_HIT_DOCK_0 &&
-        hit <= STARSTRUCK_DESKTOP_HIT_DOCK_4)
-        return (uint32_t)(hit - STARSTRUCK_DESKTOP_HIT_DOCK_0);
-    return STARSTRUCK_DESKTOP_DOCK_SLOTS;
+    return starstruck_desktop_hit_dock_slot(
+        starstruck_desktop_hit_test(layout, x, y));
 }
 
 enum starstruck_desktop_hit starstruck_desktop_hover_target(
@@ -354,6 +413,9 @@ enum starstruck_desktop_hit starstruck_desktop_hover_target(
     case STARSTRUCK_DESKTOP_HIT_DOCK_2:
     case STARSTRUCK_DESKTOP_HIT_DOCK_3:
     case STARSTRUCK_DESKTOP_HIT_DOCK_4:
+    case STARSTRUCK_DESKTOP_HIT_DOCK_5:
+    case STARSTRUCK_DESKTOP_HIT_DOCK_6:
+    case STARSTRUCK_DESKTOP_HIT_DOCK_7:
     case STARSTRUCK_DESKTOP_HIT_START_ORB:
     case STARSTRUCK_DESKTOP_HIT_VOLUME:
     case STARSTRUCK_DESKTOP_HIT_WINDOW_MINIMIZE:
@@ -368,6 +430,20 @@ enum starstruck_desktop_hit starstruck_desktop_hover_target(
 /* The orb's hover halo reaches a few pixels above the shelf. */
 #define STARSTRUCK_DESKTOP_ORB_HALO_REACH 4U
 
+/* The taskbar's glass: the shelf, the orb's halo above it, the shadow below. */
+static int taskbar_glass(const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *glass)
+{
+    if (layout == 0 || glass == 0 || layout->has_shelf == 0U ||
+        layout->shelf.width == 0U || layout->shelf.height == 0U)
+        return 0;
+    *glass = layout->shelf;
+    glass->y -= (int32_t)STARSTRUCK_DESKTOP_ORB_HALO_REACH;
+    glass->height += STARSTRUCK_DESKTOP_ORB_HALO_REACH +
+        STARSTRUCK_DESKTOP_SHELF_MARGIN;
+    return 1;
+}
+
 int starstruck_desktop_taskbar_damage(
     const struct starstruck_desktop_layout *layout,
     struct starstruck_desktop_rect *damage)
@@ -376,8 +452,10 @@ int starstruck_desktop_taskbar_damage(
         layout->shelf.width == 0U || layout->shelf.height == 0U)
         return 0;
     *damage = layout->shelf;
-    damage->y -= (int32_t)STARSTRUCK_DESKTOP_ORB_HALO_REACH;
-    damage->height += STARSTRUCK_DESKTOP_ORB_HALO_REACH +
+    /* The name label reaches higher than the orb's halo, so it sets the
+     * top. The label is not glass, so taskbar_glass leaves it out. */
+    damage->y -= (int32_t)STARSTRUCK_DESKTOP_TOOLTIP_REACH;
+    damage->height += STARSTRUCK_DESKTOP_TOOLTIP_REACH +
         STARSTRUCK_DESKTOP_SHELF_MARGIN;
     return 1;
 }
@@ -511,11 +589,28 @@ int starstruck_desktop_expand_damage(
     const struct starstruck_desktop_layout *layout,
     struct starstruck_desktop_rect *damage)
 {
-    struct starstruck_desktop_rect surfaces[4];
+    return starstruck_desktop_expand_damage_with(layout, damage, 0, 0U);
+}
+
+int starstruck_desktop_expand_damage_with(
+    const struct starstruck_desktop_layout *layout,
+    struct starstruck_desktop_rect *damage,
+    const struct starstruck_desktop_rect *extra, uint32_t extra_count)
+{
+    struct starstruck_desktop_rect surfaces[4U +
+        STARSTRUCK_DESKTOP_MAX_EXTRA_SURFACES];
     uint32_t count = 0U, round, i;
-    if (layout == 0 || damage == 0 || !keep_on_screen(layout, damage))
+    if (layout == 0 || damage == 0 ||
+        (extra == 0 && extra_count != 0U) ||
+        extra_count > STARSTRUCK_DESKTOP_MAX_EXTRA_SURFACES ||
+        !keep_on_screen(layout, damage))
         return 0;
-    if (starstruck_desktop_taskbar_damage(layout, &surfaces[count]) &&
+    for (i = 0U; i < extra_count; ++i) {
+        surfaces[count] = extra[i];
+        if (keep_on_screen(layout, &surfaces[count]))
+            ++count;
+    }
+    if (taskbar_glass(layout, &surfaces[count]) &&
         keep_on_screen(layout, &surfaces[count]))
         ++count;
     if (layout->start_menu_open != 0U && layout->has_start_menu != 0U) {

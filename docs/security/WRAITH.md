@@ -63,7 +63,7 @@ Then:
 - **Pattern match**, or a hash match not marked high confidence → **block** and ask the owner: quarantine (default button) or leave it.
 - **From outside, no match** → ask: *Don't run* (default) / *Run once* / *Always allow this file*. "Always allow" stores the file's SHA-256 in the allow-list, so a changed file loses its allowance. It needs the owner's password.
 - **On the allow-list** → run, **unless** a detection matches it, so a later definition update still catches a file the owner once allowed. The one exception is a file the owner restored or allowed *despite* a named detection, with the password: that one detection no longer blocks it, but any other detection still does.
-- **Protection paused or off** → detections are not applied, but the first-run question for files from outside still is, because it is a consent step, not a detection.
+- **Protection paused or off** → detections are not applied, but the first-run question for files from outside still is, because it is a consent step, not a detection. That question is its own setting, *Check apps and files* ([WRAITH_PROTECTIONS.md](WRAITH_PROTECTIONS.md) §4).
 - **A check the file's origin needs did not run** (for example the file could not be read) → not started, except base-system programs, which were checked at boot.
 - **WRAITH service not running or not answering within 2 s** → base system and signed packages run; anything else is not started, with the message "Fyxa WRAITH isn't running, so this app was not started."
 
@@ -180,7 +180,8 @@ Desktop builds this in its glass style. Content and behaviour only:
 - **Scan:** *Quick scan*, *Full scan*, *Scan a folder or drive*. While a scan runs: progress, files checked, *Cancel*. Scans keep running if the window is closed.
 - **Quarantine:** list of items with file name, detection name, date. Each has *Restore* and *Delete*; restoring an exact match warns clearly first.
 - **Allowed files:** list with file name and date allowed; *Remove*.
-- **Options:** *Check apps when they start* (on), *Weekly quick scan* (on, with day), *Scan when on battery* (off), *Scan new downloads* (shown once it exists).
+- **Protection settings:** the five protections, their texts and the "Are you sure?" warnings are in [WRAITH_PROTECTIONS.md](WRAITH_PROTECTIONS.md) §6.
+- **Options:** *Weekly quick scan* (on, with day), *Scan when on battery* (off).
 - **Notifications:** "*name* was blocked because it matches *detection*. It's in quarantine." with *Details*. Never more than one notification per scan; the rest are in the list.
 - **First run of an outside program:** "This app isn't from a publisher StarstruckOS knows. Only run it if you trust where it came from." Buttons: *Don't run* (default), *Run once*, *Always allow this file* (asks for the password). Shown on the trusted path so apps cannot fake or click it.
 
@@ -209,6 +210,8 @@ Interface the screen needs from the WRAITH service (typed IPC, the caller's iden
 | Update settings | Nothing beyond delivering bundles; WRAITH reports definitions age. |
 
 ## 11. Build order
+
+Unwanted app blocking, behavior monitoring, download checks and the protection settings have their own plan and build order: [WRAITH_PROTECTIONS.md](WRAITH_PROTECTIONS.md) §7.
 
 Each step is a small PR with host tests; steps 1 to 4 need nothing from other areas.
 

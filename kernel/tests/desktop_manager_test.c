@@ -69,20 +69,40 @@ int main(void)
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
 
     /*
-     * Task Manager has no taskbar slot: it is open, but the taskbar marks
-     * and highlights only the apps that have a slot.
+     * Task Manager is not pinned, so while it is open it gets a sixth
+     * taskbar button after the five pinned ones; the glass grows to fit.
      */
-    assert(starstruck_desktop_manager_launch_app(&manager, &layout,
-           STARSTRUCK_DESKTOP_APP_TASK_MANAGER));
-    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
-    assert((starstruck_desktop_manager_open_apps(&manager) & (1U << 5)) != 0U);
-    assert(starstruck_desktop_manager_running_mask(&manager) ==
-           ((1U << 2) | (1U << 3) | (1U << 4)));
-    assert(starstruck_desktop_manager_focused_slot(&manager) ==
-           STARSTRUCK_DESKTOP_DOCK_SLOTS);
-    assert(starstruck_desktop_manager_end_app(&manager, &layout,
-           STARSTRUCK_DESKTOP_APP_TASK_MANAGER));
-    assert(manager.window_visible == 0U);
+    {
+        const uint32_t five_wide = layout.shelf.width;
+        enum starstruck_desktop_app bar[STARSTRUCK_DESKTOP_DOCK_SLOTS];
+        assert(layout.dock_count == STARSTRUCK_DESKTOP_PINNED_SLOTS);
+        assert(starstruck_desktop_manager_launch_app(&manager, &layout,
+               STARSTRUCK_DESKTOP_APP_TASK_MANAGER));
+        assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
+        assert((starstruck_desktop_manager_open_apps(&manager) & (1U << 5)) != 0U);
+        assert(starstruck_desktop_manager_taskbar(&manager, bar,
+               STARSTRUCK_DESKTOP_DOCK_SLOTS) == 6U);
+        assert(bar[5] == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
+        assert(layout.dock_count == 6U && layout.shelf.width > five_wide);
+        assert(starstruck_desktop_manager_running_mask(&manager) ==
+               ((1U << 2) | (1U << 3) | (1U << 4) | (1U << 5)));
+        assert(starstruck_desktop_manager_focused_slot(&manager) == 5U);
+        /* Its button works like any other: here it minimizes it. */
+        press_at(&manager, &layout, layout.dock[5].x + 4, layout.dock[5].y + 4);
+        assert(manager.apps[STARSTRUCK_DESKTOP_APP_TASK_MANAGER - 1].minimized == 1U);
+        press_at(&manager, &layout, layout.dock[5].x + 4, layout.dock[5].y + 4);
+        assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
+        assert(manager.window_visible == 1U);
+        assert(starstruck_desktop_manager_end_app(&manager, &layout,
+               STARSTRUCK_DESKTOP_APP_TASK_MANAGER));
+        /* Once it ends, its button goes and the glass shrinks back. */
+        assert(layout.dock_count == STARSTRUCK_DESKTOP_PINNED_SLOTS);
+        assert(layout.shelf.width == five_wide);
+        assert(starstruck_desktop_manager_taskbar(0, bar, 8U) == 0U);
+    }
+    /* Several windows stay on screen: the one under it gets the focus. */
+    assert(manager.window_visible == 1U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
     assert(starstruck_desktop_manager_launch_app(&manager, &layout,
            STARSTRUCK_DESKTOP_APP_SETTINGS));
     assert(starstruck_desktop_manager_launch_app(
@@ -93,61 +113,86 @@ int main(void)
     assert(!starstruck_desktop_manager_launch_app(0, &layout,
         STARSTRUCK_DESKTOP_APP_BROWSER));
 
-    /* Maximize and restore update the window geometry. */
-    press_at(&manager, &layout, 840, 270);
-    assert(manager.maximized == 1U);
-    assert(manager.window.x == 16 && manager.window.y == 16);
-    assert(manager.window.width == 1248U && manager.window.height == 708U);
-    press_at(&manager, &layout, 1198, 36);
-    assert(manager.maximized == 0U);
-    assert(manager.window.x == 380 && manager.window.y == 255);
+    /*
+     * New windows cascade: Explorer opens below and right of the welcome
+     * window's spot, one step for each of the three windows on screen.
+     */
+    {
+        const struct starstruck_desktop_rect home = manager.home_window;
+        const struct starstruck_desktop_rect at = manager.window;
+        assert(at.x == home.x + 3 * 28 && at.y == home.y + 3 * 28);
+        assert(at.width == home.width && at.height == home.height);
 
-    /* Drag the titlebar, then release. */
-    press_at(&manager, &layout, 480, 270);
-    assert(manager.dragging == 1U);
-    pointer = (struct starstruck_pointer_state){
-        530, 300, 1280U, 800U, STARSTRUCK_MOUSE_BUTTON_LEFT, 0U
-    };
-    event = (struct starstruck_mouse_event){50, 30,
-        STARSTRUCK_MOUSE_BUTTON_LEFT, 0U};
-    assert(starstruck_desktop_manager_handle_pointer(
-        &manager, &layout, &event, &pointer));
-    assert(manager.window.x == 430 && manager.window.y == 285);
-    pointer.buttons = 0U;
-    event = (struct starstruck_mouse_event){0, 0, 0U,
-        STARSTRUCK_MOUSE_BUTTON_LEFT};
-    assert(starstruck_desktop_manager_handle_pointer(
-        &manager, &layout, &event, &pointer));
-    assert(manager.dragging == 0U);
+        /* Maximize and restore update the window geometry. */
+        press_at(&manager, &layout, at.x + (int32_t)at.width - 60, at.y + 14);
+        assert(manager.active_app == STARSTRUCK_DESKTOP_APP_FILE_EXPLORER);
+        assert(manager.maximized == 1U);
+        assert(manager.window.x == 16 && manager.window.y == 16);
+        assert(manager.window.width == 1248U && manager.window.height == 708U);
+        press_at(&manager, &layout, 1198, 36);
+        assert(manager.maximized == 0U);
+        assert(manager.window.x == at.x && manager.window.y == at.y);
 
-    /* Minimize hides the window; dock activation restores it. */
+        /* Drag the titlebar, then release. */
+        press_at(&manager, &layout, at.x + 100, at.y + 14);
+        assert(manager.dragging == 1U);
+        pointer = (struct starstruck_pointer_state){
+            at.x + 150, at.y + 44, 1280U, 800U, STARSTRUCK_MOUSE_BUTTON_LEFT, 0U
+        };
+        event = (struct starstruck_mouse_event){50, 30,
+            STARSTRUCK_MOUSE_BUTTON_LEFT, 0U};
+        assert(starstruck_desktop_manager_handle_pointer(
+            &manager, &layout, &event, &pointer));
+        assert(manager.window.x == at.x + 50 && manager.window.y == at.y + 30);
+        pointer.buttons = 0U;
+        event = (struct starstruck_mouse_event){0, 0, 0U,
+            STARSTRUCK_MOUSE_BUTTON_LEFT};
+        assert(starstruck_desktop_manager_handle_pointer(
+            &manager, &layout, &event, &pointer));
+        assert(manager.dragging == 0U);
+    }
+
+    /*
+     * Minimize hides the window and gives the focus to the window under
+     * it (Settings); its taskbar button brings it back where it was.
+     */
     press_at(&manager, &layout, manager.window.x + manager.window.width - 92,
              manager.window.y + 14);
-    assert(manager.window_visible == 0U && manager.minimized == 1U);
-    /* A minimized app stays marked as open, but nothing is focused. */
+    assert(manager.apps[STARSTRUCK_DESKTOP_APP_FILE_EXPLORER - 1].minimized == 1U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
+    assert(manager.window_visible == 1U && manager.minimized == 0U);
+    /* A minimized app stays marked as open. */
     assert(starstruck_desktop_manager_running_mask(&manager) ==
            ((1U << 0) | (1U << 2) | (1U << 3) | (1U << 4)));
-    assert(starstruck_desktop_manager_focused_slot(&manager) ==
-           STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    assert(starstruck_desktop_manager_focused_slot(&manager) == 4U);
+    press_at(&manager, &layout, layout.dock[0].x + 4, layout.dock[0].y + 4);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_FILE_EXPLORER);
+    assert(manager.window_visible == 1U && manager.minimized == 0U);
+    assert(manager.window.x == manager.home_window.x + 3 * 28 + 50 &&
+           manager.window.y == manager.home_window.y + 3 * 28 + 30);
+    /* The focused app's own taskbar button minimizes it, as on Windows. */
+    press_at(&manager, &layout, layout.dock[0].x + 4, layout.dock[0].y + 4);
+    assert(manager.apps[STARSTRUCK_DESKTOP_APP_FILE_EXPLORER - 1].minimized == 1U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
     press_at(&manager, &layout, 620, 760);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_BROWSER);
     assert(manager.window_visible == 1U && manager.minimized == 0U);
 
     /* The orb opens the start menu; a second press closes it again. */
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     assert(layout.start_menu_open == 1U);
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     assert(layout.start_menu_open == 0U);
 
     /* A start menu row launches its app and closes the menu. */
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, 540, 650);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
     assert(manager.window_visible == 1U);
 
     /* Empty menu space keeps it open; a click outside only closes it. */
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, 800, 600);
     assert(layout.start_menu_open == 1U);
     press_at(&manager, &layout, 660, 760);
@@ -157,13 +202,13 @@ int main(void)
     /* Close removes the active app; invalid pointers are rejected. */
     press_at(&manager, &layout, manager.window.x + manager.window.width - 22,
              manager.window.y + 20);
-    assert(manager.window_visible == 0U);
-    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
+    /* The window used before it (the Browser) gets the focus. */
+    assert(manager.window_visible == 1U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_BROWSER);
     /* Only the terminal left the taskbar; the other open apps stay. */
     assert(starstruck_desktop_manager_running_mask(&manager) ==
            ((1U << 0) | (1U << 1) | (1U << 3) | (1U << 4)));
-    assert(starstruck_desktop_manager_focused_slot(&manager) ==
-           STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    assert(starstruck_desktop_manager_focused_slot(&manager) == 1U);
 
     /* Ending an app (Task Manager's End task) takes it off the taskbar. */
     assert(starstruck_desktop_manager_end_app(&manager, &layout,
@@ -180,12 +225,25 @@ int main(void)
     assert(starstruck_desktop_manager_focused_slot(&manager) == 1U);
     assert(starstruck_desktop_manager_end_app(&manager, &layout,
            STARSTRUCK_DESKTOP_APP_BROWSER));
-    assert(manager.window_visible == 0U && layout.has_window == 0U);
-    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
+    assert(manager.window_visible == 1U && layout.has_window == 1U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
     assert(starstruck_desktop_manager_running_mask(&manager) ==
            ((1U << 0) | (1U << 4)));
+    assert(starstruck_desktop_manager_focused_slot(&manager) == 4U);
+    /* Closing the last window on screen leaves the desktop empty; the
+     * minimized Explorer stays on the taskbar without the focus. */
+    press_at(&manager, &layout, manager.window.x + manager.window.width - 22,
+             manager.window.y + 20);
+    assert(manager.window_visible == 0U && layout.has_window == 0U);
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NONE);
+    assert(starstruck_desktop_manager_running_mask(&manager) == (1U << 0));
     assert(starstruck_desktop_manager_focused_slot(&manager) ==
            STARSTRUCK_DESKTOP_DOCK_SLOTS);
+    /* Alt+Tab brings the minimized window back. */
+    assert(starstruck_desktop_manager_switch(&manager, &layout));
+    assert(manager.active_app == STARSTRUCK_DESKTOP_APP_FILE_EXPLORER);
+    assert(manager.window_visible == 1U && layout.has_window == 1U);
+    assert(!starstruck_desktop_manager_switch(&manager, &layout));
     assert(!starstruck_desktop_manager_end_app(0, &layout,
            STARSTRUCK_DESKTOP_APP_FILE_EXPLORER));
     assert(!starstruck_desktop_manager_end_app(&manager, &layout,
@@ -199,29 +257,29 @@ int main(void)
     assert(!starstruck_desktop_manager_init(0, &layout));
 
     /* The start menu's right-column links open Settings and Task Manager. */
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     assert(layout.start_menu_open == 1U);
     press_at(&manager, &layout, layout.start_links[0].x + 4,
              layout.start_links[0].y + 4);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS);
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, layout.start_links[1].x + 4,
              layout.start_links[1].y + 4);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
     assert(manager.window_visible == 1U);
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, layout.start_links[2].x + 4,
              layout.start_links[2].y + 4);
     assert(layout.start_menu_open == 0U);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_CALCULATOR);
     assert(manager.window_visible == 1U);
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, layout.start_links[3].x + 4,
              layout.start_links[3].y + 4);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_NOTEPAD);
-    press_at(&manager, &layout, 530, 760);
+    press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
     press_at(&manager, &layout, layout.start_links[1].x + 4,
              layout.start_links[1].y + 4);
     assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
@@ -247,7 +305,7 @@ int main(void)
         assert(layout.audio_menu_open == 0U);
         /* The orb closes it and opens the start menu in one press. */
         press_at(&manager, &layout, vx, vy);
-        press_at(&manager, &layout, 530, 760);
+        press_at(&manager, &layout, layout.orb.x + 8, layout.orb.y + 8);
         assert(layout.audio_menu_open == 0U && layout.start_menu_open == 1U);
         /* The speaker closes the start menu and opens the sound menu. */
         press_at(&manager, &layout, vx, vy);
@@ -256,6 +314,56 @@ int main(void)
         press_at(&manager, &layout, 600, 760);
         assert(layout.audio_menu_open == 0U);
         assert(manager.active_app == STARSTRUCK_DESKTOP_APP_TASK_MANAGER);
+    }
+
+    /* Several windows on screen at once. */
+    {
+        struct starstruck_desktop_layout l2;
+        struct starstruck_desktop_manager m2;
+        enum starstruck_desktop_app under[4];
+        struct starstruck_desktop_rect rects[4], term, pad;
+        assert(starstruck_desktop_layout_init(&l2, 1280U, 800U));
+        assert(starstruck_desktop_manager_init(&m2, &l2));
+        assert(starstruck_desktop_manager_switch(&m2, &l2) == 0);
+        assert(starstruck_desktop_manager_background(&m2, under, rects, 4U) == 0U);
+        assert(starstruck_desktop_manager_launch_app(&m2, &l2,
+               STARSTRUCK_DESKTOP_APP_TERMINAL));
+        term = m2.window;
+        assert(starstruck_desktop_manager_launch_app(&m2, &l2,
+               STARSTRUCK_DESKTOP_APP_NOTEPAD));
+        pad = m2.window;
+        assert(pad.x == term.x + 28 && pad.y == term.y + 28);
+        assert(starstruck_desktop_manager_launch_app(&m2, &l2,
+               STARSTRUCK_DESKTOP_APP_CALCULATOR));
+        /* Bottom first: Terminal, then Notepad; Calculator is on top. */
+        assert(starstruck_desktop_manager_background(&m2, under, rects, 4U) == 2U);
+        assert(under[0] == STARSTRUCK_DESKTOP_APP_TERMINAL);
+        assert(under[1] == STARSTRUCK_DESKTOP_APP_NOTEPAD);
+        assert(rects[0].x == term.x && rects[1].x == pad.x);
+        assert(starstruck_desktop_manager_background(&m2, under, rects, 1U) == 1U);
+        /* Alt+Tab goes to the window used just before, and back. */
+        assert(starstruck_desktop_manager_switch(&m2, &l2));
+        assert(m2.active_app == STARSTRUCK_DESKTOP_APP_NOTEPAD);
+        assert(m2.window.x == pad.x && l2.window.x == pad.x);
+        assert(starstruck_desktop_manager_switch(&m2, &l2));
+        assert(m2.active_app == STARSTRUCK_DESKTOP_APP_CALCULATOR);
+        /* A press on the Terminal's uncovered left edge raises it. */
+        press_at(&m2, &l2, term.x + 10, term.y + 150);
+        assert(m2.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
+        assert(m2.window.x == term.x && m2.dragging == 0U);
+        /* A press on a lower window's title bar raises it and starts a drag. */
+        assert(starstruck_desktop_manager_launch_app(&m2, &l2,
+               STARSTRUCK_DESKTOP_APP_CALCULATOR));
+        press_at(&m2, &l2, term.x + 60, term.y + 10);
+        assert(m2.active_app == STARSTRUCK_DESKTOP_APP_TERMINAL);
+        assert(m2.dragging == 1U);
+        m2.dragging = 0U;
+        /* Starting an open app only raises it, where it was. */
+        assert(starstruck_desktop_manager_launch_app(&m2, &l2,
+               STARSTRUCK_DESKTOP_APP_NOTEPAD));
+        assert(m2.window.x == pad.x && m2.window.y == pad.y);
+        assert(starstruck_desktop_manager_switch(0, &l2) == 0);
+        assert(starstruck_desktop_manager_background(0, under, rects, 4U) == 0U);
     }
 
     puts("x86-64 Aero desktop window manager tests passed");

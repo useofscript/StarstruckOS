@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "updates_page.h"
+#include "setup_defaults_conf.h"
 
 #define SCREEN_W 640U
 #define SCREEN_H 400U
@@ -128,6 +129,12 @@ int main(void)
     assert(page.have_view == 1U && page.view.sample_data == 1U);
     assert(page.view.auto_check == 0U && page.view.install_automatic == 0U &&
            page.view.recovery_point == 1U);
+    /* Same values as setup-defaults.conf, the file the default check reads. */
+    assert(page.view.auto_check == (uint32_t)starstruck_setup_default("UPDATE_CHECK"));
+    assert(page.view.install_automatic ==
+           (uint32_t)starstruck_setup_default("UPDATE_AUTO_INSTALL"));
+    assert(page.view.recovery_point ==
+           (uint32_t)starstruck_setup_default("UPDATE_RECOVERY_POINT"));
     assert(page.view.status == STARSTRUCK_UPDATE_STATUS_CHECKS_OFF);
     assert(page.view.rollback == STARSTRUCK_UPDATE_ROLLBACK_NO_PREVIOUS);
     assert(page.view.current_release == 0U);

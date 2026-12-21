@@ -113,6 +113,29 @@ int starstruck_renderer2d_init(
     renderer->mapped_bytes = mapped_bytes;
     renderer->clip_active = 0U;
     renderer->hover_control = STARSTRUCK_RENDERER2D_HOVER_NONE;
+    {
+        uint32_t i;
+        for (i = 0U; i < STARSTRUCK_DESKTOP_DOCK_SLOTS; ++i)
+            renderer->taskbar_apps[i] = (uint8_t)(i + 1U);
+        renderer->taskbar_count = STARSTRUCK_DESKTOP_PINNED_SLOTS;
+    }
+    return 1;
+}
+
+int starstruck_renderer2d_set_taskbar(struct starstruck_renderer2d *renderer,
+    const uint8_t *apps, uint32_t count)
+{
+    uint32_t i;
+    if (renderer == NULL || apps == NULL ||
+        count < STARSTRUCK_DESKTOP_PINNED_SLOTS ||
+        count > STARSTRUCK_DESKTOP_DOCK_SLOTS)
+        return 0;
+    for (i = 0U; i < count; ++i)
+        if (apps[i] < 1U || apps[i] > STARSTRUCK_RENDERER2D_TASKBAR_APPS)
+            return 0;
+    for (i = 0U; i < count; ++i)
+        renderer->taskbar_apps[i] = apps[i];
+    renderer->taskbar_count = count;
     return 1;
 }
 
@@ -1198,6 +1221,116 @@ static void draw_running_bar(
         focused ? 240U : 180U);
 }
 
+/* Each app's colour on the taskbar: its tile, and the glow when it runs. */
+static uint32_t app_colour(uint32_t app)
+{
+    static const uint32_t colours[STARSTRUCK_RENDERER2D_TASKBAR_APPS] = {
+        0xE5B84BU, /* Files: folder yellow */
+        0x4A9EE8U, /* Browser: sky blue */
+        0x27465FU, /* Terminal: slate */
+        0x65B97DU, /* Store: green */
+        0x899BAFU, /* Settings: steel grey */
+        0x2E8C8AU, /* Task Manager: teal */
+        0xE0784AU, /* Calculator: orange */
+        0x5B7FD6U  /* Notepad: ink blue */
+    };
+    return app >= 1U && app <= STARSTRUCK_RENDERER2D_TASKBAR_APPS ?
+        colours[app - 1U] : 0x899BAFU;
+}
+
+/*
+ * A taskbar icon: a glossy tile in the app's colour with a small white
+ * picture on it, so each app can be told apart at a glance (a folder, a
+ * globe, a prompt, a bag, a gear, a chart, a keypad, a page). Drawn from
+ * shapes, no image files; `size` is the tile's width and height.
+ */
+static void draw_app_icon(struct starstruck_renderer2d *renderer,
+    uint32_t app, int32_t x, int32_t y, uint32_t size)
+{
+    const uint32_t colour = app_colour(app);
+    const int32_t s = (int32_t)size, c = s / 2;
+    const uint32_t ink = 0xFFFFFFU;
+    int32_t i;
+    starstruck_renderer2d_round_rect(renderer, x, y, size, size, 8U,
+        0xFFFFFFU, 210U);
+    starstruck_renderer2d_round_rect(renderer, x + 3, y + 3, size - 6U,
+        size - 6U, 6U, colour, 255U);
+    switch (app) {
+    case 1U: /* Files: a folder with a tab. */
+        starstruck_renderer2d_round_rect(renderer, x + 8, y + 10, 8U, 4U, 1U,
+            0xFFF3CFU, 255U);
+        starstruck_renderer2d_round_rect(renderer, x + 8, y + 12, (uint32_t)s - 16U,
+            (uint32_t)s - 22U, 2U, 0xFFF3CFU, 255U);
+        starstruck_renderer2d_fill(renderer, x + 8, y + 15, (uint32_t)s - 16U, 1U,
+            0xC99A2EU);
+        break;
+    case 2U: /* Browser: a globe with lines of latitude and longitude. */
+        circle(renderer, x + c, y + c, 9U, ink, 255U);
+        circle(renderer, x + c, y + c, 7U, colour, 255U);
+        starstruck_renderer2d_fill(renderer, x + c - 8, y + c, 17U, 1U, ink);
+        starstruck_renderer2d_fill(renderer, x + c - 6, y + c - 4, 13U, 1U, ink);
+        starstruck_renderer2d_fill(renderer, x + c - 6, y + c + 4, 13U, 1U, ink);
+        starstruck_renderer2d_fill(renderer, x + c, y + c - 8, 1U, 17U, ink);
+        for (i = -6; i <= 6; ++i) {
+            int32_t bend = i < 0 ? -i : i;
+            starstruck_renderer2d_pixel(renderer, x + c - 4 + bend / 3, y + c + i, ink);
+            starstruck_renderer2d_pixel(renderer, x + c + 4 - bend / 3, y + c + i, ink);
+        }
+        break;
+    case 3U: /* Terminal: a prompt and a cursor. */
+        for (i = 0; i < 4; ++i) {
+            starstruck_renderer2d_fill(renderer, x + 9 + i, y + 11 + i, 2U, 1U,
+                0x8CF5B4U);
+            starstruck_renderer2d_fill(renderer, x + 9 + i, y + 17 - i, 2U, 1U,
+                0x8CF5B4U);
+        }
+        starstruck_renderer2d_fill(renderer, x + 16, y + 18, 8U, 2U, ink);
+        break;
+    case 4U: /* Store: a shopping bag with a handle. */
+        starstruck_renderer2d_round_rect(renderer, x + 9, y + 12, (uint32_t)s - 18U,
+            (uint32_t)s - 20U, 2U, ink, 255U);
+        starstruck_renderer2d_fill(renderer, x + 13, y + 8, 1U, 5U, ink);
+        starstruck_renderer2d_fill(renderer, x + s - 14, y + 8, 1U, 5U, ink);
+        starstruck_renderer2d_fill(renderer, x + 13, y + 8, (uint32_t)s - 26U, 1U, ink);
+        break;
+    case 5U: { /* Settings: a gear, a ring with eight teeth. */
+        static const int8_t teeth[8][2] = {
+            {0, -8}, {6, -6}, {8, 0}, {6, 6}, {0, 8}, {-6, 6}, {-8, 0}, {-6, -6}
+        };
+        for (i = 0; i < 8; ++i)
+            starstruck_renderer2d_fill(renderer, x + c + teeth[i][0] - 2,
+                y + c + teeth[i][1] - 2, 4U, 4U, ink);
+        circle(renderer, x + c, y + c, 7U, ink, 255U);
+        circle(renderer, x + c, y + c, 3U, colour, 255U);
+        break;
+    }
+    case 6U: /* Task Manager: a rising line over a baseline. */
+        starstruck_renderer2d_fill(renderer, x + 8, y + s - 9, (uint32_t)s - 16U, 1U, ink);
+        starstruck_renderer2d_fill(renderer, x + 9, y + s - 15, 3U, 6U, ink);
+        starstruck_renderer2d_fill(renderer, x + 14, y + s - 19, 3U, 10U, ink);
+        starstruck_renderer2d_fill(renderer, x + 19, y + s - 13, 3U, 4U, ink);
+        starstruck_renderer2d_fill(renderer, x + 24 - (s < 32 ? 4 : 0),
+            y + s - 22, 1U, 13U, ink);
+        break;
+    case 7U: /* Calculator: a display above a 3 x 2 keypad. */
+        starstruck_renderer2d_fill(renderer, x + 9, y + 8, (uint32_t)s - 18U, 4U, ink);
+        for (i = 0; i < 6; ++i)
+            starstruck_renderer2d_fill(renderer, x + 9 + (i % 3) * 5,
+                y + 15 + (i / 3) * 5, 3U, 3U, ink);
+        break;
+    default: /* Notepad, and anything unknown: a page with lines. */
+        starstruck_renderer2d_round_rect(renderer, x + 9, y + 7, (uint32_t)s - 18U,
+            (uint32_t)s - 14U, 2U, ink, 255U);
+        for (i = 0; i < 4; ++i)
+            starstruck_renderer2d_fill(renderer, x + 11, y + 11 + i * 3,
+                (uint32_t)s - (i == 3 ? 28U : 22U), 1U, colour);
+        break;
+    }
+    /* Gloss on the upper half, over the picture, as on glass. */
+    starstruck_renderer2d_round_rect(renderer, x + 3, y + 3, size - 6U,
+        (size - 6U) / 2U, 6U, 0xFFFFFFU, 70U);
+}
+
 static void draw_aero_background(
     struct starstruck_renderer2d *renderer, int preview_window,
     uint32_t running_mask, uint32_t focused_slot, uint32_t hover_slot)
@@ -1209,7 +1342,7 @@ static void draw_aero_background(
     uint32_t shelf_h = STARSTRUCK_DESKTOP_SHELF_HEIGHT;
     uint32_t floor_y, reflect_rows;
     int has_orb;
-    uint32_t colors[5] = {0xE5B84BU,0x4A9EE8U,0x27465FU,0x65B97DU,0x899BAFU};
+    uint32_t buttons = renderer != NULL ? renderer->taskbar_count : 0U;
     uint32_t i;
     if (renderer == NULL || renderer->info == NULL) return;
     width = renderer->info->width; height = renderer->info->height;
@@ -1229,7 +1362,10 @@ static void draw_aero_background(
         return;
     }
     /* Same geometry as desktop_layout.c, so clicks land on what is drawn. */
-    total = icon_size * 5U + gap * 4U;
+    if (buttons < STARSTRUCK_DESKTOP_PINNED_SLOTS ||
+        buttons > STARSTRUCK_DESKTOP_DOCK_SLOTS)
+        buttons = STARSTRUCK_DESKTOP_PINNED_SLOTS;
+    total = icon_size * buttons + gap * (buttons - 1U);
     has_orb = width >= STARSTRUCK_DESKTOP_ORB_MIN_WIDTH;
     group_total = total + (has_orb ? STARSTRUCK_DESKTOP_ORB_SIZE + gap : 0U);
     shelf_width = group_total + STARSTRUCK_DESKTOP_SHELF_PAD * 2U;
@@ -1290,24 +1426,17 @@ static void draw_aero_background(
             reflect_rows, 96U);
         icons_x += STARSTRUCK_DESKTOP_ORB_SIZE + gap;
     }
-    for (i = 0U; i < 5U; ++i) {
+    for (i = 0U; i < buttons; ++i) {
         uint32_t ix = icons_x + i * (icon_size + gap);
         uint32_t iy = shelf_y + (uint32_t)STARSTRUCK_DESKTOP_ICON_TOP;
+        uint32_t app = renderer->taskbar_apps[i];
         int open = (running_mask & (1U << i)) != 0U || focused_slot == i;
         if (open)
-            draw_running_plate(renderer, ix, shelf_y, icon_size, colors[i],
-                focused_slot == i);
+            draw_running_plate(renderer, ix, shelf_y, icon_size,
+                app_colour(app), focused_slot == i);
         if (hover_slot == i)
             draw_hover_plate(renderer, ix, shelf_y, icon_size, open);
-        starstruck_renderer2d_round_rect(renderer, (int32_t)ix,
-            (int32_t)iy, icon_size, icon_size, 8U, 0xFFFFFFU, 210U);
-        starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 3,
-            (int32_t)iy + 3, icon_size - 6U, icon_size - 6U, 6U,
-            colors[i], 255U);
-        /* Gloss on the upper half. */
-        starstruck_renderer2d_round_rect(renderer, (int32_t)ix + 3,
-            (int32_t)iy + 3, icon_size - 6U, (icon_size - 6U) / 2U, 6U,
-            0xFFFFFFU, 70U);
+        draw_app_icon(renderer, app, (int32_t)ix, (int32_t)iy, icon_size);
         /*
          * A true mirror image of the icon's lower edge. The icon floats one
          * row above the floor line, so its mirror starts one row below it.
@@ -1321,7 +1450,7 @@ static void draw_aero_background(
     starstruck_renderer2d_frost(renderer, (int32_t)group_x,
         (int32_t)(floor_y + 2U), group_total, reflect_rows, 1U);
     /* Bars go last so the softened reflections do not blur them. */
-    for (i = 0U; i < 5U; ++i) {
+    for (i = 0U; i < buttons; ++i) {
         if ((running_mask & (1U << i)) != 0U || focused_slot == i)
             draw_running_bar(renderer, icons_x + i * (icon_size + gap),
                 shelf_y, icon_size, focused_slot == i);
@@ -1371,6 +1500,53 @@ void starstruck_renderer2d_desktop_taskbar_hover(
     draw_aero_background(renderer, 0, running_mask, focused_slot, hover_slot);
 }
 
+const char *starstruck_renderer2d_app_name(uint32_t app)
+{
+    static const char *const names[STARSTRUCK_RENDERER2D_TASKBAR_APPS] = {
+        "Files", "Browser", "Terminal", "App Store",
+        "Settings", "Task Manager", "Calculator", "Notepad"
+    };
+    return app >= 1U && app <= STARSTRUCK_RENDERER2D_TASKBAR_APPS ?
+        names[app - 1U] : "";
+}
+
+void starstruck_renderer2d_taskbar_tooltip(
+    struct starstruck_renderer2d *renderer,
+    const struct starstruck_desktop_layout *layout, uint32_t slot)
+{
+    const struct starstruck_desktop_rect *button;
+    const char *name;
+    uint32_t width;
+    int64_t x, y;
+    if (renderer == NULL || renderer->info == NULL || layout == NULL ||
+        slot >= layout->dock_count || slot >= renderer->taskbar_count ||
+        layout->has_shelf == 0U)
+        return;
+    button = &layout->dock[slot];
+    name = starstruck_renderer2d_app_name(renderer->taskbar_apps[slot]);
+    if (button->width == 0U || name[0] == '\0')
+        return;
+    width = starstruck_renderer2d_text_width(name, 1U) + 20U;
+    /* Centred over the button, kept on screen. */
+    x = (int64_t)button->x + (int64_t)button->width / 2 - (int64_t)width / 2;
+    if (x + width > (int64_t)renderer->info->width - 4)
+        x = (int64_t)renderer->info->width - 4 - width;
+    if (x < 4) x = 4;
+    y = (int64_t)layout->shelf.y - STARSTRUCK_DESKTOP_TOOLTIP_GAP -
+        STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT;
+    if (y < 0) return;
+    /* A dark, nearly solid label with a light rim: readable over anything,
+     * and not glass, so a partial redraw needs nothing behind it. */
+    starstruck_renderer2d_round_rect(renderer, (int32_t)x + 1, (int32_t)y + 2,
+        width, STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT, 6U, 0x000000U, 70U);
+    starstruck_renderer2d_round_rect(renderer, (int32_t)x, (int32_t)y,
+        width, STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT, 6U, 0xBFE3FAU, 230U);
+    starstruck_renderer2d_round_rect(renderer, (int32_t)x + 1, (int32_t)y + 1,
+        width - 2U, STARSTRUCK_DESKTOP_TOOLTIP_HEIGHT - 2U, 5U, 0x102A40U, 240U);
+    starstruck_renderer2d_text(renderer, (int32_t)x + 10, (int32_t)y + 6,
+        name, 0xFFFFFFU, 1U);
+}
+
 void starstruck_renderer2d_start_menu(
     struct starstruck_renderer2d *renderer,
     const struct starstruck_desktop_layout *layout)
@@ -1380,9 +1556,6 @@ void starstruck_renderer2d_start_menu(
     };
     static const char *const notes[STARSTRUCK_DESKTOP_START_ITEMS] = {
         "Browse your files", "Open web pages", "Run commands", "Get more apps"
-    };
-    static const uint32_t colors[STARSTRUCK_DESKTOP_START_ITEMS] = {
-        0xE5B84BU, 0x4A9EE8U, 0x27465FU, 0x65B97DU
     };
     int32_t x, y, column_x, avatar_x, avatar_y;
     uint32_t width, height, pane_height, column_width, i;
@@ -1434,10 +1607,9 @@ void starstruck_renderer2d_start_menu(
         if (item->height == 0U ||
             (int64_t)item->y + item->height > (int64_t)y + height)
             continue;
-        starstruck_renderer2d_round_rect(renderer, item->x + 5, item->y + 5,
-            24U, 24U, 6U, colors[i], 255U);
-        starstruck_renderer2d_round_rect(renderer, item->x + 5, item->y + 5,
-            24U, 12U, 6U, 0xFFFFFFU, 80U);
+        /* The same icon as on the taskbar (apps 1-4 are these rows). */
+        draw_app_icon(renderer, i + 1U, item->x + 1, item->y + 1,
+            STARSTRUCK_DESKTOP_ICON_SIZE);
         starstruck_renderer2d_text(renderer, item->x + 38, item->y + 8,
             names[i], 0x1B3A52U, 1U);
         starstruck_renderer2d_text(renderer, item->x + 38, item->y + 20,
@@ -1574,149 +1746,18 @@ void starstruck_renderer2d_app_window(
         6U, 0xEAF5FAU, 238U);
 
     if (app_id == 1U) {
-        starstruck_renderer2d_round_rect(
-            renderer, body_x + 8, body_y + 8, 116U,
-            body_height > 16U ? body_height - 16U : 1U,
-            6U, 0xC8E2F0U, 220U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 16, body_y + 18,
-            "Quick access", 0x23445AU, 1U);
-        starstruck_renderer2d_text(
-            renderer, body_x + 140, body_y + 10,
-            explorer_editor_open != 0U ? "File:" : "Path:",
-            0x23445AU, 1U);
-        if (explorer_editor_open != 0U && explorer_editor_path != 0)
-            starstruck_renderer2d_text(
-                renderer, body_x + 176, body_y + 10,
-                explorer_editor_path, 0x23445AU, 1U);
-        else if (explorer_path != 0)
-            starstruck_renderer2d_text(
-                renderer, body_x + 176, body_y + 10,
-                explorer_path, 0x23445AU, 1U);
-        if (explorer_editor_open == 0U) {
-            starstruck_renderer2d_text(
-                renderer, body_x + 140, body_y + 34,
-                "Up one level", 0x45677AU, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 260, body_y + 34,
-                "New folder", 0x45677AU, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 370, body_y + 34,
-                "New file", 0x45677AU, 1U);
-        } else {
-            starstruck_renderer2d_text(
-                renderer, body_x + 140, body_y + 34,
-                "Text editor", 0x45677AU, 1U);
-        }
-        if (explorer_editor_open != 0U) {
-            size_t offset = 0U;
-            size_t line_number = 0U;
-            if (explorer_editor_content != 0 && explorer_editor_length == 0U)
-                starstruck_renderer2d_text(
-                    renderer, body_x + 140, body_y + 62,
-                    "Empty file", 0x45677AU, 1U);
-            while (explorer_editor_content != 0 &&
-                   offset < explorer_editor_length && line_number < 6U) {
-                char line[43];
-                size_t length = 0U;
-                while (offset < explorer_editor_length &&
-                       explorer_editor_content[offset] != '\n' &&
-                       length < sizeof(line) - 1U)
-                    line[length++] = explorer_editor_content[offset++];
-                if (offset < explorer_editor_length &&
-                    explorer_editor_content[offset] == '\n')
-                    ++offset;
-                line[length] = '\0';
-                starstruck_renderer2d_text_fit(
-                    renderer, body_x + 140,
-                    body_y + 62 + (int32_t)line_number * 18,
-                    line, 0x23445AU, 1U,
-                    body_width > 156U ? body_width - 156U : 0U);
-                ++line_number;
-            }
-            if (offset < explorer_editor_length)
-                starstruck_renderer2d_text(
-                    renderer, body_x + 140, body_y + 170,
-                    "More text not shown", 0x45677AU, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 140,
-                body_y + (int32_t)body_height - 18,
-                explorer_editor_dirty != 0U ?
-                    "Unsaved - Ctrl+S save" : "Ctrl+S save - Esc close",
-                explorer_editor_dirty != 0U ? 0xA04B36U : 0x45677AU, 1U);
-        } else {
-        {
-            size_t pages = starstruck_explorer_page_count(explorer_entry_count);
-            size_t page = starstruck_explorer_page_clamp(
-                explorer_page, explorer_entry_count);
-            char page_label[6] = "00/00";
-            if (pages != 0U) {
-                size_t current = page + 1U;
-                page_label[0] = (char)('0' + (current / 10U));
-                page_label[1] = (char)('0' + (current % 10U));
-                page_label[3] = (char)('0' + (pages / 10U));
-                page_label[4] = (char)('0' + (pages % 10U));
-            }
-            if (explorer_entries != 0) {
-                size_t i;
-                size_t start = page * STARSTRUCK_EXPLORER_PAGE_SIZE;
-                size_t shown = start < explorer_entry_count ?
-                    explorer_entry_count - start : 0U;
-                if (shown > 7U)
-                    shown = 7U;
-                for (i = 0U; i < shown; ++i) {
-                    char label[STARSTRUCK_VFS_NAME_CAPACITY + 6U];
-                    const struct starstruck_vfs_entry *entry =
-                        &explorer_entries[start + i];
-                    const char *prefix =
-                        entry->type == STARSTRUCK_VFS_DIRECTORY ?
-                        "Dir " : "File ";
-                    size_t j = 0U;
-                    size_t p = 0U;
-                    size_t n = 0U;
-                    while (prefix[p] != '\0')
-                        label[j++] = prefix[p++];
-                    while (entry->name[n] != '\0' &&
-                           j + 1U < sizeof(label))
-                        label[j++] = entry->name[n++];
-                    label[j] = '\0';
-                    if (i == explorer_selected_row)
-                        starstruck_renderer2d_round_rect(
-                            renderer, body_x + 134,
-                            body_y + 50 + (int32_t)i * 18,
-                            body_width > 146U ? body_width - 146U : 1U,
-                            17U, 3U, 0x75BDE8U, 100U);
-                    starstruck_renderer2d_text(
-                        renderer, body_x + 140, body_y + 54 + (int32_t)i * 18,
-                        label, 0x23445AU, 1U);
-                }
-            }
-            if (explorer_status != 0)
-                starstruck_renderer2d_text(
-                    renderer, body_x + 140,
-                    body_y + (int32_t)body_height - 18,
-                    explorer_status, 0x45677AU, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 330,
-                body_y + (int32_t)body_height - 18,
-                page > 0U ? "Prev" : "    ",
-                page > 0U ? 0x23445AU : 0xA0B5C0U, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 385,
-                body_y + (int32_t)body_height - 18,
-                page_label, 0x45677AU, 1U);
-            starstruck_renderer2d_text(
-                renderer, body_x + 440,
-                body_y + (int32_t)body_height - 18,
-                page + 1U < pages ? "Next" : "    ",
-                page + 1U < pages ? 0x23445AU : 0xA0B5C0U, 1U);
-        }
-        if (explorer_status != 0 && explorer_entries == 0)
-            starstruck_renderer2d_text(
-                renderer, body_x + 140,
-                body_y + (int32_t)body_height - 18,
-                explorer_status, 0x45677AU, 1U);
-        }
+        /* File Explorer draws itself (explorer_app.c), over this body. */
+        (void)explorer_path;
+        (void)explorer_entries;
+        (void)explorer_entry_count;
+        (void)explorer_page;
+        (void)explorer_selected_row;
+        (void)explorer_editor_open;
+        (void)explorer_editor_path;
+        (void)explorer_editor_content;
+        (void)explorer_editor_length;
+        (void)explorer_editor_dirty;
+        (void)explorer_status;
     } else if (app_id == 2U) {
         size_t offset = 0U;
         size_t line_number = 0U;

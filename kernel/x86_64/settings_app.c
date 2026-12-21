@@ -129,8 +129,9 @@ void starstruck_settings_init(struct starstruck_settings_state *state)
     state->page = STARSTRUCK_SETTINGS_PAGE_SYSTEM;
     for (i = 0U; i < STARSTRUCK_SETTINGS_PRIVACY_COUNT; ++i)
         state->privacy[i] = 0U;
-    /* DIAGNOSTIC_HISTORY_LOCAL=1, DIAGNOSTIC_HISTORY_DAYS=14; the rest 0. */
-    state->privacy[STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL] = 1U;
+    /* etc/starstruckos/setup-defaults.conf: every privacy switch starts off,
+     * DIAGNOSTIC_HISTORY_DAYS=14 for when the owner turns the history on.
+     * kernel/tests/settings_app_test.c checks these against that file. */
     state->diagnostic_history_days = 14U;
     state->time_zone = (uint8_t)STARSTRUCK_SETTINGS_TIME_ZONE_UTC;
     state->password_required = 1U;
