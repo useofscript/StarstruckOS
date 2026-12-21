@@ -19,10 +19,15 @@
 //! recognised by their layout and skipped; their own checksums are not
 //! checked, since the linear walk never follows them.
 //!
-//! Refused when mounting: a journal that needs to be replayed
-//! ([`FsError::NeedsCheck`], since the newest metadata may still be in the
-//! journal), and compression, an external journal device, multi-mount
-//! protection and Lustre's `dirdata` ([`FsError::Unsupported`]). Files and
+//! A volume Linux did not unmount cleanly is read as Linux would see it
+//! after replaying its journal: the committed changes in the journal are
+//! read in place of the blocks they replace, in memory only (see
+//! [`journal`]). A journal that is damaged is refused as
+//! [`FsError::NeedsCheck`], and one using features the replay does not
+//! know as [`FsError::Unsupported`].
+//!
+//! Refused when mounting: compression, an external journal device,
+//! multi-mount protection and Lustre's `dirdata` ([`FsError::Unsupported`]). Files and
 //! directories stored inline in their inode (`inline_data`) and encrypted
 //! ones are listed but refused as [`FsError::Unsupported`] when read. Only
 //! regular files and directories are listed; symbolic links, devices, pipes
@@ -36,10 +41,13 @@
 //! names an inode outside the used part of its group's table, or a free
 //! inode, is corruption. Directory walks advance at least twelve bytes per
 //! entry and the extent tree at most five levels, so every walk ends. The
-//! reader allocates nothing and keeps one 512-byte sector cache.
+//! reader allocates nothing and keeps one 512-byte sector cache, plus about
+//! 2.3 KiB of journal state that is used only when a journal is replayed.
 
 use super::block::BlockDevice;
 use super::fs::{DirCursor, DirEntry, FileSystem, FsError, MAX_NAME_LEN, Node, NodeKind};
+
+mod journal;
 
 const SECTOR_SIZE: usize = 512;
 /// Most sectors read straight into a caller's buffer in one request.
@@ -70,6 +78,7 @@ const SB_FEATURE_INCOMPAT: usize = 0x60;
 const SB_FEATURE_RO_COMPAT: usize = 0x64;
 const SB_UUID: usize = 0x68;
 const SB_DESC_SIZE: usize = 0xFE;
+const SB_JOURNAL_INUM: usize = 0xE0;
 const SB_FIRST_META_BG: usize = 0x104;
 const SB_BLOCKS_COUNT_HI: usize = 0x150;
 const SB_CHECKSUM_TYPE: usize = 0x175;
@@ -81,6 +90,7 @@ const STATE_VALID: u16 = 0x0001;
 const STATE_ERROR: u16 = 0x0002;
 const CHECKSUM_TYPE_CRC32C: u8 = 1;
 
+const COMPAT_HAS_JOURNAL: u32 = 0x0004;
 const COMPAT_SPARSE_SUPER2: u32 = 0x0200;
 
 const INCOMPAT_COMPRESSION: u32 = 0x0001;
@@ -271,9 +281,20 @@ pub struct Ext4FileSystem<D: BlockDevice> {
     /// Inodes keep the upper 32 bits of their size (revision 1).
     large_sizes: bool,
     dirty: bool,
+    /// Inode holding the journal, or 0.
+    journal_inum: u32,
     sector: [u8; SECTOR_SIZE],
     sector_lba: Option<u64>,
     group_cache: Option<GroupInodes>,
+    /// Committed journal changes that are read in place of the blocks
+    /// they replace, when Linux did not unmount the volume cleanly.
+    journal: Option<journal::Journal>,
+    /// The last stretch of the journal found on disk:
+    /// `(first journal block, first volume block, blocks)`.
+    journal_run: Option<(u32, u64, u64)>,
+    /// Read the disk as it is, ignoring the journal. Set while the
+    /// journal itself is read.
+    raw: bool,
 }
 
 fn le_u16(bytes: &[u8], offset: usize) -> u16 {
@@ -359,6 +380,11 @@ fn crc_update(kind: Crc, crc: u32, bytes: &[u8]) -> u32 {
 
 impl<D: BlockDevice> Ext4FileSystem<D> {
     /// Check the superblock and mount the volume. Reads only.
+    ///
+    /// A volume that Linux did not unmount cleanly has changes waiting in
+    /// its journal. Those are applied in memory only (see
+    /// [`journal`](self::journal)): the disk is never written, and reads
+    /// see the volume as Linux would after replaying the journal.
     pub fn mount(mut device: D) -> Result<Self, FsError> {
         if device.block_size_bytes() as usize != SECTOR_SIZE {
             return Err(FsError::Unsupported);
@@ -376,11 +402,44 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
             (SUPERBLOCK_LEN / SECTOR_SIZE) as u32,
             &mut sb,
         )?;
-        if le_u16(&sb, SB_MAGIC) != MAGIC {
+        let mut fs = Self::from_superblock(device, &sb, device_bytes)?;
+        if fs.incompat & INCOMPAT_RECOVER != 0 {
+            // Linux did not unmount the volume cleanly.
+            fs.dirty = true;
+            fs.open_journal()?;
+            // The journal may hold a newer superblock. Read it the way
+            // everything else is read now, and start again from it.
+            if fs.journal.is_some() {
+                let mut replayed = [0u8; SUPERBLOCK_LEN];
+                fs.read_bytes(SUPERBLOCK_OFFSET, &mut replayed)?;
+                if replayed != sb {
+                    let journal = fs.journal.take();
+                    let mut again = Self::from_superblock(fs.device, &replayed, device_bytes)?;
+                    again.journal = journal;
+                    again.dirty = true;
+                    fs = again;
+                }
+            }
+        }
+        if fs.read_inode(ROOT_INODE)?.kind != InodeKind::Directory {
+            return Err(FsError::Corrupt);
+        }
+        Ok(fs)
+    }
+
+    /// Check superblock `sb` and set up a reader for it. The root
+    /// directory is not checked yet, and a journal is not looked at.
+    fn from_superblock(
+        device: D,
+        sb: &[u8; SUPERBLOCK_LEN],
+        device_bytes: u64,
+    ) -> Result<Self, FsError> {
+        let sb = &sb[..];
+        if le_u16(sb, SB_MAGIC) != MAGIC {
             return Err(FsError::NotThisFormat);
         }
 
-        let rev_level = le_u32(&sb, SB_REV_LEVEL);
+        let rev_level = le_u32(sb, SB_REV_LEVEL);
         if rev_level > 1 {
             return Err(FsError::Unsupported);
         }
@@ -389,10 +448,10 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
             (GOOD_OLD_INODE_SIZE, 0, 0, 0)
         } else {
             (
-                u64::from(le_u16(&sb, SB_INODE_SIZE)),
-                le_u32(&sb, SB_FEATURE_COMPAT),
-                le_u32(&sb, SB_FEATURE_INCOMPAT),
-                le_u32(&sb, SB_FEATURE_RO_COMPAT),
+                u64::from(le_u16(sb, SB_INODE_SIZE)),
+                le_u32(sb, SB_FEATURE_COMPAT),
+                le_u32(sb, SB_FEATURE_INCOMPAT),
+                le_u32(sb, SB_FEATURE_RO_COMPAT),
             )
         };
         if incompat & !(INCOMPAT_READABLE | INCOMPAT_RECOVER) != 0 {
@@ -403,17 +462,11 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
             if sb[SB_CHECKSUM_TYPE] != CHECKSUM_TYPE_CRC32C {
                 return Err(FsError::Unsupported);
             }
-            if crc32c(!0, &sb[..SB_CHECKSUM]) != le_u32(&sb, SB_CHECKSUM) {
+            if crc32c(!0, &sb[..SB_CHECKSUM]) != le_u32(sb, SB_CHECKSUM) {
                 return Err(FsError::Corrupt);
             }
         }
-        // The newest metadata may still be in the journal; reading around
-        // it could show files that are half written or already gone.
-        if incompat & INCOMPAT_RECOVER != 0 {
-            return Err(FsError::NeedsCheck);
-        }
-
-        let log_block_size = le_u32(&sb, SB_LOG_BLOCK_SIZE);
+        let log_block_size = le_u32(sb, SB_LOG_BLOCK_SIZE);
         if log_block_size > MAX_LOG_BLOCK_SIZE {
             return Err(FsError::Unsupported);
         }
@@ -428,7 +481,7 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
 
         let bigalloc = ro_compat & RO_COMPAT_BIGALLOC != 0;
         let cluster_ratio_log = if bigalloc {
-            le_u32(&sb, SB_LOG_CLUSTER_SIZE)
+            le_u32(sb, SB_LOG_CLUSTER_SIZE)
                 .checked_sub(log_block_size)
                 .filter(|log| *log <= 16)
                 .ok_or(FsError::Corrupt)?
@@ -438,7 +491,7 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
 
         let is_64bit = incompat & INCOMPAT_64BIT != 0;
         let desc_size = if is_64bit {
-            u64::from(le_u16(&sb, SB_DESC_SIZE))
+            u64::from(le_u16(sb, SB_DESC_SIZE))
         } else {
             GD_SIZE_32
         };
@@ -450,19 +503,19 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
             return Err(FsError::Corrupt);
         }
 
-        let mut blocks_count = u64::from(le_u32(&sb, SB_BLOCKS_COUNT_LO));
+        let mut blocks_count = u64::from(le_u32(sb, SB_BLOCKS_COUNT_LO));
         if is_64bit {
-            blocks_count |= u64::from(le_u32(&sb, SB_BLOCKS_COUNT_HI)) << 32;
+            blocks_count |= u64::from(le_u32(sb, SB_BLOCKS_COUNT_HI)) << 32;
         }
-        let first_data_block = u64::from(le_u32(&sb, SB_FIRST_DATA_BLOCK));
-        let blocks_per_group = u64::from(le_u32(&sb, SB_BLOCKS_PER_GROUP));
+        let first_data_block = u64::from(le_u32(sb, SB_FIRST_DATA_BLOCK));
+        let blocks_per_group = u64::from(le_u32(sb, SB_BLOCKS_PER_GROUP));
         let clusters_per_group = if bigalloc {
-            u64::from(le_u32(&sb, SB_CLUSTERS_PER_GROUP))
+            u64::from(le_u32(sb, SB_CLUSTERS_PER_GROUP))
         } else {
             blocks_per_group
         };
-        let inodes_count = le_u32(&sb, SB_INODES_COUNT);
-        let inodes_per_group = le_u32(&sb, SB_INODES_PER_GROUP);
+        let inodes_count = le_u32(sb, SB_INODES_COUNT);
+        let inodes_per_group = le_u32(sb, SB_INODES_PER_GROUP);
         let bits_per_block = block_size * 8;
         if first_data_block != u64::from(block_size == 1024 && !bigalloc)
             || blocks_count <= first_data_block + 1
@@ -490,7 +543,7 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
         let gdt_block = SUPERBLOCK_OFFSET / block_size + 1;
         let descriptor_blocks = groups.div_ceil(block_size / desc_size);
         let first_meta_bg = if incompat & INCOMPAT_META_BG != 0 {
-            u64::from(le_u32(&sb, SB_FIRST_META_BG))
+            u64::from(le_u32(sb, SB_FIRST_META_BG))
         } else {
             u64::MAX
         };
@@ -504,13 +557,13 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
         let mut uuid = [0u8; 16];
         uuid.copy_from_slice(&sb[SB_UUID..SB_UUID + 16]);
         let csum_seed = if incompat & INCOMPAT_CSUM_SEED != 0 {
-            le_u32(&sb, SB_CHECKSUM_SEED)
+            le_u32(sb, SB_CHECKSUM_SEED)
         } else {
             crc32c(!0, &uuid)
         };
-        let state = le_u16(&sb, SB_STATE);
+        let state = le_u16(sb, SB_STATE);
 
-        let mut fs = Self {
+        Ok(Self {
             device,
             block_size,
             block_shift,
@@ -527,7 +580,7 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
             compat,
             incompat,
             ro_compat,
-            backup_bgs: [le_u32(&sb, SB_BACKUP_BGS), le_u32(&sb, SB_BACKUP_BGS + 4)],
+            backup_bgs: [le_u32(sb, SB_BACKUP_BGS), le_u32(sb, SB_BACKUP_BGS + 4)],
             uuid,
             csum_seed,
             metadata_csum,
@@ -535,14 +588,14 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
             typed_entries: incompat & INCOMPAT_FILETYPE != 0,
             large_sizes: rev_level >= 1,
             dirty: state & STATE_VALID == 0 || state & STATE_ERROR != 0,
+            journal_inum: le_u32(sb, SB_JOURNAL_INUM),
             sector: [0; SECTOR_SIZE],
             sector_lba: None,
             group_cache: None,
-        };
-        if fs.read_inode(ROOT_INODE)?.kind != InodeKind::Directory {
-            return Err(FsError::Corrupt);
-        }
-        Ok(fs)
+            journal: None,
+            journal_run: None,
+            raw: false,
+        })
     }
 
     /// Block size of the volume in bytes.
@@ -551,9 +604,16 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
     }
 
     /// Whether the volume was not unmounted cleanly or has recorded
-    /// errors. Reading still works; the newest changes may be missing.
+    /// errors. Reading still works. Without a journal to replay, the
+    /// newest changes may be missing.
     pub const fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Whether changes waiting in the journal are being read in place of
+    /// the blocks on the disk (the disk itself is left as it is).
+    pub const fn replayed_journal(&self) -> bool {
+        self.journal.is_some()
     }
 
     /// Whether the volume stores files in extents, the layout that makes a
@@ -573,7 +633,12 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
             return Ok(());
         }
         self.sector_lba = None;
-        self.device.read_blocks(lba, 1, &mut self.sector)?;
+        // Finding the source may read the journal through the cache.
+        let (source, _, escaped) = self.source_run(lba, 1)?;
+        self.device.read_blocks(source, 1, &mut self.sector)?;
+        if escaped {
+            journal::restore_magic(&mut self.sector);
+        }
         self.sector_lba = Some(lba);
         Ok(())
     }
@@ -588,10 +653,14 @@ impl<D: BlockDevice> Ext4FileSystem<D> {
             let within = (offset % SECTOR_SIZE as u64) as usize;
             let left = out.len() - done;
             if within == 0 && left >= SECTOR_SIZE && self.sector_lba != Some(lba) {
-                let sectors = (left / SECTOR_SIZE).min(MAX_TRANSFER_SECTORS);
+                let wanted = (left / SECTOR_SIZE).min(MAX_TRANSFER_SECTORS);
+                let (source, sectors, escaped) = self.source_run(lba, wanted)?;
                 let bytes = sectors * SECTOR_SIZE;
-                self.device
-                    .read_blocks(lba, sectors as u32, &mut out[done..done + bytes])?;
+                let chunk = &mut out[done..done + bytes];
+                self.device.read_blocks(source, sectors as u32, chunk)?;
+                if escaped {
+                    journal::restore_magic(chunk);
+                }
                 done += bytes;
                 offset += bytes as u64;
                 continue;
@@ -1442,6 +1511,7 @@ pub(crate) mod tests {
     }
 
     /// A hand-built single-group volume.
+    #[derive(Clone)]
     struct Image {
         bytes: Vec<u8>,
         shape: Shape,
@@ -2070,6 +2140,7 @@ pub(crate) mod tests {
                 FsError::Unsupported,
             ),
             (|i| set_incompat(i, INCOMPAT_DIRDATA), FsError::Unsupported),
+            // Changes wait in a journal the volume does not have.
             (|i| set_incompat(i, INCOMPAT_RECOVER), FsError::NeedsCheck),
             (
                 |i| put_u32(i.sb_mut(), SB_LOG_BLOCK_SIZE, 7),
@@ -2387,6 +2458,8 @@ pub(crate) mod tests {
         assert_eq!(names.len(), 10);
     }
 
+    mod journal;
+
     fn script_contents(name: &str, size: usize) -> Vec<u8> {
         let seed = name.bytes().map(u32::from).sum::<u32>() % 251;
         let mut data: Vec<u8> = (0..size)
@@ -2395,11 +2468,16 @@ pub(crate) mod tests {
         if name.starts_with("sparse") && size > 2 * 4096 {
             data[4096..size - 4096].fill(0);
         }
+        if name.starts_with("journal magic") && size >= 4 {
+            // Starts like a journal block, so the journal must escape it.
+            data[..4].copy_from_slice(&[0xC0, 0x3B, 0x39, 0x98]);
+        }
         data
     }
 
     /// Read volumes made by the Linux tools (`mkfs.ext4`, `debugfs`,
-    /// `e2fsck`). Runs only when STARSTRUCK_EXT4_IMAGES names the folder
+    /// `e2fsck`), some with journals still to replay. Runs only when
+    /// STARSTRUCK_EXT4_IMAGES names the folder
     /// `scripts/ext4-test-images.py` wrote; CI sets it.
     #[test]
     fn reads_images_made_by_mkfs() {
@@ -2432,9 +2510,12 @@ pub(crate) mod tests {
                 );
                 continue;
             }
-            let inline_allowed = expect == "inline";
+            let mut words = expect.split(' ');
+            let inline_allowed = words.next() == Some("inline");
+            let replayed = words.any(|word| word == "replayed");
             let mut fs = Ext4FileSystem::mount(disk)
                 .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
+            assert_eq!(fs.replayed_journal(), replayed, "{}", path.display());
             let mut expected_files: Vec<(String, u64)> = Vec::new();
             let mut expected_dirs: Vec<String> = Vec::new();
             for line in lines {
