@@ -710,7 +710,7 @@ $(BUILD)/kernel64-renderer2d.o: kernel/x86_64/renderer2d.c kernel/x86_64/rendere
 
 test-x64-renderer2d: | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
-		kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c boot/uefi/framebuffer.c kernel/tests/renderer2d_test.c \
+		kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c kernel/x86_64/desktop_layout.c kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c kernel/x86_64/terminal_app.c boot/uefi/framebuffer.c kernel/tests/renderer2d_test.c \
 		-o $(BUILD)/x64_renderer2d_test
 	$(BUILD)/x64_renderer2d_test
 
