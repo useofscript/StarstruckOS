@@ -25,6 +25,7 @@
 #include "terminal_output.h"
 #include "event_loop.h"
 #include "desktop_layout.h"
+#include "rtc.h"
 #include "desktop_manager.h"
 #include "settings_app.h"
 #include "task_manager_app.h"
@@ -128,6 +129,9 @@ static uint8_t starstruck_runtime_page_tables[STARSTRUCK_VMM_MAX_TABLE_PAGES * S
     __attribute__((aligned(4096), section(".bss")));
 
 static volatile uint64_t starstruck_timer_ticks;
+/* The taskbar clock's text (see desktop_clock_update). */
+static char starstruck_clock_time_text[STARSTRUCK_RTC_TIME_TEXT];
+static char starstruck_clock_date_text[STARSTRUCK_RTC_DATE_TEXT];
 /* The Windows key: held now, and whether another key was pressed with it. */
 static uint8_t starstruck_desktop_start_key_down;
 static uint8_t starstruck_desktop_start_key_used;
@@ -2308,6 +2312,8 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
             ids[i] = (uint8_t)apps[i];
         (void)starstruck_renderer2d_set_taskbar(target, ids, count);
     }
+    starstruck_renderer2d_set_clock(target, starstruck_clock_time_text,
+        starstruck_clock_date_text);
     starstruck_renderer2d_desktop_taskbar_hover(
         target,
         starstruck_desktop_manager_running_mask(
@@ -3830,6 +3836,107 @@ static void desktop_command_line(void *context, const char *line, size_t length)
     desktop_window_changed();
 }
 
+/*
+ * The taskbar clock. The PC's clock (CMOS RTC) is read when the desktop
+ * starts and every ten minutes after; between reads the time comes from
+ * the 100 Hz timer. The time zone from Settings is added for the text.
+ */
+static struct starstruck_rtc_time starstruck_clock_base;
+static uint64_t starstruck_clock_base_second; /* timer seconds at the read */
+static uint64_t starstruck_clock_next_second; /* when the minute turns */
+static uint8_t starstruck_clock_valid;
+
+static uint8_t cmos_read(uint8_t reg)
+{
+    /* Bit 7 of the index port is the NMI mask; leave NMIs on. */
+    port_out8(0x70U, (uint8_t)(reg & 0x7FU));
+    return port_in8(0x71U);
+}
+
+static void cmos_read_raw(struct starstruck_rtc_raw *raw)
+{
+    uint32_t spin;
+    for (spin = 0U; spin < 100000U &&
+         (cmos_read(STARSTRUCK_RTC_STATUS_A) & STARSTRUCK_RTC_UPDATING) != 0U;
+         ++spin)
+        __asm__ __volatile__("pause");
+    raw->second = cmos_read(STARSTRUCK_RTC_SECONDS);
+    raw->minute = cmos_read(STARSTRUCK_RTC_MINUTES);
+    raw->hour = cmos_read(STARSTRUCK_RTC_HOURS);
+    raw->day = cmos_read(STARSTRUCK_RTC_DAY);
+    raw->month = cmos_read(STARSTRUCK_RTC_MONTH);
+    raw->year = cmos_read(STARSTRUCK_RTC_YEAR);
+    raw->status_b = cmos_read(STARSTRUCK_RTC_STATUS_B);
+}
+
+/* Read the PC's clock until two reads agree (an update can land between). */
+static void desktop_clock_read(void)
+{
+    struct starstruck_rtc_raw first, second;
+    uint32_t tries;
+    cmos_read_raw(&first);
+    for (tries = 0U; tries < 4U; ++tries) {
+        cmos_read_raw(&second);
+        if (first.second == second.second && first.minute == second.minute &&
+            first.hour == second.hour && first.day == second.day &&
+            first.month == second.month && first.year == second.year)
+            break;
+        first = second;
+    }
+    starstruck_clock_base_second = starstruck_timer_ticks / 100U;
+    starstruck_clock_valid = (uint8_t)starstruck_rtc_decode(&second,
+        &starstruck_clock_base);
+    if (starstruck_clock_valid == 0U)
+        debug_write("STARSTRUCKOS: the PC's clock holds no valid time\r\n");
+}
+
+/* Bring the taskbar text up to date; queue a redraw of it when it changed. */
+static void desktop_clock_update(void)
+{
+    struct starstruck_rtc_time now;
+    char time_text[STARSTRUCK_RTC_TIME_TEXT], date_text[STARSTRUCK_RTC_DATE_TEXT];
+    uint64_t seconds = starstruck_timer_ticks / 100U;
+    uint32_t i;
+    int changed = 0;
+    if (starstruck_desktop_layout_state.has_clock == 0U)
+        return;
+    if (starstruck_clock_valid == 0U ||
+        seconds - starstruck_clock_base_second >= 600U)
+        desktop_clock_read();
+    if (starstruck_clock_valid == 0U)
+        return;
+    now = starstruck_clock_base;
+    starstruck_rtc_add_seconds(&now,
+        (int64_t)(seconds - starstruck_clock_base_second) +
+        (int64_t)starstruck_settings_time_zone_offset(
+            starstruck_settings_app.time_zone) * 60);
+    starstruck_clock_next_second = seconds + 60U - now.second;
+    (void)starstruck_rtc_format_time(&now, time_text);
+    (void)starstruck_rtc_format_date(&now, date_text);
+    for (i = 0U; i < STARSTRUCK_RTC_TIME_TEXT; ++i) {
+        if (time_text[i] != starstruck_clock_time_text[i])
+            changed = 1;
+        starstruck_clock_time_text[i] = time_text[i];
+        if (time_text[i] == '\0')
+            break;
+    }
+    for (i = 0U; i < STARSTRUCK_RTC_DATE_TEXT; ++i) {
+        if (date_text[i] != starstruck_clock_date_text[i])
+            changed = 1;
+        starstruck_clock_date_text[i] = date_text[i];
+        if (date_text[i] == '\0')
+            break;
+    }
+    if (changed)
+        desktop_add_damage(&starstruck_desktop_layout_state.clock);
+}
+
+static int desktop_clock_due(void)
+{
+    return starstruck_clock_valid != 0U &&
+        starstruck_timer_ticks / 100U >= starstruck_clock_next_second;
+}
+
 static int desktop_input_pending(void)
 {
     return starstruck_keyboard_state.head != starstruck_keyboard_state.tail ||
@@ -3837,7 +3944,9 @@ static int desktop_input_pending(void)
         /* Task Manager on screen: wake once a second for its memory graph. */
         (desktop_task_manager_visible() &&
          starstruck_taskmgr_sample_due(&starstruck_task_manager_app,
-             starstruck_timer_ticks / 100U));
+             starstruck_timer_ticks / 100U)) ||
+        /* And when the minute turns, for the taskbar clock. */
+        desktop_clock_due();
 }
 
 /*
@@ -3937,6 +4046,7 @@ static uint64_t desktop_event_task(void *context)
                 desktop_add_damage(&body);
             }
         }
+        desktop_clock_update();
         if (starstruck_desktop_redraw_pending != 0U) {
             desktop_redraw();
             starstruck_desktop_redraw_pending = 0U;

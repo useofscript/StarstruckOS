@@ -18,8 +18,16 @@ int main(void)
     assert(layout.dock[0].y == 744 && layout.dock[0].width == 32U);
     assert(layout.orb.x == 517 && layout.orb.y == 741);
     assert(layout.orb.width == 36U && layout.orb.height == 36U);
-    /* The group's 294 pixels of glass plus the 40-pixel tray on the right. */
-    assert(layout.shelf.width == 334U && layout.shelf.x == 493);
+    /* The group's 294 pixels of glass, the 40-pixel tray and the 74-pixel
+     * clock on the right; the group stays centred. */
+    assert(layout.shelf.width == 408U && layout.shelf.x == 493);
+    assert(layout.has_clock == 1U);
+    assert(layout.clock.x == 821 && layout.clock.y == 746);
+    assert(layout.clock.width == STARSTRUCK_DESKTOP_CLOCK_WIDTH &&
+           layout.clock.height == 30U);
+    /* The clock is not a button. */
+    assert(starstruck_desktop_hit_test(&layout, 850, 760) ==
+           STARSTRUCK_DESKTOP_HIT_NONE);
     assert(layout.has_volume == 1U);
     assert(layout.volume_button.x == 787 && layout.volume_button.y == 746);
     assert(layout.volume_button.width == 28U && layout.volume_button.height == 28U);
@@ -29,7 +37,7 @@ int main(void)
            STARSTRUCK_DESKTOP_HIT_VOLUME);
     /* The audio menu: above the shelf, its right edge on the shelf's. */
     assert(layout.has_audio_menu == 1U && layout.audio_menu_open == 0U);
-    assert(layout.audio_menu.x == 527 && layout.audio_menu.y == 468);
+    assert(layout.audio_menu.x == 601 && layout.audio_menu.y == 468);
     assert(layout.audio_menu.width == 300U && layout.audio_menu.height == 264U);
     assert(starstruck_desktop_hit_test(&layout, 700, 600) ==
            STARSTRUCK_DESKTOP_HIT_NONE);
