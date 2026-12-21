@@ -146,11 +146,12 @@ def write_manifest(outdir, name, files):
 
 
 def make_fragmented(outdir, scratch):
-    """A volume with two files in hundreds of one-cluster pieces each.
+    """A volume with files in hundreds of one-cluster pieces each.
 
-    Write the two files one cluster at a time, taking turns: the driver
-    hands out clusters in order, so each file gets every other cluster and
-    every cluster is a piece of its own.
+    Write every other cluster of a file first, leaving holes, then fill
+    the holes: the driver puts the later clusters after the earlier ones,
+    so the file's clusters alternate between two places on the disk and
+    each one is a piece of its own.
     """
     name = "fragmented"
     image = new_volume(outdir, name, 16 * MIB)
@@ -160,16 +161,15 @@ def make_fragmented(outdir, scratch):
     with mounted(image, os.path.join(scratch, "mnt")) as mount:
         with open(os.path.join(mount, "small.txt"), "wb") as handle:
             handle.write(contents("small.txt", 10))
-        data = [contents(file_name, size) for file_name, size in big]
-        handles = [os.open(os.path.join(mount, file_name), os.O_WRONLY | os.O_CREAT, 0o644)
-                   for file_name, _ in big]
-        try:
-            for piece in range(pieces):
-                for handle, whole in zip(handles, data):
-                    os.write(handle, whole[piece * 4096:(piece + 1) * 4096])
+        for file_name, size in big:
+            data = contents(file_name, size)
+            handle = os.open(os.path.join(mount, file_name), os.O_WRONLY | os.O_CREAT, 0o644)
+            try:
+                for first in (0, 1):
+                    for piece in range(first, pieces, 2):
+                        os.pwrite(handle, data[piece * 4096:(piece + 1) * 4096], piece * 4096)
                     os.fsync(handle)
-        finally:
-            for handle in handles:
+            finally:
                 os.close(handle)
     for file_name, _ in big:
         info = subprocess.run(
