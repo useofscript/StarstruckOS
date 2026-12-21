@@ -21,7 +21,7 @@ Privacy is an architectural property, not a marketing setting.
 
 - Collect only the information required for a requested feature.
 - Prefer transient processing over persistent logs.
-- Keep diagnostic history local by default and provide retention controls.
+- Keep diagnostic history local, off until the owner turns it on, and provide retention controls. No privacy setting defaults to on (checked by `make test-setup-defaults`).
 - Clearly identify what data is stored, where it is stored, and which component can access it.
 - Give users practical export and deletion controls for application and OS data.
 - Do not expose file contents, process command lines, credentials, private keys, or personal identifiers in routine diagnostic logs.

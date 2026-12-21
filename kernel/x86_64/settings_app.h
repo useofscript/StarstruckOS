@@ -60,7 +60,7 @@ enum starstruck_settings_privacy {
 struct starstruck_settings_state {
     uint8_t page;
     uint8_t privacy[STARSTRUCK_SETTINGS_PRIVACY_COUNT];
-    /* Days the local diagnostic history is kept (setup default 14). */
+    /* Days the local diagnostic history is kept once turned on (default 14). */
     uint8_t diagnostic_history_days;
     /* Index into the Time and language page's zone list (UTC at boot). */
     uint8_t time_zone;

@@ -73,7 +73,7 @@ Implemented (pure logic, no drawing) in `rust/kernel/src/setup_flow.rs`. The det
 | Password | Owner types it; required (§4.1) | Account database, as an Argon2id hash only | Settings › Account |
 | Local recovery code | **Not created** unless chosen | Account database, as a hash only | Settings › Account |
 | Location services | **Off** | Privacy policy | Settings › Privacy |
-| Keep local diagnostic history | **On, 14 days, local only** (needed by Sentinel; never sent anywhere) | Privacy policy | Settings › Privacy |
+| Keep local diagnostic history | **Off** (14 days when turned on; local only, never sent anywhere). Changed Dec 21, 2026: no privacy setting defaults to on, even a local one. Sentinel recovery works without it, from the current boot's logs | Privacy policy | Settings › Privacy |
 | Send crash reports or diagnostics | **Not offered.** StarstruckOS has no telemetry or crash upload service. Sharing a report is a separate, manual action each time | — | — |
 | Check for updates | **Off**, with a local reminder (D1) | Update policy | Settings › Updates |
 | Install updates automatically | **Off** | Update policy | Settings › Updates |
@@ -82,6 +82,8 @@ Implemented (pure logic, no drawing) in `rust/kernel/src/setup_flow.rs`. The det
 | Fyxa permission levels | See §6.2 | Fyxa grants | Settings › Fyxa |
 
 The defaults live in `etc/starstruckos/setup-defaults.conf`. `make test-setup-defaults` (part of `make test`) runs `scripts/check-setup-defaults.py`, which rejects a malformed file, unknown, missing or duplicate keys, and out-of-range values, and fails if any setting that can send data off the machine or let Fyxa act defaults to on. The list of settings that must stay off lives in the checker, not the data file, so turning one on needs a change to the checker too, which a reviewer will see.
+
+Two gaps let the local diagnostic history ship switched on until Dec 21, 2026: the checker had deliberately left that setting off its must-be-off list (this document had it on, as "local only"), and the Settings app keeps its own copy of the defaults in C, which the checker never read. Both are closed: the checker now refuses any on/off setting that is not sorted into exactly one group (must be off, must be on, or only takes effect once Fyxa is turned on), and its `C_MIRRORS` list names every place outside the file that keeps a copy of a default. Each of those copies has a host test (`kernel/tests/setup_defaults_conf.h`, used by the Settings and Updates page tests) that compares it with the file, so a default can't be changed in one place only.
 
 ### 4.1 The account
 
