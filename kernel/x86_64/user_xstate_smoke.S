@@ -74,4 +74,43 @@ starstruck_user_xstate_b_start:
 starstruck_user_xstate_b_end:
 .size starstruck_user_xstate_b_start, starstruck_user_xstate_b_end - starstruck_user_xstate_b_start
 
+
+.section .rodata
+/*
+ * Timer preemption smoke (kept here, beside the other pair of user tasks).
+ * Both programs share one data page at USER_BASE + 0x14000. The spinner never
+ * yields: it loops until the setter has written 0x5EED there, so it can only
+ * finish if the timer pauses it and the setter gets to run.
+ */
+.balign 16
+.global starstruck_user_preempt_spinner_start
+.global starstruck_user_preempt_spinner_end
+.type starstruck_user_preempt_spinner_start, @object
+starstruck_user_preempt_spinner_start:
+    movabsq $0x0000700000014000, %rbx
+.Lpreempt_spin:
+    pause
+    cmpl $0x5EED, (%rbx)
+    jne .Lpreempt_spin
+    movl $0, %eax
+    movl $0xA7, %edi
+    int $0x80
+    ud2
+starstruck_user_preempt_spinner_end:
+.size starstruck_user_preempt_spinner_start, starstruck_user_preempt_spinner_end - starstruck_user_preempt_spinner_start
+
+.balign 16
+.global starstruck_user_preempt_setter_start
+.global starstruck_user_preempt_setter_end
+.type starstruck_user_preempt_setter_start, @object
+starstruck_user_preempt_setter_start:
+    movabsq $0x0000700000014000, %rbx
+    movl $0x5EED, (%rbx)
+    movl $0, %eax
+    movl $0xB7, %edi
+    int $0x80
+    ud2
+starstruck_user_preempt_setter_end:
+.size starstruck_user_preempt_setter_start, starstruck_user_preempt_setter_end - starstruck_user_preempt_setter_start
+
 .section .note.GNU-stack,"",@progbits
