@@ -4949,6 +4949,37 @@ static void report_hda_tone(const struct starstruck_hda_report *report)
     }
 }
 
+static void report_hda_mic(const struct starstruck_hda_report *report)
+{
+    const struct starstruck_hda_mic_check *mic = &report->mic;
+
+    switch (mic->status) {
+    case STARSTRUCK_HDA_MIC_NOT_ASKED:
+        return;
+    case STARSTRUCK_HDA_MIC_SKIPPED_REAL_HARDWARE:
+        debug_write("STARSTRUCKOS: HD Audio microphone check skipped: real microphones stay off at start-up\r\n");
+        return;
+    case STARSTRUCK_HDA_MIC_RECORDED:
+        debug_write("STARSTRUCKOS: HD Audio microphone check: recorded ");
+        break;
+    default:
+        debug_write("STARSTRUCKOS: HD Audio microphone check failed (reason ");
+        debug_write_u64(mic->status);
+        debug_write("); recorded ");
+        break;
+    }
+    debug_write_u64(mic->bytes);
+    debug_write(" bytes from codec ");
+    debug_write_u64(mic->codec);
+    debug_write(" pin ");
+    debug_write_u64(mic->pin);
+    debug_write(" in ");
+    debug_write_u64(mic->ms);
+    debug_write(" ms; ");
+    debug_write(mic->wiped ? "recording wiped" : "recording not wiped");
+    debug_write(", microphone off\r\n");
+}
+
 static void start_hda_controller(const struct virtio_probe_summary *summary)
 {
     const struct virtio_probe_function *function = &summary->hda_function;
@@ -4982,7 +5013,8 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
 
     mmio.registers = registers.virtual_base;
     mmio.dma_virtual = HDA_DMA_PAGE;
-    mmio.options = STARSTRUCK_HDA_OPTION_TEST_TONE | STARSTRUCK_HDA_OPTION_KEEP_ON;
+    mmio.options = STARSTRUCK_HDA_OPTION_TEST_TONE | STARSTRUCK_HDA_OPTION_KEEP_ON |
+                   STARSTRUCK_HDA_OPTION_MIC_CHECK;
     mmio.reserved = 0U;
     if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
             &starstruck_physical_memory, mmio.dma_virtual, &mmio.dma_physical)) {
@@ -5050,6 +5082,7 @@ static void start_hda_controller(const struct virtio_probe_summary *summary)
     if (status == STARSTRUCK_HDA_START_OK) {
         report_hda_jacks(&report);
         report_hda_tone(&report);
+        report_hda_mic(&report);
         listed = starstruck_rust_hda_add_to_engine(&starstruck_audio_engine_state, &report,
             (uint16_t)(pci_ids & 0xFFFFU), (uint16_t)(pci_ids >> 16),
             keep_on ? registers.virtual_base : 0U);

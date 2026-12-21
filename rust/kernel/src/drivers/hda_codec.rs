@@ -47,6 +47,8 @@ pub const VERB4_SET_AMP_GAIN_MUTE: u32 = 0x3;
 
 /// Pin Widget Control: drive the jack (output enable).
 pub const PIN_CONTROL_OUT: u32 = 1 << 6;
+/// Pin Widget Control: listen to the jack (input enable).
+pub const PIN_CONTROL_IN: u32 = 1 << 5;
 /// Amp Gain/Mute payload bits.
 const AMP_SET_OUTPUT: u32 = 1 << 15;
 const AMP_SET_INPUT: u32 = 1 << 14;
@@ -470,9 +472,19 @@ fn zero_db_gain(
     node: u8,
     parameter: u32,
 ) -> Result<u32, CodecError> {
-    let mut caps = get_parameter(bus, path.codec, node, parameter)?;
+    zero_db(bus, path.codec, path.group, node, parameter)
+}
+
+fn zero_db(
+    bus: &mut impl CodecBus,
+    codec: u8,
+    group: u8,
+    node: u8,
+    parameter: u32,
+) -> Result<u32, CodecError> {
+    let mut caps = get_parameter(bus, codec, node, parameter)?;
     if caps == 0 {
-        caps = get_parameter(bus, path.codec, path.group, parameter)?;
+        caps = get_parameter(bus, codec, group, parameter)?;
     }
     Ok(caps & 0x7F)
 }
@@ -742,6 +754,201 @@ pub fn close_output(bus: &mut impl CodecBus, path: &OutputPath) -> Result<(), Co
     Ok(())
 }
 
+/// How sound gets from an input jack (a microphone or line in) to an input
+/// converter (ADC).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct InputPath {
+    pub codec: u8,
+    /// The audio function group that holds the jack.
+    pub group: u8,
+    pub pin: u8,
+    pub pin_caps: u32,
+    /// A mixer or selector between the jack and the converter (0: none).
+    pub middle: u8,
+    pub middle_is_selector: bool,
+    /// Which of the middle node's inputs is the jack.
+    pub middle_select: u8,
+    pub middle_caps: u32,
+    pub converter: u8,
+    pub converter_caps: u32,
+    /// Which of the converter's inputs to use, and whether there was a choice.
+    pub converter_select: u8,
+    pub converter_choices: u8,
+}
+
+/// Finds an input converter that can hear input jack `pin`: straight, or
+/// through one mixer or selector. `None` if the jack has no such route.
+pub fn find_input_path(
+    bus: &mut impl CodecBus,
+    codec: u8,
+    pin: u8,
+) -> Result<Option<InputPath>, CodecError> {
+    let (first_group, groups) = node_range(
+        get_parameter(bus, codec, 0, PARAM_NODE_COUNT)?,
+        MAX_FUNCTION_GROUPS,
+    );
+    for group in first_group..first_group + groups {
+        let (first, count) = node_range(
+            get_parameter(bus, codec, group as u8, PARAM_NODE_COUNT)?,
+            MAX_WIDGETS,
+        );
+        if !(first..first + count).contains(&(pin as u32)) {
+            continue;
+        }
+        let pin_caps = get_parameter(bus, codec, pin, PARAM_AUDIO_WIDGET_CAPS)?;
+        for node in first..first + count {
+            let node = node as u8;
+            let caps = get_parameter(bus, codec, node, PARAM_AUDIO_WIDGET_CAPS)?;
+            if widget_type(caps) != WIDGET_TYPE_INPUT {
+                continue;
+            }
+            let mut inputs = [0u8; MAX_CONNECTIONS];
+            let choices = read_connections(bus, codec, node, &mut inputs)?;
+            let path = InputPath {
+                codec,
+                group: group as u8,
+                pin,
+                pin_caps,
+                converter: node,
+                converter_caps: caps,
+                converter_choices: choices as u8,
+                ..InputPath::default()
+            };
+            for (index, &hop) in inputs[..choices].iter().enumerate() {
+                if hop == pin {
+                    return Ok(Some(InputPath {
+                        converter_select: index as u8,
+                        ..path
+                    }));
+                }
+                let hop_caps = get_parameter(bus, codec, hop, PARAM_AUDIO_WIDGET_CAPS)?;
+                let kind = widget_type(hop_caps);
+                if kind != WIDGET_TYPE_MIXER && kind != WIDGET_TYPE_SELECTOR {
+                    continue;
+                }
+                let mut middle_inputs = [0u8; MAX_CONNECTIONS];
+                let middle_count = read_connections(bus, codec, hop, &mut middle_inputs)?;
+                if let Some(middle_select) =
+                    middle_inputs[..middle_count].iter().position(|&n| n == pin)
+                {
+                    return Ok(Some(InputPath {
+                        converter_select: index as u8,
+                        middle: hop,
+                        middle_is_selector: kind == WIDGET_TYPE_SELECTOR,
+                        middle_select: middle_select as u8,
+                        middle_caps: hop_caps,
+                        ..path
+                    }));
+                }
+            }
+        }
+        return Ok(None);
+    }
+    Ok(None)
+}
+
+/// Sets input amp `index` of `node` to 0 dB, or mutes it.
+fn set_in_amp(
+    bus: &mut impl CodecBus,
+    path: &InputPath,
+    node: u8,
+    index: u8,
+    mute: bool,
+) -> Result<(), CodecError> {
+    let gain = zero_db(bus, path.codec, path.group, node, PARAM_AMP_IN_CAPS)?;
+    let payload = AMP_SET_INPUT
+        | AMP_SET_LEFT
+        | AMP_SET_RIGHT
+        | ((index as u32 & 0xF) << 8)
+        | if mute { AMP_MUTE } else { gain };
+    send(
+        bus,
+        command16(path.codec, node, VERB4_SET_AMP_GAIN_MUTE, payload),
+    )?;
+    Ok(())
+}
+
+/// Switches the jack's input on and tells the converter to record into
+/// stream `stream_tag` in `format`. Amps are set to 0 dB (no boost).
+pub fn open_input(
+    bus: &mut impl CodecBus,
+    path: &InputPath,
+    stream_tag: u8,
+    format: u16,
+) -> Result<(), CodecError> {
+    let c = path.codec;
+    for node in [path.group, path.converter, path.middle, path.pin] {
+        if node != 0 {
+            send(bus, command(c, node, VERB_SET_POWER_STATE, 0))?;
+        }
+    }
+    if path.pin_caps & WIDGET_CAP_IN_AMP != 0 {
+        set_in_amp(bus, path, path.pin, 0, false)?;
+    }
+    send(
+        bus,
+        command(c, path.pin, VERB_SET_PIN_WIDGET_CONTROL, PIN_CONTROL_IN),
+    )?;
+    if path.middle != 0 {
+        if path.middle_is_selector {
+            send(
+                bus,
+                command(
+                    c,
+                    path.middle,
+                    VERB_SET_CONNECT_SELECT,
+                    path.middle_select as u32,
+                ),
+            )?;
+        } else if path.middle_caps & WIDGET_CAP_IN_AMP != 0 {
+            set_in_amp(bus, path, path.middle, path.middle_select, false)?;
+        }
+    }
+    if path.converter_choices > 1 {
+        send(
+            bus,
+            command(
+                c,
+                path.converter,
+                VERB_SET_CONNECT_SELECT,
+                path.converter_select as u32,
+            ),
+        )?;
+    }
+    if path.converter_caps & WIDGET_CAP_IN_AMP != 0 {
+        set_in_amp(bus, path, path.converter, path.converter_select, false)?;
+    }
+    send(
+        bus,
+        command16(c, path.converter, VERB4_SET_STREAM_FORMAT, format as u32),
+    )?;
+    send(
+        bus,
+        command(
+            c,
+            path.converter,
+            VERB_SET_CHANNEL_STREAMID,
+            (stream_tag as u32 & 0xF) << 4,
+        ),
+    )?;
+    Ok(())
+}
+
+/// Switches the jack's input off, takes the converter off its stream and
+/// mutes it: the microphone is off again.
+pub fn close_input(bus: &mut impl CodecBus, path: &InputPath) -> Result<(), CodecError> {
+    let c = path.codec;
+    send(
+        bus,
+        command(c, path.converter, VERB_SET_CHANNEL_STREAMID, 0),
+    )?;
+    if path.converter_caps & WIDGET_CAP_IN_AMP != 0 {
+        set_in_amp(bus, path, path.converter, path.converter_select, true)?;
+    }
+    send(bus, command(c, path.pin, VERB_SET_PIN_WIDGET_CONTROL, 0))?;
+    Ok(())
+}
+
 /// A pretend codec for tests: a fixed tree that answers like hardware.
 #[cfg(test)]
 pub mod fake {
@@ -759,8 +966,9 @@ pub mod fake {
 
     /// Widget caps for a stereo output converter (a DAC) with an output amp.
     pub const DAC: u32 = (WIDGET_TYPE_OUTPUT << 20) | WIDGET_CAP_STEREO | WIDGET_CAP_OUT_AMP;
-    /// Widget caps for a stereo input converter (an ADC).
-    pub const ADC: u32 = (WIDGET_TYPE_INPUT << 20) | WIDGET_CAP_STEREO;
+    /// Widget caps for a stereo input converter (an ADC) with an input amp,
+    /// as QEMU's.
+    pub const ADC: u32 = (WIDGET_TYPE_INPUT << 20) | WIDGET_CAP_STEREO | WIDGET_CAP_IN_AMP;
     /// Widget caps for a stereo pin.
     pub const PIN: u32 = (WIDGET_TYPE_PIN << 20) | WIDGET_CAP_STEREO;
     /// Widget caps for a stereo mixer with input amps, and a selector.
@@ -1215,6 +1423,90 @@ mod tests {
         assert_eq!(codec.settings[2].stream_id, 0);
         assert_eq!(codec.settings[2].out_amp & AMP_MUTE, AMP_MUTE);
         assert_eq!(codec.settings[3].pin_control, 0);
+    }
+
+    #[test]
+    fn opens_the_line_in_and_switches_it_off_again() {
+        let mut codec = FakeCodec::new(&DUPLEX);
+        let path = find_input_path(&mut codec, 0, 5).unwrap().unwrap();
+        assert_eq!((path.group, path.converter, path.middle), (1, 4, 0));
+        assert_eq!((path.converter_select, path.converter_choices), (0, 1));
+
+        open_input(&mut codec, &path, 1, 0x0011).unwrap();
+        let adc = codec.settings[4];
+        assert_eq!(adc.stream_id, 0x10);
+        assert_eq!(adc.format, 0x0011);
+        assert_eq!(adc.in_amp, 0x704A, "input 0 unmuted at 0 dB");
+        assert_eq!(codec.settings[5].pin_control, PIN_CONTROL_IN);
+        assert_eq!(codec.settings[5].pin_control & PIN_CONTROL_OUT, 0);
+
+        close_input(&mut codec, &path).unwrap();
+        assert_eq!(codec.settings[4].stream_id, 0);
+        assert_eq!(codec.settings[4].in_amp & AMP_MUTE, AMP_MUTE);
+        assert_eq!(codec.settings[5].pin_control, 0, "microphone off");
+        // Nothing playback uses was touched.
+        assert_eq!(codec.settings[2].stream_id, 0);
+        assert_eq!(codec.settings[3].pin_control, 0);
+    }
+
+    #[test]
+    fn finds_a_microphone_behind_a_selector() {
+        // Like a laptop codec: one ADC behind a selector that picks the
+        // line in or the microphone; the microphone has a boost amp.
+        static LAPTOP_INPUTS: [FakeWidget; 4] = [
+            FakeWidget {
+                node: 8,
+                caps: ADC,
+                pin_caps: 0,
+                config: 0,
+                connections: &[9],
+            },
+            FakeWidget {
+                node: 9,
+                caps: SELECTOR,
+                pin_caps: 0,
+                config: 0,
+                connections: &[10, 11],
+            },
+            FakeWidget {
+                node: 10,
+                caps: PIN,
+                pin_caps: PIN_IN,
+                config: jack(0x8),
+                connections: &[],
+            },
+            FakeWidget {
+                node: 11,
+                caps: PIN | WIDGET_CAP_IN_AMP,
+                pin_caps: PIN_IN,
+                config: jack(0xA),
+                connections: &[],
+            },
+        ];
+        let mut codec = FakeCodec::new(&LAPTOP_INPUTS);
+        let path = find_input_path(&mut codec, 0, 11).unwrap().unwrap();
+        assert_eq!((path.converter, path.middle), (8, 9));
+        assert!(path.middle_is_selector);
+        assert_eq!(path.middle_select, 1);
+        open_input(&mut codec, &path, 2, 0x0011).unwrap();
+        assert_eq!(codec.settings[9].select, 1, "the microphone chosen");
+        assert_eq!(codec.settings[11].in_amp, 0x704A, "boost at 0 dB");
+        assert_eq!(codec.settings[11].pin_control, PIN_CONTROL_IN);
+        assert_eq!(codec.settings[8].stream_id, 0x20);
+        assert_eq!(codec.settings[10].pin_control, 0, "line in left alone");
+    }
+
+    #[test]
+    fn output_jacks_and_unknown_pins_have_no_input_path() {
+        let mut codec = FakeCodec::new(&DUPLEX);
+        assert_eq!(find_input_path(&mut codec, 0, 3), Ok(None));
+        assert_eq!(find_input_path(&mut codec, 0, 0x40), Ok(None));
+        let mut dead = FakeCodec::new(&DUPLEX);
+        dead.answer_limit = 3;
+        assert_eq!(
+            find_input_path(&mut dead, 0, 5),
+            Err(CodecError::NoResponse)
+        );
     }
 
     #[test]
