@@ -1699,8 +1699,12 @@ void starstruck_renderer2d_taskbar_tooltip(
         name, 0xFFFFFFU, 1U);
 }
 
-/* The owner's display name from first-boot setup; empty until setup ends. */
-static char starstruck_account_name[65];
+/*
+ * The owner's display name: from first-boot setup, or the name saved on the
+ * user data disk (loaded at desktop start). Room for a 255-byte UTF-8
+ * display name, the most the disk keeps; empty means none is known.
+ */
+static char starstruck_account_name[256];
 
 void starstruck_renderer2d_set_account_name(const char *display_name)
 {
@@ -1709,12 +1713,30 @@ void starstruck_renderer2d_set_account_name(const char *display_name)
         for (; i + 1U < sizeof(starstruck_account_name) &&
                display_name[i] != '\0'; ++i)
             starstruck_account_name[i] = display_name[i];
+    /* Never end in the middle of a UTF-8 character. */
+    if (display_name != NULL)
+        while (i > 0U && ((uint8_t)display_name[i] & 0xC0U) == 0x80U)
+            --i;
     starstruck_account_name[i] = '\0';
+}
+
+void starstruck_renderer2d_set_saved_account_name(const char *user_name,
+                                                  const char *display_name)
+{
+    if (display_name != NULL && display_name[0] != '\0')
+        starstruck_renderer2d_set_account_name(display_name);
+    else
+        starstruck_renderer2d_set_account_name(user_name);
 }
 
 const char *starstruck_renderer2d_account_name(void)
 {
     return starstruck_account_name;
+}
+
+const char *starstruck_renderer2d_account_label(void)
+{
+    return starstruck_account_name[0] != '\0' ? starstruck_account_name : "User";
 }
 
 void starstruck_renderer2d_start_menu(
@@ -1825,13 +1847,13 @@ void starstruck_renderer2d_start_menu(
     circle(renderer, avatar_x, avatar_y, 20U, 0xFFFFFFU, 200U);
     circle(renderer, avatar_x, avatar_y, 17U, 0x4A9EE8U, 255U);
     circle(renderer, avatar_x, avatar_y - 5, 11U, 0xFFFFFFU, 45U);
-    /* The owner's initial and name, from first-boot setup. */
-    if (starstruck_account_name[0] != '\0') {
+    /* The owner's initial and name ("User" when no name is known). */
+    {
+        const char *name = starstruck_renderer2d_account_label();
         char initial[2];
-        uint32_t name_width = starstruck_renderer2d_text_width(
-            starstruck_account_name, 1U);
+        uint32_t name_width = starstruck_renderer2d_text_width(name, 1U);
         uint32_t name_room = column_width > 16U ? column_width - 16U : 0U;
-        initial[0] = starstruck_account_name[0];
+        initial[0] = name[0];
         if (initial[0] >= 'a' && initial[0] <= 'z')
             initial[0] = (char)(initial[0] - 'a' + 'A');
         initial[1] = '\0';
@@ -1841,7 +1863,7 @@ void starstruck_renderer2d_start_menu(
             name_width = name_room;
         starstruck_renderer2d_text_fit(renderer,
             avatar_x - (int32_t)(name_width / 2U), avatar_y + 28,
-            starstruck_account_name, 0xFFFFFFU, 1U, name_room);
+            name, 0xFFFFFFU, 1U, name_room);
     }
     starstruck_renderer2d_blend(renderer, column_x + 12, avatar_y + 44,
         column_width - 24U, 1U, 0xFFFFFFU, 70U);
