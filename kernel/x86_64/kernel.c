@@ -312,6 +312,8 @@ static uint8_t starstruck_user_data_state;
 static void user_data_load(void);
 static void desktop_draw_notice(struct starstruck_renderer2d *target);
 static void desktop_dismiss_notice(void);
+static void desktop_account_name_load(void);
+static void user_data_bytes_zero(void *at, size_t length);
 static void user_data_sync(void);
 static void user_data_test_save(void);
 static uint8_t starstruck_keyboard_ready;
@@ -2343,8 +2345,7 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
     /* Locked: the lock screen is all there is, whatever is redrawn. */
     if (starstruck_desktop_locked != 0U) {
         starstruck_renderer2d_lock_screen(target,
-            starstruck_renderer2d_account_name()[0] != '\0' ?
-                starstruck_renderer2d_account_name() : "Owner");
+            starstruck_renderer2d_account_label());
         return;
     }
     starstruck_renderer2d_set_hover_control(target,
@@ -3311,8 +3312,8 @@ static void setup_load_slots(struct setup_saved_slots *slots)
 /*
  * Desktop start, after user_data_load: does first-boot setup run? Decided
  * by setup_state.rs from the saved finished note and whether an account
- * name is saved (docs/security/FIRST_BOOT_SETUP.md). A saved name is shown
- * on the desktop. Returns 1 when setup should show. Never logs a name.
+ * name is saved (docs/security/FIRST_BOOT_SETUP.md). Returns 1 when setup
+ * should show. Never logs a name.
  */
 static int setup_needed_at_boot(void)
 {
@@ -3327,8 +3328,10 @@ static int setup_needed_at_boot(void)
     decision = starstruck_setup_state_decide(
         slots.a_length != 0U ? slots.a : 0, slots.a_length,
         slots.b_length != 0U ? slots.b : 0, slots.b_length, has_account);
-    if (has_account != 0U)
-        starstruck_renderer2d_set_account_name(display[0] != '\0' ? display : user);
+    /* desktop_account_name_load shows the saved name; only whether one
+     * exists matters here. */
+    user_data_bytes_zero(user, sizeof(user));
+    user_data_bytes_zero(display, sizeof(display));
     switch (decision) {
     case STARSTRUCK_SETUP_DECIDE_LOGIN:
         debug_write("STARSTRUCKOS: first-boot setup already finished; saved account name loaded\r\n");
@@ -3412,7 +3415,8 @@ static void setup_test_finish(void)
     starstruck_setup_app.user_length = (uint8_t)(sizeof(user) - 1U);
     starstruck_setup_app.display_length = (uint8_t)(sizeof(display) - 1U);
     debug_write("STARSTRUCKOS: setup test finished setup with a test account\r\n");
-    starstruck_renderer2d_set_account_name(starstruck_setup_app.display_name);
+    starstruck_renderer2d_set_saved_account_name(starstruck_setup_app.user_name,
+        starstruck_setup_app.display_name);
     setup_save_finished();
     starstruck_setup_wipe(&starstruck_setup_app);
     starstruck_setup_active = 0U;
@@ -3445,7 +3449,8 @@ static void setup_finish(void)
         (void)updates->command(updates->context,
             STARSTRUCK_UPDATE_SET_RECOVERY_POINT, choices->update_recovery_point);
     }
-    starstruck_renderer2d_set_account_name(starstruck_setup_app.display_name);
+    starstruck_renderer2d_set_saved_account_name(starstruck_setup_app.user_name,
+        starstruck_setup_app.display_name);
     debug_write("STARSTRUCKOS: first-boot setup finished\r\n");
     setup_save_finished();
     starstruck_setup_wipe(&starstruck_setup_app);
@@ -5807,6 +5812,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         starstruck_notepad_init(&starstruck_notepad_app);
         /* Saved files, notes and settings replace the starting ones. */
         user_data_load();
+        desktop_account_name_load();
         /* The sound menu shows what the drivers found, not sample devices. */
         if (!starstruck_audio_engine_attach(&starstruck_audio_engine_state,
                 &starstruck_audio_backend_state))
@@ -7116,6 +7122,27 @@ static void user_data_test_report(void)
             debug_write("\r\n");
         }
     }
+}
+
+/*
+ * Desktop start, after user_data_load: show the account name saved on the
+ * user data disk in the start menu, lock screen and Settings > Accounts.
+ * Read only: writing it is first-boot setup's job. Nothing saved, no disk
+ * or a bad answer leaves no name, and those places show "User". The copies
+ * here are wiped, and the name is never logged.
+ */
+static void desktop_account_name_load(void)
+{
+    char user[STARSTRUCK_USER_DATA_USER_NAME_MAX + 1U];
+    char display[STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX + 1U];
+
+    user[0] = '\0';
+    display[0] = '\0';
+    if (starstruck_user_data_account_load(user, sizeof(user), display, sizeof(display)) ==
+        STARSTRUCK_USER_DATA_STORE_OK)
+        starstruck_renderer2d_set_saved_account_name(user, display);
+    user_data_bytes_zero(user, sizeof(user));
+    user_data_bytes_zero(display, sizeof(display));
 }
 
 /*

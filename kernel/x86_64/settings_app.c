@@ -417,10 +417,10 @@ static void draw_accounts(struct starstruck_renderer2d *renderer,
     draw_heading(renderer, x, y, "Accounts",
         "Your account lives on this PC. No online account needed.");
 
-    /* Row 0: the same round badge and name as the start menu, from
-     * first-boot setup (there is no preset account). */
-    name = starstruck_renderer2d_account_name();
-    initial[0] = name[0] != '\0' ? name[0] : '?';
+    /* Row 0: the same round badge and name as the start menu: from
+     * first-boot setup or the saved name, else "User" (no preset account). */
+    name = starstruck_renderer2d_account_label();
+    initial[0] = name[0];
     if (initial[0] >= 'a' && initial[0] <= 'z')
         initial[0] = (char)(initial[0] - 'a' + 'A');
     initial[1] = '\0';
@@ -433,7 +433,7 @@ static void draw_accounts(struct starstruck_renderer2d *renderer,
             (int32_t)(starstruck_renderer2d_text_width(initial, 1U) / 2U),
         y + time_row_y(0U) + 8, initial, 0xFFFFFFU, 1U);
     draw_time_row(renderer, x, y, 0U, control_room, full_room,
-        name[0] != '\0' ? name : "Not set up yet",
+        name,
         "Local account on this PC. Owner.", SETTINGS_ACCENT);
 
     draw_time_row(renderer, x, y, 1U, control_room, full_room,
