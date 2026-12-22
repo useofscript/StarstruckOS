@@ -266,6 +266,51 @@ static void check_move_over(uint32_t *full, uint32_t *part,
     for (i = 0U; i < fb->width * fb->height; ++i) assert(part[i] == full[i]);
 }
 
+/* The owner's name: setup's or the saved one, else "User". */
+static void test_account_name(void)
+{
+    char long_name[300];
+    size_t i, n;
+
+    starstruck_renderer2d_set_account_name(NULL);
+    assert(starstruck_renderer2d_account_name()[0] == '\0');
+    assert(strcmp(starstruck_renderer2d_account_label(), "User") == 0);
+
+    starstruck_renderer2d_set_saved_account_name("script", "Script Allen");
+    assert(strcmp(starstruck_renderer2d_account_label(), "Script Allen") == 0);
+    /* An empty saved display name shows the user name instead. */
+    starstruck_renderer2d_set_saved_account_name("script", "");
+    assert(strcmp(starstruck_renderer2d_account_label(), "script") == 0);
+    starstruck_renderer2d_set_saved_account_name(NULL, NULL);
+    assert(strcmp(starstruck_renderer2d_account_label(), "User") == 0);
+
+    /* Setup's name replaces a saved one. */
+    starstruck_renderer2d_set_saved_account_name("ana", "Ana");
+    starstruck_renderer2d_set_account_name("Bea");
+    assert(strcmp(starstruck_renderer2d_account_label(), "Bea") == 0);
+
+    /* 255 bytes fit (the most the disk keeps); more is cut, never inside
+     * a two-byte UTF-8 character. */
+    for (i = 0U; i < 255U; ++i)
+        long_name[i] = 'a';
+    long_name[255] = '\0';
+    starstruck_renderer2d_set_account_name(long_name);
+    assert(strlen(starstruck_renderer2d_account_name()) == 255U);
+    long_name[0] = 'x';
+    long_name[1] = 'y';
+    for (i = 2U; i + 1U < 299U; i += 2U) {
+        long_name[i] = (char)0xC3;
+        long_name[i + 1U] = (char)0xA9;
+    }
+    long_name[i] = '\0';
+    starstruck_renderer2d_set_account_name(long_name);
+    n = strlen(starstruck_renderer2d_account_name());
+    assert(n == 254U);
+    assert(((uint8_t)starstruck_renderer2d_account_name()[n - 1U]) == 0xA9U);
+
+    starstruck_renderer2d_set_account_name(NULL);
+}
+
 int main(void)
 {
     uint32_t buffer[64U * 48U] = {0U};
@@ -287,6 +332,7 @@ int main(void)
     starstruck_renderer2d_round_rect(&renderer, 4, 4, 20U, 12U, 4U, 0x336699U, 255U);
     starstruck_renderer2d_text(&renderer, 1, 20, "A7", 0xFFFFFFU, 1U);
     test_text();
+    test_account_name();
     starstruck_renderer2d_pointer_cursor(&renderer, 20, 10);
     assert(buffer[10U * 64U + 20U] == 0x00172B3AU);
     assert(buffer[12U * 64U + 21U] == 0x00F8FCFFU);

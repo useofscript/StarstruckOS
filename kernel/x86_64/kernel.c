@@ -310,6 +310,7 @@ enum starstruck_user_data_state {
 };
 static uint8_t starstruck_user_data_state;
 static void user_data_load(void);
+static void desktop_account_name_load(void);
 static void user_data_sync(void);
 static void user_data_test_save(void);
 static uint8_t starstruck_keyboard_ready;
@@ -2341,8 +2342,7 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
     /* Locked: the lock screen is all there is, whatever is redrawn. */
     if (starstruck_desktop_locked != 0U) {
         starstruck_renderer2d_lock_screen(target,
-            starstruck_renderer2d_account_name()[0] != '\0' ?
-                starstruck_renderer2d_account_name() : "Owner");
+            starstruck_renderer2d_account_label());
         return;
     }
     starstruck_renderer2d_set_hover_control(target,
@@ -5637,6 +5637,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         starstruck_notepad_init(&starstruck_notepad_app);
         /* Saved files, notes and settings replace the starting ones. */
         user_data_load();
+        desktop_account_name_load();
         /* The sound menu shows what the drivers found, not sample devices. */
         if (!starstruck_audio_engine_attach(&starstruck_audio_engine_state,
                 &starstruck_audio_backend_state))
@@ -6944,6 +6945,27 @@ static void user_data_test_report(void)
             debug_write("\r\n");
         }
     }
+}
+
+/*
+ * Desktop start, after user_data_load: show the account name saved on the
+ * user data disk in the start menu, lock screen and Settings > Accounts.
+ * Read only: writing it is first-boot setup's job. Nothing saved, no disk
+ * or a bad answer leaves no name, and those places show "User". The copies
+ * here are wiped, and the name is never logged.
+ */
+static void desktop_account_name_load(void)
+{
+    char user[STARSTRUCK_USER_DATA_USER_NAME_MAX + 1U];
+    char display[STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX + 1U];
+
+    user[0] = '\0';
+    display[0] = '\0';
+    if (starstruck_user_data_account_load(user, sizeof(user), display, sizeof(display)) ==
+        STARSTRUCK_USER_DATA_STORE_OK)
+        starstruck_renderer2d_set_saved_account_name(user, display);
+    user_data_bytes_zero(user, sizeof(user));
+    user_data_bytes_zero(display, sizeof(display));
 }
 
 /*
