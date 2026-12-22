@@ -119,6 +119,14 @@ Implemented (pure logic, no I/O yet) in `rust/kernel/src/setup_state.rs`: the 32
 
 C interface for the boot code (`rust/kernel/src/setup_ffi.rs`): `starstruck_setup_state_decide` takes the two saved copies as read from disk (null or damaged is fine; they are checked) and whether an account exists, and says whether to run setup, show the login screen, log a record mismatch, or offer recovery; `starstruck_setup_state_next_record` builds the next IN_PROGRESS or COMPLETE record and names the slot to write it to, never the one holding the current record. Where the two copies live on disk is Storage's to define (docs/security/STORAGE_NEEDS.md); once Storage's save and load call is on main, the kernel wires setup to it so setup shows only on the first boot.
 
+**Saved (Dec 22, 2026).** The two copies and the account name live in the user data file through Storage's calls (`kernel/x86_64/user_data_store.h`, docs/architecture/storage.md); this area did not change the disk layout. At desktop start the kernel loads both copies and the name and asks `starstruck_setup_state_decide`:
+- Setup finished and a name saved: setup is skipped and the saved name shows on the desktop.
+- A name but no finished note (a power cut between the two saves): the account is kept and setup is not shown over it.
+- A finished note but no name: setup runs again, and its first screen says why. This stands in for the recovery offer until the recovery environment exists.
+- Neither: setup runs.
+
+On Finish the name is saved first and the COMPLETE note last (into the slot `starstruck_setup_state_next_record` names), so the note is the commit point. With no user data disk, or with saving off, the setup screens say beforehand that setup will show again after a restart, and the desktop shows a one-line notice after Finish; a write that fails at Finish gets the same notice. The IN_PROGRESS note is not written yet: it changes no boot decision, and skipping it saves one disk write. The password is still never saved (no account store or sign-in check yet), so after a restart the desktop does not ask for it. `make test-uefi` finishes setup with a test account in one boot and checks that the next boot, and the boot after a repaired cut-off save, skip setup.
+
 ### 5.2 Stores written at Finish
 
 | Store | Holds | Who may write it afterwards |

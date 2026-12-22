@@ -310,7 +310,10 @@ enum starstruck_user_data_state {
 };
 static uint8_t starstruck_user_data_state;
 static void user_data_load(void);
+static void desktop_draw_notice(struct starstruck_renderer2d *target);
+static void desktop_dismiss_notice(void);
 static void desktop_account_name_load(void);
+static void user_data_bytes_zero(void *at, size_t length);
 static void user_data_sync(void);
 static void user_data_test_save(void);
 static uint8_t starstruck_keyboard_ready;
@@ -2417,6 +2420,7 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
     starstruck_renderer2d_taskbar_tooltip(target,
         &starstruck_desktop_layout_state,
         desktop_hover_dock_slot(starstruck_desktop_hover));
+    desktop_draw_notice(target);
 }
 
 static void desktop_redraw(void)
@@ -3258,9 +3262,172 @@ static void desktop_power_request(void)
 }
 
 /*
- * Setup finished: hand its choices to the desktop's apps, wipe setup's own
- * copy (names and any password are gone from setup's memory) and show the
- * desktop. Nothing is written anywhere yet.
+ * A short line drawn over the desktop until the next click or key press,
+ * for news the owner should see once, like setup not being saved; or 0.
+ */
+static const char *starstruck_desktop_notice;
+
+static void desktop_draw_notice(struct starstruck_renderer2d *target)
+{
+    uint32_t width, screen_width;
+    int32_t x;
+
+    if (starstruck_desktop_notice == 0 || target->info == 0)
+        return;
+    screen_width = target->info->width;
+    width = starstruck_renderer2d_text_width(starstruck_desktop_notice, 1U) + 32U;
+    if (width + 16U > screen_width)
+        width = screen_width > 16U ? screen_width - 16U : screen_width;
+    x = (int32_t)((screen_width - width) / 2U);
+    starstruck_renderer2d_round_rect(target, x, 16, width, 32U, 10U, 0x1B1F2AU, 235U);
+    starstruck_renderer2d_text_fit(target, x + 16, 26, starstruck_desktop_notice,
+        0xF2F4F8U, 1U, width - 32U);
+}
+
+/* Clear the notice on a click or key press; the press still counts. */
+static void desktop_dismiss_notice(void)
+{
+    if (starstruck_desktop_notice == 0)
+        return;
+    starstruck_desktop_notice = 0;
+    starstruck_desktop_redraw_pending = 1U;
+}
+
+/* The two saved copies of setup's finished note (setup_state.rs), as the
+ * user data store has them; a length of 0 means that copy is not saved. */
+struct setup_saved_slots {
+    uint8_t a[STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE];
+    uint8_t b[STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE];
+    size_t a_length, b_length;
+};
+
+static void setup_load_slots(struct setup_saved_slots *slots)
+{
+    slots->a_length = starstruck_user_data_setup_load(STARSTRUCK_USER_DATA_SETUP_SLOT_A,
+        slots->a) == STARSTRUCK_USER_DATA_STORE_OK ? sizeof(slots->a) : 0U;
+    slots->b_length = starstruck_user_data_setup_load(STARSTRUCK_USER_DATA_SETUP_SLOT_B,
+        slots->b) == STARSTRUCK_USER_DATA_STORE_OK ? sizeof(slots->b) : 0U;
+}
+
+/*
+ * Desktop start, after user_data_load: does first-boot setup run? Decided
+ * by setup_state.rs from the saved finished note and whether an account
+ * name is saved (docs/security/FIRST_BOOT_SETUP.md). Returns 1 when setup
+ * should show. Never logs a name.
+ */
+static int setup_needed_at_boot(void)
+{
+    struct setup_saved_slots slots;
+    char user[STARSTRUCK_USER_DATA_USER_NAME_MAX + 1U];
+    char display[STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX + 1U];
+    uint32_t has_account, decision;
+
+    setup_load_slots(&slots);
+    has_account = starstruck_user_data_account_load(user, sizeof(user), display,
+        sizeof(display)) == STARSTRUCK_USER_DATA_STORE_OK ? 1U : 0U;
+    decision = starstruck_setup_state_decide(
+        slots.a_length != 0U ? slots.a : 0, slots.a_length,
+        slots.b_length != 0U ? slots.b : 0, slots.b_length, has_account);
+    /* desktop_account_name_load shows the saved name; only whether one
+     * exists matters here. */
+    user_data_bytes_zero(user, sizeof(user));
+    user_data_bytes_zero(display, sizeof(display));
+    switch (decision) {
+    case STARSTRUCK_SETUP_DECIDE_LOGIN:
+        debug_write("STARSTRUCKOS: first-boot setup already finished; saved account name loaded\r\n");
+        return 0;
+    case STARSTRUCK_SETUP_DECIDE_LOGIN_RECORD_MISMATCH:
+        /* A power cut between saving the name and the finished note: keep
+         * the account rather than run setup over it. */
+        debug_write("STARSTRUCKOS: an account name is saved but setup's finished note is not; "
+                    "keeping the account, setup not shown\r\n");
+        return 0;
+    case STARSTRUCK_SETUP_DECIDE_RECOVERY_NEEDED:
+        debug_write("STARSTRUCKOS: setup's finished note is saved but no account name; "
+                    "setup runs again\r\n");
+        starstruck_setup_app.message =
+            "Setup ran before, but no account name was found, so it runs again.";
+        return 1;
+    default:
+        debug_write("STARSTRUCKOS: first-boot setup shown; no saved setup record or account yet\r\n");
+        return 1;
+    }
+}
+
+/*
+ * Setup finished: save the account name, then the finished note (the note
+ * last, so a power cut between the two keeps the name and never shows setup
+ * over it). Says plainly on screen when it could not be saved.
+ */
+static void setup_save_finished(void)
+{
+    struct setup_saved_slots slots;
+    uint8_t record[STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE];
+    uint32_t slot = 0U;
+    uint32_t name_result, record_result = STARSTRUCK_USER_DATA_STORE_INVALID;
+
+    name_result = starstruck_user_data_account_save(starstruck_setup_app.user_name,
+        starstruck_setup_app.display_name);
+    setup_load_slots(&slots);
+    if (name_result != STARSTRUCK_USER_DATA_STORE_INVALID &&
+        starstruck_setup_state_next_record(
+            slots.a_length != 0U ? slots.a : 0, slots.a_length,
+            slots.b_length != 0U ? slots.b : 0, slots.b_length,
+            STARSTRUCK_SETUP_RECORD_COMPLETE, record, sizeof(record), &slot) != 0U)
+        record_result = starstruck_user_data_setup_save(
+            slot == STARSTRUCK_SETUP_RECORD_SLOT_B ? STARSTRUCK_USER_DATA_SETUP_SLOT_B
+                                                   : STARSTRUCK_USER_DATA_SETUP_SLOT_A,
+            record);
+    if (name_result == STARSTRUCK_USER_DATA_STORE_OK &&
+        record_result == STARSTRUCK_USER_DATA_STORE_OK) {
+        debug_write("STARSTRUCKOS: first-boot setup saved; it shows only on the first start\r\n");
+        starstruck_desktop_notice = 0;
+    } else if (name_result == STARSTRUCK_USER_DATA_STORE_UNTIL_RESTART &&
+               record_result == STARSTRUCK_USER_DATA_STORE_UNTIL_RESTART) {
+        debug_write("STARSTRUCKOS: first-boot setup kept until restart; nothing could be saved\r\n");
+        starstruck_desktop_notice =
+            "Nothing could be saved on this computer, so setup will show again after a restart.";
+    } else {
+        debug_write("STARSTRUCKOS: first-boot setup only partly saved\r\n");
+        starstruck_desktop_notice =
+            "Setup could not be fully saved. Some choices last only until you restart.";
+    }
+}
+
+/*
+ * Test images only (TEST SAVE, from user_data_test_save): finish setup the
+ * way the owner would, with a test account, through the same save as
+ * setup_finish, so the restart run can check that setup is skipped and the
+ * name comes back.
+ */
+static void setup_test_finish(void)
+{
+    static const char user[] = "tester";
+    static const char display[] = "Test User";
+    uint32_t i;
+
+    if (starstruck_setup_active == 0U)
+        return;
+    for (i = 0U; i < sizeof(user); ++i)
+        starstruck_setup_app.user_name[i] = user[i];
+    for (i = 0U; i < sizeof(display); ++i)
+        starstruck_setup_app.display_name[i] = display[i];
+    starstruck_setup_app.user_length = (uint8_t)(sizeof(user) - 1U);
+    starstruck_setup_app.display_length = (uint8_t)(sizeof(display) - 1U);
+    debug_write("STARSTRUCKOS: setup test finished setup with a test account\r\n");
+    starstruck_renderer2d_set_saved_account_name(starstruck_setup_app.user_name,
+        starstruck_setup_app.display_name);
+    setup_save_finished();
+    starstruck_setup_wipe(&starstruck_setup_app);
+    starstruck_setup_active = 0U;
+    starstruck_desktop_redraw_pending = 1U;
+}
+
+/*
+ * Setup finished: hand its choices to the desktop's apps, save the account
+ * name and the finished note, wipe setup's own copy (names and any password
+ * are gone from setup's memory) and show the desktop. The password is never
+ * saved.
  */
 static void setup_finish(void)
 {
@@ -3282,10 +3449,12 @@ static void setup_finish(void)
         (void)updates->command(updates->context,
             STARSTRUCK_UPDATE_SET_RECOVERY_POINT, choices->update_recovery_point);
     }
-    starstruck_renderer2d_set_account_name(starstruck_setup_app.display_name);
+    starstruck_renderer2d_set_saved_account_name(starstruck_setup_app.user_name,
+        starstruck_setup_app.display_name);
+    debug_write("STARSTRUCKOS: first-boot setup finished\r\n");
+    setup_save_finished();
     starstruck_setup_wipe(&starstruck_setup_app);
     starstruck_setup_active = 0U;
-    debug_write("STARSTRUCKOS: first-boot setup finished; choices kept in memory until restart\r\n");
     starstruck_desktop_redraw_pending = 1U;
 }
 
@@ -3323,6 +3492,9 @@ static void desktop_pointer_event(
         setup_pointer_event(event, state);
         return;
     }
+
+    if ((event->changed_buttons & event->buttons) != 0U)
+        desktop_dismiss_notice();
 
     /* Locked: only a press counts, and it unlocks. */
     if (starstruck_desktop_locked != 0U) {
@@ -3716,6 +3888,9 @@ static void desktop_keyboard_event(
         }
         return;
     }
+
+    if (event->pressed != 0U)
+        desktop_dismiss_notice();
 
     /* Locked: a key press unlocks, and does nothing else. */
     if (starstruck_desktop_locked != 0U) {
@@ -5653,13 +5828,17 @@ static __attribute__((noreturn)) void start_desktop_session(
         /* Read once so the taskbar speaker shows the volume from the start. */
         (void)starstruck_audio_menu_refresh(&starstruck_audio_menu_state,
             &starstruck_audio_backend_state);
-        /* No saved setup record or account exists yet (setup_state.rs
-         * decide(None, false) is RunSetup), so first-boot setup runs. */
+        /* First-boot setup runs only until it has been finished and saved
+         * (setup_needed_at_boot). */
         starstruck_setup_init(&starstruck_setup_app);
+        starstruck_setup_active = (uint8_t)setup_needed_at_boot();
+        if (starstruck_setup_active != 0U &&
+            starstruck_user_data_state != STARSTRUCK_USER_DATA_ON)
+            debug_write("STARSTRUCKOS: no place to save setup; it will show again after a restart\r\n");
         /* With a user data disk the Privacy switches were just loaded from
          * it and are saved again: setup starts from them and says so. */
         if (starstruck_user_data_state == STARSTRUCK_USER_DATA_ON) {
-            starstruck_setup_app.privacy_saved = 1U;
+            starstruck_setup_app.saving_on = 1U;
             starstruck_setup_app.choices.location_services =
                 starstruck_settings_app.privacy[STARSTRUCK_SETTINGS_LOCATION_SERVICES];
             starstruck_setup_app.choices.network_time_sync =
@@ -5667,8 +5846,6 @@ static __attribute__((noreturn)) void start_desktop_session(
             starstruck_setup_app.choices.diagnostic_history =
                 starstruck_settings_app.privacy[STARSTRUCK_SETTINGS_DIAGNOSTIC_HISTORY_LOCAL];
         }
-        starstruck_setup_active = 1U;
-        debug_write("STARSTRUCKOS: first-boot setup shown; no saved setup record or account yet\r\n");
         starstruck_desktop_redraw_pending = 1U;
     } else {
         if (!starstruck_pointer_state_init(&starstruck_pointer, 640U, 400U))
@@ -7301,6 +7478,8 @@ static void user_data_test_save(void)
         }
         debug_write("STARSTRUCKOS: user data test saved a setup record and an account name\r\n");
     }
+    /* Then setup's own save, as when the owner presses Finish. */
+    setup_test_finish();
 }
 
 /*

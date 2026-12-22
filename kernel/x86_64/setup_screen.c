@@ -624,9 +624,9 @@ void starstruck_setup_draw(struct starstruck_renderer2d *renderer,
             layout.next.y - 18, state->message, WARN, 1U, panel->width - 48U);
     starstruck_renderer2d_text_fit(renderer, panel->x + 24,
         panel->y + (int32_t)panel->height - 24,
-        state->privacy_saved != 0U ?
-            "Privacy choices are saved. The rest is kept until you restart for now." :
-            "Kept until you restart for now: saving comes with system storage.",
+        state->saving_on != 0U ?
+            "Saved when you finish, so setup shows only on the first start." :
+            "Nothing can be saved on this computer, so setup shows again after a restart.",
         MUTED, 1U, panel->width - 48U);
 }
 

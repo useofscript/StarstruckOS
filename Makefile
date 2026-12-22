@@ -1390,6 +1390,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: IST1 synthetic probe passed" $(BUILD)/uefi-debug.log || { echo "Missing IST1 stack-switch test marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: persistent foreground input session started" $(BUILD)/uefi-debug.log || { echo "Missing persistent input-session marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: no user data disk; files and settings last until restart" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: no user data disk"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: no place to save setup; it will show again after a restart" $(BUILD)/uefi-debug.log || { echo "Missing kernel marker: setup with nowhere to save"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: scheduler CR3 and TSS smoke test passed" $(BUILD)/uefi-debug.log || { echo "Missing private address-space CR3/TSS smoke marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring3 syscall smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user-mode syscall write output"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 IRETQ and syscall smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing ring-3 entry, yield, exit, or cleanup marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
@@ -1471,7 +1472,10 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data disk partition 1 (FAT16): nothing saved yet" \
 				"STARSTRUCKOS: user data test made a folder, a file, a note and a settings change" \
 				"STARSTRUCKOS: user data test saved a setup record and an account name" \
-				"STARSTRUCKOS: user data saved to partition 1 (FAT16): first save; "; do \
+				"STARSTRUCKOS: user data saved to partition 1 (FAT16): first save; " \
+				"STARSTRUCKOS: first-boot setup shown; no saved setup record or account yet" \
+				"STARSTRUCKOS: setup test finished setup with a test account" \
+				"STARSTRUCKOS: first-boot setup saved; it shows only on the first start"; do \
 				grep -qF "$$marker" $(BUILD)/uefi-user-data-save.log || { cat $(BUILD)/uefi-user-data-save.log; echo "Missing kernel marker: $$marker"; exit 1; }; \
 			done; \
 			! grep -q "saving is off" $(BUILD)/uefi-user-data-save.log || { cat $(BUILD)/uefi-user-data-save.log; echo "Saving stopped in the user data save run"; exit 1; }; \
@@ -1483,7 +1487,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 			python3 -I scripts/check-user-data.py $(BUILD)/user-data-saved.bin > $(BUILD)/user-data-saved.txt || exit 1; \
 			for line in "/home/Projects folder" "/home/Projects/plan.txt file: Plan: keep my work" \
 				"/note1.txt file: Hello from before the restart" "settings: privacy 0 1 " \
-				"setup: slot B sequence 1 state 3 schema 1" "account: user tester; display Test User"; do \
+				"setup: slot B sequence 1 state 3 schema 1" "setup: slot A sequence 2 state 3 schema 1" \
+				"account: user tester; display Test User"; do \
 				grep -qF "$$line" $(BUILD)/user-data-saved.txt || { cat $(BUILD)/user-data-saved.txt; echo "Saved user data is missing: $$line"; exit 1; }; \
 			done; \
 			printf 'STARSTRUCK USER DATA DISK\nTEST REPORT' | dd of=$(BUILD)/user-data-test.img conv=notrunc status=none; \
@@ -1499,6 +1504,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data account: user tester; display Test User"; do \
 				grep -qF "$$marker" $(BUILD)/uefi-user-data-report.log || { cat $(BUILD)/uefi-user-data-report.log; echo "Missing kernel marker after restart: $$marker"; exit 1; }; \
 			done; \
+			grep -qF "STARSTRUCKOS: first-boot setup already finished; saved account name loaded" $(BUILD)/uefi-user-data-report.log || { cat $(BUILD)/uefi-user-data-report.log; echo "Setup was not skipped after a restart"; exit 1; }; \
+			! grep -q "first-boot setup shown" $(BUILD)/uefi-user-data-report.log || { cat $(BUILD)/uefi-user-data-report.log; echo "First-boot setup showed again after it was finished and saved"; exit 1; }; \
 			! grep -q "user data saved\|saving is off" $(BUILD)/uefi-user-data-report.log || { cat $(BUILD)/uefi-user-data-report.log; echo "The restart with no changes saved or stopped saving"; exit 1; }; \
 			sha256sum --quiet -c $(BUILD)/user-data-test.img.sha256 || { echo "user data disk changed during a restart with no changes"; exit 1; }; \
 			python3 -I scripts/damage-user-data.py $(BUILD)/user-data-test.img 2048 >/dev/null || exit 1; \
@@ -1513,6 +1520,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data account: user tester; display Test User"; do \
 				grep -qF "$$marker" $(BUILD)/uefi-user-data-repair.log || { cat $(BUILD)/uefi-user-data-repair.log; echo "Missing kernel marker after a cut-off save: $$marker"; exit 1; }; \
 			done; \
+			grep -qF "STARSTRUCKOS: first-boot setup already finished; saved account name loaded" $(BUILD)/uefi-user-data-repair.log || { cat $(BUILD)/uefi-user-data-repair.log; echo "Setup was not skipped after a repaired save"; exit 1; }; \
 			! grep -q "saving is off\|user data check failed" $(BUILD)/uefi-user-data-repair.log || { cat $(BUILD)/uefi-user-data-repair.log; echo "Saving stayed off after the repair"; exit 1; }; \
 			dd if=$(BUILD)/user-data-test.img of=$(BUILD)/user-data-test-fat16.img bs=512 skip=2048 count=12000 status=none; \
 			fsck.fat -n $(BUILD)/user-data-test-fat16.img >$(BUILD)/user-data-fsck.log 2>&1 || { cat $(BUILD)/user-data-fsck.log; echo "fsck.fat found problems after the repair"; exit 1; }; \

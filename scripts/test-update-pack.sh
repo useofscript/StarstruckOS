@@ -97,7 +97,14 @@ expect_fail verify-too-old "too old to upgrade" verify good --installed 80 --now
 expect_fail verify-rollback "below the minimum" verify good --installed 95 --minimum-svn 6 --now "$NOW"
 
 cp -r "$WORK/good" "$WORK/tampered"
-printf 'x' | dd of="$WORK/tampered/apps.img" bs=1 seek=1000 conv=notrunc 2>/dev/null
+# Change byte 1000 for sure: the file is random, so writing a fixed byte
+# would leave it unchanged once in 256 runs.
+if [ "$(dd if="$WORK/tampered/apps.img" bs=1 skip=1000 count=1 2>/dev/null)" = x ]; then
+    printf 'y' | dd of="$WORK/tampered/apps.img" bs=1 seek=1000 conv=notrunc 2>/dev/null
+else
+    printf 'x' | dd of="$WORK/tampered/apps.img" bs=1 seek=1000 conv=notrunc 2>/dev/null
+fi
+cmp -s "$WORK/good/apps.img" "$WORK/tampered/apps.img" && { echo "tamper step changed nothing"; exit 1; }
 expect_fail verify-tampered-file "manifest: apps.img" verify tampered --installed 95 --now "$NOW"
 
 cp -r "$WORK/good" "$WORK/missing-file"
