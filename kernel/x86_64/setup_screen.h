@@ -1,6 +1,7 @@
 #ifndef STARSTRUCK_X86_64_SETUP_SCREEN_H
 #define STARSTRUCK_X86_64_SETUP_SCREEN_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "renderer2d.h"
 
@@ -77,9 +78,10 @@ struct starstruck_setup_state {
     /* A password was accepted on the account screen (and then wiped). */
     uint8_t password_set;
     uint8_t focus;
-    /* Set by the kernel when a user data disk saves the Privacy switches,
-     * so the screens can say those are kept; the rest is not saved yet. */
-    uint8_t privacy_saved;
+    /* Set by the kernel when a user data disk is saving: the screens then
+     * say setup is saved when it finishes, and otherwise that it shows
+     * again after a restart. */
+    uint8_t saving_on;
     /* Short line under the buttons: why Next did nothing, or 0. */
     const char *message;
 };
@@ -106,6 +108,33 @@ struct starstruck_setup_layout {
 /* The smallest screen setup draws on. */
 #define STARSTRUCK_SETUP_MIN_WIDTH 480U
 #define STARSTRUCK_SETUP_MIN_HEIGHT 360U
+
+/*
+ * Rust (rust/kernel/src/setup_ffi.rs): setup's finished note, the 32-byte
+ * record in slots A and B (rust/kernel/src/setup_state.rs). The kernel
+ * reads and writes the slots through user_data_store.h.
+ */
+#define STARSTRUCK_SETUP_DECIDE_RUN_SETUP 1U
+#define STARSTRUCK_SETUP_DECIDE_LOGIN 2U
+#define STARSTRUCK_SETUP_DECIDE_LOGIN_RECORD_MISMATCH 3U
+#define STARSTRUCK_SETUP_DECIDE_RECOVERY_NEEDED 4U
+#define STARSTRUCK_SETUP_RECORD_IN_PROGRESS 2U
+#define STARSTRUCK_SETUP_RECORD_COMPLETE 3U
+#define STARSTRUCK_SETUP_RECORD_SLOT_A 1U
+#define STARSTRUCK_SETUP_RECORD_SLOT_B 2U
+
+/* What to start at boot: a STARSTRUCK_SETUP_DECIDE_* value. Null slots
+ * (length 0) are not saved; damaged ones are checked and ignored. */
+uint32_t starstruck_setup_state_decide(const uint8_t *slot_a, size_t a_length,
+                                       const uint8_t *slot_b, size_t b_length,
+                                       uint32_t has_account);
+/* The next record (STARSTRUCK_SETUP_RECORD_IN_PROGRESS or _COMPLETE) into
+ * out, and the slot to write it to (never the one holding the current
+ * record) into slot_out. Returns 1, or 0 for a bad argument. */
+uint32_t starstruck_setup_state_next_record(const uint8_t *slot_a, size_t a_length,
+                                            const uint8_t *slot_b, size_t b_length,
+                                            uint32_t state, uint8_t *out,
+                                            size_t out_capacity, uint32_t *slot_out);
 
 void starstruck_setup_init(struct starstruck_setup_state *state);
 /* 1 to 8, or 0 if the state is not set up. */
