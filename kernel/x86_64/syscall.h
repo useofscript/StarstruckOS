@@ -53,6 +53,32 @@ struct starstruck_x64_channel_waiter {
 /* Two endpoints per channel slot (STARSTRUCK_CHANNEL_SLOTS is 8). */
 #define STARSTRUCK_X64_CHANNEL_WAITERS 16U
 
+/*
+ * The kernel's side of the Fyxa WRAITH service (docs/architecture/
+ * wraith-hooks.md). WRAITH gets one end of a channel from the kernel, which
+ * keeps the other: questions and notices go out on it, answers come back.
+ * One question waits at a time; the asker sleeps until the answer, the
+ * service's end closing, or `timeout_ticks`.
+ */
+struct starstruck_x64_wraith_monitor {
+    /* The kernel's end of WRAITH's channel; 0 when none is registered. */
+    uint32_t kernel_endpoint;
+    uint32_t next_sequence;
+    /* The question waiting for an answer (0: none) and its deadline. */
+    uint32_t pending_sequence;
+    uint32_t timeout_ticks;
+    uint64_t pending_deadline;
+    /* Questions asked, answered, and left without an answer. */
+    uint32_t asked;
+    uint32_t answered;
+    uint32_t unanswered;
+    /* Times the service's end was found closed. */
+    uint32_t service_gone;
+    /* A service has registered since boot (wraith-hooks.md, no-answer rules). */
+    uint8_t armed;
+    uint8_t reserved[7];
+};
+
 struct starstruck_x64_kernel_objects {
     struct starstruck_channel_pool *channels;
     struct starstruck_x64_spawner *spawner;
@@ -61,9 +87,33 @@ struct starstruck_x64_kernel_objects {
      * be NULL, and then nobody sleeps in channel receive.
      */
     struct starstruck_x64_scheduler *scheduler;
+    /*
+     * The 100 Hz timer count, for timed waits (WRAITH's answers). May be
+     * NULL; then nothing waits for an answer.
+     */
+    const volatile uint64_t *ticks;
     struct starstruck_x64_channel_waiter
         channel_waiters[STARSTRUCK_X64_CHANNEL_WAITERS];
+    struct starstruck_x64_wraith_monitor wraith;
 };
+
+/*
+ * Register the WRAITH service: make its channel, keep one end and give the
+ * other (one reference, for one handle with send and receive rights) in
+ * *service_endpoint. The kernel calls this only for the program it starts
+ * as WRAITH; programs have no call for it. From then on the monitor is
+ * armed until the next boot. Returns 0, -16 (one is registered already) or
+ * a channel error.
+ */
+int32_t starstruck_x64_wraith_register(
+    struct starstruck_x64_kernel_objects *objects,
+    uint32_t *service_endpoint_out);
+
+/*
+ * Start afresh, as at boot (disarmed, no channel). For the boot self-test,
+ * which registers a stand-in service and must not leave the system armed.
+ */
+void starstruck_x64_wraith_reset(struct starstruck_x64_kernel_objects *objects);
 
 typedef int (*starstruck_x64_syscall_write_fn)(
     void *context, const char *bytes, size_t length);

@@ -2,8 +2,9 @@
 
 Status: the wire format and the no-answer rules exist (Dec 23, 2026,
 `rust/kernel/src/wraith_hooks.rs`, `kernel/x86_64/wraith_hooks.h`), and so
-does the timed sleep the 2-second wait uses. The hooks themselves come next,
-one small PR each (see "Build order").
+does the timed sleep the 2-second wait uses, the WRAITH registration and the
+program-start check in `spawn`. The other hooks come next, one small PR each
+(see "Build order").
 
 WRAITH, the built-in malware protection, runs as a user-space service
 (`docs/security/WRAITH.md`). It needs the kernel to tell it when a program
@@ -77,13 +78,33 @@ What the kernel can own now, and what waits on other areas:
 |---|---|---|
 | 1 | Wire format and no-answer rules (this page). **Done.** | |
 | 2 | Timed sleep: a task sleeps until woken or until a tick deadline; the bootstrap loop wakes expired sleepers (`starstruck_x64_scheduler_block_current_until`, `_wake_expired`). **Done.** | |
-| 3 | WRAITH registration: a monitor handle kind the kernel gives only to the program it starts as WRAITH; one event channel; "armed" once registered. | |
-| 4 | Launch hook in `spawn`: before loading, send a launch question and sleep up to 2 s for the answer; apply the no-answer rule. Origin is "unknown" until Storage records it; the kernel's own built-in programs are base system. | Storage for the real origin, file id and change counter |
+| 3 | WRAITH registration: `starstruck_x64_wraith_register` makes WRAITH's channel, keeps one end and gives the other to the program the kernel starts as WRAITH (no system call can register); "armed" from then until the next boot. **Done.** | Security for the WRAITH service program itself, which the kernel then starts at boot |
+| 4 | Launch hook in `spawn`: before loading, send a launch question and sleep up to 2 s for the answer (one question at a time); apply the no-answer rule. A refused start returns `-EACCES` (-13). **Done.** Origin is "unknown" for now: `spawn` starts an image from the caller's memory, which has no file. The kernel's own built-in programs are not asked. | Storage's file facts (#381: outside mark, file id, change counter) for starts from a file, once there is a start-from-file call |
 | 5 | Process control: suspend, resume and end any process, only through the monitor handle. Ending reuses `process_kill`'s path (#378); suspend needs a "suspended" task state in the scheduler. Needs process ids WRAITH can name. | |
 | 6 | Guarded-action question: the kernel's half (ask, sleep up to 2 s, allow on no answer). Memory access to another process and debugger attach are the kernel's own and get hooked as those calls are added (neither exists yet). | Storage for protected-area writes, startup entries and recovery point deletes, which happen in Storage's paths |
 | 7 | Notice queue: a small fixed ring for file-change and hiding notices, dropped and counted when full. | Storage to send file changes from its write, rename and delete paths, with the owner's-file and scrambled-content facts |
 | 8 | Process facts (origin, system updater, `spm`, recovery tool, started from a trusted launcher). | Storage (origin), Packages (`spm`), Security (which programs are the updater and recovery tools, trusted launcher) |
 | 9 | WRAITH's system identity with read-only access to every file, granted as handles. | Security (credentials and the privileged broker), Storage (file handles) |
+
+## How the program-start check works
+
+1. `spawn` (system call 8) checks its arguments, then asks WRAITH before
+   anything is loaded: a launch record goes out on the kernel's end of the
+   channel and the service's receiver is woken.
+2. The calling program sleeps until the answer, the service's end closing, or
+   the deadline (200 ticks, 2 s), whichever is first. Answers to earlier,
+   timed-out questions are dropped by their sequence number.
+3. Allow: the program is loaded as before. Block, or no answer and the
+   no-answer rule says block: `spawn` returns `-EACCES` and nothing is
+   loaded.
+4. If another question is already waiting, the caller waits a tick at a time
+   for it (never past its own 2 s). A killed asker's question stops counting
+   at its own deadline.
+
+The boot self-test (`run_wraith_launch_smoke`, marker "WRAITH launch check
+smoke passed") registers a stand-in service, has it allow, block, stay
+silent (3-tick deadline in the test) and quit, checks the four results, then
+forgets the stand-in so the running system is not armed by it.
 
 ## Memory
 

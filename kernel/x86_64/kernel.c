@@ -136,6 +136,10 @@ extern const uint8_t starstruck_first_program_image_start[];
 extern const uint8_t starstruck_first_program_image_end[];
 extern const uint8_t starstruck_spawn_parent_start[];
 extern const uint8_t starstruck_spawn_parent_end[];
+extern const uint8_t starstruck_wraith_smoke_service_start[];
+extern const uint8_t starstruck_wraith_smoke_service_end[];
+extern const uint8_t starstruck_wraith_smoke_launcher_start[];
+extern const uint8_t starstruck_wraith_smoke_launcher_end[];
 extern const uint8_t starstruck_user_irq_smoke_exit[];
 
 static struct starstruck_pmm starstruck_physical_memory;
@@ -249,6 +253,7 @@ static struct starstruck_x64_kernel_objects starstruck_kernel_objects = {
     .channels = &starstruck_channel_pool_state,
     .spawner = &starstruck_spawner_state,
     .scheduler = &starstruck_scheduler_state,
+    .ticks = &starstruck_timer_ticks,
 };
 static struct starstruck_x64_user_process starstruck_user_fault_process;
 static struct starstruck_x64_user_process starstruck_user_irq_process;
@@ -5841,6 +5846,218 @@ static void run_user_preemption_smoke(void)
     debug_write(" time(s)\r\n");
 }
 
+/* The stand-in WRAITH service's code and stack (wraith launch smoke). */
+#define STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x10000ULL)
+#define STARSTRUCK_WRAITH_SMOKE_SERVICE_STACK_PAGE \
+    (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x12000ULL)
+/* The wait for an answer in this smoke: 3 ticks rather than 2 s. */
+#define STARSTRUCK_WRAITH_SMOKE_TIMEOUT_TICKS 3U
+
+/*
+ * The WRAITH program-start check, end to end (docs/architecture/
+ * wraith-hooks.md). The kernel registers a stand-in WRAITH service and gives
+ * it the channel's other end; a second program starts the first-program
+ * image four times with the spawn system call. The service allows the
+ * first, blocks the second, stays silent on the third (the kernel's wait
+ * runs out) and quits on the fourth. Only the first runs. Afterwards the
+ * kernel forgets the stand-in, so the running system is not armed by it.
+ */
+static void run_wraith_launch_smoke(void)
+{
+    struct starstruck_x64_user_process *launcher = &starstruck_user_xstate_a_process;
+    struct starstruck_x64_user_process *service = &starstruck_user_xstate_b_process;
+    const struct starstruck_x64_wraith_monitor *monitor =
+        &starstruck_kernel_objects.wraith;
+    uint64_t launcher_code = 0U, launcher_stack = 0U, image_page = 0U;
+    uint64_t service_code = 0U, service_stack = 0U;
+    uint64_t launcher_status = UINT64_MAX, service_status = UINT64_MAX;
+    uint64_t start_ticks;
+    uint32_t service_endpoint = 0U, service_handle = 0U;
+    int launcher_valid = 0, service_valid = 0, service_reaped = 0;
+    int children = 0;
+    size_t launcher_size = (size_t)(
+        (uintptr_t)starstruck_wraith_smoke_launcher_end -
+        (uintptr_t)starstruck_wraith_smoke_launcher_start);
+    size_t service_size = (size_t)(
+        (uintptr_t)starstruck_wraith_smoke_service_end -
+        (uintptr_t)starstruck_wraith_smoke_service_start);
+    size_t image_size = (size_t)(
+        (uintptr_t)starstruck_first_program_image_end -
+        (uintptr_t)starstruck_first_program_image_start);
+
+    if (launcher_size == 0U || launcher_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        service_size == 0U || service_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        image_size == 0U || image_size > STARSTRUCK_KERNEL_PAGE_SIZE ||
+        monitor->armed != 0U ||
+        !starstruck_address_space_create(
+            &starstruck_smoke_space,
+            &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE, &launcher_code) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_USER_SMOKE_STACK_PAGE, &launcher_stack) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE, &image_page) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE, &service_code) ||
+        !starstruck_address_space_allocate_user_page(
+            &starstruck_smoke_space,
+            STARSTRUCK_WRAITH_SMOKE_SERVICE_STACK_PAGE, &service_stack) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            starstruck_wraith_smoke_launcher_start, launcher_size) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_smoke_space, STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE,
+            starstruck_first_program_image_start, image_size) ||
+        !starstruck_address_space_copy_to_user(
+            &starstruck_smoke_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE,
+            starstruck_wraith_smoke_service_start, service_size) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_smoke_space, STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ) ||
+        !starstruck_address_space_seal_user_page(
+            &starstruck_smoke_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE,
+            STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
+        !starstruck_x64_user_process_prepare(
+            launcher, &starstruck_smoke_space,
+            STARSTRUCK_USER_SMOKE_CODE_PAGE, STARSTRUCK_USER_SMOKE_STACK_TOP, 0x202U) ||
+        !starstruck_x64_user_process_prepare(
+            service, &starstruck_smoke_space,
+            STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE,
+            STARSTRUCK_WRAITH_SMOKE_SERVICE_STACK_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE,
+            0x202U) ||
+        starstruck_rust_handle_table_init(&starstruck_user_smoke_handles) !=
+            STARSTRUCK_HANDLE_OK ||
+        starstruck_rust_handle_table_init(&starstruck_user_smoke_peer_handles) !=
+            STARSTRUCK_HANDLE_OK ||
+        !starstruck_x64_user_process_attach_handles(
+            launcher, &starstruck_user_smoke_handles) ||
+        !starstruck_x64_user_process_attach_handles(
+            service, &starstruck_user_smoke_peer_handles) ||
+        starstruck_x64_wraith_register(
+            &starstruck_kernel_objects, &service_endpoint) != 0 ||
+        starstruck_rust_handle_insert(&starstruck_user_smoke_peer_handles,
+            STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHTS,
+            service_endpoint, &service_handle) != STARSTRUCK_HANDLE_OK ||
+        service_handle != 0x10001U ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state, service, user_smoke_entry, service,
+            &starstruck_user_xstate_b_task_id) ||
+        !starstruck_x64_scheduler_create_user_process(
+            &starstruck_scheduler_state, launcher, user_smoke_entry, launcher,
+            &starstruck_user_xstate_a_task_id))
+        kernel_panic("unable to prepare the WRAITH launch smoke");
+    if (launcher_code == 0U || launcher_stack == 0U || image_page == 0U ||
+        service_code == 0U || service_stack == 0U)
+        kernel_panic("WRAITH launch smoke pages lack physical backing");
+    starstruck_kernel_objects.wraith.timeout_ticks =
+        STARSTRUCK_WRAITH_SMOKE_TIMEOUT_TICKS;
+
+    /* The timer runs, so the silent question's wait can run out. */
+    starstruck_pic_set_masks(0xFEU, 0xFFU);
+    __asm__ __volatile__("cli" : : : "memory");
+    start_ticks = starstruck_timer_ticks;
+    for (;;) {
+        uint64_t child_id = 0U, child_status = 0U;
+        int32_t reaped = starstruck_x64_spawn_reap_exited(
+            &starstruck_spawner_state, &child_id, &child_status);
+        if (reaped < 0)
+            kernel_panic("WRAITH launch smoke could not reap a child");
+        if (reaped == 1)
+            ++children;
+        /* The service's end closes when it is cleaned up: that wakes the asker. */
+        if (!service_reaped && starstruck_x64_scheduler_get_exit_status(
+                &starstruck_scheduler_state, starstruck_user_xstate_b_task_id,
+                &service_status)) {
+            if (starstruck_x64_user_process_reap(
+                    &starstruck_scheduler_state, service,
+                    starstruck_user_xstate_b_task_id,
+                    starstruck_x64_kernel_object_release,
+                    &starstruck_kernel_objects,
+                    &service_status, &service_valid) !=
+                    STARSTRUCK_X64_USER_PROCESS_REAP_OK)
+                kernel_panic("WRAITH launch smoke could not reap the service");
+            service_reaped = 1;
+        }
+        if (starstruck_x64_scheduler_get_exit_status(
+                &starstruck_scheduler_state, starstruck_user_xstate_a_task_id,
+                &launcher_status))
+            break;
+        (void)starstruck_x64_scheduler_wake_expired(
+            &starstruck_scheduler_state, starstruck_timer_ticks);
+        if (starstruck_timer_ticks - start_ticks > 100U) {
+            debug_write("STARSTRUCKOS: WRAITH launch smoke stuck: asked ");
+            debug_write_u64(monitor->asked);
+            debug_write(", answered ");
+            debug_write_u64(monitor->answered);
+            debug_write(", unanswered ");
+            debug_write_u64(monitor->unanswered);
+            debug_write("\r\n");
+            kernel_panic("WRAITH launch smoke did not finish");
+        }
+        if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state))
+            /* Everyone asleep: wait for the next tick. */
+            __asm__ __volatile__("sti; hlt; cli" : : : "memory");
+    }
+    __asm__ __volatile__("cli" : : : "memory");
+    starstruck_pic_set_masks(0xFFU, 0xFFU);
+
+    if (starstruck_x64_user_process_reap(
+            &starstruck_scheduler_state, launcher,
+            starstruck_user_xstate_a_task_id,
+            starstruck_x64_kernel_object_release, &starstruck_kernel_objects,
+            &launcher_status, &launcher_valid) !=
+            STARSTRUCK_X64_USER_PROCESS_REAP_OK ||
+        launcher_valid != 1 || launcher_status != 0x58U ||
+        !service_reaped || service_valid != 1 || service_status != 0x57U ||
+        /* Four questions: two answers, one wait run out, one service gone. */
+        monitor->asked != 4U || monitor->answered != 2U ||
+        monitor->unanswered != 2U || monitor->service_gone == 0U ||
+        monitor->pending_sequence != 0U ||
+        starstruck_x64_spawn_live_children(&starstruck_spawner_state) != 0U ||
+        children > 1) {
+        debug_write("STARSTRUCKOS: WRAITH launch smoke: launcher status ");
+        debug_write_u64(launcher_status);
+        debug_write(", service status ");
+        debug_write_u64(service_status);
+        debug_write(", asked ");
+        debug_write_u64(monitor->asked);
+        debug_write(", answered ");
+        debug_write_u64(monitor->answered);
+        debug_write(", unanswered ");
+        debug_write_u64(monitor->unanswered);
+        debug_write("\r\n");
+        kernel_panic("WRAITH launch smoke failed");
+    }
+    starstruck_x64_wraith_reset(&starstruck_kernel_objects);
+    if (starstruck_kernel_objects.wraith.armed != 0U ||
+        starstruck_rust_channel_pool_validate(&starstruck_channel_pool_state) != 0 ||
+        starstruck_rust_handle_table_validate(&starstruck_user_smoke_handles) != 0 ||
+        starstruck_rust_handle_table_validate(&starstruck_user_smoke_peer_handles) != 0 ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_STACK_PAGE) ||
+        !starstruck_address_space_unmap_user_page(
+            &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_space))
+        kernel_panic("WRAITH launch smoke cleanup failed");
+
+    debug_write("STARSTRUCKOS: WRAITH launch check smoke passed: allowed 1, blocked 1, no answer in time 1, service gone 1\r\n");
+}
+
 /*
  * Printed once, the first time the bootstrap context has nothing to do and
  * halts. scripts/perf-budget.py reads these two lines; keep their format.
@@ -6165,6 +6382,7 @@ static __attribute__((noreturn)) void start_desktop_session(
     run_user_irq_return_smoke();
     run_user_xstate_smoke();
     run_user_preemption_smoke();
+    run_wraith_launch_smoke();
 
     /*
      * The ring-3 smoke writes through the real write() system call into the

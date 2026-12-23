@@ -297,4 +297,129 @@ starstruck_first_program_image_start:
 starstruck_first_program_image_end:
 .size starstruck_first_program_image_start, starstruck_first_program_image_end - starstruck_first_program_image_start
 
+/*
+ * The WRAITH launch-check smoke (kernel.c, run_wraith_launch_smoke): a
+ * stand-in WRAITH service and a program that starts others. The kernel maps
+ * the first-program image above, unchanged, read-only at
+ * WRAITH_SMOKE_IMAGE_VA in their shared memory.
+ *
+ * The service holds the kernel's WRAITH channel as its first handle
+ * (0x10001). For each program start the kernel asks about, it allows the
+ * first, blocks the second, ignores the third (the kernel's wait runs out)
+ * and quits on the fourth without answering (its end closes). Exit 0x57;
+ * anything unexpected exits 0xE7.
+ *
+ * The launcher starts the image four times: the first runs (it waits for
+ * it and checks its 0x5A); the other three are refused with -EACCES (-13).
+ * Exit 0x58; anything unexpected exits 0xE8.
+ */
+.set WRAITH_SMOKE_IMAGE_VA, 0x700000003000
+
+.balign 16
+.global starstruck_wraith_smoke_service_start
+.global starstruck_wraith_smoke_service_end
+.type starstruck_wraith_smoke_service_start, @object
+starstruck_wraith_smoke_service_start:
+    subq $96, %rsp
+    movl $0x10001, %r12d
+    xorl %r13d, %r13d
+.Lservice_next:
+    /* channel_receive(handle, rsp + 16, 64): sleeps until a question comes. */
+    movl $7, %eax
+    movq %r12, %rdi
+    leaq 16(%rsp), %rsi
+    movl $64, %edx
+    xorl %r10d, %r10d
+    int $0x80
+    cmpq $64, %rax
+    jne .Lservice_failed
+    /* Version 1, kind 1 (a program start). */
+    cmpl $0x00010001, 16(%rsp)
+    jne .Lservice_failed
+    incl %r13d
+    cmpl $3, %r13d
+    je .Lservice_next
+    cmpl $4, %r13d
+    je .Lservice_done
+    /* The answer: version 1, kind 0x100, the question's sequence, 1 or 2. */
+    movl $0x01000001, 0(%rsp)
+    movl 20(%rsp), %eax
+    movl %eax, 4(%rsp)
+    movq %r13, 8(%rsp)
+    movl $6, %eax
+    movq %r12, %rdi
+    movq %rsp, %rsi
+    movl $16, %edx
+    int $0x80
+    testq %rax, %rax
+    jne .Lservice_failed
+    jmp .Lservice_next
+.Lservice_done:
+    movl $0, %eax
+    movl $0x57, %edi
+    int $0x80
+    ud2
+.Lservice_failed:
+    movl $0, %eax
+    movl $0xE7, %edi
+    int $0x80
+    ud2
+starstruck_wraith_smoke_service_end:
+.size starstruck_wraith_smoke_service_start, starstruck_wraith_smoke_service_end - starstruck_wraith_smoke_service_start
+
+.balign 16
+.global starstruck_wraith_smoke_launcher_start
+.global starstruck_wraith_smoke_launcher_end
+.type starstruck_wraith_smoke_launcher_start, @object
+starstruck_wraith_smoke_launcher_start:
+    subq $32, %rsp
+    /* spawn(image, size, no handles): allowed, so a process handle. */
+    movl $8, %eax
+    movabsq $WRAITH_SMOKE_IMAGE_VA, %rdi
+    movl $(.Lfirst_end - .Lfirst_elf), %esi
+    xorl %edx, %edx
+    xorl %r10d, %r10d
+    int $0x80
+    testq %rax, %rax
+    jle .Llauncher_failed
+    movq %rax, %r15
+    /* process_wait(child, rsp): it ran and ended with 0x5A. */
+    movl $9, %eax
+    movq %r15, %rdi
+    movq %rsp, %rsi
+    int $0x80
+    testq %rax, %rax
+    jne .Llauncher_failed
+    cmpq $0x5A, 0(%rsp)
+    jne .Llauncher_failed
+    movl $3, %eax
+    movq %r15, %rdi
+    int $0x80
+    testq %rax, %rax
+    jne .Llauncher_failed
+    /* Blocked, then no answer in time, then the service gone: -EACCES. */
+    movl $3, %r14d
+.Llauncher_refused:
+    movl $8, %eax
+    movabsq $WRAITH_SMOKE_IMAGE_VA, %rdi
+    movl $(.Lfirst_end - .Lfirst_elf), %esi
+    xorl %edx, %edx
+    xorl %r10d, %r10d
+    int $0x80
+    cmpq $-13, %rax
+    jne .Llauncher_failed
+    decl %r14d
+    jnz .Llauncher_refused
+    movl $0, %eax
+    movl $0x58, %edi
+    int $0x80
+    ud2
+.Llauncher_failed:
+    movl $0, %eax
+    movl $0xE8, %edi
+    int $0x80
+    ud2
+starstruck_wraith_smoke_launcher_end:
+.size starstruck_wraith_smoke_launcher_start, starstruck_wraith_smoke_launcher_end - starstruck_wraith_smoke_launcher_start
+
 .section .note.GNU-stack,"",@progbits

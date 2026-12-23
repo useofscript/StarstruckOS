@@ -10,6 +10,7 @@
 #include "syscall.h"
 #include "user_process.h"
 #include "user_process_state.h"
+#include "wraith_hooks.h"
 
 #define TEST_USER_CODE (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x1000ULL)
 #define TEST_USER_STACK (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x3000ULL)
@@ -282,6 +283,29 @@ int starstruck_x64_scheduler_wake(
     return 1;
 }
 
+/*
+ * Timed sleeps: the hook plays the other side while the caller sleeps; it
+ * returns non-zero when it woke the sleeper. Otherwise the clock jumps to
+ * the deadline.
+ */
+static volatile uint64_t fake_ticks;
+static unsigned timed_block_calls;
+static int (*timed_hook)(void);
+
+int starstruck_x64_scheduler_block_current_until(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t now_tick, uint64_t deadline_tick)
+{
+    assert(scheduler == &test_scheduler && deadline_tick != 0U);
+    ++timed_block_calls;
+    if (deadline_tick <= now_tick)
+        return STARSTRUCK_X64_SLEEP_DEADLINE;
+    if (timed_hook != NULL && timed_hook())
+        return STARSTRUCK_X64_SLEEP_WOKEN;
+    fake_ticks = deadline_tick;
+    return STARSTRUCK_X64_SLEEP_DEADLINE;
+}
+
 /* Sleeping in process_wait: the kernel reaps the child meanwhile. */
 static void child_reaped_meanwhile(void)
 {
@@ -370,6 +394,11 @@ static void reset_fixture(void)
     watched_task = woken_task = 0U;
     block_hook = NULL;
     test_objects.scheduler = NULL;
+    test_objects.ticks = NULL;
+    memset(&test_objects.wraith, 0, sizeof(test_objects.wraith));
+    fake_ticks = 1000U;
+    timed_block_calls = 0U;
+    timed_hook = NULL;
     memset(test_objects.channel_waiters, 0, sizeof(test_objects.channel_waiters));
     last_process_object = 0U;
     wait_result = 0;
@@ -1276,6 +1305,135 @@ static void test_kernel_object_callbacks(void)
     assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
 }
 
+/* A stand-in WRAITH service on the other end of the kernel's channel. */
+static uint32_t service_end;
+static uint8_t service_answer;
+static int32_t service_sequence_shift;
+static uint32_t service_questions;
+
+static int service_answers(void)
+{
+    uint8_t event[64], reply[16];
+    uint32_t length = 0U, sequence;
+    if (starstruck_rust_channel_receive(&test_channels, service_end, event,
+            sizeof(event), &length) != STARSTRUCK_CHANNEL_OK)
+        return 0;
+    ++service_questions;
+    assert(length == STARSTRUCK_WRAITH_EVENT_SIZE);
+    /* Version 1, a launch, a sequence, about a new process from this one. */
+    assert(event[0] == 1U && event[1] == 0U);
+    assert(event[2] == STARSTRUCK_WRAITH_EVENT_LAUNCH && event[3] == 0U);
+    memcpy(&sequence, event + 4, 4);
+    assert(sequence != 0U);
+    assert(event[24] == STARSTRUCK_WRAITH_ORIGIN_UNKNOWN);
+    assert(event[28] == TEST_TASK_ID && event[29] == 0U);
+    assert(event[48] == 64U && event[49] == 0U);
+    if (service_answer == 0U)
+        return 0;
+    sequence = (uint32_t)((int32_t)sequence + service_sequence_shift);
+    memset(reply, 0, sizeof(reply));
+    reply[0] = 1U;
+    reply[3] = 1U;
+    memcpy(reply + 4, &sequence, 4);
+    reply[8] = service_answer;
+    assert(starstruck_rust_channel_send(&test_channels, service_end, reply,
+        sizeof(reply)) == STARSTRUCK_CHANNEL_OK);
+    return 1;
+}
+
+static void test_spawn_asks_wraith_first(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    struct starstruck_x64_wraith_monitor *monitor = &test_objects.wraith;
+    reset_fixture();
+    spawn_calls = 0U;
+    spawn_result = 0;
+    test_objects.scheduler = &test_scheduler;
+    test_objects.ticks = &fake_ticks;
+    service_answer = 0U;
+    service_sequence_shift = 0;
+    service_questions = 0U;
+
+    /* No service since boot: programs start without a question. */
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) > 0);
+    assert(spawn_calls == 1U && monitor->asked == 0U && timed_block_calls == 0U);
+
+    assert(starstruck_x64_wraith_register(&test_objects, &service_end) == 0);
+    assert(service_end != 0U && monitor->armed == 1U &&
+        monitor->timeout_ticks == STARSTRUCK_WRAITH_ANSWER_TIMEOUT_TICKS);
+    {
+        uint32_t second = 0U;
+        assert(starstruck_x64_wraith_register(&test_objects, &second) == -16);
+        assert(second == 0U);
+    }
+
+    /* Allowed: it starts. */
+    timed_hook = service_answers;
+    service_answer = STARSTRUCK_WRAITH_ANSWER_ALLOW;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) > 0);
+    assert(spawn_calls == 2U && service_questions == 1U);
+    assert(monitor->asked == 1U && monitor->answered == 1U);
+    assert(monitor->pending_sequence == 0U);
+
+    /* Blocked: -EACCES, and the spawner is never called. */
+    service_answer = STARSTRUCK_WRAITH_ANSWER_BLOCK;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -13);
+    assert(spawn_calls == 2U && monitor->answered == 2U);
+
+    /*
+     * An answer to another question is dropped and the wait goes on; with
+     * nothing more, the deadline (2 s) ends it. Unknown origin, service
+     * registered: not started.
+     */
+    service_answer = STARSTRUCK_WRAITH_ANSWER_ALLOW;
+    service_sequence_shift = 1;
+    timed_block_calls = 0U;
+    fake_ticks = 5000U;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -13);
+    assert(timed_block_calls == 2U && fake_ticks == 5000U + 200U);
+    assert(monitor->unanswered == 1U && monitor->pending_sequence == 0U);
+    service_sequence_shift = 0;
+
+    /* A malformed answer counts as none. */
+    service_answer = 3U;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -13);
+    assert(monitor->unanswered == 2U && spawn_calls == 2U);
+
+    /* A late answer left waiting is dropped before the next question. */
+    service_answer = STARSTRUCK_WRAITH_ANSWER_BLOCK;
+    timed_hook = NULL;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -13);
+    assert(service_answers() == 1);
+    service_answer = STARSTRUCK_WRAITH_ANSWER_ALLOW;
+    timed_hook = service_answers;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) > 0);
+    assert(spawn_calls == 3U);
+
+    /* Without a clock nothing waits: no answer. */
+    test_objects.ticks = NULL;
+    timed_block_calls = 0U;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -13);
+    assert(timed_block_calls == 0U);
+    test_objects.ticks = &fake_ticks;
+    assert(service_answers() == 1);
+
+    /* The service gone: no wait at all, and still not started. */
+    assert(starstruck_rust_channel_release(&test_channels, service_end) ==
+        STARSTRUCK_CHANNEL_OK);
+    timed_block_calls = 0U;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -13);
+    assert(timed_block_calls == 0U && monitor->service_gone == 1U);
+    assert(spawn_calls == 3U);
+
+    /* Reset (the boot self-test's clean-up): unarmed again, so it starts. */
+    starstruck_x64_wraith_reset(&test_objects);
+    assert(monitor->armed == 0U && monitor->kernel_endpoint == 0U);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) > 0);
+    assert(spawn_calls == 4U);
+    timed_hook = NULL;
+}
+
 int main(void)
 {
     test_successful_stdout_and_stderr();
@@ -1294,6 +1452,7 @@ int main(void)
     test_channel_create_failures_leave_nothing_behind();
     test_kernel_object_callbacks();
     test_spawn_checks_arguments_then_calls_the_spawner();
+    test_spawn_asks_wraith_first();
     test_process_wait_returns_the_childs_status();
     test_channel_receive_sleeps_until_a_message();
     test_process_kill_needs_the_kill_right();
