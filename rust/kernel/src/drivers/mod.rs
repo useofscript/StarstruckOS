@@ -13,7 +13,8 @@
 //! QEMU test run sets to turn on the boot self-checks. `xhci` finds USB xHCI
 //! host controllers, `xhci_controller` starts them, `usb_device` finds out
 //! what is plugged in, `usb_hid` turns keyboard and mouse reports into
-//! scancodes and mouse events, and `usb_host` ties it together for the
+//! scancodes and mouse events, `usb_storage` reads one sector of a USB
+//! stick in live mode, and `usb_host` ties it together for the
 //! kernel (`docs/architecture/usb.md`). `boot_medium` is live mode's
 //! shared state: which drive the live session started from, whether it
 //! was pulled out, and whether disks may be written
@@ -36,6 +37,7 @@ pub mod qemu_fw_cfg;
 pub mod usb_device;
 pub mod usb_hid;
 pub mod usb_host;
+pub mod usb_storage;
 pub mod xhci;
 pub mod xhci_controller;
 #[cfg(test)]

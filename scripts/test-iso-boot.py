@@ -9,10 +9,12 @@
 3. Checks that the image file did not change (both drives are read-only, so
    nothing can be saved to the disc or stick).
 4. Prints the image size and how much RAM the live boot uses.
-5. Checks the live-mode RAM wipe: one boot leaves known marker bytes in
+5. Pulls the boot medium out while the live desktop runs (unplugs the USB
+   stick) and checks the drivers tell the kernel (stage L4).
+6. Checks the live-mode RAM wipe: one boot leaves known marker bytes in
    RAM and reads guest RAM to prove the check can see them; a second boot
    leaves the same markers, shuts down, and guest RAM must not hold them.
-6. Checks that live mode writes to no disk (stage L3): boots from a stick
+7. Checks that live mode writes to no disk (stage L3): boots from a stick
    that QEMU lets the guest write, with a writable test disk and a saved-work
    disk attached as virtio disks. The kernel asks to write the test disk on
    purpose, and the storage code must refuse; afterwards not one byte of the
@@ -95,6 +97,14 @@ LIVE_DISK_FORBIDDEN = (
 WRITABLE_SCRATCH_SIGNATURE = b"STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK"
 USER_DATA_SIGNATURE = b"STARSTRUCK USER DATA DISK"
 LIVE_DISK_BYTES = 8 * 1048576
+# Stage L4: how each boot medium is pulled out (QEMU monitor command) and the
+# kernel lines that show the driver found it and saw it go.
+REMOVALS = {
+    "usb": ("device_del stickdev",
+            "STARSTRUCKOS: live mode: boot medium is the USB stick on port",
+            "STARSTRUCKOS: live mode: boot medium removed: USB stick on port"),
+}
+REMOVAL_TIMEOUT_SECONDS = 60
 READY_RE = re.compile(r"STARSTRUCKOS: live mode: memory wipe ready; reserved KiB: (\d+); reaches GiB: (\d+)")
 
 
@@ -166,7 +176,7 @@ SECURE_BOOT_MARKERS = (
 )
 
 
-def boot_command(kind, ovmf_code, vars_path, iso, debug_log, disks=()):
+def boot_command(kind, ovmf_code, vars_path, iso, debug_log, monitor, disks=()):
     command = ["qemu-system-x86_64", "-cpu", "max", "-m", str(MEMORY_MIB)]
     if SECURE_BOOT:
         command += [
@@ -190,7 +200,7 @@ def boot_command(kind, ovmf_code, vars_path, iso, debug_log, disks=()):
         command += [
             "-device", "qemu-xhci,id=xhci",
             "-drive", f"if=none,id=stick,format=raw,readonly=on,file={iso}",
-            "-device", "usb-storage,bus=xhci.0,drive=stick",
+            "-device", "usb-storage,bus=xhci.0,drive=stick,id=stickdev",
         ]
     else:
         # "disks": the stick is writable here, so only the OS can keep it unchanged.
@@ -205,7 +215,7 @@ def boot_command(kind, ovmf_code, vars_path, iso, debug_log, disks=()):
             "-device", f"virtio-blk-pci,drive=vblk{index},disable-legacy=on",
         ]
     command += [
-        "-display", "none", "-serial", "none", "-monitor", "none",
+        "-display", "none", "-serial", "none", "-monitor", f"unix:{monitor},server=on,wait=off",
         "-debugcon", f"file:{debug_log}", "-global", "isa-debugcon.iobase=0xe9",
         "-no-reboot", "-no-shutdown",
     ]
@@ -215,9 +225,12 @@ def boot_command(kind, ovmf_code, vars_path, iso, debug_log, disks=()):
 def boot(kind, ovmf_code, ovmf_vars, iso, log_dir, disks=()):
     debug_log = log_dir / f"live-{kind}.log"
     vars_path = log_dir / f"live-{kind}-vars.fd"
+    monitor = log_dir / f"live-{kind}.sock"
     debug_log.unlink(missing_ok=True)
+    monitor.unlink(missing_ok=True)
     shutil.copyfile(ovmf_vars, vars_path)
-    command = boot_command(kind, ovmf_code, vars_path, iso, debug_log, disks)
+    command = boot_command(kind, ovmf_code, vars_path, iso, debug_log, monitor, disks)
+    removal_seconds = None
     print(f"{kind}: " + " ".join(command), flush=True)
 
     started = time.monotonic()
@@ -238,6 +251,8 @@ def boot(kind, ovmf_code, ovmf_vars, iso, log_dir, disks=()):
                     raise RuntimeError(f"{kind}: no idle desktop within {WALL_TIMEOUT_SECONDS} s. "
                                        f"Debug log:\n{text}")
                 time.sleep(0.2)
+            if kind in REMOVALS:
+                removal_seconds = pull_boot_medium(kind, monitor, debug_log, process)
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -248,6 +263,7 @@ def boot(kind, ovmf_code, ovmf_vars, iso, log_dir, disks=()):
                     process.wait()
     seconds = time.monotonic() - started
     vars_path.unlink(missing_ok=True)
+    monitor.unlink(missing_ok=True)
 
     text = debug_log.read_text(errors="replace")
     required = REQUIRED_MARKERS + (SECURE_BOOT_MARKERS if SECURE_BOOT else ())
@@ -266,11 +282,42 @@ def boot(kind, ovmf_code, ovmf_vars, iso, log_dir, disks=()):
         raise RuntimeError(f"{kind}: idle memory line is missing or malformed")
     usable, free, in_use, allocated, heap, image, stack, metadata = (int(v) for v in memory.groups())
     kernel_bytes = image + stack + metadata + allocated * 4096
-    return {
+    result = {
         "kernel_ram_kib": -(-kernel_bytes // 1024),
         "unavailable_ram_kib": MEMORY_MIB * 1024 - free * 4,
         "host_seconds_to_idle_desktop": round(seconds, 1),
     }
+    if removal_seconds is not None:
+        result["removal_noticed_host_seconds"] = round(removal_seconds, 1)
+    return result
+
+
+def pull_boot_medium(kind, monitor, debug_log, process):
+    """Stage L4: the driver must have claimed the boot medium; pull it out
+    through the QEMU monitor and wait until the kernel logs the removal."""
+    command, found, removed = REMOVALS[kind]
+    text = debug_log.read_text(errors="replace")
+    if found not in text:
+        raise RuntimeError(f"{kind}: the driver did not recognise the boot medium ({found!r} "
+                           f"missing). Debug log:\n{text}")
+    if removed in text:
+        raise RuntimeError(f"{kind}: removal reported before anything was removed. Debug log:\n{text}")
+    print(f"{kind}: pulling the boot medium out: {command}", flush=True)
+    monitor_command(monitor, command)
+    pulled = time.monotonic()
+    while time.monotonic() - pulled < REMOVAL_TIMEOUT_SECONDS:
+        text = debug_log.read_text(errors="replace")
+        if removed in text:
+            return time.monotonic() - pulled
+        for marker in FAILURE_MARKERS:
+            if marker in text:
+                raise RuntimeError(f"{kind}: failed after the boot medium was pulled ({marker!r}). "
+                                   f"Debug log:\n{text}")
+        if process.poll() is not None:
+            raise RuntimeError(f"{kind}: QEMU exited after the boot medium was pulled. Debug log:\n{text}")
+        time.sleep(0.2)
+    raise RuntimeError(f"{kind}: no {removed!r} within {REMOVAL_TIMEOUT_SECONDS} s of pulling the "
+                       f"boot medium. Debug log:\n{text}")
 
 
 def monitor_command(path, command, timeout=120):
@@ -511,6 +558,9 @@ def main():
         r = results[kind]
         lines.append(f"- {label}: idle desktop reached; kernel RAM {r['kernel_ram_kib']} KiB; "
                      f"RAM not free for programs {r['unavailable_ram_kib']} KiB of {MEMORY_MIB} MiB")
+        if "removal_noticed_host_seconds" in r:
+            lines.append(f"  - Pulled out while running: the kernel was told after about "
+                         f"{r['removal_noticed_host_seconds']} s of CI host time")
     lines.append(f"- Live mode with a writable stick, a writable test disk and a saved-work disk: "
                  f"every write refused, no byte changed; kernel RAM {no_writes['kernel_ram_kib']} KiB")
     after = wipe["after"]

@@ -130,6 +130,15 @@ pub const DEVICE_RING_TRBS: u16 = 16;
 pub const INTERRUPT_RING_OFFSETS: [usize; 2] = [0x900, 0xA00];
 pub const REPORT_OFFSETS: [usize; 2] = [0xB00, 0xB40];
 pub const REPORT_BYTES: usize = 64;
+// A kept USB stick's device page instead (live mode, `usb_storage.rs`): the
+// two bulk rings where the interrupt rings would be, then the command
+// block, its status and a one-sector data buffer.
+pub const STORAGE_IN_RING_OFFSET: usize = 0x900;
+pub const STORAGE_OUT_RING_OFFSET: usize = 0xA00;
+pub const STORAGE_CBW_OFFSET: usize = 0xB00;
+pub const STORAGE_CSW_OFFSET: usize = 0xB40;
+pub const STORAGE_DATA_OFFSET: usize = 0xC00;
+pub const STORAGE_DATA_BYTES: usize = 0x400;
 
 /// Most device slots enabled. The table needs 8 bytes per slot plus one.
 pub const MAX_SLOTS: u8 = 8;

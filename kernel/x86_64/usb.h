@@ -19,6 +19,11 @@
  * put into boot protocol and each has one transfer waiting. The idle loop
  * calls starstruck_rust_usb_poll(), which turns finished transfers into
  * Set-1 scancodes and mouse events in the same queues the PS/2 drivers use.
+ *
+ * Live mode (rust/kernel/src/drivers/usb_storage.rs, docs/architecture/
+ * live-image.md): a USB stick holding the live image is kept too (read
+ * only: one sector is read to recognise it) and the poll watches its port;
+ * unplugging it is reported through boot_medium.h.
  */
 
 struct starstruck_keyboard;
@@ -136,7 +141,9 @@ struct starstruck_usb_report {
     uint8_t firmware_handoff;
     /* 1: the controller keeps running (bus mastering and registers stay on). */
     uint8_t running;
-    uint8_t reserved;
+    /* Live mode: root port of the USB stick holding the live image (the
+     * boot medium, watched for removal); 0 when none. */
+    uint8_t boot_stick_port;
     struct starstruck_usb_report_device devices[STARSTRUCK_USB_MAX_LISTED];
 };
 
@@ -154,7 +161,9 @@ struct starstruck_usb_poll_result {
      * and the last mouse move. */
     uint8_t last_key;
     uint8_t last_buttons;
-    uint16_t reserved;
+    /* 1 when this poll saw the live session's boot stick unplugged. */
+    uint8_t boot_stick_removed;
+    uint8_t reserved;
     int16_t last_dx;
     int16_t last_dy;
 };
