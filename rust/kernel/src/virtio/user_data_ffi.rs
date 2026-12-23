@@ -218,6 +218,9 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_user_data_write(
     capacity_out: *mut u64,
     detail_out: *mut u32,
 ) -> u32 {
+    if let Some(status) = super::ffi::refused_in_live_mode(detail_out) {
+        return status;
+    }
     let file = StoreFile::from_index(store);
     if result_out.is_null() || (data.is_null() && data_len != 0) || file.is_none() {
         if !detail_out.is_null() {
@@ -296,6 +299,9 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_user_data_recover(
     capacity_out: *mut u64,
     detail_out: *mut u32,
 ) -> u32 {
+    if let Some(status) = super::ffi::refused_in_live_mode(detail_out) {
+        return status;
+    }
     if result_out.is_null() || scratch.is_null() || scratch_len == 0 {
         if !detail_out.is_null() {
             // SAFETY: caller guarantees a non-null `detail_out` is writable.

@@ -823,6 +823,8 @@ $(BUILD)/kernel64.o: kernel/x86_64/program_spawn.h
 $(BUILD)/kernel64.o: kernel/x86_64/usb.h
 # WRAITH protected store header, listed apart to keep merges simple.
 $(BUILD)/kernel64.o: kernel/x86_64/wraith_store.h
+# Live mode for storage (docs/architecture/live-image.md, L3).
+$(BUILD)/kernel64.o: kernel/x86_64/storage_live.h
 $(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/live_welcome.h kernel/x86_64/rtc.h kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/calculator_app.h kernel/x86_64/notepad_app.h kernel/x86_64/terminal_app.h kernel/x86_64/explorer_app.h kernel/x86_64/audio_engine.h kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/sound_page.h kernel/x86_64/update_source.h kernel/x86_64/updates_page.h kernel/x86_64/security_source.h kernel/x86_64/security_page.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/user_data.h kernel/x86_64/user_data_disk.h kernel/x86_64/user_data_store.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h kernel/x86_64/hda_probe.h kernel/x86_64/device_list.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
 
@@ -902,7 +904,7 @@ $(BUILD)/kernel64-desktop-manager.o: kernel/x86_64/desktop_manager.c kernel/x86_
 
 $(BUILD)/kernel64-settings-app.o: kernel/x86_64/settings_app.c kernel/x86_64/settings_app.h kernel/x86_64/mascot.h kernel/x86_64/renderer2d.h kernel/x86_64/desktop_layout.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $(BUILD)/kernel64-settings-app-only.o
-	$(LD) -r $(BUILD)/kernel64-settings-app-only.o $(BUILD)/kernel64-setup-screen.o -o $@
+	$(LD) -r $(BUILD)/kernel64-settings-app-only.o $(BUILD)/kernel64-setup-screen.o $(BUILD)/kernel64-protection-page.o -o $@
 
 # Settings app (docs/architecture/builtin-apps.md): host tests. Added to
 # `test` with its own rule line so the shared target lists stay untouched.
@@ -935,6 +937,26 @@ test-x64-setup-screen: $(BUILD)/rust-kernel-host.a | $(BUILD)
 		kernel/tests/setup_screen_test.c $(BUILD)/rust-kernel-host.a $(RUST_HOST_GC_LDFLAGS) \
 		-o $(BUILD)/x64_setup_screen_test
 	$(BUILD)/x64_setup_screen_test
+
+# Settings > Protection, the Fyxa WRAITH protection settings
+# (docs/security/WRAITH_PROTECTIONS.md section 6). Linked into the Settings
+# app's object like the setup screens; its rules and texts come from
+# rust/wraith/src/settings.rs through rust/kernel/src/wraith_ffi.rs.
+$(BUILD)/kernel64-protection-page.o: kernel/x86_64/protection_page.c kernel/x86_64/protection_page.h kernel/x86_64/keyboard.h kernel/x86_64/renderer2d.h boot/include/boot_info.h | $(BUILD)
+	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
+$(BUILD)/kernel64.o: kernel/x86_64/protection_page.h
+$(BUILD)/kernel64-settings-app.o: $(BUILD)/kernel64-protection-page.o
+$(BUILD)/rust-kernel-host.a $(BUILD)/rust-xstate.a: rust/kernel/src/wraith_ffi.rs $(wildcard rust/wraith/src/*.rs) rust/wraith/Cargo.toml
+
+.PHONY: test-x64-protection-page
+test: test-x64-protection-page
+test-x64-protection-page: $(BUILD)/rust-kernel-host.a | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Werror -Ikernel/x86_64 -Iboot/include -Iboot/uefi \
+		kernel/x86_64/protection_page.c kernel/x86_64/renderer2d.c kernel/x86_64/mascot.c kernel/x86_64/mascot_art.c \
+		kernel/x86_64/explorer_paging.c kernel/x86_64/terminal_output.c kernel/x86_64/desktop_layout.c boot/uefi/framebuffer.c \
+		kernel/tests/protection_page_test.c $(BUILD)/rust-kernel-host.a $(RUST_HOST_GC_LDFLAGS) \
+		-o $(BUILD)/x64_protection_page_test
+	$(BUILD)/x64_protection_page_test
 
 $(BUILD)/kernel64-task-manager-app.o: kernel/x86_64/task_manager_app.c kernel/x86_64/task_manager_app.h kernel/x86_64/settings_app.h kernel/x86_64/desktop_manager.h kernel/x86_64/renderer2d.h kernel/x86_64/desktop_layout.h boot/include/boot_info.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@

@@ -12,3 +12,7 @@ name = "starstruck-kernel"
 path = "src/main.rs"
 test = false
 bench = false
+
+# Fyxa WRAITH pure logic, for the Settings > Protection page (wraith_ffi.rs).
+[dependencies]
+starstruck-wraith = { path = "../wraith" }

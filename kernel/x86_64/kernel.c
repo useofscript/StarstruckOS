@@ -44,10 +44,12 @@
 #include "updates_page.h"
 #include "security_source.h"
 #include "security_page.h"
+#include "protection_page.h"
 #include "shell.h"
 #include "vfs.h"
 #include "user_data.h"
 #include "user_data_disk.h"
+#include "storage_live.h"
 #include "user_data_store.h"
 #include "wraith_store.h"
 #include "explorer_paging.h"
@@ -207,6 +209,9 @@ static struct starstruck_updates_page starstruck_updates_page_state;
 static struct starstruck_security_placeholder starstruck_security_sample;
 static struct starstruck_security_backend starstruck_security_backend_state;
 static struct starstruck_security_page starstruck_security_page_state;
+/* Settings > Protection (Fyxa WRAITH). No password check is passed in:
+ * nothing keeps the owner's password yet, so nothing can be turned off. */
+static struct starstruck_protection_page starstruck_protection_page_state;
 static struct starstruck_renderer2d starstruck_desktop_renderer;
 /* RAM copy of the screen the desktop draws into before showing a frame. */
 static struct starstruck_renderer2d starstruck_desktop_back_renderer;
@@ -2086,6 +2091,12 @@ static void desktop_window_body(struct starstruck_desktop_rect *body)
         STARSTRUCK_DESKTOP_TITLEBAR_HEIGHT - STARSTRUCK_DESKTOP_WINDOW_FRAME : 0U;
 }
 
+/* Seconds since boot, for Fyxa WRAITH's timed pauses (the PIT runs at 100 Hz). */
+static uint64_t desktop_seconds(void)
+{
+    return starstruck_timer_ticks / 100U;
+}
+
 /* Settings: fill in the facts its System page shows, then draw it. */
 static void desktop_draw_settings(struct starstruck_renderer2d *target)
 {
@@ -2120,6 +2131,17 @@ static void desktop_draw_settings(struct starstruck_renderer2d *target)
             body.x + STARSTRUCK_SETTINGS_CONTENT_X, body.y,
             body.width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U,
             body.height, &starstruck_security_page_state);
+    if (starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_PROTECTION &&
+        body.width > (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X + 12U) {
+        (void)starstruck_protection_page_tick(&starstruck_protection_page_state,
+            desktop_seconds());
+        starstruck_protection_page_draw(target,
+            body.x + STARSTRUCK_SETTINGS_CONTENT_X, body.y,
+            body.width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U,
+            body.height,
+            starstruck_settings_accent_rgb(starstruck_settings_app.accent),
+            &starstruck_protection_page_state, desktop_seconds());
+    }
 }
 
 /* Read the update state again for Settings > Updates. */
@@ -3598,6 +3620,10 @@ static void desktop_pointer_event(
             changed = starstruck_settings_click(&starstruck_settings_app,
                 body.width, body.height,
                 state->x - body.x, state->y - body.y);
+            /* Leaving Protection drops an open warning: nothing changes. */
+            if (changed != 0 &&
+                starstruck_settings_app.page != STARSTRUCK_SETTINGS_PAGE_PROTECTION)
+                starstruck_protection_page_cancel(&starstruck_protection_page_state);
             if (starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SOUND) {
                 if (changed != 0)
                     desktop_sound_refresh();
@@ -3625,6 +3651,16 @@ static void desktop_pointer_event(
                         body.height,
                         state->x - body.x - STARSTRUCK_SETTINGS_CONTENT_X,
                         state->y - body.y);
+            } else if (starstruck_settings_app.page ==
+                       STARSTRUCK_SETTINGS_PAGE_PROTECTION) {
+                if (changed == 0 &&
+                    body.width > (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X + 12U)
+                    changed = starstruck_protection_page_click(
+                        &starstruck_protection_page_state,
+                        body.width - (uint32_t)STARSTRUCK_SETTINGS_CONTENT_X - 12U,
+                        body.height,
+                        state->x - body.x - STARSTRUCK_SETTINGS_CONTENT_X,
+                        state->y - body.y, desktop_seconds());
             } else if (starstruck_settings_app.page ==
                        STARSTRUCK_SETTINGS_PAGE_SECURITY) {
                 if (changed != 0)
@@ -4138,6 +4174,21 @@ static void desktop_keyboard_event(
                 (char)event->ascii);
         if (changed)
             desktop_add_damage(&layout->start_menu);
+        return;
+    }
+
+    /*
+     * Settings > Protection: while its warning, password step or message is
+     * open, it takes every key (Esc and Enter keep the protection on).
+     */
+    if (starstruck_desktop_manager_ready != 0U &&
+        starstruck_desktop_manager_state.window_visible != 0U &&
+        starstruck_desktop_manager_state.active_app == STARSTRUCK_DESKTOP_APP_SETTINGS &&
+        starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_PROTECTION &&
+        starstruck_protection_page_key(&starstruck_protection_page_state,
+            event->ascii, event->scancode, event->extended, event->modifiers,
+            desktop_seconds())) {
+        desktop_window_changed();
         return;
     }
 
@@ -5929,6 +5980,7 @@ static __attribute__((noreturn)) void start_desktop_session(
         starstruck_security_placeholder_init(&starstruck_security_sample,
             &starstruck_security_backend_state);
         starstruck_security_page_init(&starstruck_security_page_state);
+        starstruck_protection_page_init(&starstruck_protection_page_state);
         /* Read once so the taskbar speaker shows the volume from the start. */
         (void)starstruck_audio_menu_refresh(&starstruck_audio_menu_state,
             &starstruck_audio_backend_state);
@@ -7001,6 +7053,11 @@ static void write_virtio_blk_boot_file(
     if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_FILE_WRITE, 0, 0, &job,
             &capacity, &detail, &status))
         return;
+    if (status == STARSTRUCK_VIRTIO_BLK_LIVE_MODE) {
+        debug_write("STARSTRUCKOS: virtio-blk boot file write refused in live mode; "
+                    "nothing written\r\n");
+        return;
+    }
     if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
         report_virtio_blk_failure(job.target->label, status, detail);
         return;
@@ -7890,6 +7947,11 @@ static void exercise_virtio_blk_device(
     debug_write_u64(capacity);
     if (sector_starts_with(sector, STARSTRUCK_USER_DATA_SIGNATURE,
             sizeof(STARSTRUCK_USER_DATA_SIGNATURE) - 1U)) {
+        if (starstruck_live_mode()) {
+            /* Live mode mounts nothing for writing: not even for loading. */
+            debug_write("; user data disk left untouched in live mode; device reset\r\n");
+            return;
+        }
         debug_write("; user data disk signature verified; device reset\r\n");
         user_data_remember_disk(function, layout, sector);
         return;
@@ -7913,6 +7975,13 @@ static void exercise_virtio_blk_device(
     if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_SCRATCH_WRITE_CHECK, 0, 0, 0,
             &capacity, &detail, &status))
         return;
+    if (status == STARSTRUCK_VIRTIO_BLK_LIVE_MODE) {
+        /* Asked on purpose: the test disk proves Rust refuses on its own. */
+        debug_write("STARSTRUCKOS: virtio-blk scratch write refused in live mode; "
+                    "nothing written\r\n");
+        write_virtio_blk_boot_file(function, layout);
+        return;
+    }
     if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
         report_virtio_blk_failure("scratch write", status, detail);
         /* Still ask for the file write: Rust must refuse it on its own. */
@@ -8985,6 +9054,11 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     debug_write(starstruck_live_mode_on != 0U
         ? "STARSTRUCKOS: live mode on: started from the live disc entry\r\n"
         : "STARSTRUCKOS: live mode off\r\n");
+    /* Storage (L3): from here on no disk write or flush can reach a device. */
+    if (starstruck_live_mode_on != 0U) {
+        starstruck_rust_storage_enter_live_mode();
+        debug_write("STARSTRUCKOS: live mode: every disk write refused\r\n");
+    }
 
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();
