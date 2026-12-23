@@ -31,7 +31,9 @@ idle desktop; the image's SHA-256 must not change. CI prints the image size
 and the RAM numbers and keeps the ISO as a download for 14 days.
 
 Old PCs that only start in "Legacy BIOS" mode are not supported, and
-Secure Boot must be off until stage L5.
+Secure Boot must be off for an unsigned disc. A signed disc (L5, see
+`docs/security/LIVE_DISC_SIGNING.md`) also starts with Secure Boot on once
+the owner has added the StarstruckOS certificate to the PC's firmware.
 
 ## The first screen: try it or install it
 
@@ -248,7 +250,7 @@ only stop writes, never allow them.
 | L2 | Loader passes "live" to the kernel (boot information flag); kernel reports live mode (done) | Kernel core |
 | L3 | Live mode writes no disk: storage drivers refuse writes, RAM folder for files (done) | Storage |
 | L4 | Wipe RAM at shut down and restart (kernel half done); detect disc or stick removal, then wipe and power off | Kernel core (wipe), Drivers (removal) |
-| L5 | Signed boot manifest on the image; Secure Boot | Security and recovery |
+| L5 | Signed boot manifest on the image; Secure Boot (done: signing and checks by Security, disc build and Secure Boot boot test by Kernel core) | Security and recovery, Kernel core |
 | L6 | Opt-in encrypted saved work on a drive the person picks | Storage, Security and recovery |
 | L7 | Installer | Storage, Security and recovery, Desktop |
 

@@ -10,8 +10,16 @@ How to start it:
      it depends on the PC maker).
   3. Pick the entry that says UEFI and the disc or USB stick.
 
-You need a PC that starts in UEFI mode, with Secure Boot turned off for now.
-Old "Legacy BIOS" PCs are not supported.
+You need a PC that starts in UEFI mode. Old "Legacy BIOS" PCs are not
+supported.
+
+Secure Boot: a signed StarstruckOS disc has the file
+EFI/STARSTRUCK/keys/StarstruckOS-SecureBoot.cer. To start it with Secure
+Boot on, add that file once to your PC's allowed keys in its firmware setup
+(the Secure Boot page, an option like "Enroll key from file" or "Append
+db"). Don't pick anything that deletes or resets keys. Windows keeps
+working. Without that step, turn Secure Boot off to start the disc; it then
+shows UNVERIFIED if its files can't be checked.
 
 StarstruckOS is early, test-only software. It has only been tested in the
 QEMU virtual machine so far, not on real PCs.

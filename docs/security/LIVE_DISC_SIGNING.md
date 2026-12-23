@@ -119,25 +119,29 @@ certificate to its db with `virt-fw-vars` (package `python3-virt-firmware`,
 `-global driver=cfi.pflash01,property=secure,value=on`. CI uses the snakeoil
 variables instead, which already have a key enrolled.
 
-## What Kernel core needs to do (image build)
+## Image build (Kernel core, done December 23, 2026)
 
-These change how the disc is built, so they belong to Kernel core:
-
-1. `scripts/build-iso.sh` / `make iso`: take an optional `boot.manifest` and
-   put it at `EFI/STARSTRUCK/boot.manifest` in the boot partition, and take
-   the loader from `sign-live-boot.sh`'s output when a release signs it.
-2. Put the public Secure Boot certificate on the disc
-   (`EFI/STARSTRUCK/keys/StarstruckOS-SecureBoot.cer`) for the owner steps.
-3. Run `make test-iso` against a signed image once 1 is in, so both live
-   boots (DVD and USB) also pass with Secure Boot on.
-
-Until then, `make iso` builds an unsigned disc, and Secure Boot must stay
-off to start it (as live-image.md says).
+1. `make iso LIVE_SIGNED_DIR=<sign-live-boot.sh --out folder>
+   LIVE_SECURE_BOOT_CERT=<public certificate>` builds
+   `build/starstruckos-live-signed.iso` with the signed loader, the
+   manifest at `EFI/STARSTRUCK/boot.manifest` and the certificate, as DER,
+   at `EFI/STARSTRUCK/keys/StarstruckOS-SecureBoot.cer`. Sign the same
+   `build/uefi-test-kernel.elf` that goes on the disc. Plain `make iso`
+   still builds the unsigned disc.
+2. `scripts/build-iso.sh` refuses any input that holds a PEM private key,
+   checks the certificate is a real X.509 certificate, and checks the
+   finished image for a private key too.
+3. `make test-iso-secure-boot` (CI job "Live disc image") builds the disc
+   from the files `make test-live-secure-boot` signed, starts it with Secure
+   Boot on as a DVD and as a USB stick, checks both reach the desktop with
+   "boot signature verified", that the manifest, loader and certificate are
+   on the image, and that neither signing key is. The same job checks that
+   no private key is committed to the repository.
 
 ## Still to do
 
 - The release's own Secure Boot certificate (made on the release machine,
-  not in CI) and its file on the disc (Kernel core, item 2 above).
+  not in CI); `make iso LIVE_SECURE_BOOT_CERT=...` puts it on the disc.
 - Showing the owner steps where people will see them (the disc's
   README.TXT, the website), with a picture of a typical Secure Boot page.
 - Checking the manifest's security version against a stored minimum needs

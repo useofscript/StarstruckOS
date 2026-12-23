@@ -1739,14 +1739,50 @@ test-x64-mascot: | $(BUILD)
 # Live disc image: one hybrid .iso that starts in UEFI mode from a DVD-R or
 # from a USB stick written with dd. Live mode only for now; the installer
 # entry in its boot menu is a placeholder. See docs/architecture/live-image.md.
-ISO := $(BUILD)/starstruckos-live.iso
+#
+# A signed release (docs/security/LIVE_DISC_SIGNING.md) first runs
+# scripts/sign-live-boot.sh on build/uefi-test-kernel.elf and the loader,
+# then: make iso LIVE_SIGNED_DIR=<its --out folder>
+#                LIVE_SECURE_BOOT_CERT=<the PUBLIC Secure Boot certificate>
+# which builds build/starstruckos-live-signed.iso with the signed loader,
+# EFI/STARSTRUCK/boot.manifest and EFI/STARSTRUCK/keys/StarstruckOS-SecureBoot.cer.
+# Without them, make iso builds the unsigned disc as before.
+LIVE_SIGNED_DIR ?=
+LIVE_SECURE_BOOT_CERT ?=
+ISO := $(if $(LIVE_SIGNED_DIR),$(BUILD)/starstruckos-live-signed.iso,$(BUILD)/starstruckos-live.iso)
+ISO_LOADER := $(if $(LIVE_SIGNED_DIR),$(LIVE_SIGNED_DIR)/BOOTX64.EFI,$(BUILD)/BOOTX64.EFI)
+ISO_SIGN_ARGS := $(if $(LIVE_SIGNED_DIR),--manifest $(LIVE_SIGNED_DIR)/boot.manifest) \
+                 $(if $(LIVE_SECURE_BOOT_CERT),--secure-boot-cert $(LIVE_SECURE_BOOT_CERT))
 
-.PHONY: iso test-iso
+.PHONY: iso test-iso test-iso-secure-boot
 iso: $(ISO)
 
-$(ISO): $(BUILD)/BOOTX64.EFI $(BUILD)/uefi-test-kernel.elf boot/live/starstruck-live.conf boot/live/README.TXT scripts/build-iso.sh
-	sh scripts/build-iso.sh $(BUILD)/BOOTX64.EFI boot/live/starstruck-live.conf \
+$(ISO): $(ISO_LOADER) $(BUILD)/uefi-test-kernel.elf boot/live/starstruck-live.conf boot/live/README.TXT scripts/build-iso.sh
+	sh scripts/build-iso.sh $(ISO_SIGN_ARGS) $(ISO_LOADER) boot/live/starstruck-live.conf \
 		$(BUILD)/uefi-test-kernel.elf boot/live/README.TXT $@ $(BUILD)/iso-work
+
+# The live disc built signed, started with Secure Boot on as a DVD and as a
+# USB stick. Uses the loader and manifest that test-live-secure-boot signed
+# with throwaway keys and the OVMF test ("snakeoil") certificate, and checks
+# that the manifest and certificate are on the image and the signing keys
+# are not. This image is for the test only and is never published.
+LIVE_SB_CERT := /usr/share/ovmf/PkKek-1-snakeoil.pem
+LIVE_SB_ISO := $(BUILD)/starstruckos-live-sb-test.iso
+test-iso-secure-boot: test-live-secure-boot boot/live/starstruck-live.conf boot/live/README.TXT scripts/build-iso.sh
+	sh scripts/build-iso.sh --manifest $(LIVE_SB_TEST)/signed/boot.manifest \
+		--secure-boot-cert $(LIVE_SB_CERT) $(LIVE_SB_TEST)/signed/BOOTX64.EFI \
+		boot/live/starstruck-live.conf $(BUILD)/uefi-test-kernel.elf boot/live/README.TXT \
+		$(LIVE_SB_ISO) $(BUILD)/iso-sb-work
+	openssl x509 -in $(LIVE_SB_CERT) -outform DER -out $(LIVE_SB_TEST)/certificate.der
+	python3 -I scripts/test-iso-boot.py --secure-boot --iso $(LIVE_SB_ISO) \
+		--ovmf-code /usr/share/OVMF/OVMF_CODE_4M.secboot.fd \
+		--ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.snakeoil.fd \
+		--log-dir $(BUILD)/live-iso-secure-boot \
+		--expect-file $(LIVE_SB_TEST)/signed/boot.manifest \
+		--expect-file $(LIVE_SB_TEST)/signed/BOOTX64.EFI \
+		--expect-file $(LIVE_SB_TEST)/certificate.der \
+		--forbid-file $(LIVE_SB_TEST)/release.key \
+		--forbid-file $(LIVE_SB_TEST)/secure-boot-test.key
 
 # Boots the ISO under OVMF as a DVD drive and as a USB stick, with no other
 # disks, and checks it reaches the idle desktop without changing the image.
