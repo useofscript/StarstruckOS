@@ -7338,6 +7338,24 @@ static void user_data_test_report(void)
             debug_write(line);
             debug_write("\r\n");
         }
+        if (token != 0U) {
+            struct starstruck_wraith_quarantine_entry entries[4];
+            size_t count = 0U, n;
+
+            if (starstruck_wraith_quarantine_list(token, entries, 4U, &count) ==
+                STARSTRUCK_WRAITH_STORE_OK) {
+                for (n = 0U; n < count && n < 4U; ++n) {
+                    debug_write("STARSTRUCKOS: WRAITH quarantine item ");
+                    debug_write_u64(entries[n].item);
+                    debug_write(": ");
+                    debug_write(entries[n].path);
+                    debug_write("; ");
+                    debug_write_u64(entries[n].size);
+                    debug_write(entries[n].from_outside != 0U ? " bytes; from outside\r\n"
+                                                              : " bytes\r\n");
+                }
+            }
+        }
     }
 }
 
@@ -7783,6 +7801,273 @@ uint32_t starstruck_wraith_list_save(
     return wraith_store_write(updated);
 }
 
+/* ---- Quarantine (wraith_store.h). ---- */
+
+/* The checks every quarantine call starts with. */
+static uint32_t wraith_quarantine_ready(uint64_t token)
+{
+    if (!wraith_token_ok(token))
+        return STARSTRUCK_WRAITH_STORE_DENIED;
+    if (starstruck_user_data_state != STARSTRUCK_USER_DATA_ON)
+        return STARSTRUCK_WRAITH_STORE_NO_DISK;
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
+uint32_t starstruck_wraith_quarantine_add(
+    uint64_t token, const char *path, const uint8_t *record, size_t record_length,
+    uint32_t *item)
+{
+    const struct starstruck_vfs_node *node;
+    size_t stored = 0U, updated;
+    uint32_t result, number;
+    int slot;
+
+    result = wraith_quarantine_ready(token);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    if (path == 0 || item == 0 || (record == 0 && record_length != 0U) ||
+        record_length > STARSTRUCK_WRAITH_RECORD_MAX)
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    slot = starstruck_vfs_slot(&starstruck_vfs_state, path);
+    if (slot <= 0 || starstruck_vfs_state.nodes[slot].type != STARSTRUCK_VFS_FILE)
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    node = &starstruck_vfs_state.nodes[slot];
+    result = wraith_store_read(&stored);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    number = starstruck_wraith_quarantine_next_item(starstruck_user_data_buffer, stored);
+    updated = starstruck_wraith_quarantine_append(starstruck_user_data_buffer, stored,
+        sizeof(starstruck_user_data_buffer),
+        (node->flags & STARSTRUCK_VFS_FLAG_FROM_OUTSIDE) != 0U
+            ? STARSTRUCK_WRAITH_QUARANTINE_FROM_OUTSIDE : 0U,
+        node->id, path, record, record_length, (const uint8_t *)node->content, node->size);
+    if (updated == 0U)
+        return STARSTRUCK_WRAITH_STORE_FULL;
+    /* 1. The item is on the disk; until then the file stays where it is. */
+    result = wraith_store_write(updated);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    *item = number;
+    /* 2. Only now out of Files. If this save fails the file is in both
+     * places (the last save of Files still has it), never in neither. */
+    if (!starstruck_vfs_delete(&starstruck_vfs_state, path))
+        return STARSTRUCK_WRAITH_STORE_FAILED;
+    (void)user_data_save_now();
+    debug_write("STARSTRUCKOS: a file was moved to quarantine\r\n");
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
+uint32_t starstruck_wraith_quarantine_list(
+    uint64_t token, struct starstruck_wraith_quarantine_entry *entries, size_t capacity,
+    size_t *count)
+{
+    struct starstruck_wraith_quarantine_view view;
+    size_t stored = 0U, n = 0U, i;
+    uint32_t result;
+
+    if (!wraith_token_ok(token))
+        return STARSTRUCK_WRAITH_STORE_DENIED;
+    if (count == 0 || (entries == 0 && capacity != 0U))
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    result = wraith_store_read(&stored);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    while (starstruck_wraith_quarantine_at(starstruck_user_data_buffer, stored, n, &view)) {
+        if (n < capacity) {
+            struct starstruck_wraith_quarantine_entry *entry = &entries[n];
+
+            entry->item = view.item;
+            entry->file_id = view.file_id;
+            entry->size = (uint16_t)view.size;
+            entry->record_length = (uint16_t)view.record_length;
+            entry->from_outside =
+                (view.flags & STARSTRUCK_WRAITH_QUARANTINE_FROM_OUTSIDE) != 0U ? 1U : 0U;
+            for (i = 0U; i < view.path_length; ++i)
+                entry->path[i] = (char)view.path[i];
+            entry->path[view.path_length] = '\0';
+        }
+        ++n;
+    }
+    *count = n;
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
+/* Read the store and find `item` in it. */
+static uint32_t wraith_quarantine_find(
+    uint64_t token, uint32_t item, size_t *stored, struct starstruck_wraith_quarantine_view *view)
+{
+    uint32_t result;
+
+    if (!wraith_token_ok(token))
+        return STARSTRUCK_WRAITH_STORE_DENIED;
+    result = wraith_store_read(stored);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    if (!starstruck_wraith_quarantine_find(starstruck_user_data_buffer, *stored, item, view))
+        return STARSTRUCK_WRAITH_STORE_NOTHING_SAVED;
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
+uint32_t starstruck_wraith_quarantine_record(
+    uint64_t token, uint32_t item, uint8_t *record, size_t capacity, size_t *length)
+{
+    struct starstruck_wraith_quarantine_view view;
+    size_t stored = 0U, i;
+    uint32_t result;
+
+    if (length == 0 || (record == 0 && capacity != 0U))
+        return wraith_token_ok(token) ? STARSTRUCK_WRAITH_STORE_INVALID
+                                      : STARSTRUCK_WRAITH_STORE_DENIED;
+    result = wraith_quarantine_find(token, item, &stored, &view);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    *length = view.record_length;
+    if (view.record_length > capacity)
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    for (i = 0U; i < view.record_length; ++i)
+        record[i] = view.record[i];
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
+uint32_t starstruck_wraith_quarantine_read(
+    uint64_t token, uint32_t item, uint8_t *bytes, size_t capacity, size_t *length)
+{
+    struct starstruck_wraith_quarantine_view view;
+    size_t stored = 0U, i;
+    uint32_t result;
+
+    if (length == 0 || (bytes == 0 && capacity != 0U))
+        return wraith_token_ok(token) ? STARSTRUCK_WRAITH_STORE_INVALID
+                                      : STARSTRUCK_WRAITH_STORE_DENIED;
+    result = wraith_quarantine_find(token, item, &stored, &view);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    *length = view.size;
+    if (view.size > capacity)
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    for (i = 0U; i < view.size; ++i)
+        bytes[i] = view.masked[i];
+    starstruck_wraith_mask(bytes, view.size, 0U);
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
+/* Remove `item` from the store on the disk. */
+static uint32_t wraith_quarantine_remove(uint32_t item)
+{
+    size_t stored = 0U, updated;
+    uint32_t result = wraith_store_read(&stored);
+
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    updated = starstruck_wraith_store_remove(starstruck_user_data_buffer, stored,
+        STARSTRUCK_WRAITH_SECTION_QUARANTINE, item);
+    if (updated == 0U)
+        return STARSTRUCK_WRAITH_STORE_FAILED;
+    if (updated == stored)
+        return STARSTRUCK_WRAITH_STORE_NOTHING_SAVED;
+    return wraith_store_write(updated);
+}
+
+uint32_t starstruck_wraith_quarantine_delete(uint64_t token, uint32_t item)
+{
+    uint32_t result = wraith_quarantine_ready(token);
+
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    result = wraith_quarantine_remove(item);
+    if (result == STARSTRUCK_WRAITH_STORE_OK)
+        debug_write("STARSTRUCKOS: a quarantined file was deleted\r\n");
+    return result;
+}
+
+uint32_t starstruck_wraith_quarantine_restore(
+    uint64_t token, uint32_t item, char *restored, size_t capacity)
+{
+    struct starstruck_wraith_quarantine_view view;
+    char parent[STARSTRUCK_VFS_PATH_CAPACITY];
+    char name[STARSTRUCK_VFS_NAME_CAPACITY];
+    size_t stored = 0U, i, cut = 0U, name_length, parent_length;
+    uint8_t *bytes;
+    uint32_t result, attempt;
+    int folder;
+
+    result = wraith_quarantine_ready(token);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    if (restored == 0 || capacity < STARSTRUCK_VFS_PATH_CAPACITY)
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    result = wraith_quarantine_find(token, item, &stored, &view);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    /* Split the original path into its folder and name. */
+    for (i = 0U; i < view.path_length; ++i)
+        cut = view.path[i] == '/' ? i : cut;
+    name_length = view.path_length - cut - 1U;
+    if (name_length == 0U || name_length >= STARSTRUCK_VFS_NAME_CAPACITY)
+        return STARSTRUCK_WRAITH_STORE_DAMAGED;
+    for (i = 0U; i < name_length; ++i)
+        name[i] = (char)view.path[cut + 1U + i];
+    name[name_length] = '\0';
+    parent_length = cut == 0U ? 1U : cut;
+    for (i = 0U; i < parent_length; ++i)
+        parent[i] = (char)view.path[i];
+    parent[parent_length] = '\0';
+    folder = starstruck_vfs_slot(&starstruck_vfs_state, parent);
+    if (folder < 0 || starstruck_vfs_state.nodes[folder].type != STARSTRUCK_VFS_DIRECTORY) {
+        parent[0] = '/'; parent[1] = 'h'; parent[2] = 'o'; parent[3] = 'm'; parent[4] = 'e';
+        parent[5] = '\0';
+        parent_length = 5U;
+    }
+    /* The original name, or the name with ~1 to ~9 if it is taken. */
+    for (attempt = 0U; attempt < 10U; ++attempt) {
+        if (attempt != 0U) {
+            size_t keep = name_length;
+
+            if (keep > STARSTRUCK_VFS_NAME_CAPACITY - 3U)
+                keep = STARSTRUCK_VFS_NAME_CAPACITY - 3U;
+            name[keep] = '~';
+            name[keep + 1U] = (char)('0' + attempt);
+            name[keep + 2U] = '\0';
+        }
+        if (starstruck_vfs_create_file(&starstruck_vfs_state, parent, name))
+            break;
+    }
+    if (attempt == 10U)
+        return STARSTRUCK_WRAITH_STORE_FULL;
+    /* The restored path. */
+    for (i = 0U; i < parent_length; ++i)
+        restored[i] = parent[i];
+    if (parent_length > 1U)
+        restored[i++] = '/';
+    {
+        size_t j;
+        for (j = 0U; name[j] != '\0' && i + 1U < STARSTRUCK_VFS_PATH_CAPACITY; ++j)
+            restored[i++] = name[j];
+    }
+    restored[i] = '\0';
+    /* The bytes, unmasked in the buffer they sit in (it is read again below). */
+    bytes = starstruck_user_data_buffer + (view.masked - starstruck_user_data_buffer);
+    starstruck_wraith_mask(bytes, view.size, 0U);
+    if (!starstruck_vfs_write_file(&starstruck_vfs_state, restored, (const char *)bytes,
+            view.size) ||
+        ((view.flags & STARSTRUCK_WRAITH_QUARANTINE_FROM_OUTSIDE) != 0U &&
+         !starstruck_vfs_mark_from_outside(&starstruck_vfs_state, restored))) {
+        (void)starstruck_vfs_delete(&starstruck_vfs_state, restored);
+        return STARSTRUCK_WRAITH_STORE_FAILED;
+    }
+    /* 1. Files is saved with the file back; until then the item stays. */
+    if (!user_data_save_now()) {
+        (void)starstruck_vfs_delete(&starstruck_vfs_state, restored);
+        return STARSTRUCK_WRAITH_STORE_FAILED;
+    }
+    /* 2. Only now out of quarantine. */
+    result = wraith_quarantine_remove(item);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return STARSTRUCK_WRAITH_STORE_FAILED;
+    debug_write("STARSTRUCKOS: a quarantined file was restored\r\n");
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
 uint32_t starstruck_wraith_downloads_next(uint64_t token, struct starstruck_vfs_notice *notice)
 {
     if (!wraith_token_ok(token))
@@ -7927,6 +8212,51 @@ static void user_data_test_save(void)
                 return;
             }
             debug_write("STARSTRUCKOS: user data test read a Downloads notice\r\n");
+        }
+        /* Quarantine: move two downloads in, check what is kept, restore one
+         * and leave the other for the report run to list. */
+        {
+            static const uint8_t record[4] = { 'S', 'S', 'W', 'Q' };
+            struct starstruck_wraith_quarantine_entry entries[4];
+            uint8_t bytes[16];
+            char restored[STARSTRUCK_VFS_PATH_CAPACITY];
+            uint32_t first = 0U, second = 0U;
+            size_t count = 0U, length = 0U;
+
+            if (!starstruck_vfs_create_file(&starstruck_vfs_state, STARSTRUCK_VFS_DOWNLOADS_PATH,
+                    "bad.exe") ||
+                !starstruck_vfs_write_file(&starstruck_vfs_state, "/home/Downloads/bad.exe",
+                    "EVIL", 4U) ||
+                !starstruck_vfs_create_file(&starstruck_vfs_state, STARSTRUCK_VFS_DOWNLOADS_PATH,
+                    "worse.exe") ||
+                !starstruck_vfs_write_file(&starstruck_vfs_state, "/home/Downloads/worse.exe",
+                    "WORSE", 5U) ||
+                starstruck_wraith_quarantine_add(token ^ 1U, "/home/Downloads/bad.exe", record,
+                    sizeof(record), &first) != STARSTRUCK_WRAITH_STORE_DENIED ||
+                starstruck_wraith_quarantine_add(token, "/home/Downloads/bad.exe", record,
+                    sizeof(record), &first) != STARSTRUCK_WRAITH_STORE_OK ||
+                starstruck_wraith_quarantine_add(token, "/home/Downloads/worse.exe", 0, 0U,
+                    &second) != STARSTRUCK_WRAITH_STORE_OK ||
+                starstruck_vfs_slot(&starstruck_vfs_state, "/home/Downloads/bad.exe") >= 0 ||
+                starstruck_wraith_quarantine_list(token, entries, 4U, &count) !=
+                    STARSTRUCK_WRAITH_STORE_OK || count != 2U ||
+                entries[0].item != first || entries[0].from_outside != 1U ||
+                entries[0].size != 4U || entries[0].record_length != sizeof(record) ||
+                starstruck_wraith_quarantine_read(token, first, bytes, sizeof(bytes), &length) !=
+                    STARSTRUCK_WRAITH_STORE_OK || length != 4U || bytes[0] != 'E' ||
+                bytes[3] != 'L' ||
+                starstruck_wraith_quarantine_record(token, first, bytes, sizeof(bytes),
+                    &length) != STARSTRUCK_WRAITH_STORE_OK || length != sizeof(record) ||
+                bytes[3] != 'Q' ||
+                starstruck_wraith_quarantine_restore(token, second, restored,
+                    sizeof(restored)) != STARSTRUCK_WRAITH_STORE_OK ||
+                starstruck_vfs_slot(&starstruck_vfs_state, "/home/Downloads/worse.exe") <= 0 ||
+                starstruck_wraith_quarantine_list(token, entries, 4U, &count) !=
+                    STARSTRUCK_WRAITH_STORE_OK || count != 1U) {
+                debug_write("STARSTRUCKOS: user data test could not use quarantine\r\n");
+                return;
+            }
+            debug_write("STARSTRUCKOS: user data test quarantined two files and restored one\r\n");
         }
     }
     /* Then setup's own save, as when the owner presses Finish. */

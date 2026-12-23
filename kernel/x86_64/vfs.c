@@ -545,3 +545,8 @@ int starstruck_vfs_ensure_downloads(struct starstruck_vfs *fs)
     return starstruck_vfs_create_directory(fs, STARSTRUCK_VFS_DOWNLOADS_PARENT,
         STARSTRUCK_VFS_DOWNLOADS_NAME);
 }
+
+int starstruck_vfs_slot(const struct starstruck_vfs *fs, const char *path)
+{
+    return resolve_path(fs, path);
+}
