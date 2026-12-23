@@ -55,6 +55,7 @@ REQUIRED_MARKERS = (
     "STARSTRUCKOS: x86_64 entry reached",
     "STARSTRUCKOS: live mode on: started from the live disc entry",
     "STARSTRUCKOS: live mode: memory wipe ready",
+    "STARSTRUCKOS: live mode: first-boot setup skipped; it runs after installing",
     "STARSTRUCKOS: desktop back buffer ready",
 )
 FAILURE_MARKERS = ("STARSTRUCKOS: PANIC", "halted after exception", "halting safely",

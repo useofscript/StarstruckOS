@@ -3344,6 +3344,14 @@ static int setup_needed_at_boot(void)
     char display[STARSTRUCK_USER_DATA_DISPLAY_NAME_MAX + 1U];
     uint32_t has_account, decision;
 
+    /* Started from the live disc's "Try it now": setup belongs to an
+     * installed system, never to live mode, so nothing is read or saved for
+     * it here (docs/security/FIRST_BOOT_SETUP.md, "Live mode"). */
+    if (starstruck_live_mode()) {
+        debug_write("STARSTRUCKOS: live mode: first-boot setup skipped; it runs after installing\r\n");
+        return 0;
+    }
+
     setup_load_slots(&slots);
     has_account = starstruck_user_data_account_load(user, sizeof(user), display,
         sizeof(display)) == STARSTRUCK_USER_DATA_STORE_OK ? 1U : 0U;
