@@ -2,6 +2,7 @@
 #include <stdint.h>
 
 #include "live_mode.h"
+#include "live_welcome.h"
 #include "live_wipe.h"
 #include "boot_info.h"
 #include "memory_map.h"
@@ -188,6 +189,15 @@ static struct starstruck_update_backend starstruck_update_backend_state;
  */
 static struct starstruck_setup_state starstruck_setup_app;
 static uint8_t starstruck_setup_active;
+/*
+ * The live disc's first screen (live_welcome.h): which one is showing
+ * (STARSTRUCK_LIVE_SCREEN_*), the choice the keyboard has picked and the
+ * one under the pointer. Only a live boot ever shows it.
+ */
+static uint8_t starstruck_live_screen;
+static uint8_t starstruck_live_focus = STARSTRUCK_LIVE_CHOICE_TRY;
+static uint8_t starstruck_live_hover;
+static void desktop_live_choose(uint8_t choice);
 static struct starstruck_updates_page starstruck_updates_page_state;
 /*
  * Settings > Security. Until Security and recovery connect their service,
@@ -2337,6 +2347,15 @@ static void desktop_draw_app_window(struct starstruck_renderer2d *target,
 
 static void desktop_draw_scene(struct starstruck_renderer2d *target)
 {
+    if (starstruck_live_screen == STARSTRUCK_LIVE_SCREEN_WELCOME) {
+        starstruck_renderer2d_live_welcome(target, starstruck_live_focus,
+            starstruck_live_hover);
+        return;
+    }
+    if (starstruck_live_screen == STARSTRUCK_LIVE_SCREEN_INSTALL) {
+        starstruck_renderer2d_live_install(target, starstruck_live_hover);
+        return;
+    }
     if (starstruck_setup_active != 0U) {
         starstruck_setup_draw(target, &starstruck_setup_app);
         return;
@@ -2421,6 +2440,9 @@ static void desktop_draw_scene(struct starstruck_renderer2d *target)
         &starstruck_desktop_layout_state,
         desktop_hover_dock_slot(starstruck_desktop_hover));
     desktop_draw_notice(target);
+    /* Running live: say so the whole time, over everything. */
+    if (starstruck_live_mode())
+        starstruck_renderer2d_live_badge(target, &starstruck_desktop_layout_state);
 }
 
 static void desktop_redraw(void)
@@ -3488,6 +3510,29 @@ static void desktop_pointer_event(
     int changed = 0;
     (void)context;
 
+    /* The live disc's first screen: light the tile under the pointer,
+     * and a press on one chooses it. */
+    if (starstruck_live_screen != STARSTRUCK_LIVE_SCREEN_NONE) {
+        uint8_t under = (uint8_t)starstruck_live_choice_at(
+            starstruck_desktop_renderer.info->width,
+            starstruck_desktop_renderer.info->height, starstruck_live_screen,
+            state->x, state->y);
+        if ((event->changed_buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+            (event->buttons & STARSTRUCK_MOUSE_BUTTON_LEFT) != 0U &&
+            under != STARSTRUCK_LIVE_CHOICE_NONE) {
+            desktop_live_choose(under);
+            return;
+        }
+        if (under != starstruck_live_hover) {
+            starstruck_live_hover = under;
+            if (under != STARSTRUCK_LIVE_CHOICE_NONE &&
+                under != STARSTRUCK_LIVE_CHOICE_BACK)
+                starstruck_live_focus = under;
+            starstruck_desktop_redraw_pending = 1U;
+        }
+        return;
+    }
+
     if (starstruck_setup_active != 0U) {
         setup_pointer_event(event, state);
         return;
@@ -3869,6 +3914,49 @@ static void explorer_confirm_delete(void)
     }
 }
 
+/* Act on a choice on the live disc's first screens. */
+static void desktop_live_choose(uint8_t choice)
+{
+    if (choice == STARSTRUCK_LIVE_CHOICE_TRY) {
+        starstruck_live_screen = STARSTRUCK_LIVE_SCREEN_NONE;
+        debug_write("STARSTRUCKOS: live welcome: try it now\r\n");
+    } else if (choice == STARSTRUCK_LIVE_CHOICE_INSTALL) {
+        starstruck_live_screen = STARSTRUCK_LIVE_SCREEN_INSTALL;
+        debug_write("STARSTRUCKOS: live welcome: installer not available yet\r\n");
+    } else if (choice == STARSTRUCK_LIVE_CHOICE_BACK) {
+        starstruck_live_screen = STARSTRUCK_LIVE_SCREEN_WELCOME;
+        starstruck_live_focus = STARSTRUCK_LIVE_CHOICE_TRY;
+    } else {
+        return;
+    }
+    starstruck_live_hover = STARSTRUCK_LIVE_CHOICE_NONE;
+    starstruck_desktop_redraw_pending = 1U;
+}
+
+/* Keys on the live screens: arrows or Tab pick, Enter or Space choose;
+ * on the installer screen Enter, Space, Esc or Backspace go back. */
+static void desktop_live_key(const struct starstruck_keyboard_event *event)
+{
+    uint8_t key = event->scancode;
+    if (event->pressed == 0U)
+        return;
+    if (starstruck_live_screen == STARSTRUCK_LIVE_SCREEN_INSTALL) {
+        if (key == 0x1CU || key == 0x01U || key == 0x0EU || key == 0x39U)
+            desktop_live_choose(STARSTRUCK_LIVE_CHOICE_BACK);
+        return;
+    }
+    if (key == 0x1CU || (key == 0x39U && event->extended == 0U)) {
+        desktop_live_choose(starstruck_live_focus);
+        return;
+    }
+    if (key == 0x0FU || (event->extended != 0U &&
+            (key == 0x4BU || key == 0x4DU || key == 0x48U || key == 0x50U))) {
+        starstruck_live_focus = starstruck_live_focus == STARSTRUCK_LIVE_CHOICE_TRY ?
+            STARSTRUCK_LIVE_CHOICE_INSTALL : STARSTRUCK_LIVE_CHOICE_TRY;
+        starstruck_desktop_redraw_pending = 1U;
+    }
+}
+
 static void desktop_keyboard_event(
     void *context,
     const struct starstruck_keyboard_event *event)
@@ -3876,6 +3964,12 @@ static void desktop_keyboard_event(
     (void)context;
     if (event == 0)
         return;
+
+    /* The live disc's first screen takes every key until it is left. */
+    if (starstruck_live_screen != STARSTRUCK_LIVE_SCREEN_NONE) {
+        desktop_live_key(event);
+        return;
+    }
 
     /* Setup takes every key until it is finished; no shortcuts skip it. */
     if (starstruck_setup_active != 0U) {
@@ -4591,7 +4685,8 @@ static void desktop_sync_terminal_focus(void)
             STARSTRUCK_DESKTOP_APP_TERMINAL &&
         starstruck_desktop_manager_state.window_visible != 0U &&
         starstruck_desktop_layout_state.start_menu_open == 0U &&
-        starstruck_desktop_locked == 0U;
+        starstruck_desktop_locked == 0U &&
+        starstruck_live_screen == STARSTRUCK_LIVE_SCREEN_NONE;
     if (want != starstruck_event_loop_state.terminal_focused)
         (void)starstruck_event_loop_set_terminal_focus(
             &starstruck_event_loop_state, want);
@@ -5832,6 +5927,21 @@ static __attribute__((noreturn)) void start_desktop_session(
          * (setup_needed_at_boot). */
         starstruck_setup_init(&starstruck_setup_app);
         starstruck_setup_active = (uint8_t)setup_needed_at_boot();
+        /*
+         * Live disc: its own first screen instead of first-boot setup,
+         * which belongs to an installed system (live-image.md). On a
+         * screen too small for the cards it goes straight to the desktop.
+         */
+        if (starstruck_live_mode()) {
+            struct starstruck_desktop_rect card;
+            starstruck_setup_active = 0U;
+            if (starstruck_live_card(starstruck_desktop_renderer.info->width,
+                    starstruck_desktop_renderer.info->height,
+                    STARSTRUCK_LIVE_SCREEN_WELCOME, &card)) {
+                starstruck_live_screen = STARSTRUCK_LIVE_SCREEN_WELCOME;
+                debug_write("STARSTRUCKOS: live welcome screen shown\r\n");
+            }
+        }
         if (starstruck_setup_active != 0U &&
             starstruck_user_data_state != STARSTRUCK_USER_DATA_ON)
             debug_write("STARSTRUCKOS: no place to save setup; it will show again after a restart\r\n");
@@ -7215,6 +7325,12 @@ static void user_data_load(void)
     uint8_t saving;
 
     user_data_settings_from_app(&settings);
+    /* Live mode keeps files and settings in RAM only (live-image.md). */
+    if (starstruck_live_mode()) {
+        debug_write("STARSTRUCKOS: live mode; files and settings stay in RAM and are not saved\r\n");
+        user_data_set_state(STARSTRUCK_USER_DATA_NO_DISK);
+        return;
+    }
     if (starstruck_user_data_have_disk == 0U) {
         debug_write("STARSTRUCKOS: no user data disk; files and settings last until restart\r\n");
         user_data_set_state(STARSTRUCK_USER_DATA_NO_DISK);

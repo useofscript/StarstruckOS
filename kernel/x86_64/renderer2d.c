@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "renderer2d.h"
 #include "desktop_apps.h"
+#include "live_welcome.h"
 #include "mascot.h"
 #include "explorer_paging.h"
 #include "framebuffer.h"
@@ -1988,6 +1989,139 @@ void starstruck_renderer2d_lock_screen(
     /* Honest: until sign-in exists, this only hides the screen. */
     centred_text(renderer, cy + 166,
         "No password yet, so anyone here can unlock it.", 0x9FC3DCU, 1U);
+}
+
+/*
+ * The live disc's screens (live_welcome.h has the places). Glass like the
+ * lock screen: the night wallpaper, a frosted dark card, light text.
+ */
+static void live_tile(struct starstruck_renderer2d *renderer,
+    const struct starstruck_desktop_rect *tile, int lit, int install,
+    const char *title, const char *line1, const char *line2)
+{
+    int32_t ix = tile->x + 22, iy = tile->y + 22, i;
+    starstruck_renderer2d_round_rect(renderer, tile->x, tile->y, tile->width,
+        tile->height, 12U, 0xFFFFFFU, lit ? 58U : 26U);
+    if (lit) {
+        /* A bright rim and a soft blue glow on the picked choice. */
+        starstruck_renderer2d_round_rect(renderer, tile->x - 3, tile->y - 3,
+            tile->width + 6U, tile->height + 6U, 14U, 0x7FD8FFU, 50U);
+        starstruck_renderer2d_round_rect(renderer, tile->x, tile->y,
+            tile->width, 2U, 1U, 0xFFFFFFU, 230U);
+    }
+    /* Icon: a play button, or a drive with an arrow into it. */
+    circle(renderer, ix + 18, iy + 18, 20U, install ? 0x3DAA6AU : 0x3D8FD8U, 255U);
+    circle(renderer, ix + 18, iy + 13, 13U, 0xFFFFFFU, 40U);
+    if (!install) {
+        for (i = 0; i < 14; ++i)
+            starstruck_renderer2d_fill(renderer, ix + 13 + i / 2, iy + 11 + i / 2,
+                1U, (uint32_t)(14 - (i / 2) * 2), 0xFFFFFFU);
+    } else {
+        starstruck_renderer2d_fill(renderer, ix + 17, iy + 7, 3U, 12U, 0xFFFFFFU);
+        for (i = 0; i < 5; ++i)
+            starstruck_renderer2d_fill(renderer, ix + 13 + i, iy + 15 + i,
+                (uint32_t)(11 - i * 2), 1U, 0xFFFFFFU);
+        starstruck_renderer2d_round_rect(renderer, ix + 7, iy + 23, 23U, 7U, 2U,
+            0xFFFFFFU, 255U);
+        starstruck_renderer2d_fill(renderer, ix + 25, iy + 25, 2U, 2U, 0x3DAA6AU);
+    }
+    starstruck_renderer2d_text(renderer, tile->x + 22, tile->y + 74, title,
+        0xFFFFFFU, 2U);
+    starstruck_renderer2d_text_fit(renderer, tile->x + 22, tile->y + 104,
+        line1, 0xD6ECFAU, 1U, tile->width - 36U);
+    starstruck_renderer2d_text_fit(renderer, tile->x + 22, tile->y + 120,
+        line2, 0xB9DDF4U, 1U, tile->width - 36U);
+}
+
+void starstruck_renderer2d_live_welcome(struct starstruck_renderer2d *renderer,
+    uint32_t focused, uint32_t hovered)
+{
+    struct starstruck_desktop_rect card, tile;
+    int32_t cx, cy;
+    if (renderer == NULL || renderer->info == NULL ||
+        !starstruck_live_card(renderer->info->width, renderer->info->height,
+            STARSTRUCK_LIVE_SCREEN_WELCOME, &card))
+        return;
+    centre_card(renderer, card.width, card.height, &cx, &cy);
+    centred_text(renderer, cy + 30, "Welcome to StarstruckOS", 0xFFFFFFU, 2U);
+    centred_text(renderer, cy + 68,
+        "You started from a disc or USB stick. How do you want to begin?",
+        0xB9DDF4U, 1U);
+    if (starstruck_live_choice_rect(renderer->info->width,
+            renderer->info->height, STARSTRUCK_LIVE_CHOICE_TRY, &tile))
+        live_tile(renderer, &tile, focused == STARSTRUCK_LIVE_CHOICE_TRY ||
+            hovered == STARSTRUCK_LIVE_CHOICE_TRY, 0, "Try it now",
+            "Use StarstruckOS straight from the disc.",
+            "Nothing is kept after you shut down.");
+    if (starstruck_live_choice_rect(renderer->info->width,
+            renderer->info->height, STARSTRUCK_LIVE_CHOICE_INSTALL, &tile))
+        live_tile(renderer, &tile, focused == STARSTRUCK_LIVE_CHOICE_INSTALL ||
+            hovered == STARSTRUCK_LIVE_CHOICE_INSTALL, 1, "Install to this PC",
+            "Put StarstruckOS on this PC's drive.",
+            "Not ready yet: the installer comes later.");
+    centred_text(renderer, cy + (int32_t)card.height - 34,
+        "Click a choice, or use the arrow keys and Enter.", 0x9FC3DCU, 1U);
+}
+
+void starstruck_renderer2d_live_install(struct starstruck_renderer2d *renderer,
+    uint32_t hovered)
+{
+    struct starstruck_desktop_rect card, back;
+    int32_t cx, cy;
+    uint32_t text_w;
+    if (renderer == NULL || renderer->info == NULL ||
+        !starstruck_live_card(renderer->info->width, renderer->info->height,
+            STARSTRUCK_LIVE_SCREEN_INSTALL, &card) ||
+        !starstruck_live_choice_rect(renderer->info->width,
+            renderer->info->height, STARSTRUCK_LIVE_CHOICE_BACK, &back))
+        return;
+    centre_card(renderer, card.width, card.height, &cx, &cy);
+    centred_text(renderer, cy + 30, "The installer is coming", 0xFFFFFFU, 2U);
+    centred_text(renderer, cy + 72,
+        "StarstruckOS can't install itself to a drive yet.", 0xD6ECFAU, 1U);
+    centred_text(renderer, cy + 90,
+        "Nothing on this PC has been changed.", 0xB9DDF4U, 1U);
+    centred_text(renderer, cy + 112,
+        "You can still try it now from the disc.", 0xB9DDF4U, 1U);
+    /* Back is the only button, so it is always the picked one. */
+    starstruck_renderer2d_round_rect(renderer, back.x - 3, back.y - 3,
+        back.width + 6U, back.height + 6U, 12U, 0x7FD8FFU,
+        hovered == STARSTRUCK_LIVE_CHOICE_BACK ? 80U : 40U);
+    starstruck_renderer2d_round_rect(renderer, back.x, back.y, back.width,
+        back.height, 10U, 0xFFFFFFU,
+        hovered == STARSTRUCK_LIVE_CHOICE_BACK ? 70U : 46U);
+    text_w = starstruck_renderer2d_text_width("Back", 1U);
+    starstruck_renderer2d_text(renderer,
+        back.x + (int32_t)((back.width - text_w) / 2U), back.y + 10, "Back",
+        0xFFFFFFU, 1U);
+}
+
+void starstruck_renderer2d_live_badge(struct starstruck_renderer2d *renderer,
+    const struct starstruck_desktop_layout *layout)
+{
+    static const char text[] = "Live mode: nothing is saved";
+    uint32_t text_w, w;
+    int32_t x = 16, y = 12;
+    if (renderer == NULL || renderer->info == NULL ||
+        renderer->info->width < 320U || renderer->info->height < 120U)
+        return;
+    text_w = starstruck_renderer2d_text_width(text, 1U);
+    w = text_w + 36U;
+    /* Bottom left, level with the taskbar, where no window or menu goes;
+     * at the top left when the taskbar leaves no room beside it. */
+    if (layout != NULL && layout->has_shelf != 0U &&
+        16 + (int32_t)w + 12 <= layout->shelf.x)
+        y = layout->shelf.y + (int32_t)(layout->shelf.height - 26U) / 2;
+    /* No blur, so a partial redraw over it is always right. */
+    starstruck_renderer2d_round_rect(renderer, x + 2, y + 3, w, 26U, 13U,
+        0x000000U, 60U);
+    starstruck_renderer2d_round_rect(renderer, x, y, w, 26U, 13U,
+        0x0A2440U, 190U);
+    starstruck_renderer2d_round_rect(renderer, x + 1, y + 1, w - 2U, 1U, 1U,
+        0xFFFFFFU, 90U);
+    circle(renderer, x + 14, y + 13, 5U, 0xF2B33DU, 255U);
+    circle(renderer, x + 14, y + 12, 2U, 0xFFFFFFU, 90U);
+    starstruck_renderer2d_text(renderer, x + 26, y + 8, text, 0xFFFFFFU, 1U);
 }
 
 /* Copy the next line of `text` that fits `max_width` pixels into `line`,

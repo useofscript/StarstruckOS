@@ -4,6 +4,7 @@
 
 #include "desktop_layout.h"
 #include "desktop_apps.h"
+#include "live_welcome.h"
 
 int main(void)
 {
@@ -515,6 +516,44 @@ int main(void)
         assert(starstruck_desktop_app_note(0U)[0] == '\0');
         assert(!starstruck_desktop_start_search_type(0, 'a'));
         assert(starstruck_desktop_start_search_choice(0) == 0U);
+    }
+
+    /* The live disc's first screen: two tiles, and Back on the next. */
+    {
+        struct starstruck_desktop_rect card, tryit, install, back;
+        assert(starstruck_live_card(1280U, 800U, STARSTRUCK_LIVE_SCREEN_WELCOME, &card));
+        assert(card.x == 340 && card.y == 235 && card.width == 600U);
+        assert(starstruck_live_choice_rect(1280U, 800U, STARSTRUCK_LIVE_CHOICE_TRY, &tryit));
+        assert(starstruck_live_choice_rect(1280U, 800U, STARSTRUCK_LIVE_CHOICE_INSTALL, &install));
+        /* Both inside the card, side by side, 30 px apart. */
+        assert(tryit.x == card.x + 30 && tryit.y == card.y + 120);
+        assert(install.x == tryit.x + (int32_t)tryit.width + 30);
+        assert(install.x + (int32_t)install.width + 30 == card.x + (int32_t)card.width);
+        assert(starstruck_live_choice_at(1280U, 800U, STARSTRUCK_LIVE_SCREEN_WELCOME,
+               tryit.x + 5, tryit.y + 5) == STARSTRUCK_LIVE_CHOICE_TRY);
+        assert(starstruck_live_choice_at(1280U, 800U, STARSTRUCK_LIVE_SCREEN_WELCOME,
+               install.x + (int32_t)install.width - 1,
+               install.y + (int32_t)install.height - 1) == STARSTRUCK_LIVE_CHOICE_INSTALL);
+        /* Between the tiles, and Back's spot on the wrong screen: nothing. */
+        assert(starstruck_live_choice_at(1280U, 800U, STARSTRUCK_LIVE_SCREEN_WELCOME,
+               tryit.x + (int32_t)tryit.width + 10, tryit.y + 10) ==
+               STARSTRUCK_LIVE_CHOICE_NONE);
+        assert(starstruck_live_choice_rect(1280U, 800U, STARSTRUCK_LIVE_CHOICE_BACK, &back));
+        assert(starstruck_live_choice_at(1280U, 800U, STARSTRUCK_LIVE_SCREEN_WELCOME,
+               back.x + 5, back.y + 5) != STARSTRUCK_LIVE_CHOICE_BACK);
+        assert(starstruck_live_choice_at(1280U, 800U, STARSTRUCK_LIVE_SCREEN_INSTALL,
+               back.x + 5, back.y + 5) == STARSTRUCK_LIVE_CHOICE_BACK);
+        assert(starstruck_live_choice_at(1280U, 800U, STARSTRUCK_LIVE_SCREEN_INSTALL,
+               tryit.x + 5, tryit.y + 5) == STARSTRUCK_LIVE_CHOICE_NONE);
+        assert(starstruck_live_card(1280U, 800U, STARSTRUCK_LIVE_SCREEN_INSTALL, &card));
+        assert(back.y + (int32_t)back.height < card.y + (int32_t)card.height);
+        /* Smallest screen that fits; smaller ones skip the screen. */
+        assert(starstruck_live_card(640U, 400U, STARSTRUCK_LIVE_SCREEN_WELCOME, &card));
+        assert(card.x == 20 && card.y == 35);
+        assert(!starstruck_live_card(639U, 400U, STARSTRUCK_LIVE_SCREEN_WELCOME, &card));
+        assert(!starstruck_live_choice_rect(640U, 399U, STARSTRUCK_LIVE_CHOICE_TRY, &tryit));
+        assert(!starstruck_live_card(1280U, 800U, STARSTRUCK_LIVE_SCREEN_NONE, &card));
+        assert(!starstruck_live_choice_rect(1280U, 800U, STARSTRUCK_LIVE_CHOICE_NONE, &tryit));
     }
 
     puts("x86-64 desktop layout and hit-test tests passed");
