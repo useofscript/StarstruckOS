@@ -31,6 +31,40 @@ pub const USER_DATA_DIR: &[u8] = b"/STARSTRUCK";
 pub const USER_DATA_PATH: &[u8] = b"/STARSTRUCK/USERDATA.BIN";
 /// Largest saved state, in bytes.
 pub const USER_DATA_MAX: usize = 32 * 1024;
+/// Fyxa WRAITH's protected store (lists and quarantine), next to the
+/// desktop's file. A separate file, so apps' saves never rewrite it and
+/// WRAITH's saves never rewrite Files; each is still one crash-safe commit.
+pub const WRAITH_STORE_PATH: &[u8] = b"/STARSTRUCK/WRAITH.BIN";
+
+/// Which file of the store a call reads or writes. Both live in
+/// [`USER_DATA_DIR`] on the same volume and share its limits and its
+/// crash-safety; recovery after a cut-off save covers both.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StoreFile {
+    /// [`USER_DATA_PATH`]: Files, Settings, setup state, account name.
+    UserData,
+    /// [`WRAITH_STORE_PATH`]: Fyxa WRAITH's lists and quarantine.
+    Wraith,
+}
+
+impl StoreFile {
+    /// The file's path on the volume.
+    pub const fn path(self) -> &'static [u8] {
+        match self {
+            Self::UserData => USER_DATA_PATH,
+            Self::Wraith => WRAITH_STORE_PATH,
+        }
+    }
+
+    /// The file for a C caller's number (0 user data, 1 WRAITH).
+    pub const fn from_index(index: u32) -> Option<Self> {
+        match index {
+            0 => Some(Self::UserData),
+            1 => Some(Self::Wraith),
+            _ => None,
+        }
+    }
+}
 
 const SECTOR: usize = 512;
 
@@ -131,10 +165,19 @@ pub fn read_user_data<D: BlockDevice + ?Sized>(
     disk: &mut D,
     buffer: &mut [u8],
 ) -> Result<UserDataRead, UserDataError> {
+    read_store_file(disk, StoreFile::UserData, buffer)
+}
+
+/// [`read_user_data`] for any file of the store.
+pub fn read_store_file<D: BlockDevice + ?Sized>(
+    disk: &mut D,
+    file: StoreFile,
+    buffer: &mut [u8],
+) -> Result<UserDataRead, UserDataError> {
     let (partition, volume) = find_volume(disk)?;
     let device = PartitionDevice::new(&mut *disk, &partition).map_err(UserDataError::Partition)?;
     let mut fs = FatFileSystem::mount(device)?;
-    let node = match fs.lookup(USER_DATA_PATH) {
+    let node = match fs.lookup(file.path()) {
         Ok(node) => node,
         Err(FsError::NotFound) => return Ok(UserDataRead { volume, size: None }),
         Err(error) => return Err(error.into()),
@@ -168,6 +211,16 @@ pub fn write_user_data<D: BlockDevice + ?Sized>(
     disk: &mut D,
     data: &[u8],
 ) -> Result<UserDataWrite, UserDataError> {
+    write_store_file(disk, StoreFile::UserData, data)
+}
+
+/// [`write_user_data`] for any file of the store. Only `file` changes; the
+/// other file of the store is never touched.
+pub fn write_store_file<D: BlockDevice + ?Sized>(
+    disk: &mut D,
+    file: StoreFile,
+    data: &[u8],
+) -> Result<UserDataWrite, UserDataError> {
     if data.len() > USER_DATA_MAX {
         return Err(UserDataError::TooLarge);
     }
@@ -176,14 +229,14 @@ pub fn write_user_data<D: BlockDevice + ?Sized>(
         PartitionDevice::new_writable(&mut *disk, &partition).map_err(UserDataError::Partition)?;
     let mut fs = FatFileSystem::mount(device)?;
     fs.begin_writes()?;
-    let change = save(&mut fs, data);
+    let change = save(&mut fs, file.path(), data);
     let ended = fs.end_writes();
     let created = change?;
     ended?;
 
     let device = PartitionDevice::new(fs.into_device().into_parent(), &partition)
         .map_err(UserDataError::Partition)?;
-    verify(FatFileSystem::mount(device)?, data)?;
+    verify(FatFileSystem::mount(device)?, file.path(), data)?;
     Ok(UserDataWrite { volume, created })
 }
 
@@ -217,26 +270,32 @@ pub fn recover_user_data<D: BlockDevice + ?Sized>(
 
 /// The change itself, on a volume open for writes. Returns whether the
 /// store file was created.
-fn save<D: BlockDevice>(fs: &mut FatFileSystem<D>, data: &[u8]) -> Result<bool, FsError> {
+fn save<D: BlockDevice>(
+    fs: &mut FatFileSystem<D>,
+    path: &[u8],
+    data: &[u8],
+) -> Result<bool, FsError> {
     match fs.lookup(USER_DATA_DIR) {
         Ok(node) if node.kind == NodeKind::Directory => {}
         Ok(_) => return Err(FsError::NotADirectory),
         Err(FsError::NotFound) => fs.create_dir(USER_DATA_DIR)?,
         Err(error) => return Err(error),
     }
-    match fs.lookup(USER_DATA_PATH) {
-        Ok(node) if node.kind == NodeKind::File => {
-            fs.replace_file(USER_DATA_PATH, data).map(|()| false)
-        }
+    match fs.lookup(path) {
+        Ok(node) if node.kind == NodeKind::File => fs.replace_file(path, data).map(|()| false),
         Ok(_) => Err(FsError::NotAFile),
-        Err(FsError::NotFound) => fs.create_file(USER_DATA_PATH, data).map(|()| true),
+        Err(FsError::NotFound) => fs.create_file(path, data).map(|()| true),
         Err(error) => Err(error),
     }
 }
 
 /// Check, a sector at a time, that the store file holds exactly `data`.
-fn verify<D: BlockDevice>(mut fs: FatFileSystem<D>, data: &[u8]) -> Result<(), UserDataError> {
-    let node = fs.lookup(USER_DATA_PATH)?;
+fn verify<D: BlockDevice>(
+    mut fs: FatFileSystem<D>,
+    path: &[u8],
+    data: &[u8],
+) -> Result<(), UserDataError> {
+    let node = fs.lookup(path)?;
     if node.kind != NodeKind::File || node.size != data.len() as u64 {
         return Err(UserDataError::VerifyMismatch);
     }
@@ -300,6 +359,106 @@ mod tests {
             }
         );
         read.size.map(|size| buffer[..size].to_vec())
+    }
+
+    fn read_wraith<D: BlockDevice + ?Sized>(disk: &mut D) -> Option<Vec<u8>> {
+        let mut buffer = vec![0u8; USER_DATA_MAX];
+        let read = read_store_file(disk, StoreFile::Wraith, &mut buffer).unwrap();
+        read.size.map(|size| buffer[..size].to_vec())
+    }
+
+    #[test]
+    fn store_file_numbers_and_paths() {
+        assert_eq!(StoreFile::from_index(0), Some(StoreFile::UserData));
+        assert_eq!(StoreFile::from_index(1), Some(StoreFile::Wraith));
+        assert_eq!(StoreFile::from_index(2), None);
+        assert_eq!(StoreFile::UserData.path(), USER_DATA_PATH);
+        assert_eq!(StoreFile::Wraith.path(), WRAITH_STORE_PATH);
+        assert!(WRAITH_STORE_PATH.starts_with(USER_DATA_DIR));
+    }
+
+    #[test]
+    fn the_two_files_are_saved_apart() {
+        let mut disk = blank_disk();
+        assert_eq!(read_wraith(&mut disk), None);
+        let files = pattern(1200, 21);
+        write_user_data(&mut disk, &files).unwrap();
+        assert_eq!(read_wraith(&mut disk), None);
+        // WRAITH's first save creates its file only; the folder exists.
+        let lists = pattern(700, 22);
+        let written = write_store_file(&mut disk, StoreFile::Wraith, &lists).unwrap();
+        assert!(written.created);
+        assert_eq!(read_all(&mut disk), Some(files.clone()));
+        assert_eq!(read_wraith(&mut disk), Some(lists.clone()));
+        // Replacing either leaves the other alone.
+        let files2 = pattern(400, 23);
+        assert!(!write_user_data(&mut disk, &files2).unwrap().created);
+        assert_eq!(read_wraith(&mut disk), Some(lists));
+        let lists2 = pattern(2500, 24);
+        assert!(
+            !write_store_file(&mut disk, StoreFile::Wraith, &lists2)
+                .unwrap()
+                .created
+        );
+        assert_eq!(read_all(&mut disk), Some(files2));
+        assert_eq!(read_wraith(&mut disk), Some(lists2));
+        // WRAITH first, on a blank disk, makes the folder too.
+        let mut fresh = blank_disk();
+        let only = pattern(10, 25);
+        write_store_file(&mut fresh, StoreFile::Wraith, &only).unwrap();
+        assert_eq!(read_wraith(&mut fresh), Some(only));
+        assert_eq!(read_all(&mut fresh), None);
+        assert_eq!(
+            write_store_file(&mut fresh, StoreFile::Wraith, &vec![0u8; USER_DATA_MAX + 1]),
+            Err(UserDataError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn a_crash_during_a_wraith_save_never_touches_files() {
+        let mut disk = blank_disk();
+        let files = pattern(1500, 31);
+        write_user_data(&mut disk, &files).unwrap();
+        let old = pattern(800, 32);
+        write_store_file(&mut disk, StoreFile::Wraith, &old).unwrap();
+        let new = pattern(3000, 33);
+        let base = disk.bytes.clone();
+        let mut device = RecordingDevice::new(base.clone());
+        write_store_file(&mut device, StoreFile::Wraith, &new).unwrap();
+        let mut seen_new = false;
+        let mut dirty_states = 0;
+        let mut scratch = vec![0u8; 4096];
+        for_each_crash_state(&base, device.ops(), 1 << 14, |point, image| {
+            let mut crashed = Gpt::new(DISK_BLOCKS).build();
+            crashed.bytes = image.to_vec();
+            assert_eq!(
+                read_all(&mut crashed),
+                Some(files.clone()),
+                "crash point {point}"
+            );
+            let got = read_wraith(&mut crashed);
+            assert!(
+                got.as_deref() == Some(&old[..]) || got.as_deref() == Some(&new[..]),
+                "crash point {point}"
+            );
+            seen_new |= got.as_deref() == Some(&new[..]);
+            // Recovery keeps both files as they read, and saving carries on.
+            let fat = (FAT16_START + 1) * SECTOR;
+            dirty_states += usize::from(image[fat + 3] & 0x80 == 0);
+            crashed.allow_writes();
+            recover_user_data(&mut crashed, &mut scratch)
+                .unwrap_or_else(|error| panic!("crash point {point}: {error:?}"));
+            assert_eq!(
+                read_all(&mut crashed),
+                Some(files.clone()),
+                "crash point {point}"
+            );
+            assert_eq!(read_wraith(&mut crashed), got, "crash point {point}");
+            let next = pattern(90, 34);
+            write_store_file(&mut crashed, StoreFile::Wraith, &next).unwrap();
+            assert_eq!(read_wraith(&mut crashed), Some(next));
+        });
+        assert!(seen_new && dirty_states > 0);
     }
 
     fn pattern(len: usize, seed: u8) -> Vec<u8> {
