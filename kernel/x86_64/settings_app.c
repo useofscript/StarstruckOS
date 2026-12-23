@@ -608,9 +608,18 @@ void starstruck_settings_draw(
         break;
     }
 
-    if (state->changed != 0U && (info == 0 || info->keeps_after_restart == 0U))
+    if (state->changed != 0U && starstruck_settings_unsaved_note(info) != 0)
         starstruck_renderer2d_text(renderer, content_x, y + (int32_t)height - 20,
-            "Lost at restart: no disk to save on.", SETTINGS_MUTED, 1U);
+            starstruck_settings_unsaved_note(info), SETTINGS_MUTED, 1U);
+}
+
+const char *starstruck_settings_unsaved_note(const struct starstruck_settings_info *info)
+{
+    if (info != 0 && info->live_mode != 0U)
+        return "Live mode: changes are gone at shut down.";
+    if (info == 0 || info->keeps_after_restart == 0U)
+        return "Lost at restart: no disk to save on.";
+    return 0;
 }
 
 int starstruck_settings_show_page(struct starstruck_settings_state *state,

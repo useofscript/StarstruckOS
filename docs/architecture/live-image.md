@@ -1,7 +1,7 @@
 # Live disc image (DVD-R and USB stick)
 
 Status: stages L1, L2 and the kernel half of L4 done (December 21, 2026);
-L3 disk-write refusal done (December 23, 2026), the RAM folder is next.
+L3 done (December 23, 2026): no disk writes, and a capped RAM folder.
 Everything else here is a plan.
 Tested only in QEMU with OVMF. StarstruckOS has never started on a real PC.
 
@@ -135,6 +135,25 @@ saved-work disk attached, asks for test writes on purpose, and checks that
 all were refused and that the stick and both disks keep their SHA-256.
 RAM cost: one byte for the switch; no new buffers.
 
+### The RAM folder
+
+In live mode, Files, Notepad and Settings keep everything in the RAM
+folder: the in-memory file store the desktop already uses
+(`kernel/x86_64/vfs.h`). Its size is fixed when the kernel is built, so it
+can never grow past its cap: 63 files or folders, each with a name up to
+31 bytes and up to 256 bytes of contents (about 19 KiB, already part of the
+kernel's memory; live mode adds none). When it is full, saving says
+"there is no room for another file", as it does on an installed system.
+Everything in it is gone at shut down, and the live RAM wipe (L4) clears it.
+
+The apps say so: Notepad's "Saved in memory only: gone at shut down." and
+Settings' "Live mode: changes are gone at shut down." First-boot setup
+does not run in live mode, and the setup and account save calls only keep
+their values in memory (they answer "until restart").
+
+The planned cap of "64 MiB or a quarter of RAM" waits for a file store that
+holds bigger files; today no app can make a file over 256 bytes.
+
 ## The RAM wipe (stage L4, kernel half)
 
 In live mode only, the kernel sets aside a few pages at boot: page tables
@@ -177,9 +196,10 @@ file. CI prints the live boot's kernel RAM and the RAM not free for
 programs; they match a normal boot (kernel budget 7,552 KiB, see
 `performance-budget.md`). Later stages cost RAM and must say how much:
 
-- L3 RAM folder: grows only as files are saved there, with a hard cap
-  (planned default 64 MiB or a quarter of RAM, whichever is smaller) so the
-  2 GiB reference machine stays usable.
+- L3: one byte for the no-writes switch. The RAM folder is the desktop's
+  existing fixed-size file store (about 19 KiB, in every boot), so live mode
+  adds nothing; a bigger, growing folder (planned cap 64 MiB or a quarter
+  of RAM, whichever is smaller) waits for bigger files.
 - L4 wipe: 12 KiB set aside at boot in live mode only on CPUs with 1 GiB
   pages (2 table pages and 1 stack page); without them, 4 KiB more per GiB
   of address space it must reach. Nothing in a normal boot.
@@ -226,7 +246,7 @@ only stop writes, never allow them.
 |---|---|---|
 | L1 | ISO for DVD-R and USB, try/install menu, QEMU boot test as DVD and USB stick (done) | Kernel core |
 | L2 | Loader passes "live" to the kernel (boot information flag); kernel reports live mode (done) | Kernel core |
-| L3 | Live mode writes no disk: storage drivers refuse writes (done), RAM folder for files | Storage |
+| L3 | Live mode writes no disk: storage drivers refuse writes, RAM folder for files (done) | Storage |
 | L4 | Wipe RAM at shut down and restart (kernel half done); detect disc or stick removal, then wipe and power off | Kernel core (wipe), Drivers (removal) |
 | L5 | Signed boot manifest on the image; Secure Boot | Security and recovery |
 | L6 | Opt-in encrypted saved work on a drive the person picks | Storage, Security and recovery |

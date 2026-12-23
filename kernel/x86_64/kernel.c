@@ -322,7 +322,14 @@ enum starstruck_user_data_state {
     STARSTRUCK_USER_DATA_NO_DISK = 0,
     STARSTRUCK_USER_DATA_ON,
     /* A disk is there, but saving stopped (see the debug log for why). */
-    STARSTRUCK_USER_DATA_PAUSED
+    STARSTRUCK_USER_DATA_PAUSED,
+    /*
+     * Live mode (live_mode.h): no disk is used. Files, notes and settings
+     * live only in the RAM folder (starstruck_vfs_state, fixed size, so it
+     * cannot grow past its cap) and are gone at shut down, when the live
+     * RAM wipe clears them.
+     */
+    STARSTRUCK_USER_DATA_LIVE
 };
 static uint8_t starstruck_user_data_state;
 static void user_data_load(void);
@@ -2111,6 +2118,7 @@ static void desktop_draw_settings(struct starstruck_renderer2d *target)
     info.uptime_seconds = starstruck_timer_ticks / 100U;
     info.keeps_after_restart =
         starstruck_user_data_state == STARSTRUCK_USER_DATA_ON ? 1U : 0U;
+    info.live_mode = starstruck_user_data_state == STARSTRUCK_USER_DATA_LIVE ? 1U : 0U;
     starstruck_settings_draw(target, body.x, body.y, body.width, body.height,
         &starstruck_settings_app, &info);
     if (starstruck_settings_app.page == STARSTRUCK_SETTINGS_PAGE_SOUND &&
@@ -7214,6 +7222,7 @@ static void user_data_set_state(uint8_t state)
 {
     starstruck_user_data_state = state;
     starstruck_notepad_set_keeps_after_restart(state == STARSTRUCK_USER_DATA_ON);
+    starstruck_notepad_set_live_mode(state == STARSTRUCK_USER_DATA_LIVE);
 }
 
 static void user_data_write_volume(const struct starstruck_virtio_blk_user_data *found)
@@ -7416,8 +7425,13 @@ static void user_data_load(void)
     user_data_settings_from_app(&settings);
     /* Live mode keeps files and settings in RAM only (live-image.md). */
     if (starstruck_live_mode()) {
-        debug_write("STARSTRUCKOS: live mode; files and settings stay in RAM and are not saved\r\n");
-        user_data_set_state(STARSTRUCK_USER_DATA_NO_DISK);
+        /* No disk was taken in the PCI scan: everything stays in RAM. */
+        debug_write("STARSTRUCKOS: live mode: files and settings kept in the RAM folder only (");
+        debug_write_u64(STARSTRUCK_VFS_MAX_NODES - 1U);
+        debug_write(" items of up to ");
+        debug_write_u64(STARSTRUCK_VFS_CONTENT_CAPACITY);
+        debug_write(" bytes); gone at shut down\r\n");
+        user_data_set_state(STARSTRUCK_USER_DATA_LIVE);
         return;
     }
     if (starstruck_user_data_have_disk == 0U) {

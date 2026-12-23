@@ -85,7 +85,15 @@ struct starstruck_settings_info {
     uint64_t uptime_seconds;
     /* 1 when changes are saved to a user data disk and kept after restart. */
     uint8_t keeps_after_restart;
+    /* 1 in live mode (started from the live disc): nothing is kept. */
+    uint8_t live_mode;
 };
+
+/*
+ * The note shown under a changed setting when it will not be kept, or 0
+ * when it will be (info may be 0: nothing is known, so nothing is kept).
+ */
+const char *starstruck_settings_unsaved_note(const struct starstruck_settings_info *info);
 
 /* Start with the first-boot defaults (etc/starstruckos/setup-defaults.conf). */
 void starstruck_settings_init(struct starstruck_settings_state *state);

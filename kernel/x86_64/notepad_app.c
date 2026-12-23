@@ -16,6 +16,22 @@ void starstruck_notepad_set_keeps_after_restart(int keeps)
     notepad_keeps_after_restart = keeps != 0 ? 1U : 0U;
 }
 
+static uint8_t notepad_live_mode;
+
+void starstruck_notepad_set_live_mode(int live)
+{
+    notepad_live_mode = live != 0 ? 1U : 0U;
+}
+
+const char *starstruck_notepad_saved_message(void)
+{
+    if (notepad_live_mode != 0U)
+        return "Saved in memory only: gone at shut down.";
+    return notepad_keeps_after_restart != 0U
+        ? "Saved."
+        : "Saved until restart: no disk to save on.";
+}
+
 static void clear_bytes(void *block, uint32_t size)
 {
     volatile uint8_t *bytes = (volatile uint8_t *)block;
@@ -519,9 +535,7 @@ void starstruck_notepad_draw(struct starstruck_renderer2d *renderer,
 
     switch (pad->status) {
     case STARSTRUCK_NOTEPAD_STATUS_SAVED:
-        message = notepad_keeps_after_restart != 0U
-            ? "Saved."
-            : "Saved until restart: no disk to save on.";
+        message = starstruck_notepad_saved_message();
         break;
     case STARSTRUCK_NOTEPAD_STATUS_SAVE_FAILED:
         message = "Could not save: there is no room for another file.";

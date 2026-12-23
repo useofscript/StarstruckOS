@@ -75,6 +75,7 @@ LIVE_DISK_MARKERS = (
     "STARSTRUCKOS: live mode: every disk write refused",
     "user data disk left untouched in live mode",
     "STARSTRUCKOS: virtio-blk scratch write refused in live mode; nothing written",
+    "STARSTRUCKOS: live mode: files and settings kept in the RAM folder only",
 )
 # Lines that only appear when something was written to a disk.
 LIVE_DISK_FORBIDDEN = (
