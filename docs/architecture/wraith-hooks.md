@@ -1,8 +1,9 @@
 # Kernel hooks for Fyxa WRAITH
 
 Status: the wire format and the no-answer rules exist (Dec 23, 2026,
-`rust/kernel/src/wraith_hooks.rs`, `kernel/x86_64/wraith_hooks.h`). The
-hooks themselves come next, one small PR each (see "Build order").
+`rust/kernel/src/wraith_hooks.rs`, `kernel/x86_64/wraith_hooks.h`), and so
+does the timed sleep the 2-second wait uses. The hooks themselves come next,
+one small PR each (see "Build order").
 
 WRAITH, the built-in malware protection, runs as a user-space service
 (`docs/security/WRAITH.md`). It needs the kernel to tell it when a program
@@ -75,7 +76,7 @@ What the kernel can own now, and what waits on other areas:
 | Step | What | Waits on |
 |---|---|---|
 | 1 | Wire format and no-answer rules (this page). **Done.** | |
-| 2 | Timed sleep: a task sleeps until woken or until a tick deadline; the bootstrap loop wakes expired sleepers. | |
+| 2 | Timed sleep: a task sleeps until woken or until a tick deadline; the bootstrap loop wakes expired sleepers (`starstruck_x64_scheduler_block_current_until`, `_wake_expired`). **Done.** | |
 | 3 | WRAITH registration: a monitor handle kind the kernel gives only to the program it starts as WRAITH; one event channel; "armed" once registered. | |
 | 4 | Launch hook in `spawn`: before loading, send a launch question and sleep up to 2 s for the answer; apply the no-answer rule. Origin is "unknown" until Storage records it; the kernel's own built-in programs are base system. | Storage for the real origin, file id and change counter |
 | 5 | Process control: suspend, resume and end any process, only through the monitor handle. Ending reuses `process_kill`'s path (#378); suspend needs a "suspended" task state in the scheduler. Needs process ids WRAITH can name. | |

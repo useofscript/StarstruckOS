@@ -498,6 +498,8 @@ int starstruck_x64_scheduler_create(
     task->address_space = NULL;
     task->user_process = NULL;
     task->exit_status = 0U;
+    task->wake_at_tick = 0U;
+    task->woke_by_deadline = 0U;
     task->exit_status_valid = 0U;
     task->occupied = 1U;
 
@@ -790,6 +792,7 @@ int starstruck_x64_scheduler_kill_user_process(
         /* Its stack is switched off; its saved frame is never resumed. */
         task->exit_status = status;
         task->exit_status_valid = 1U;
+        task->wake_at_tick = 0U;
         if (scheduler->slice_task_id == task_id) {
             scheduler->slice_task_id = STARSTRUCK_TASK_INVALID_ID;
             scheduler->slice_ticks = 0U;
@@ -836,6 +839,65 @@ int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler)
 {
     return scheduler_switch_from_current(scheduler, 1, 0);
+}
+
+int starstruck_x64_scheduler_block_current_until(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t now_tick,
+    uint64_t deadline_tick)
+{
+    struct starstruck_x64_scheduler_task *task;
+    uint64_t interrupt_flags;
+    int blocked, by_deadline;
+
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U || scheduler->current == NULL ||
+        deadline_tick == 0U)
+        return 0;
+    if (deadline_tick <= now_tick)
+        return STARSTRUCK_X64_SLEEP_DEADLINE;
+    task = scheduler->current;
+    /* wake_expired() runs only in the bootstrap context, never in between. */
+    interrupt_flags = scheduler_irq_save_disable();
+    task->woke_by_deadline = 0U;
+    task->wake_at_tick = deadline_tick;
+    scheduler_irq_restore(interrupt_flags);
+    blocked = scheduler_switch_from_current(scheduler, 1, 0);
+    interrupt_flags = scheduler_irq_save_disable();
+    by_deadline = task->woke_by_deadline != 0U;
+    task->wake_at_tick = 0U;
+    task->woke_by_deadline = 0U;
+    scheduler_irq_restore(interrupt_flags);
+    if (!blocked)
+        return 0;
+    return by_deadline ? STARSTRUCK_X64_SLEEP_DEADLINE
+                       : STARSTRUCK_X64_SLEEP_WOKEN;
+}
+
+uint32_t starstruck_x64_scheduler_wake_expired(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t now_tick)
+{
+    uint32_t woken = 0U;
+    size_t i;
+
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U || scheduler->current != NULL)
+        return 0U;
+    for (i = 0U; i < STARSTRUCK_X64_SCHEDULER_MAX_TASKS; ++i) {
+        struct starstruck_x64_scheduler_task *task = &scheduler->tasks[i];
+
+        if (task->occupied == 0U || task->wake_at_tick == 0U ||
+            task->wake_at_tick > now_tick)
+            continue;
+        /* Fails when it is not asleep (already woken, not yet run): no harm. */
+        if (starstruck_task_runtime_wake(scheduler->runtime, task->id)) {
+            task->woke_by_deadline = 1U;
+            task->wake_at_tick = 0U;
+            ++woken;
+        }
+    }
+    return woken;
 }
 
 int starstruck_x64_scheduler_wake(

@@ -119,6 +119,26 @@ static uint64_t task_fault(void *argument)
     starstruck_x64_scheduler_fault_current(&scheduler);
 }
 
+static int timed_result;
+
+/* Sleeps until tick 12 (now 10), or until woken. */
+static uint64_t task_timed(void *argument)
+{
+    (void)argument;
+    /* The bootstrap context alone may wake expired sleepers. */
+    assert(starstruck_x64_scheduler_wake_expired(&scheduler, ~0ULL) == 0U);
+    assert(!starstruck_x64_scheduler_block_current_until(&scheduler, 10U, 0U));
+    assert(starstruck_x64_scheduler_block_current_until(&scheduler, 10U, 10U) ==
+        STARSTRUCK_X64_SLEEP_DEADLINE);
+    assert(starstruck_x64_scheduler_block_current_until(&scheduler, 10U, 9U) ==
+        STARSTRUCK_X64_SLEEP_DEADLINE);
+    stage = 20U;
+    timed_result = starstruck_x64_scheduler_block_current_until(
+        &scheduler, 10U, 12U);
+    stage = 21U;
+    return 0U;
+}
+
 static uint64_t task_block(void *argument)
 {
     uint64_t *task_id = (uint64_t *)argument;
@@ -343,6 +363,46 @@ static void run_scheduler_test(void *unused)
     assert(pmm.free_pages == initial_free);
     assert(ranges.allocated_pages == 0U);
     assert(starstruck_task_runtime_validate(&runtime));
+
+    /* Timed sleep: the deadline wakes it, and only from tick 12 on. */
+    {
+        uint64_t timed = 0U;
+        assert(starstruck_x64_scheduler_create(
+            &scheduler, task_timed, NULL, &timed));
+        stage = 0U;
+        timed_result = 0;
+        assert(starstruck_x64_scheduler_run(&scheduler));
+        assert(stage == 20U);
+        assert(starstruck_task_find(&runtime.manager, timed)->state ==
+            STARSTRUCK_TASK_BLOCKED);
+        assert(starstruck_x64_scheduler_wake_expired(&scheduler, 11U) == 0U);
+        assert(starstruck_task_find(&runtime.manager, timed)->state ==
+            STARSTRUCK_TASK_BLOCKED);
+        assert(starstruck_x64_scheduler_wake_expired(&scheduler, 12U) == 1U);
+        assert(starstruck_x64_scheduler_wake_expired(&scheduler, 13U) == 0U);
+        assert(starstruck_x64_scheduler_run(&scheduler));
+        assert(stage == 21U);
+        assert(timed_result == STARSTRUCK_X64_SLEEP_DEADLINE);
+        assert(starstruck_x64_scheduler_reap(&scheduler, timed));
+
+        /* Woken before its deadline: it says so, and the deadline is gone. */
+        assert(starstruck_x64_scheduler_create(
+            &scheduler, task_timed, NULL, &timed));
+        stage = 0U;
+        timed_result = 0;
+        assert(starstruck_x64_scheduler_run(&scheduler));
+        assert(stage == 20U);
+        assert(starstruck_x64_scheduler_wake(&scheduler, timed));
+        /* Ready but not yet run: the deadline does not count twice. */
+        assert(starstruck_x64_scheduler_wake_expired(&scheduler, 50U) == 0U);
+        assert(starstruck_x64_scheduler_run(&scheduler));
+        assert(stage == 21U);
+        assert(timed_result == STARSTRUCK_X64_SLEEP_WOKEN);
+        assert(starstruck_x64_scheduler_wake_expired(&scheduler, 100U) == 0U);
+        assert(starstruck_x64_scheduler_reap(&scheduler, timed));
+        assert(pmm.free_pages == initial_free);
+        assert(ranges.allocated_pages == 0U);
+    }
 
     /* A faulted private-address-space task is switched off before it is reaped. */
     {
