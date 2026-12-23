@@ -46,6 +46,36 @@ struct starstruck_vfs_node {
     uint32_t changes;
 };
 
+/*
+ * The Downloads folder. Files made in it are marked "from outside" by the
+ * store, and each new or changed file there leaves a notice for Fyxa WRAITH
+ * (a small queue, not saved: after a restart WRAITH's quick scan covers
+ * the folder). Read notices with starstruck_vfs_downloads_next.
+ */
+#define STARSTRUCK_VFS_DOWNLOADS_PARENT "/home"
+#define STARSTRUCK_VFS_DOWNLOADS_NAME "Downloads"
+#define STARSTRUCK_VFS_DOWNLOADS_PATH "/home/Downloads"
+#define STARSTRUCK_VFS_NOTICE_SLOTS 8U
+
+struct starstruck_vfs_notices {
+    /* Ids of files with news, oldest first; each id at most once. */
+    uint32_t id[STARSTRUCK_VFS_NOTICE_SLOTS];
+    uint8_t count;
+    /* Notices that did not fit since the last one was read. */
+    uint8_t dropped;
+};
+
+/* One "new file arrived" notice. */
+struct starstruck_vfs_notice {
+    uint32_t id;
+    uint32_t changes;
+    /* Notices lost since the last one read (the queue was full): WRAITH
+     * should scan the whole folder. */
+    uint32_t dropped;
+    uint16_t size;
+    char name[STARSTRUCK_VFS_NAME_CAPACITY];
+};
+
 struct starstruck_vfs {
     struct starstruck_vfs_node nodes[STARSTRUCK_VFS_MAX_NODES];
     uint16_t count;
@@ -53,6 +83,7 @@ struct starstruck_vfs {
     uint32_t generation;
     /* The id the next new item gets. Never 0; ids are never reused. */
     uint32_t next_id;
+    struct starstruck_vfs_notices downloads;
 };
 
 /* What starstruck_vfs_facts reports about one item. */
@@ -117,6 +148,20 @@ int starstruck_vfs_facts(
 int starstruck_vfs_mark_from_outside(
     struct starstruck_vfs *fs,
     const char *path);
+/*
+ * Take the oldest "new file arrived" notice for the Downloads folder. A file
+ * made there, or written while it is there, leaves one; several changes to
+ * one file before it is read leave one notice with the latest counter. A
+ * file deleted or renamed away before its notice is read leaves none.
+ * Returns 1 and fills `notice` (name and size as they are now), or 0 when
+ * there is nothing new. For Fyxa WRAITH only (kernel.c hands it on through
+ * starstruck_wraith_downloads_next).
+ */
+int starstruck_vfs_downloads_next(
+    struct starstruck_vfs *fs,
+    struct starstruck_vfs_notice *notice);
+/* Make the Downloads folder if it is missing (after loading an old save). */
+int starstruck_vfs_ensure_downloads(struct starstruck_vfs *fs);
 int starstruck_vfs_list_directory(
     const struct starstruck_vfs *fs,
     const char *path,

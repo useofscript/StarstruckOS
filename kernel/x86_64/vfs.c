@@ -107,6 +107,38 @@ static int resolve_path(
     return (int)current;
 }
 
+/* The Downloads folder's slot, or -1 if there is none. */
+static int downloads_slot(const struct starstruck_vfs *fs)
+{
+    int slot = resolve_path(fs, STARSTRUCK_VFS_DOWNLOADS_PATH);
+
+    if (slot <= 0 || fs->nodes[slot].type != STARSTRUCK_VFS_DIRECTORY)
+        return -1;
+    return slot;
+}
+
+/* Note news about the file in `slot`, if it sits in Downloads. */
+static void notice_download(struct starstruck_vfs *fs, uint16_t slot)
+{
+    struct starstruck_vfs_notices *queue = &fs->downloads;
+    int folder = downloads_slot(fs);
+    uint32_t id = fs->nodes[slot].id, i;
+
+    if (folder < 0 || fs->nodes[slot].parent != (uint16_t)folder ||
+        fs->nodes[slot].type != STARSTRUCK_VFS_FILE || id == 0U)
+        return;
+    for (i = 0U; i < queue->count; ++i) {
+        if (queue->id[i] == id)
+            return;
+    }
+    if (queue->count >= STARSTRUCK_VFS_NOTICE_SLOTS) {
+        if (queue->dropped < 0xFFU)
+            ++queue->dropped;
+        return;
+    }
+    queue->id[queue->count++] = id;
+}
+
 static void delete_node_tree(struct starstruck_vfs *fs, uint16_t index)
 {
     uint16_t i;
@@ -172,6 +204,11 @@ static int create_node_slot(
     }
     if (slot == fs->count)
         ++fs->count;
+    /* A file made in Downloads came from outside. */
+    if (type == STARSTRUCK_VFS_FILE && parent == downloads_slot(fs)) {
+        node->flags |= STARSTRUCK_VFS_FLAG_FROM_OUTSIDE;
+        notice_download(fs, slot);
+    }
     ++fs->generation;
     return (int)slot;
 }
@@ -203,10 +240,14 @@ int starstruck_vfs_init(struct starstruck_vfs *fs)
     }
     fs->count = 1U;
     fs->next_id = 1U;
+    fs->downloads.count = 0U;
+    fs->downloads.dropped = 0U;
     fs->nodes[0].type = STARSTRUCK_VFS_DIRECTORY;
     fs->nodes[0].used = 1U;
 
     if (!starstruck_vfs_create_directory(fs, "/", "home") ||
+        !starstruck_vfs_create_directory(fs, STARSTRUCK_VFS_DOWNLOADS_PARENT,
+            STARSTRUCK_VFS_DOWNLOADS_NAME) ||
         !starstruck_vfs_create_directory(fs, "/", "system") ||
         !starstruck_vfs_create_directory(fs, "/", "apps") ||
         !starstruck_vfs_create_file(fs, "/", "welcome.txt") ||
@@ -307,6 +348,7 @@ int starstruck_vfs_write_file(
     node->size = (uint16_t)length;
     /* Wraps only after 4 billion writes to one file. */
     ++node->changes;
+    notice_download(fs, (uint16_t)index);
     ++fs->generation;
     return 1;
 }
@@ -332,7 +374,7 @@ int starstruck_vfs_copy_file(
         fs->nodes[copy].content[i] = fs->nodes[source].content[i];
     fs->nodes[copy].size = fs->nodes[source].size;
     /* A copy made on this machine is still from outside. */
-    fs->nodes[copy].flags = fs->nodes[source].flags;
+    fs->nodes[copy].flags |= fs->nodes[source].flags;
     return 1;
 }
 
@@ -443,4 +485,63 @@ int starstruck_vfs_list_directory(
     }
     *count_out = count;
     return 1;
+}
+
+int starstruck_vfs_downloads_next(
+    struct starstruck_vfs *fs,
+    struct starstruck_vfs_notice *notice)
+{
+    struct starstruck_vfs_notices *queue;
+
+    if (fs == 0 || notice == 0)
+        return 0;
+    queue = &fs->downloads;
+    while (queue->count != 0U) {
+        uint32_t id = queue->id[0], i;
+        int folder = downloads_slot(fs);
+        uint16_t slot;
+
+        for (i = 1U; i < queue->count; ++i)
+            queue->id[i - 1U] = queue->id[i];
+        --queue->count;
+        /* Report the file as it is now; skip one that left the folder. */
+        for (slot = 1U; slot < fs->count; ++slot) {
+            const struct starstruck_vfs_node *node = &fs->nodes[slot];
+
+            if (node->used == 0U || node->id != id)
+                continue;
+            if (folder < 0 || node->parent != (uint16_t)folder ||
+                node->type != STARSTRUCK_VFS_FILE)
+                break;
+            notice->id = id;
+            notice->changes = node->changes;
+            notice->size = node->size;
+            notice->dropped = queue->dropped;
+            queue->dropped = 0U;
+            for (i = 0U; i < STARSTRUCK_VFS_NAME_CAPACITY; ++i)
+                notice->name[i] = node->name[i];
+            return 1;
+        }
+    }
+    /* Nothing left, but some news was lost: report that alone. */
+    if (queue->dropped != 0U) {
+        notice->id = 0U;
+        notice->changes = 0U;
+        notice->size = 0U;
+        notice->dropped = queue->dropped;
+        notice->name[0] = '\0';
+        queue->dropped = 0U;
+        return 1;
+    }
+    return 0;
+}
+
+int starstruck_vfs_ensure_downloads(struct starstruck_vfs *fs)
+{
+    if (fs == 0)
+        return 0;
+    if (downloads_slot(fs) > 0)
+        return 1;
+    return starstruck_vfs_create_directory(fs, STARSTRUCK_VFS_DOWNLOADS_PARENT,
+        STARSTRUCK_VFS_DOWNLOADS_NAME);
 }

@@ -555,6 +555,9 @@ int starstruck_user_data_decode(
             }
         }
         fs->next_id = facts != 0 ? get32(facts) : item_count + 1U;
+        /* Notices name ids of the files that were there before. */
+        fs->downloads.count = 0U;
+        fs->downloads.dropped = 0U;
         fs->count = (uint16_t)(item_count + 1U);
         ++fs->generation;
     }
