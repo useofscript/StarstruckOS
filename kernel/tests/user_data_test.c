@@ -417,6 +417,114 @@ static void setup_and_account_round_trip(void)
     }
 }
 
+/* WRAITH's file facts come back after a restart; damaged ones are refused. */
+static void file_facts_round_trip(void)
+{
+    static struct starstruck_vfs fs, back, before;
+    struct starstruck_user_settings settings = default_settings();
+    struct starstruck_vfs_facts a, b, c;
+    size_t length, at, facts_at = 0U;
+    uint32_t id;
+
+    assert(starstruck_vfs_init(&fs));
+    assert(starstruck_vfs_create_directory(&fs, "/home", "Downloads"));
+    assert(starstruck_vfs_create_file(&fs, "/home/Downloads", "setup.exe"));
+    assert(starstruck_vfs_write_file(&fs, "/home/Downloads/setup.exe", "MZ", 2U));
+    assert(starstruck_vfs_write_file(&fs, "/home/Downloads/setup.exe", "MZ!", 3U));
+    assert(starstruck_vfs_mark_from_outside(&fs, "/home/Downloads/setup.exe"));
+    /* Free some ids so the saved next id is not just the item count. */
+    assert(starstruck_vfs_create_file(&fs, "/", "gone.txt"));
+    assert(starstruck_vfs_delete(&fs, "/gone.txt"));
+    assert(starstruck_vfs_facts(&fs, "/home/Downloads/setup.exe", &a));
+    length = starstruck_user_data_encode(&fs, &settings, buffer, sizeof(buffer));
+    assert(length != 0U);
+
+    assert(starstruck_vfs_init(&back));
+    assert(starstruck_user_data_decode(buffer, length, &back, &settings));
+    assert(starstruck_vfs_facts(&back, "/home/Downloads/setup.exe", &b));
+    assert(b.id == a.id && b.changes == 2U && b.from_outside == 1U);
+    assert(back.next_id == fs.next_id);
+    assert(starstruck_vfs_facts(&back, "/welcome.txt", &c) && c.from_outside == 0U);
+    assert(starstruck_vfs_facts(&fs, "/welcome.txt", &a) && a.id == c.id);
+    /* New items after loading still get ids never used before. */
+    id = back.next_id;
+    assert(starstruck_vfs_create_file(&back, "/", "new.txt"));
+    assert(starstruck_vfs_facts(&back, "/new.txt", &c) && c.id == id);
+
+    /* Find the facts section (tag 5). */
+    for (at = STARSTRUCK_USER_DATA_HEADER_SIZE; at < length;
+         at += 4U + (size_t)(buffer[at + 2] | (buffer[at + 3] << 8))) {
+        if (buffer[at] == 5U)
+            facts_at = at;
+    }
+    assert(facts_at != 0U);
+
+    /* A save from before facts (no tag 5): fresh ids, nothing marked. */
+    {
+        size_t section = 4U + (size_t)(buffer[facts_at + 2] | (buffer[facts_at + 3] << 8));
+        size_t old_length = length - section;
+
+        memcpy(copy, buffer, facts_at);
+        memcpy(copy + facts_at, buffer + facts_at + section, length - facts_at - section);
+        old_length = seal(copy, old_length - 16U);
+        assert(starstruck_vfs_init(&back));
+        assert(starstruck_user_data_decode(copy, old_length, &back, &settings));
+        assert(starstruck_vfs_facts(&back, "/home/Downloads/setup.exe", &b));
+        assert(b.id != 0U && b.changes == 0U && b.from_outside == 0U);
+        assert(starstruck_vfs_create_file(&back, "/", "after-old.txt"));
+        assert(starstruck_vfs_facts(&back, "/after-old.txt", &c) && c.id > b.id);
+    }
+
+    /* Facts that do not match their files: refused whole, nothing changed. */
+    assert(starstruck_vfs_init(&back));
+    before = back;
+    {
+        /* offsets inside the section: 4 header, 4 next id, 2 count, items */
+        size_t item0 = facts_at + 4U + 6U;
+        struct { size_t offset; uint8_t value; } bad[] = {
+            { facts_at + 4U, 0U },          /* next id low byte -> 0 when next id < 256 */
+            { facts_at + 8U, 0x7FU },       /* count */
+            { item0, 0x02U },               /* unknown flag */
+            { item0 + 1U, 0U },             /* id 0 (low byte, small ids) */
+            { item0 + 1U, 0xFFU },          /* id at or above the next id */
+        };
+        size_t n;
+
+        assert(fs.next_id < 256U);
+        for (n = 0U; n < sizeof(bad) / sizeof(bad[0]); ++n) {
+            memcpy(copy, buffer, length);
+            copy[bad[n].offset] = bad[n].value;
+            (void)seal(copy, length - 16U);
+            assert(!starstruck_user_data_decode(copy, length, &back, &settings));
+        }
+        /* Two items with one id. */
+        memcpy(copy, buffer, length);
+        memcpy(copy + item0 + 9U + 1U, copy + item0 + 1U, 4U);
+        (void)seal(copy, length - 16U);
+        assert(!starstruck_user_data_decode(copy, length, &back, &settings));
+        /* A mark on a folder (item 0 is /home, a folder). */
+        memcpy(copy, buffer, length);
+        copy[item0] = 1U;
+        (void)seal(copy, length - 16U);
+        assert(!starstruck_user_data_decode(copy, length, &back, &settings));
+    }
+    /* A facts section with no files section. */
+    {
+        uint8_t *body = copy + 16;
+        body[0] = 5U; body[1] = 0U; body[2] = 6U; body[3] = 0U;
+        body[4] = 1U; body[5] = 0U; body[6] = 0U; body[7] = 0U; body[8] = 0U; body[9] = 0U;
+        assert(!starstruck_user_data_decode(copy, seal(copy, 10U), &back, &settings));
+    }
+    assert(memcmp(&back, &before, sizeof(back)) == 0);
+
+    /* The store refuses to save facts that break the rules. */
+    fs.nodes[1].flags = 0x80U;
+    assert(starstruck_user_data_encode(&fs, &settings, buffer, sizeof(buffer)) == 0U);
+    fs.nodes[1].flags = 0U;
+    fs.next_id = 0U;
+    assert(starstruck_user_data_encode(&fs, &settings, buffer, sizeof(buffer)) == 0U);
+}
+
 static void crc_matches_zlib(void)
 {
     assert(starstruck_user_data_crc32((const uint8_t *)"123456789", 9U) == 0xCBF43926U);
@@ -431,6 +539,7 @@ int main(void)
     damaged_saves_are_refused_whole();
     wrong_contents_are_refused();
     setup_and_account_round_trip();
+    file_facts_round_trip();
     puts("user data tests passed");
     return 0;
 }

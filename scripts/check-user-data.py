@@ -4,6 +4,7 @@
 The format is described in kernel/x86_64/user_data.h. This reads it
 independently of the kernel's C code, so `make test-uefi` can check what the
 kernel saved. Prints one line per item ("/path folder" or "/path file: text"),
+one line per item's file facts ("facts: /path id N changes N [from outside]"),
 one line for the settings, one per saved setup-state slot (checked against
 rust/kernel/src/setup_state.rs's layout) and one for the account name, and
 exits 1 if the save is not valid.
@@ -34,6 +35,9 @@ def main():
         fail("bad checksum")
     at = 0
     lines = []
+    item_paths = []
+    item_kinds = []
+    facts = None
     while at < len(body):
         tag, pad, length = struct.unpack_from("<BBH", body, at)
         at += 4
@@ -56,12 +60,18 @@ def main():
                 pos += size
                 path = paths[parent] + "/" + name
                 paths.append(path)
+                item_paths.append(path)
+                item_kinds.append(kind)
                 if kind == 1:
                     lines.append(f"{path} folder")
                 else:
                     lines.append(f"{path} file: {content.decode('ascii', 'replace')}")
             if pos != len(section):
                 fail("files section has extra bytes")
+        elif tag == 5:
+            if facts is not None:
+                fail("two file facts sections")
+            facts = section
         elif tag == 2:
             count = section[0]
             switches = " ".join(str(b) for b in section[1:1 + count])
@@ -92,6 +102,23 @@ def main():
             user = names[:user_length].decode("utf-8")
             display = names[user_length:].decode("utf-8")
             lines.append(f"account: user {user}; display {display}")
+    if facts is not None:
+        if len(facts) < 6:
+            fail("bad file facts section")
+        next_id, count = struct.unpack_from("<IH", facts, 0)
+        if (next_id == 0 or count != len(item_paths)
+                or len(facts) != 6 + 9 * count):
+            fail("file facts do not match the files")
+        seen = set()
+        for index in range(count):
+            flags, item_id, changes = struct.unpack_from("<BII", facts, 6 + 9 * index)
+            if flags & ~1 or not 0 < item_id < next_id or item_id in seen:
+                fail("bad file facts item")
+            if item_kinds[index] != 2 and (flags or changes):
+                fail("file facts on a folder")
+            seen.add(item_id)
+            outside = " from outside" if flags & 1 else ""
+            lines.append(f"facts: {item_paths[index]} id {item_id} changes {changes}{outside}")
     for line in lines:
         print(line)
 

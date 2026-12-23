@@ -6911,14 +6911,16 @@ static struct starstruck_user_settings starstruck_user_data_saved_settings;
 
 /*
  * Room for the largest state the desktop can have: 63 items, each with a
- * 31-byte name and 256 bytes of contents, plus the settings, both setup
- * records, the longest account names and the headers.
+ * 31-byte name and 256 bytes of contents, plus each item's file facts
+ * (9 bytes), the settings, both setup records, the longest account names
+ * and the headers.
  */
 #define USER_DATA_BUFFER_SIZE 20480U
 _Static_assert(STARSTRUCK_USER_DATA_HEADER_SIZE + 6U +
                    (STARSTRUCK_VFS_MAX_NODES - 1U) *
                        (6U + (STARSTRUCK_VFS_NAME_CAPACITY - 1U) +
-                        STARSTRUCK_VFS_CONTENT_CAPACITY) +
+                        STARSTRUCK_VFS_CONTENT_CAPACITY + 9U) +
+                   4U + 6U +
                    6U + STARSTRUCK_USER_DATA_PRIVACY_MAX +
                    4U + 1U + STARSTRUCK_USER_DATA_SETUP_SLOTS *
                                  STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE +
@@ -7079,7 +7081,11 @@ static void user_data_test_report(void)
         text[j] = '\0';
         debug_write(" file: ");
         debug_write(text);
-        debug_write("\r\n");
+        debug_write(" (changes ");
+        debug_write_u64(node->changes);
+        if ((node->flags & STARSTRUCK_VFS_FLAG_FROM_OUTSIDE) != 0U)
+            debug_write(", from outside");
+        debug_write(")\r\n");
     }
     debug_write("STARSTRUCKOS: user data settings: privacy");
     for (i = 0U; i < STARSTRUCK_SETTINGS_PRIVACY_COUNT; ++i) {
@@ -7438,6 +7444,17 @@ static void user_data_test_save(void)
         !starstruck_vfs_write_file(&starstruck_vfs_state, "/home/Projects/plan.txt",
             plan, sizeof(plan) - 1U)) {
         debug_write("STARSTRUCKOS: user data test could not make its files\r\n");
+        return;
+    }
+    /* A file brought in from outside, written twice: WRAITH's mark and the
+     * change counter must come back after the restart. */
+    if (!starstruck_vfs_create_file(&starstruck_vfs_state, "/home/Projects", "fetched.txt") ||
+        !starstruck_vfs_write_file(&starstruck_vfs_state, "/home/Projects/fetched.txt",
+            "From the web", 12U) ||
+        !starstruck_vfs_write_file(&starstruck_vfs_state, "/home/Projects/fetched.txt",
+            "From the web!", 13U) ||
+        !starstruck_vfs_mark_from_outside(&starstruck_vfs_state, "/home/Projects/fetched.txt")) {
+        debug_write("STARSTRUCKOS: user data test could not make its outside file\r\n");
         return;
     }
     (void)starstruck_notepad_new(pad);

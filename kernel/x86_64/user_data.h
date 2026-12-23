@@ -33,6 +33,15 @@
  *   tag 4, account (only written once a name was saved): u8 user name
  *         length (1 to 32), u8 display name length (0 to 255), the user
  *         name, then the display name. No control bytes. Never a password.
+ *   tag 5, file facts (Fyxa WRAITH's facts for each item, see vfs.h):
+ *         u32 the next item id, u16 count (equal to the files section's),
+ *         then per item, in the files section's order: u8 flags (bit 0
+ *         "from outside"; files only), u32 id (not 0, below the next id,
+ *         all different), u32 change counter (0 for folders). A save with
+ *         a files section and no facts section is from before facts
+ *         existed: its items get new ids and no marks. A facts section that
+ *         does not match the files is refused with the rest of the save, so
+ *         a mark is never dropped quietly.
  *
  * Decoding checks everything (lengths, checksum, names, sizes, that each
  * parent is an earlier folder, no two items with one name in a folder)
