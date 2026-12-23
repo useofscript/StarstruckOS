@@ -411,6 +411,29 @@ $(BUILD)/uefi-x64-handoff-map.o: boot/uefi/x64_handoff_map.c boot/uefi/x64_hando
 UEFI_LOADER_OBJS := $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-elf64.o $(BUILD)/uefi-memory-map.o $(BUILD)/uefi-boot-info.o $(BUILD)/uefi-frame-metadata.o $(BUILD)/uefi-x64-stack.o $(BUILD)/uefi-pe-sections.o $(BUILD)/uefi-x64-paging.o $(BUILD)/uefi-x64-handoff-map.o $(BUILD)/uefi-framebuffer.o $(BUILD)/uefi-gop.o $(BUILD)/uefi-boot-menu.o $(BUILD)/uefi-transition.o \
                     $(BUILD)/uefi-boot-signature.o $(BUILD)/uefi-boot-verify.o $(BUILD)/uefi-boot-manifest.o $(BUILD)/uefi-monocypher.o $(BUILD)/uefi-monocypher-ed25519.o
 
+# Live disc Secure Boot (docs/security/LIVE_DISC_SIGNING.md). Builds a
+# loader that trusts a throwaway manifest key but does NOT require signed
+# kernels by itself, signs it for Secure Boot with the OVMF test
+# ("snakeoil") key, and boots the live disc's boot files from a read-only
+# USB stick with Secure Boot on. Needs sbsign (sbsigntool).
+.PHONY: test-live-secure-boot
+LIVE_SB_TEST := $(BUILD)/live-secure-boot-test
+test-live-secure-boot: $(BOOT_SIGN_TOOL) $(UEFI_LOADER_OBJS) $(BUILD)/uefi-test-kernel.elf
+	rm -rf $(LIVE_SB_TEST)
+	mkdir -p $(LIVE_SB_TEST)
+	$(BOOT_SIGN_TOOL) keygen $(LIVE_SB_TEST)/release.key $(LIVE_SB_TEST)/release.pub
+	$(BOOT_SIGN_TOOL) keys-c --minimum-svn 1 $(LIVE_SB_TEST)/release.pub \
+		> $(LIVE_SB_TEST)/trusted-keys.c
+	$(CC) $(UEFI_CFLAGS) -Iboot/uefi -Iboot/state -c $(LIVE_SB_TEST)/trusted-keys.c \
+		-o $(LIVE_SB_TEST)/trusted-keys.o
+	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
+		$(UEFI_CRT) $(UEFI_LOADER_OBJS) $(LIVE_SB_TEST)/trusted-keys.o \
+		-L/usr/lib -lefi -lgnuefi -o $(LIVE_SB_TEST)/starstruck-uefi.so
+	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
+		-j .rel -j .rela -j .reloc --target=efi-app-x86_64 \
+		$(LIVE_SB_TEST)/starstruck-uefi.so $(LIVE_SB_TEST)/BOOTX64.EFI
+	scripts/test-live-secure-boot.sh $(BOOT_SIGN_TOOL) $(LIVE_SB_TEST) $(BUILD)/uefi-test-kernel.elf
+
 $(BUILD)/starstruck-uefi.so: $(UEFI_LOADER_OBJS) $(BUILD)/uefi-trusted-keys.o
 	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
 		$(UEFI_CRT) $(UEFI_LOADER_OBJS) $(BUILD)/uefi-trusted-keys.o \

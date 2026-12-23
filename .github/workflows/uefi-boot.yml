@@ -35,7 +35,7 @@ jobs:
       - name: Install UEFI toolchain and emulator
         run: |
           sudo apt-get update
-          sudo apt-get install -y gnu-efi gcc nasm make qemu-system-x86 ovmf dosfstools mtools fdisk e2fsprogs exfatprogs ntfs-3g
+          sudo apt-get install -y gnu-efi gcc nasm make qemu-system-x86 ovmf dosfstools mtools fdisk e2fsprogs exfatprogs ntfs-3g sbsigntool
       - name: Install pinned Rust toolchain for xstate policy
         run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-none
       - name: Test x86-64 syscall dispatcher write contract
@@ -116,3 +116,5 @@ jobs:
         run: make test-uefi
       - name: Boot signed, tampered and unsigned kernels with a require-signed loader
         run: make test-uefi-signed-boot
+      - name: Boot the live disc's boot files with Secure Boot on (OVMF test keys)
+        run: make test-live-secure-boot
