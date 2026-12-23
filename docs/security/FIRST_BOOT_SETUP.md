@@ -30,6 +30,8 @@ If either condition fails, setup does not run. In particular, deleting or corrup
 
 If the record says `COMPLETE` but no human account exists (the account database was lost or damaged), setup does not reopen either. The system offers Sentinel recovery and explains what it found, because silently rerunning setup would hide the damage.
 
+**Live mode.** Setup never runs when StarstruckOS started from the live disc or USB stick ("Try it now"). It belongs to an installed system: the installer restarts into the installed copy, and setup runs there. In live mode the kernel checks the live flag (`starstruck_live_mode()`, set by Kernel core before drivers start) first, reads no setup record or account name, saves nothing, and logs `STARSTRUCKOS: live mode: first-boot setup skipped; it runs after installing`. `make test-iso` checks for that line.
+
 The setup session runs as a dedicated, non-interactive system identity (`setup`), never as UID 0. It holds handles for exactly the typed broker operations it needs (`account.create_first`, `settings.write_initial`, `fyxa.grant_initial`, `setup.commit`) and nothing else. Those operations are refused once the setup-state record says `COMPLETE`.
 
 On the first boot after installation the new system slot is in **trial** state (SECURITY_DESIGN §5.3). The health checkpoint for that boot is "the setup session's first screen is drawn and accepting input", not "setup finished", because the owner may leave setup open for hours.

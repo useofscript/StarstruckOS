@@ -21,8 +21,8 @@ use super::ffi::{
 use crate::storage::fs::FsError;
 use crate::storage::partition::PartitionError;
 use crate::storage::user_data::{
-    USER_DATA_MAX, UserDataError, UserDataVolume, read_user_data, recover_user_data,
-    write_user_data,
+    StoreFile, USER_DATA_MAX, UserDataError, UserDataVolume, read_store_file, recover_user_data,
+    write_store_file,
 };
 
 /// Sector 0 of a user data disk starts with these bytes.
@@ -144,13 +144,15 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_user_data_read(
     mmio: *const VirtioBlkMmioFfi,
     queue_page: *const VirtioDmaPageFfi,
     request_page: *const VirtioDmaPageFfi,
+    store: u32,
     buffer: *mut u8,
     capacity: usize,
     result_out: *mut VirtioBlkUserDataFfi,
     capacity_out: *mut u64,
     detail_out: *mut u32,
 ) -> u32 {
-    if result_out.is_null() || buffer.is_null() || capacity == 0 {
+    let file = StoreFile::from_index(store);
+    if result_out.is_null() || buffer.is_null() || capacity == 0 || file.is_none() {
         if !detail_out.is_null() {
             // SAFETY: caller guarantees a non-null `detail_out` is writable.
             unsafe { detail_out.write(0) };
@@ -167,7 +169,9 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_user_data_read(
         // SAFETY: the caller guarantees `capacity` writable bytes at `buffer`
         // that nothing else uses during the call.
         let buffer = unsafe { core::slice::from_raw_parts_mut(buffer, capacity) };
-        let read = read_user_data(&mut disk, buffer).map_err(|error| failure(error, &disk))?;
+        let file = file.unwrap_or(StoreFile::UserData);
+        let read =
+            read_store_file(&mut disk, file, buffer).map_err(|error| failure(error, &disk))?;
         let result = report(read.volume, read.size.is_some(), read.size.unwrap_or(0));
         // SAFETY: caller guarantees `result_out` is writable.
         unsafe { result_out.write(result) };
@@ -207,13 +211,15 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_user_data_write(
     mmio: *const VirtioBlkMmioFfi,
     queue_page: *const VirtioDmaPageFfi,
     request_page: *const VirtioDmaPageFfi,
+    store: u32,
     data: *const u8,
     data_len: usize,
     result_out: *mut VirtioBlkUserDataFfi,
     capacity_out: *mut u64,
     detail_out: *mut u32,
 ) -> u32 {
-    if result_out.is_null() || (data.is_null() && data_len != 0) {
+    let file = StoreFile::from_index(store);
+    if result_out.is_null() || (data.is_null() && data_len != 0) || file.is_none() {
         if !detail_out.is_null() {
             // SAFETY: caller guarantees a non-null `detail_out` is writable.
             unsafe { detail_out.write(0) };
@@ -240,7 +246,9 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_user_data_write(
             // readable bytes that stay unchanged during the call.
             unsafe { core::slice::from_raw_parts(data, data_len) }
         };
-        let written = write_user_data(&mut disk, data).map_err(|error| failure(error, &disk))?;
+        let file = file.unwrap_or(StoreFile::UserData);
+        let written =
+            write_store_file(&mut disk, file, data).map_err(|error| failure(error, &disk))?;
         let result = report(written.volume, written.created, data.len());
         // SAFETY: caller guarantees `result_out` is writable.
         unsafe { result_out.write(result) };
@@ -382,6 +390,7 @@ mod tests {
                     &mmio,
                     &page,
                     &page,
+                    0,
                     core::ptr::null_mut(),
                     8,
                     &mut result,
@@ -396,6 +405,7 @@ mod tests {
                     &mmio,
                     &page,
                     &page,
+                    0,
                     buffer.as_mut_ptr(),
                     0,
                     &mut result,
@@ -409,6 +419,7 @@ mod tests {
                     &mmio,
                     &page,
                     &page,
+                    0,
                     core::ptr::null(),
                     4,
                     &mut result,
@@ -422,6 +433,7 @@ mod tests {
                     &mmio,
                     &page,
                     &page,
+                    0,
                     buffer.as_ptr(),
                     USER_DATA_MAX + 1,
                     &mut result,
@@ -435,11 +447,44 @@ mod tests {
                     &mmio,
                     &page,
                     &page,
+                    0,
                     buffer.as_ptr(),
                     4,
                     core::ptr::null_mut(),
                     core::ptr::null_mut(),
                     core::ptr::null_mut(),
+                ),
+                BLK_READ_BAD_ARGUMENT
+            );
+        }
+        // An unknown store file.
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                starstruck_rust_virtio_blk_user_data_read(
+                    &mmio,
+                    &page,
+                    &page,
+                    2,
+                    buffer.as_mut_ptr(),
+                    8,
+                    &mut result,
+                    core::ptr::null_mut(),
+                    &mut detail,
+                ),
+                BLK_READ_BAD_ARGUMENT
+            );
+            assert_eq!(
+                starstruck_rust_virtio_blk_user_data_write(
+                    &mmio,
+                    &page,
+                    &page,
+                    2,
+                    buffer.as_ptr(),
+                    4,
+                    &mut result,
+                    core::ptr::null_mut(),
+                    &mut detail,
                 ),
                 BLK_READ_BAD_ARGUMENT
             );

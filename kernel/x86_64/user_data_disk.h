@@ -63,22 +63,31 @@ uint32_t starstruck_rust_virtio_blk_user_data_recover(
     uint64_t *capacity_out,
     uint32_t *detail_out);
 
-/* Reads the saved state into `buffer`. Never writes. */
+/*
+ * Which file of the store a read or write is for. Both live in
+ * /STARSTRUCK on the same volume; each save replaces only its own file.
+ */
+#define STARSTRUCK_USER_DATA_STORE_FILE 0U   /* USERDATA.BIN: Files, Settings */
+#define STARSTRUCK_USER_DATA_STORE_WRAITH 1U /* WRAITH.BIN: WRAITH's lists, quarantine */
+
+/* Reads the saved file `store` into `buffer`. Never writes. */
 uint32_t starstruck_rust_virtio_blk_user_data_read(
     const struct starstruck_virtio_blk_mmio *mmio,
     const struct starstruck_virtio_dma_page *queue_page,
     const struct starstruck_virtio_dma_page *request_page,
+    uint32_t store,
     uint8_t *buffer,
     size_t capacity,
     struct starstruck_virtio_blk_user_data *result_out,
     uint64_t *capacity_out,
     uint32_t *detail_out);
 
-/* Saves `data` as the new state and reads it back. */
+/* Saves `data` as the new contents of file `store` and reads it back. */
 uint32_t starstruck_rust_virtio_blk_user_data_write(
     const struct starstruck_virtio_blk_mmio *mmio,
     const struct starstruck_virtio_dma_page *queue_page,
     const struct starstruck_virtio_dma_page *request_page,
+    uint32_t store,
     const uint8_t *data,
     size_t data_len,
     struct starstruck_virtio_blk_user_data *result_out,
