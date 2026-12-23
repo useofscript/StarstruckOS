@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "vfs.h"
 
 /*
  * Fyxa WRAITH's protected store (docs/architecture/storage.md, "WRAITH's
@@ -124,5 +125,14 @@ uint32_t starstruck_wraith_list_save(
  */
 uint32_t starstruck_wraith_list_load(
     uint64_t token, uint32_t list, uint8_t *data, size_t capacity, size_t *length);
+
+/*
+ * Take the oldest "new file arrived" notice for the Downloads folder (see
+ * starstruck_vfs_downloads_next in vfs.h). Returns STARSTRUCK_WRAITH_STORE_OK
+ * with `notice` filled, or STARSTRUCK_WRAITH_STORE_NOTHING_SAVED when there
+ * is nothing new. A notice with `dropped` above 0 means some were lost
+ * while the queue was full: scan the whole folder.
+ */
+uint32_t starstruck_wraith_downloads_next(uint64_t token, struct starstruck_vfs_notice *notice);
 
 #endif

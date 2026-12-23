@@ -7472,6 +7472,8 @@ static void user_data_load(void)
         uint32_t items = 0U;
 
         user_data_settings_to_app(&settings);
+        /* Saves from before the Downloads folder existed get one. */
+        (void)starstruck_vfs_ensure_downloads(&starstruck_vfs_state);
         for (i = 1U; i < starstruck_vfs_state.count; ++i)
             items += starstruck_vfs_state.nodes[i].used != 0U ? 1U : 0U;
         debug_write("STARSTRUCKOS: user data loaded from");
@@ -7778,6 +7780,16 @@ uint32_t starstruck_wraith_list_save(
     return wraith_store_write(updated);
 }
 
+uint32_t starstruck_wraith_downloads_next(uint64_t token, struct starstruck_vfs_notice *notice)
+{
+    if (!wraith_token_ok(token))
+        return STARSTRUCK_WRAITH_STORE_DENIED;
+    if (notice == 0)
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    return starstruck_vfs_downloads_next(&starstruck_vfs_state, notice)
+        ? STARSTRUCK_WRAITH_STORE_OK : STARSTRUCK_WRAITH_STORE_NOTHING_SAVED;
+}
+
 uint32_t starstruck_wraith_list_load(
     uint64_t token, uint32_t list, uint8_t *data, size_t capacity, size_t *length)
 {
@@ -7891,6 +7903,28 @@ static void user_data_test_save(void)
             return;
         }
         debug_write("STARSTRUCKOS: user data test kept a WRAITH list; other callers refused\r\n");
+        /* A download: marked from outside by the store, and WRAITH hears of it. */
+        {
+            struct starstruck_vfs_notice notice;
+
+            while (starstruck_wraith_downloads_next(token, &notice) == STARSTRUCK_WRAITH_STORE_OK)
+                ;
+            if (!starstruck_vfs_create_file(&starstruck_vfs_state, STARSTRUCK_VFS_DOWNLOADS_PATH,
+                    "tool.exe") ||
+                !starstruck_vfs_write_file(&starstruck_vfs_state, "/home/Downloads/tool.exe",
+                    "MZ test", 7U) ||
+                starstruck_wraith_downloads_next(token ^ 1U, &notice) !=
+                    STARSTRUCK_WRAITH_STORE_DENIED ||
+                starstruck_wraith_downloads_next(token, &notice) != STARSTRUCK_WRAITH_STORE_OK ||
+                notice.changes != 1U || notice.size != 7U || notice.dropped != 0U ||
+                notice.name[0] != 't' ||
+                starstruck_wraith_downloads_next(token, &notice) !=
+                    STARSTRUCK_WRAITH_STORE_NOTHING_SAVED) {
+                debug_write("STARSTRUCKOS: user data test got no Downloads notice\r\n");
+                return;
+            }
+            debug_write("STARSTRUCKOS: user data test read a Downloads notice\r\n");
+        }
     }
     /* Then setup's own save, as when the owner presses Finish. */
     setup_test_finish();

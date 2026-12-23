@@ -427,7 +427,7 @@ static void file_facts_round_trip(void)
     uint32_t id;
 
     assert(starstruck_vfs_init(&fs));
-    assert(starstruck_vfs_create_directory(&fs, "/home", "Downloads"));
+    /* Downloads comes with a new file system. */
     assert(starstruck_vfs_create_file(&fs, "/home/Downloads", "setup.exe"));
     assert(starstruck_vfs_write_file(&fs, "/home/Downloads/setup.exe", "MZ", 2U));
     assert(starstruck_vfs_write_file(&fs, "/home/Downloads/setup.exe", "MZ!", 3U));
