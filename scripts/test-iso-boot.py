@@ -18,6 +18,14 @@
    purpose, and the storage code must refuse; afterwards not one byte of the
    stick or either disk may have changed.
 
+With --secure-boot (stage L5, docs/security/LIVE_DISC_SIGNING.md) only the
+DVD and USB boots run, with Secure Boot on (OVMF secboot firmware and
+variables that trust the signing certificate); each must show the loader's
+"Secure Boot is on" and "boot signature verified" lines. --expect-file FILE
+checks that FILE's bytes are on the image (manifest, certificate);
+--forbid-file FILE checks that neither FILE's bytes nor their first 32 bytes
+are (the private keys used for signing). No image may hold a PEM private key.
+
 See docs/architecture/live-image.md.
 """
 
@@ -151,12 +159,28 @@ def make_test_disk(path, signature):
     path.write_bytes(bytes(data))
 
 
+SECURE_BOOT = False
+SECURE_BOOT_MARKERS = (
+    "STARSTRUCK UEFI: Secure Boot is on",
+    "STARSTRUCK UEFI: boot signature verified; security version: ",
+)
+
+
 def boot_command(kind, ovmf_code, vars_path, iso, debug_log, disks=()):
-    command = [
-        "qemu-system-x86_64", "-machine", "q35", "-cpu", "max", "-m", str(MEMORY_MIB),
-        "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
-        "-drive", f"if=pflash,format=raw,file={vars_path}",
-    ]
+    command = ["qemu-system-x86_64", "-cpu", "max", "-m", str(MEMORY_MIB)]
+    if SECURE_BOOT:
+        command += [
+            "-machine", "q35,smm=on",
+            "-global", "driver=cfi.pflash01,property=secure,value=on",
+            "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={ovmf_code}",
+            "-drive", f"if=pflash,format=raw,unit=1,file={vars_path}",
+        ]
+    else:
+        command += [
+            "-machine", "q35",
+            "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
+            "-drive", f"if=pflash,format=raw,file={vars_path}",
+        ]
     if kind == "dvd":
         command += [
             "-drive", f"if=none,id=disc,media=cdrom,format=raw,readonly=on,file={iso}",
@@ -226,7 +250,8 @@ def boot(kind, ovmf_code, ovmf_vars, iso, log_dir, disks=()):
     vars_path.unlink(missing_ok=True)
 
     text = debug_log.read_text(errors="replace")
-    missing = [marker for marker in REQUIRED_MARKERS if marker not in text]
+    required = REQUIRED_MARKERS + (SECURE_BOOT_MARKERS if SECURE_BOOT else ())
+    missing = [marker for marker in required if marker not in text]
     if missing:
         raise RuntimeError(f"{kind}: missing boot markers {missing}. Debug log:\n{text}")
     if disks:
@@ -399,8 +424,31 @@ def main():
     parser.add_argument("--ovmf-code", required=True)
     parser.add_argument("--ovmf-vars", required=True)
     parser.add_argument("--log-dir", required=True, type=Path)
+    parser.add_argument("--secure-boot", action="store_true")
+    parser.add_argument("--expect-file", action="append", default=[], type=Path)
+    parser.add_argument("--forbid-file", action="append", default=[], type=Path)
     args = parser.parse_args()
     args.log_dir.mkdir(parents=True, exist_ok=True)
+    global SECURE_BOOT
+    SECURE_BOOT = args.secure_boot
+
+    image = args.iso.read_bytes()
+    if b"PRIVATE KEY-----" in image:
+        print("the image holds a PEM private key")
+        return 1
+    for path in args.expect_file:
+        if path.read_bytes() not in image:
+            print(f"{path.name} is not on the image")
+            return 1
+    for path in args.forbid_file:
+        secret = path.read_bytes()
+        if not secret or secret in image or (len(secret) >= 32 and secret[:32] in image):
+            print(f"{path.name} (a signing key) is on the image, or empty")
+            return 1
+    del image
+    if args.expect_file or args.forbid_file:
+        print(f"Image contents ok: {len(args.expect_file)} expected file(s) present, "
+              f"{len(args.forbid_file)} signing key(s) absent.")
 
     size, problems = check_layout(args.iso)
     if problems:
@@ -421,6 +469,15 @@ def main():
     if sha256(args.iso) != before:
         print("The ISO file changed during the boots; live mode must never write to its boot media.")
         return 1
+    if SECURE_BOOT:
+        lines = [f"- Secure Boot on, signed image ({size} bytes): started as a DVD and as a USB stick, "
+                 "boot signature verified both times, image unchanged, signing keys not on it"]
+        print("\n".join(lines))
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+        return 0
     try:
         no_writes = check_no_disk_writes(args.ovmf_code, args.ovmf_vars, args.iso, args.log_dir)
     except RuntimeError as error:
