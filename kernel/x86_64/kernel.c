@@ -3,6 +3,7 @@
 
 #include "live_mode.h"
 #include "live_welcome.h"
+#include "boot_medium.h"
 #include "live_wipe.h"
 #include "boot_info.h"
 #include "memory_map.h"
@@ -5930,6 +5931,28 @@ static void poll_usb_input(void)
     }
 }
 
+/*
+ * Live mode (docs/architecture/live-image.md, stage L4): the USB stick and
+ * DVD drivers report when the disc or stick the live session started from
+ * goes away. This logs it once. Acting on it (the RAM wipe and power off)
+ * is the kernel core's part; until that is hooked up nothing else happens.
+ */
+static void poll_boot_medium(void)
+{
+    static uint8_t reported;
+    struct starstruck_boot_medium medium;
+
+    if (reported != 0U || !starstruck_live_mode() ||
+        starstruck_rust_boot_medium_removed(&medium) == 0U)
+        return;
+    reported = 1U;
+    debug_write("STARSTRUCKOS: live mode: boot medium removed: ");
+    debug_write(medium.kind == STARSTRUCK_BOOT_MEDIUM_DVD ? "DVD drive on SATA port "
+                                                          : "USB stick on port ");
+    debug_write_u64(medium.location);
+    debug_write("\r\n");
+}
+
 static __attribute__((noreturn)) void start_desktop_session(
     const struct starstruck_boot_info *info)
 {
@@ -6211,6 +6234,7 @@ static __attribute__((noreturn)) void start_desktop_session(
 
         __asm__ __volatile__("cli" : : : "memory");
         poll_usb_input();
+        poll_boot_medium();
         if (starstruck_startup_sound_active != 0U)
             pump_startup_sound();
         reap_finished_programs();
@@ -9406,6 +9430,8 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
         starstruck_rust_storage_enter_live_mode();
         debug_write("STARSTRUCKOS: live mode: every disk write refused\r\n");
     }
+    /* Drivers watch the boot medium (stick or disc) in live mode. */
+    starstruck_rust_drivers_set_live_mode(starstruck_live_mode_on);
 
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();

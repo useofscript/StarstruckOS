@@ -14,8 +14,12 @@
 //! host controllers, `xhci_controller` starts them, `usb_device` finds out
 //! what is plugged in, `usb_hid` turns keyboard and mouse reports into
 //! scancodes and mouse events, and `usb_host` ties it together for the
-//! kernel (`docs/architecture/usb.md`).
+//! kernel (`docs/architecture/usb.md`). `boot_medium` is live mode's
+//! shared state: which drive the live session started from, whether it
+//! was pulled out, and whether disks may be written
+//! (`docs/architecture/live-image.md`, stage L4).
 
+pub mod boot_medium;
 pub mod device_list;
 pub mod display;
 pub mod hda;

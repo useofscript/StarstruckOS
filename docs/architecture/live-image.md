@@ -273,6 +273,26 @@ tested only on QEMU scratch images.
 stick or disc going away, and send that as an event the kernel can act on;
 in live mode they must expose disks read-only unless Storage asks otherwise.
 
+How the Drivers half works (`rust/kernel/src/drivers/boot_medium.rs`, C
+interface `kernel/x86_64/boot_medium.h`):
+
+- The kernel tells the drivers once, before any driver starts, whether the
+  session is live (`starstruck_rust_drivers_set_live_mode`).
+- **Read-only disks.** Storage's L3 gate (`storage/live.rs`) already
+  refuses every disk write in live mode, in the block layer and in the
+  virtio-blk driver. The drivers below add none: they have no write
+  command at all.
+- **The boot medium.** A removable-media driver that finds the live image
+  on its medium (ISO volume name `STARSTRUCKOS` in the primary volume
+  descriptor at byte 32,768, the same on a disc and a `dd`-written stick)
+  claims it, in live mode only; the first claim wins. When that medium goes
+  away the driver reports it, and `starstruck_rust_boot_medium_removed()`
+  returns 1 from then on, with which drive it was. The idle loop logs
+  "live mode: boot medium removed" once. Removing any other stick or disc
+  changes nothing.
+- **What the kernel does with it** is Kernel core's part: run the RAM wipe
+  and power off. Until that is hooked up, the removal is only logged.
+
 **Security and recovery:** sign the boot manifest that goes on the image and
 check it from read-only media; a Secure Boot story for the live disc; treat
 live mode in the threat model (cold boot, tampered sticks, firmware); the
