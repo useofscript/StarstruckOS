@@ -169,8 +169,8 @@ Live mode starts StarstruckOS from a DVD or USB stick without installing it. The
 | Data left in RAM after the session | Wipe all RAM the kernel controls before shut down and restart | Present for the power menu (`make test-iso` reads guest RAM afterwards). Firmware memory is not ours to wipe |
 | Stick or disc pulled while running | Removal detection runs the same wipe, then powers off | Planned (Drivers + Kernel core, L4) |
 | Power cut or frozen RAM (cold boot) | Nothing an OS can do once power is gone; the wipe only shortens the window | Accepted limit |
-| A stick changed on another computer (tampered kernel or loader) | Signed boot manifest on the image, checked by the loader; with Secure Boot on, a loader signed for Secure Boot and refusal of anything unsigned | Planned (Security and recovery, L5) |
-| A fake "StarstruckOS" stick made by someone else | Only Secure Boot with keys the owner enrolled can tell; without it, check the image's SHA-256 against the release before writing the stick | Planned (L5); a manual hash check works today |
+| A stick changed on another computer (tampered kernel or loader) | Signed boot manifest on the image, checked by the loader; with Secure Boot on, a loader signed for Secure Boot and refusal of anything unsigned | **Partial**: signing script and a QEMU Secure Boot test from a read-only USB stick exist ([LIVE_DISC_SIGNING.md](LIVE_DISC_SIGNING.md)); `make iso` does not put the signed files on the disc yet (Kernel core) |
+| A fake "StarstruckOS" stick made by someone else | Only Secure Boot with keys the owner enrolled can tell; without it, check the image's SHA-256 against the release before writing the stick | Partial: works once the PC trusts the StarstruckOS Secure Boot key ([LIVE_DISC_SIGNING.md](LIVE_DISC_SIGNING.md)); a manual hash check works today |
 | First-boot setup runs on the live disc and saves a password or name | Setup only runs on an installed system; in live mode it is skipped and reads or saves nothing | Present (`STARSTRUCKOS: live mode: first-boot setup skipped`, checked by `make test-iso`) |
 | The PC's firmware records the stick (NVRAM boot entry) | Not controllable by any OS | Out of scope (A8) |
 | A device's DMA writes data back after the wipe | IOMMU, and stopping bus mastering before the wipe | Not yet (A7) |
@@ -185,7 +185,7 @@ These are facts about the current source, recorded so other areas can plan for t
 3. **No compiler stack protector.** C code is built with `-fno-stack-protector`. Rust code is memory-safe by default but its `unsafe` blocks and the C/assembly boundary are not covered.
 4. **No kernel address randomization.** Kernel addresses are fixed and predictable. Low priority while there is no general user code.
 5. **No IOMMU.** Any device with bus mastering enabled can write anywhere in RAM.
-6. **Boot chain authentication is only half wired.** The loader checks the kernel against a signed boot manifest (strict when Secure Boot is on), but the update and key list checks are not wired in yet, and the loader itself is not yet signed for Secure Boot (stage L5 of the live disc).
+6. **Boot chain authentication is only half wired.** The loader checks the kernel against a signed boot manifest (strict when Secure Boot is on), but the update and key list checks are not wired in yet, and releases don't sign the loader for Secure Boot yet ([LIVE_DISC_SIGNING.md](LIVE_DISC_SIGNING.md) has the tools and the test).
 7. **Boot-state and crash records are not persisted.** Validators exist in `boot/state/`; the storage area and write path do not.
 8. **No process credentials, handles, or permission checks.** Everything that runs is effectively trusted.
 
