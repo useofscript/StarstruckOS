@@ -14,7 +14,7 @@ static uint32_t settings_accent = 0x2F7FC8U;
 
 static const char *const page_names[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
     "System", "Sound", "Personalization", "Privacy", "Fyxa",
-    "Updates", "Security", "Accounts", "Time & language", "About"
+    "Updates", "Security", "Protection", "Accounts", "Time & language", "About"
 };
 
 /* What each page not built yet will hold, so the screen is honest. */
@@ -24,6 +24,7 @@ static const char *const page_plans[STARSTRUCK_SETTINGS_PAGE_COUNT] = {
     "",
     "",
     "Whether Fyxa runs and what it may do.",
+    "",
     "",
     "",
     "",
@@ -548,10 +549,10 @@ void starstruck_settings_draw(
             starstruck_renderer2d_round_rect(renderer, x + 12, row_y,
                 STARSTRUCK_SETTINGS_SIDEBAR_WIDTH - 8U, STARSTRUCK_SETTINGS_NAV_HEIGHT,
                 6U, 0xFFFFFFU, 235U);
-            starstruck_renderer2d_round_rect(renderer, x + 14, row_y + 6,
-                3U, STARSTRUCK_SETTINGS_NAV_HEIGHT - 12U, 1U, SETTINGS_ACCENT, 255U);
+            starstruck_renderer2d_round_rect(renderer, x + 14, row_y + 5,
+                3U, STARSTRUCK_SETTINGS_NAV_HEIGHT - 10U, 1U, SETTINGS_ACCENT, 255U);
         }
-        starstruck_renderer2d_text(renderer, x + 24, row_y + 7, page_names[i],
+        starstruck_renderer2d_text(renderer, x + 24, row_y + 6, page_names[i],
             i == state->page ? SETTINGS_INK : 0x3E6683U, 1U);
     }
 
@@ -580,6 +581,10 @@ void starstruck_settings_draw(
         /* The kernel draws sound_page.c, updates_page.c or security_page.c
          * here, with its backend; those pages say themselves what is not
          * connected or saved. */
+        return;
+    case STARSTRUCK_SETTINGS_PAGE_PROTECTION:
+        /* The kernel draws protection_page.c under this heading. */
+        draw_heading(renderer, content_x, y, page_names[state->page], 0);
         return;
     default:
         if (state->page < STARSTRUCK_SETTINGS_PAGE_COUNT) {

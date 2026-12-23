@@ -25,6 +25,8 @@ enum starstruck_settings_page {
     STARSTRUCK_SETTINGS_PAGE_UPDATES,
     /* Drawn by security_page.c; Settings only lists it. */
     STARSTRUCK_SETTINGS_PAGE_SECURITY,
+    /* Fyxa WRAITH protections, drawn by protection_page.c. */
+    STARSTRUCK_SETTINGS_PAGE_PROTECTION,
     STARSTRUCK_SETTINGS_PAGE_ACCOUNTS,
     STARSTRUCK_SETTINGS_PAGE_TIME,
     /* About StarstruckOS, with Fyxa the mascot (docs/brand/FYXA.md). */
@@ -45,10 +47,10 @@ enum starstruck_settings_privacy {
 #define STARSTRUCK_SETTINGS_SIDEBAR_X 8
 #define STARSTRUCK_SETTINGS_SIDEBAR_WIDTH 124U
 #define STARSTRUCK_SETTINGS_NAV_Y 30
-/* 22 px rows (20 px pill, 2 px gap) keep all ten pages inside the
+/* 20 px rows (18 px pill, 2 px gap) keep all eleven pages inside the
    default 258 px window body. */
-#define STARSTRUCK_SETTINGS_NAV_STEP 22
-#define STARSTRUCK_SETTINGS_NAV_HEIGHT 20U
+#define STARSTRUCK_SETTINGS_NAV_STEP 20
+#define STARSTRUCK_SETTINGS_NAV_HEIGHT 18U
 #define STARSTRUCK_SETTINGS_CONTENT_X 146
 #define STARSTRUCK_SETTINGS_ROW_Y 44
 #define STARSTRUCK_SETTINGS_ROW_STEP 34
