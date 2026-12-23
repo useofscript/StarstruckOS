@@ -6207,17 +6207,20 @@ static __attribute__((noreturn)) void start_desktop_session(
         kernel_panic("unable to start cooperative desktop scheduler");
 
     for (;;) {
-        int input, programs;
+        int input, programs, woken;
 
         __asm__ __volatile__("cli" : : : "memory");
         poll_usb_input();
         if (starstruck_startup_sound_active != 0U)
             pump_startup_sound();
         reap_finished_programs();
+        /* Timed sleeps end here; the timer brings the loop back every tick. */
+        woken = starstruck_x64_scheduler_wake_expired(
+            &starstruck_scheduler_state, starstruck_timer_ticks) != 0U;
         input = desktop_input_pending();
         programs = starstruck_x64_spawn_live_children(
             &starstruck_spawner_state) != 0U;
-        if (!input && !programs) {
+        if (!input && !programs && !woken) {
             if (starstruck_idle_reported == 0U) {
                 starstruck_idle_reported = 1U;
                 report_idle_footprint();

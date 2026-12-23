@@ -30,6 +30,9 @@ struct starstruck_x64_scheduler_task {
     struct starstruck_x64_user_process user_process_snapshot;
     uint64_t id;
     uint64_t exit_status;
+    /* Timed sleep: tick to wake at (0 = none), and whether that woke it. */
+    uint64_t wake_at_tick;
+    uint8_t woke_by_deadline;
     uint8_t exit_status_valid;
     uint8_t occupied;
 };
@@ -169,6 +172,34 @@ int starstruck_x64_scheduler_kill_user_process(
 
 int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler);
+
+/*
+ * Timed sleep: block the running task until it is woken or until the timer
+ * count reaches `deadline_tick`, whichever comes first. Nothing fires from
+ * the timer interrupt: the bootstrap loop calls wake_expired() with the
+ * current count each time it runs (at least every tick), so the sleep ends
+ * at most about one tick late.
+ *
+ * Returns STARSTRUCK_X64_SLEEP_WOKEN when woken, STARSTRUCK_X64_SLEEP_DEADLINE
+ * when the deadline passed (also at once, without blocking, when
+ * `deadline_tick` <= `now_tick`), and 0 on failure. `deadline_tick` must not
+ * be 0.
+ */
+#define STARSTRUCK_X64_SLEEP_WOKEN 1
+#define STARSTRUCK_X64_SLEEP_DEADLINE 2
+int starstruck_x64_scheduler_block_current_until(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t now_tick,
+    uint64_t deadline_tick);
+
+/*
+ * From the bootstrap context only: wake every task asleep in a timed sleep
+ * whose deadline is at or before `now_tick`. Returns how many it woke.
+ */
+uint32_t starstruck_x64_scheduler_wake_expired(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t now_tick);
+
 int starstruck_x64_scheduler_wake(
     struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id);
