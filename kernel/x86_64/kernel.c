@@ -48,6 +48,7 @@
 #include "user_data.h"
 #include "user_data_disk.h"
 #include "user_data_store.h"
+#include "wraith_store.h"
 #include "explorer_paging.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
@@ -6482,6 +6483,8 @@ struct virtio_blk_file_job {
     size_t capacity;
     struct starstruck_virtio_blk_user_data user_data;
     struct starstruck_virtio_blk_user_data_recovery recovery;
+    /* User data read and write: STARSTRUCK_USER_DATA_STORE_FILE or _WRAITH. */
+    uint32_t store;
 };
 
 static size_t virtio_blk_string_length(const char *text)
@@ -6588,10 +6591,10 @@ static int run_virtio_blk_operation(
             file_job->data, file_job->data_length, &file_job->written, capacity, detail);
     else if (operation == VIRTIO_BLK_USER_DATA_READ)
         *status = starstruck_rust_virtio_blk_user_data_read(&mmio, &queue_page, &request_page,
-            file_job->buffer, file_job->capacity, &file_job->user_data, capacity, detail);
+            file_job->store, file_job->buffer, file_job->capacity, &file_job->user_data, capacity, detail);
     else if (operation == VIRTIO_BLK_USER_DATA_WRITE)
         *status = starstruck_rust_virtio_blk_user_data_write(&mmio, &queue_page, &request_page,
-            file_job->data, file_job->data_length, &file_job->user_data, capacity, detail);
+            file_job->store, file_job->data, file_job->data_length, &file_job->user_data, capacity, detail);
     else if (operation == VIRTIO_BLK_USER_DATA_RECOVER)
         *status = starstruck_rust_virtio_blk_user_data_recover(&mmio, &queue_page, &request_page,
             file_job->buffer, file_job->capacity, &file_job->recovery, capacity, detail);
@@ -7122,6 +7125,27 @@ static void user_data_test_report(void)
             debug_write("\r\n");
         }
     }
+    /* WRAITH's protected store: the list the save run kept there. */
+    {
+        static const char hex[] = "0123456789abcdef";
+        uint8_t list[16];
+        char line[2U * sizeof(list) + 1U];
+        uint64_t token = 0U;
+        size_t length = 0U, j;
+
+        if (starstruck_wraith_store_claim(&token) == STARSTRUCK_WRAITH_STORE_OK &&
+            starstruck_wraith_list_load(token, STARSTRUCK_WRAITH_LIST_STATE, list, sizeof(list),
+                &length) == STARSTRUCK_WRAITH_STORE_OK) {
+            for (j = 0U; j < length; ++j) {
+                line[2U * j] = hex[list[j] >> 4];
+                line[2U * j + 1U] = hex[list[j] & 15U];
+            }
+            line[2U * length] = '\0';
+            debug_write("STARSTRUCKOS: WRAITH store list 1: ");
+            debug_write(line);
+            debug_write("\r\n");
+        }
+    }
 }
 
 /*
@@ -7221,6 +7245,7 @@ static void user_data_load(void)
     job.data_length = 0U;
     job.buffer = starstruck_user_data_buffer;
     job.capacity = sizeof(starstruck_user_data_buffer);
+    job.store = STARSTRUCK_USER_DATA_STORE_FILE;
     job.user_data.partition_index = 0U;
     job.user_data.fat_bits = 0U;
     job.user_data.found = 0U;
@@ -7298,6 +7323,7 @@ static int user_data_save_now(void)
     job.target = 0;
     job.data = starstruck_user_data_buffer;
     job.data_length = length;
+    job.store = STARSTRUCK_USER_DATA_STORE_FILE;
     job.buffer = 0;
     job.capacity = 0U;
     job.user_data.partition_index = 0U;
@@ -7418,6 +7444,165 @@ uint32_t starstruck_user_data_account_load(
 }
 
 /*
+ * Fyxa WRAITH's protected store (wraith_store.h): a second file on the user
+ * data disk, /STARSTRUCK/WRAITH.BIN, written through the same crash-safe
+ * replace as the desktop's file. It is read into the user data buffer,
+ * changed there and written back, so it costs no RAM of its own beyond the
+ * token. Calls run from the desktop task, one at a time.
+ */
+static uint8_t starstruck_wraith_store_claimed;
+static uint64_t starstruck_wraith_store_token;
+
+uint32_t starstruck_wraith_store_claim(uint64_t *token)
+{
+    uint64_t value;
+
+    if (token == 0)
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    if (starstruck_wraith_store_claimed != 0U)
+        return STARSTRUCK_WRAITH_STORE_DENIED;
+    /* Not a secret from kernel code (which can read this variable); it
+     * keeps the store off every path but the one WRAITH was handed. */
+    value = read_tsc() ^ ((uint64_t)(uintptr_t)token << 17) ^ 0x5772616974685354ULL;
+    if (value == 0U)
+        value = 1U;
+    starstruck_wraith_store_token = value;
+    starstruck_wraith_store_claimed = 1U;
+    *token = value;
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
+static int wraith_token_ok(uint64_t token)
+{
+    return starstruck_wraith_store_claimed != 0U && token == starstruck_wraith_store_token;
+}
+
+/*
+ * Read WRAITH.BIN into the user data buffer (an empty store if nothing was
+ * saved yet). Sets `*length`. Returns a STARSTRUCK_WRAITH_STORE_* result.
+ */
+static uint32_t wraith_store_read(size_t *length)
+{
+    struct virtio_blk_file_job job;
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+
+    if (starstruck_user_data_have_disk == 0U ||
+        starstruck_user_data_state == STARSTRUCK_USER_DATA_NO_DISK)
+        return STARSTRUCK_WRAITH_STORE_NO_DISK;
+    job.target = 0;
+    job.data = 0;
+    job.data_length = 0U;
+    job.buffer = starstruck_user_data_buffer;
+    job.capacity = sizeof(starstruck_user_data_buffer);
+    job.store = STARSTRUCK_USER_DATA_STORE_WRAITH;
+    job.user_data.partition_index = 0U;
+    job.user_data.fat_bits = 0U;
+    job.user_data.found = 0U;
+    job.user_data.bytes = 0U;
+    if (!run_virtio_blk_operation(&starstruck_user_data_function, &starstruck_user_data_layout,
+            VIRTIO_BLK_USER_DATA_READ, 0, 0, &job, &capacity, &detail, &status) ||
+        status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure("WRAITH store read", status, detail);
+        return status == STARSTRUCK_VIRTIO_BLK_USER_DATA_TOO_LARGE
+            ? STARSTRUCK_WRAITH_STORE_DAMAGED : STARSTRUCK_WRAITH_STORE_FAILED;
+    }
+    if (job.user_data.found == 0U) {
+        *length = starstruck_wraith_store_empty(starstruck_user_data_buffer,
+            sizeof(starstruck_user_data_buffer));
+        return STARSTRUCK_WRAITH_STORE_OK;
+    }
+    if (!starstruck_wraith_store_check(starstruck_user_data_buffer, job.user_data.bytes)) {
+        debug_write("STARSTRUCKOS: WRAITH store is damaged; left unchanged\r\n");
+        return STARSTRUCK_WRAITH_STORE_DAMAGED;
+    }
+    *length = job.user_data.bytes;
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
+/* Write the store in the user data buffer (`length` bytes) to the disk. */
+static uint32_t wraith_store_write(size_t length)
+{
+    struct virtio_blk_file_job job;
+    uint64_t capacity = 0U;
+    uint32_t detail = 0U;
+    uint32_t status = 0U;
+
+    /* Saving off means the disk is not known to be safe to write. */
+    if (starstruck_user_data_state != STARSTRUCK_USER_DATA_ON)
+        return STARSTRUCK_WRAITH_STORE_NO_DISK;
+    job.target = 0;
+    job.data = starstruck_user_data_buffer;
+    job.data_length = length;
+    job.buffer = 0;
+    job.capacity = 0U;
+    job.store = STARSTRUCK_USER_DATA_STORE_WRAITH;
+    job.user_data.partition_index = 0U;
+    job.user_data.fat_bits = 0U;
+    job.user_data.found = 0U;
+    job.user_data.bytes = 0U;
+    if (!run_virtio_blk_operation(&starstruck_user_data_function, &starstruck_user_data_layout,
+            VIRTIO_BLK_USER_DATA_WRITE, 0, 0, &job, &capacity, &detail, &status) ||
+        status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
+        report_virtio_blk_failure("WRAITH store save", status, detail);
+        return STARSTRUCK_WRAITH_STORE_FAILED;
+    }
+    debug_write("STARSTRUCKOS: WRAITH store saved: ");
+    debug_write_u64(length);
+    debug_write(" bytes written, flushed and read back\r\n");
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
+uint32_t starstruck_wraith_list_save(
+    uint64_t token, uint32_t list, const uint8_t *data, size_t length)
+{
+    size_t stored = 0U, updated;
+    uint32_t result;
+
+    if (!wraith_token_ok(token))
+        return STARSTRUCK_WRAITH_STORE_DENIED;
+    if (list >= STARSTRUCK_WRAITH_LISTS || length > STARSTRUCK_WRAITH_LIST_MAX ||
+        (data == 0 && length != 0U))
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    if (starstruck_user_data_state != STARSTRUCK_USER_DATA_ON)
+        return STARSTRUCK_WRAITH_STORE_NO_DISK;
+    result = wraith_store_read(&stored);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    updated = starstruck_wraith_store_put(starstruck_user_data_buffer, stored,
+        sizeof(starstruck_user_data_buffer), STARSTRUCK_WRAITH_SECTION_LIST, list, data, length);
+    if (updated == 0U)
+        return STARSTRUCK_WRAITH_STORE_FULL;
+    return wraith_store_write(updated);
+}
+
+uint32_t starstruck_wraith_list_load(
+    uint64_t token, uint32_t list, uint8_t *data, size_t capacity, size_t *length)
+{
+    const uint8_t *value = 0;
+    size_t stored = 0U, value_length = 0U, i;
+    uint32_t result;
+
+    if (!wraith_token_ok(token))
+        return STARSTRUCK_WRAITH_STORE_DENIED;
+    if (list >= STARSTRUCK_WRAITH_LISTS || length == 0 || (data == 0 && capacity != 0U))
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    result = wraith_store_read(&stored);
+    if (result != STARSTRUCK_WRAITH_STORE_OK)
+        return result;
+    if (!starstruck_wraith_store_find(starstruck_user_data_buffer, stored,
+            STARSTRUCK_WRAITH_SECTION_LIST, list, &value, &value_length))
+        return STARSTRUCK_WRAITH_STORE_NOTHING_SAVED;
+    *length = value_length;
+    if (value_length > capacity)
+        return STARSTRUCK_WRAITH_STORE_INVALID;
+    for (i = 0U; i < value_length; ++i)
+        data[i] = value[i];
+    return STARSTRUCK_WRAITH_STORE_OK;
+}
+
+/*
  * Test images only (sector 0 says TEST SAVE): make a folder and a file in
  * Files, save a note in Notepad and flip a Privacy switch, through the same
  * calls the apps use, so the first pass of the desktop task saves them.
@@ -7477,6 +7662,23 @@ static void user_data_test_save(void)
             return;
         }
         debug_write("STARSTRUCKOS: user data test saved a setup record and an account name\r\n");
+    }
+    /* WRAITH's protected store: claim it, keep a list, and check that a
+     * second claim and a wrong token are refused. */
+    {
+        static const uint8_t state[8] = { 0x2A, 0, 0, 0, 0, 0, 0, 0x01 };
+        uint64_t token = 0U, other = 0U;
+
+        if (starstruck_wraith_store_claim(&token) != STARSTRUCK_WRAITH_STORE_OK ||
+            starstruck_wraith_store_claim(&other) != STARSTRUCK_WRAITH_STORE_DENIED ||
+            starstruck_wraith_list_save(token ^ 1U, STARSTRUCK_WRAITH_LIST_STATE, state,
+                sizeof(state)) != STARSTRUCK_WRAITH_STORE_DENIED ||
+            starstruck_wraith_list_save(token, STARSTRUCK_WRAITH_LIST_STATE, state,
+                sizeof(state)) != STARSTRUCK_WRAITH_STORE_OK) {
+            debug_write("STARSTRUCKOS: user data test could not use the WRAITH store\r\n");
+            return;
+        }
+        debug_write("STARSTRUCKOS: user data test kept a WRAITH list; other callers refused\r\n");
     }
     /* Then setup's own save, as when the owner presses Finish. */
     setup_test_finish();
