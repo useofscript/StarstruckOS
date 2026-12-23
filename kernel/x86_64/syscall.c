@@ -7,10 +7,12 @@
 #include "syscall_args.h"
 #include "user_fault.h"
 #include "user_process.h"
+#include "wraith_hooks.h"
 
 #define STARSTRUCK_SYSCALL_EIO 5LL
 #define STARSTRUCK_SYSCALL_EBADF 9LL
 #define STARSTRUCK_SYSCALL_ENOMEM 12LL
+#define STARSTRUCK_SYSCALL_EACCES 13LL
 #define STARSTRUCK_SYSCALL_EFAULT 14LL
 #define STARSTRUCK_SYSCALL_EINVAL 22LL
 #define STARSTRUCK_SYSCALL_EMFILE 24LL
@@ -91,6 +93,163 @@ static void channel_waiter_wake(struct starstruck_x64_kernel_objects *objects,
             (void)starstruck_x64_scheduler_wake(objects->scheduler, task_id);
         }
     }
+}
+
+int32_t starstruck_x64_wraith_register(
+    struct starstruck_x64_kernel_objects *objects,
+    uint32_t *service_endpoint_out)
+{
+    uint32_t kernel_end = 0U, service_end = 0U;
+    int32_t result;
+
+    if (objects == NULL || objects->channels == NULL ||
+        service_endpoint_out == NULL)
+        return STARSTRUCK_CHANNEL_EINVAL;
+    *service_endpoint_out = 0U;
+    if (objects->wraith.kernel_endpoint != 0U)
+        return -16;
+    result = starstruck_rust_channel_create(
+        objects->channels, &kernel_end, &service_end);
+    if (result != STARSTRUCK_CHANNEL_OK)
+        return result;
+    objects->wraith.kernel_endpoint = kernel_end;
+    objects->wraith.pending_sequence = 0U;
+    if (objects->wraith.timeout_ticks == 0U)
+        objects->wraith.timeout_ticks = STARSTRUCK_WRAITH_ANSWER_TIMEOUT_TICKS;
+    objects->wraith.armed = 1U;
+    *service_endpoint_out = service_end;
+    return 0;
+}
+
+void starstruck_x64_wraith_reset(struct starstruck_x64_kernel_objects *objects)
+{
+    struct starstruck_x64_wraith_monitor *monitor;
+    uint8_t *bytes;
+    size_t i;
+
+    if (objects == NULL)
+        return;
+    monitor = &objects->wraith;
+    if (monitor->kernel_endpoint != 0U && objects->channels != NULL) {
+        channel_waiter_remove(objects, monitor->kernel_endpoint);
+        (void)starstruck_rust_channel_release(
+            objects->channels, monitor->kernel_endpoint);
+        channel_waiter_wake(objects,
+            starstruck_rust_channel_peer(monitor->kernel_endpoint));
+    }
+    bytes = (uint8_t *)monitor;
+    for (i = 0U; i < sizeof(*monitor); ++i)
+        bytes[i] = 0U;
+}
+
+/*
+ * Ask WRAITH about a program start and wait for the answer: at most
+ * timeout_ticks, and less if the service's end closes. Returns
+ * STARSTRUCK_WRAITH_ANSWER_ALLOW or _BLOCK, applying the no-answer rule
+ * (wraith-hooks.md) when no answer comes. The caller is the asking program's
+ * system call, so it may sleep.
+ */
+static uint8_t wraith_ask_launch(
+    struct starstruck_x64_syscall_context *context,
+    struct starstruck_x64_kernel_objects *objects,
+    uint8_t origin,
+    uint64_t image_size)
+{
+    struct starstruck_x64_wraith_monitor *monitor = &objects->wraith;
+    uint8_t message[STARSTRUCK_CHANNEL_MESSAGE_MAX];
+    uint8_t answer = STARSTRUCK_WRAITH_ANSWER_NONE;
+    uint64_t task_id, now, deadline;
+    uint32_t sequence, received = 0U, answered_sequence = 0U;
+    int32_t result;
+
+    if (monitor->kernel_endpoint == 0U || objects->channels == NULL)
+        return starstruck_rust_wraith_launch_without_answer(
+            origin, monitor->armed);
+    task_id = context->scheduler != NULL ?
+        context->scheduler->current_task_id : 0U;
+    now = objects->ticks != NULL ? *objects->ticks : 0U;
+    deadline = now + monitor->timeout_ticks;
+
+    /* One question at a time: wait a tick at a time for the one before. */
+    while (monitor->pending_sequence != 0U && now < monitor->pending_deadline) {
+        if (objects->ticks == NULL || objects->scheduler == NULL ||
+            now >= deadline ||
+            !starstruck_x64_scheduler_block_current_until(
+                objects->scheduler, now, now + 1U))
+            goto no_answer;
+        now = *objects->ticks;
+    }
+    if (now >= deadline)
+        goto no_answer;
+
+    /* Answers that came too late for earlier questions are dropped. */
+    while (starstruck_rust_channel_receive(objects->channels,
+               monitor->kernel_endpoint, message, sizeof(message),
+               &received) == STARSTRUCK_CHANNEL_OK)
+        ;
+
+    sequence = ++monitor->next_sequence;
+    if (sequence == 0U)
+        sequence = ++monitor->next_sequence;
+    if (starstruck_rust_wraith_encode_launch(message, sequence, 0U,
+            now * 10U, origin, (uint32_t)task_id, 0U, 0U, image_size) != 0)
+        goto no_answer;
+    ++monitor->asked;
+    result = starstruck_rust_channel_send(objects->channels,
+        monitor->kernel_endpoint, message, STARSTRUCK_WRAITH_EVENT_SIZE);
+    if (result != STARSTRUCK_CHANNEL_OK) {
+        /* EPIPE: the service is gone; EAGAIN: its inbox is full. */
+        if (result == STARSTRUCK_CHANNEL_EPIPE)
+            ++monitor->service_gone;
+        goto unanswered;
+    }
+    channel_waiter_wake(objects,
+        starstruck_rust_channel_peer(monitor->kernel_endpoint));
+    monitor->pending_sequence = sequence;
+    monitor->pending_deadline = deadline;
+
+    for (;;) {
+        int slept;
+
+        result = starstruck_rust_channel_receive(objects->channels,
+            monitor->kernel_endpoint, message, sizeof(message), &received);
+        if (result == STARSTRUCK_CHANNEL_OK) {
+            uint8_t decoded = starstruck_rust_wraith_decode_answer(
+                message, received, &answered_sequence);
+            if (decoded != STARSTRUCK_WRAITH_ANSWER_NONE &&
+                answered_sequence == sequence) {
+                answer = decoded;
+                break;
+            }
+            continue;
+        }
+        if (result == STARSTRUCK_CHANNEL_EPIPE) {
+            ++monitor->service_gone;
+            break;
+        }
+        if (result != STARSTRUCK_CHANNEL_EAGAIN || objects->ticks == NULL ||
+            objects->scheduler == NULL)
+            break;
+        now = *objects->ticks;
+        if (now >= deadline ||
+            !channel_waiter_add(objects, monitor->kernel_endpoint, task_id))
+            break;
+        /* Woken by the answer, the service's end closing, or the deadline. */
+        slept = starstruck_x64_scheduler_block_current_until(
+            objects->scheduler, now, deadline);
+        channel_waiter_remove(objects, monitor->kernel_endpoint);
+        if (slept == 0)
+            break;
+    }
+    monitor->pending_sequence = 0U;
+    if (answer != STARSTRUCK_WRAITH_ANSWER_NONE) {
+        ++monitor->answered;
+        return answer;
+    }
+unanswered:
+    ++monitor->unanswered;
+no_answer:
+    return starstruck_rust_wraith_launch_without_answer(origin, monitor->armed);
 }
 
 int starstruck_x64_kernel_object_retain(
@@ -546,6 +705,7 @@ static int64_t syscall_spawn(
     uint64_t handles,
     uint64_t handle_count)
 {
+    struct starstruck_x64_kernel_objects *objects;
     struct starstruck_handle_table *table;
     uint64_t task_id = 0U;
     uint32_t object = 0U;
@@ -569,6 +729,17 @@ static int64_t syscall_spawn(
         return -STARSTRUCK_SYSCALL_EINVAL;
     if (handle_count == 0U && live >= (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS)
         return -STARSTRUCK_SYSCALL_EMFILE;
+
+    /*
+     * Fyxa WRAITH checks every program start (wraith-hooks.md). Storage does
+     * not record where a program file came from yet, so its origin is
+     * unknown: it runs while no WRAITH service has registered since boot.
+     */
+    objects = syscall_kernel_objects(context);
+    if (objects != NULL &&
+        wraith_ask_launch(context, objects, STARSTRUCK_WRAITH_ORIGIN_UNKNOWN,
+            image_size) == STARSTRUCK_WRAITH_ANSWER_BLOCK)
+        return -STARSTRUCK_SYSCALL_EACCES;
 
     result = starstruck_x64_spawn_from_user(context->spawner,
         starstruck_x64_user_process_address_space(process), table,
