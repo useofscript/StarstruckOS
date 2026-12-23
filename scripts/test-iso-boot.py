@@ -12,6 +12,11 @@
 5. Checks the live-mode RAM wipe: one boot leaves known marker bytes in
    RAM and reads guest RAM to prove the check can see them; a second boot
    leaves the same markers, shuts down, and guest RAM must not hold them.
+6. Checks that live mode writes to no disk (stage L3): boots from a stick
+   that QEMU lets the guest write, with a writable test disk and a saved-work
+   disk attached as virtio disks. The kernel asks to write the test disk on
+   purpose, and the storage code must refuse; afterwards not one byte of the
+   stick or either disk may have changed.
 
 See docs/architecture/live-image.md.
 """
@@ -66,6 +71,21 @@ WIPE_MEMORY_MIB = 512
 # Same bytes as live_wipe_marker() in kernel/x86_64/kernel.c.
 WIPE_MARKER = bytes(((i * 37 + 11) ^ 0xA5) & 0xFF for i in range(64))
 WIPE_RE = re.compile(r"STARSTRUCKOS: live mode: memory wiped; bytes: (\d+); ranges: (\d+); tsc cycles: (\d+)")
+LIVE_DISK_MARKERS = (
+    "STARSTRUCKOS: live mode: every disk write refused",
+    "user data disk left untouched in live mode",
+    "STARSTRUCKOS: virtio-blk scratch write refused in live mode; nothing written",
+)
+# Lines that only appear when something was written to a disk.
+LIVE_DISK_FORBIDDEN = (
+    "written, flushed",
+    "user data saved to",
+    "user data disk recovered",
+)
+# Sector 0 signatures from kernel/x86_64/kernel.c and user_data_disk.h.
+WRITABLE_SCRATCH_SIGNATURE = b"STARSTRUCK VIRTIO-BLK WRITABLE SCRATCH DISK"
+USER_DATA_SIGNATURE = b"STARSTRUCK USER DATA DISK"
+LIVE_DISK_BYTES = 8 * 1048576
 READY_RE = re.compile(r"STARSTRUCKOS: live mode: memory wipe ready; reserved KiB: (\d+); reaches GiB: (\d+)")
 
 
@@ -121,7 +141,16 @@ def check_layout(iso):
     return size, problems
 
 
-def boot_command(kind, ovmf_code, vars_path, iso, debug_log):
+def make_test_disk(path, signature):
+    """A disk whose every byte is known: the signature, then a pattern, so
+    any write (even of zeros) changes its hash."""
+    pattern = bytes((i * 7 + 3) & 0xFF for i in range(SECTOR))
+    data = bytearray(pattern * (LIVE_DISK_BYTES // SECTOR))
+    data[:len(signature)] = signature
+    path.write_bytes(bytes(data))
+
+
+def boot_command(kind, ovmf_code, vars_path, iso, debug_log, disks=()):
     command = [
         "qemu-system-x86_64", "-machine", "q35", "-cpu", "max", "-m", str(MEMORY_MIB),
         "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
@@ -132,11 +161,23 @@ def boot_command(kind, ovmf_code, vars_path, iso, debug_log):
             "-drive", f"if=none,id=disc,media=cdrom,format=raw,readonly=on,file={iso}",
             "-device", "ide-cd,drive=disc,bus=ide.0",
         ]
-    else:
+    elif kind == "usb":
         command += [
             "-device", "qemu-xhci,id=xhci",
             "-drive", f"if=none,id=stick,format=raw,readonly=on,file={iso}",
             "-device", "usb-storage,bus=xhci.0,drive=stick",
+        ]
+    else:
+        # "disks": the stick is writable here, so only the OS can keep it unchanged.
+        command += [
+            "-device", "qemu-xhci,id=xhci",
+            "-drive", f"if=none,id=stick,format=raw,file={iso}",
+            "-device", "usb-storage,bus=xhci.0,drive=stick,bootindex=0",
+        ]
+    for index, disk in enumerate(disks):
+        command += [
+            "-drive", f"if=none,id=vblk{index},format=raw,file={disk}",
+            "-device", f"virtio-blk-pci,drive=vblk{index},disable-legacy=on",
         ]
     command += [
         "-display", "none", "-serial", "none", "-monitor", "none",
@@ -146,12 +187,12 @@ def boot_command(kind, ovmf_code, vars_path, iso, debug_log):
     return command
 
 
-def boot(kind, ovmf_code, ovmf_vars, iso, log_dir):
+def boot(kind, ovmf_code, ovmf_vars, iso, log_dir, disks=()):
     debug_log = log_dir / f"live-{kind}.log"
     vars_path = log_dir / f"live-{kind}-vars.fd"
     debug_log.unlink(missing_ok=True)
     shutil.copyfile(ovmf_vars, vars_path)
-    command = boot_command(kind, ovmf_code, vars_path, iso, debug_log)
+    command = boot_command(kind, ovmf_code, vars_path, iso, debug_log, disks)
     print(f"{kind}: " + " ".join(command), flush=True)
 
     started = time.monotonic()
@@ -187,6 +228,13 @@ def boot(kind, ovmf_code, ovmf_vars, iso, log_dir):
     missing = [marker for marker in REQUIRED_MARKERS if marker not in text]
     if missing:
         raise RuntimeError(f"{kind}: missing boot markers {missing}. Debug log:\n{text}")
+    if disks:
+        missing = [marker for marker in LIVE_DISK_MARKERS if marker not in text]
+        if missing:
+            raise RuntimeError(f"{kind}: missing live disk markers {missing}. Debug log:\n{text}")
+        found = [line for line in LIVE_DISK_FORBIDDEN if line in text]
+        if found:
+            raise RuntimeError(f"{kind}: live mode reported a disk write {found}. Debug log:\n{text}")
     memory = MEMORY_RE.search(text)
     if memory is None:
         raise RuntimeError(f"{kind}: idle memory line is missing or malformed")
@@ -310,6 +358,26 @@ def wipe_boot(mode, ovmf_code, ovmf_vars, iso, log_dir):
     return result
 
 
+def check_no_disk_writes(ovmf_code, ovmf_vars, iso, log_dir):
+    """Stage L3: a live boot with writable media attached changes no byte."""
+    stick = log_dir / "live-stick.img"
+    scratch = log_dir / "live-writable-scratch.img"
+    user_data = log_dir / "live-user-data.img"
+    shutil.copyfile(iso, stick)
+    make_test_disk(scratch, WRITABLE_SCRATCH_SIGNATURE)
+    make_test_disk(user_data, USER_DATA_SIGNATURE)
+    paths = (stick, scratch, user_data)
+    before = {path.name: sha256(path) for path in paths}
+    result = boot("disks", ovmf_code, ovmf_vars, stick, log_dir, disks=(scratch, user_data))
+    changed = [path.name for path in paths if sha256(path) != before[path.name]]
+    for path in paths:
+        path.unlink(missing_ok=True)
+    if changed:
+        raise RuntimeError(f"live mode changed {changed}; it must write to no disk")
+    result["unchanged"] = sorted(before)
+    return result
+
+
 def check_wipe(ovmf_code, ovmf_vars, iso, log_dir):
     plant = wipe_boot("plant", ovmf_code, ovmf_vars, iso, log_dir)
     print(f"wipe check, markers left in RAM on purpose: {plant}", flush=True)
@@ -353,6 +421,12 @@ def main():
         print("The ISO file changed during the boots; live mode must never write to its boot media.")
         return 1
     try:
+        no_writes = check_no_disk_writes(args.ovmf_code, args.ovmf_vars, args.iso, args.log_dir)
+    except RuntimeError as error:
+        print(error)
+        return 1
+    print(f"live boot with writable disks: nothing changed: {no_writes}", flush=True)
+    try:
         wipe = check_wipe(args.ovmf_code, args.ovmf_vars, args.iso, args.log_dir)
     except RuntimeError as error:
         print(error)
@@ -365,6 +439,7 @@ def main():
         "fits_cd_r": size <= CD_R_BYTES,
         "sha256": before,
         "boots": results,
+        "live_no_disk_writes": no_writes,
         "live_wipe": wipe,
     }
     (args.log_dir / "live-iso-report.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -378,6 +453,8 @@ def main():
         r = results[kind]
         lines.append(f"- {label}: idle desktop reached; kernel RAM {r['kernel_ram_kib']} KiB; "
                      f"RAM not free for programs {r['unavailable_ram_kib']} KiB of {MEMORY_MIB} MiB")
+    lines.append(f"- Live mode with a writable stick, a writable test disk and a saved-work disk: "
+                 f"every write refused, no byte changed; kernel RAM {no_writes['kernel_ram_kib']} KiB")
     after = wipe["after"]
     lines.append(f"- Live RAM wipe at shut down ({WIPE_MEMORY_MIB} MiB machine): {after['wiped_bytes']} bytes zeroed "
                  f"in about {after['wipe_host_seconds']} s of CI host time; marker copies before "

@@ -49,6 +49,7 @@
 #include "vfs.h"
 #include "user_data.h"
 #include "user_data_disk.h"
+#include "storage_live.h"
 #include "user_data_store.h"
 #include "wraith_store.h"
 #include "explorer_paging.h"
@@ -7052,6 +7053,11 @@ static void write_virtio_blk_boot_file(
     if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_FILE_WRITE, 0, 0, &job,
             &capacity, &detail, &status))
         return;
+    if (status == STARSTRUCK_VIRTIO_BLK_LIVE_MODE) {
+        debug_write("STARSTRUCKOS: virtio-blk boot file write refused in live mode; "
+                    "nothing written\r\n");
+        return;
+    }
     if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
         report_virtio_blk_failure(job.target->label, status, detail);
         return;
@@ -7907,6 +7913,11 @@ static void exercise_virtio_blk_device(
     debug_write_u64(capacity);
     if (sector_starts_with(sector, STARSTRUCK_USER_DATA_SIGNATURE,
             sizeof(STARSTRUCK_USER_DATA_SIGNATURE) - 1U)) {
+        if (starstruck_live_mode()) {
+            /* Live mode mounts nothing for writing: not even for loading. */
+            debug_write("; user data disk left untouched in live mode; device reset\r\n");
+            return;
+        }
         debug_write("; user data disk signature verified; device reset\r\n");
         user_data_remember_disk(function, layout, sector);
         return;
@@ -7930,6 +7941,13 @@ static void exercise_virtio_blk_device(
     if (!run_virtio_blk_operation(function, layout, VIRTIO_BLK_SCRATCH_WRITE_CHECK, 0, 0, 0,
             &capacity, &detail, &status))
         return;
+    if (status == STARSTRUCK_VIRTIO_BLK_LIVE_MODE) {
+        /* Asked on purpose: the test disk proves Rust refuses on its own. */
+        debug_write("STARSTRUCKOS: virtio-blk scratch write refused in live mode; "
+                    "nothing written\r\n");
+        write_virtio_blk_boot_file(function, layout);
+        return;
+    }
     if (status != STARSTRUCK_VIRTIO_BLK_READ_OK) {
         report_virtio_blk_failure("scratch write", status, detail);
         /* Still ask for the file write: Rust must refuse it on its own. */
@@ -9002,6 +9020,11 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
     debug_write(starstruck_live_mode_on != 0U
         ? "STARSTRUCKOS: live mode on: started from the live disc entry\r\n"
         : "STARSTRUCKOS: live mode off\r\n");
+    /* Storage (L3): from here on no disk write or flush can reach a device. */
+    if (starstruck_live_mode_on != 0U) {
+        starstruck_rust_storage_enter_live_mode();
+        debug_write("STARSTRUCKOS: live mode: every disk write refused\r\n");
+    }
 
     test_physical_allocator_runtime();
     test_virtual_memory_runtime();
