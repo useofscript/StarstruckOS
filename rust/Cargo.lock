@@ -74,6 +74,9 @@ dependencies = [
 [[package]]
 name = "starstruck-kernel"
 version = "0.1.0"
+dependencies = [
+ "starstruck-wraith",
+]
 
 [[package]]
 name = "starstruck-wraith"
