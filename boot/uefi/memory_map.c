@@ -48,6 +48,50 @@ static uint32_t normalize_type(uint32_t uefi_type, uint64_t base,
     }
 }
 
+static void swap_descriptors(uint8_t *a, uint8_t *b, size_t size)
+{
+    size_t i;
+    for (i = 0U; i < size; ++i) {
+        uint8_t t = a[i];
+        a[i] = b[i];
+        b[i] = t;
+    }
+}
+
+enum starstruck_memory_map_result starstruck_memory_map_sort(
+    void *raw_map,
+    size_t raw_size,
+    size_t descriptor_size)
+{
+    uint8_t *bytes = (uint8_t *)raw_map;
+    size_t count;
+    size_t i;
+
+    if (raw_map == NULL || raw_size == 0U ||
+        descriptor_size < STARSTRUCK_UEFI_MEMORY_DESCRIPTOR_MIN_SIZE) {
+        return STARSTRUCK_MEMORY_MAP_ERROR_ARGUMENT;
+    }
+    if (raw_size % descriptor_size != 0U) {
+        return STARSTRUCK_MEMORY_MAP_ERROR_SIZE;
+    }
+    count = raw_size / descriptor_size;
+    if (count > STARSTRUCK_MEMORY_MAP_MAX_ENTRIES) {
+        return STARSTRUCK_MEMORY_MAP_ERROR_LIMIT;
+    }
+    /* Insertion sort: stable, no extra memory, at most 256 descriptors. */
+    for (i = 1U; i < count; ++i) {
+        size_t j = i;
+        while (j > 0U &&
+               read_u64(bytes + (j - 1U) * descriptor_size + 8U) >
+                   read_u64(bytes + j * descriptor_size + 8U)) {
+            swap_descriptors(bytes + (j - 1U) * descriptor_size,
+                             bytes + j * descriptor_size, descriptor_size);
+            --j;
+        }
+    }
+    return STARSTRUCK_MEMORY_MAP_OK;
+}
+
 enum starstruck_memory_map_result starstruck_memory_map_normalize(
     const void *raw_map,
     size_t raw_size,

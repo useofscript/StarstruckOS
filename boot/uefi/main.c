@@ -277,7 +277,9 @@ static EFI_STATUS prepare_persistent_boot_info(
     }
 
     map = (struct starstruck_memory_map_entry *)(UINTN)a->memory_map_address;
-    if (starstruck_memory_map_normalize((const void *)(UINTN)a->raw_map_address,
+    if (starstruck_memory_map_sort((void *)(UINTN)a->raw_map_address,
+            (size_t)map_size, (size_t)descriptor_size) != STARSTRUCK_MEMORY_MAP_OK ||
+        starstruck_memory_map_normalize((const void *)(UINTN)a->raw_map_address,
             (size_t)map_size, (size_t)descriptor_size, descriptor_version,
             map, STARSTRUCK_MEMORY_MAP_MAX_ENTRIES, &count) != STARSTRUCK_MEMORY_MAP_OK) {
         status = EFI_COMPROMISED_DATA;
@@ -336,7 +338,9 @@ static EFI_STATUS prepare_persistent_boot_info(
         debug_write("STARSTRUCK UEFI: final memory-map buffer insufficient\r\n");
         goto fail;
     }
-    if (starstruck_memory_map_normalize((const void *)(UINTN)a->raw_map_address,
+    if (starstruck_memory_map_sort((void *)(UINTN)a->raw_map_address,
+            (size_t)map_size, (size_t)descriptor_size) != STARSTRUCK_MEMORY_MAP_OK ||
+        starstruck_memory_map_normalize((const void *)(UINTN)a->raw_map_address,
             (size_t)map_size, (size_t)descriptor_size, descriptor_version,
             map, STARSTRUCK_MEMORY_MAP_MAX_ENTRIES, &count) != STARSTRUCK_MEMORY_MAP_OK) {
         status = EFI_COMPROMISED_DATA;
@@ -490,7 +494,10 @@ static EFI_STATUS exit_boot_services_with_retry(
             return status;
         }
 
-        if (starstruck_memory_map_normalize(
+        /* Sorting calls no firmware service, so map_key stays valid. */
+        if (starstruck_memory_map_sort((void *)(UINTN)a->raw_map_address,
+                (size_t)map_size, (size_t)descriptor_size) != STARSTRUCK_MEMORY_MAP_OK ||
+            starstruck_memory_map_normalize(
                 (const void *)(UINTN)a->raw_map_address,
                 (size_t)map_size,
                 (size_t)descriptor_size,

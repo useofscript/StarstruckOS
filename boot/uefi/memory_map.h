@@ -21,6 +21,20 @@ enum starstruck_memory_map_result {
 };
 
 /*
+ * Sort raw UEFI memory descriptors by physical start address, in place.
+ * The UEFI specification does not promise that GetMemoryMap returns them in
+ * order, and some firmware does not (OVMF with SMM and Secure Boot, for
+ * one), while normalization needs them in order. Sorting moves whole
+ * descriptors only and keeps equal starts in their firmware order, so a
+ * real overlap is still refused by normalization. Same argument rules as
+ * starstruck_memory_map_normalize; changes nothing on an error.
+ */
+enum starstruck_memory_map_result starstruck_memory_map_sort(
+    void *raw_map,
+    size_t raw_size,
+    size_t descriptor_size);
+
+/*
  * Normalize UEFI memory descriptors into the fixed-width StarstruckOS ABI.
  * The input is the firmware byte buffer, descriptor stride, and descriptor
  * version returned by GetMemoryMap. Output capacity is measured in entries.
