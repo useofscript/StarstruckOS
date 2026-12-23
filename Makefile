@@ -1501,7 +1501,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 			for line in "/home/Projects folder" "/home/Projects/plan.txt file: Plan: keep my work" \
 				"/note1.txt file: Hello from before the restart" "settings: privacy 0 1 " \
 				"setup: slot B sequence 1 state 3 schema 1" "setup: slot A sequence 2 state 3 schema 1" \
-				"account: user tester; display Test User"; do \
+				"account: user tester; display Test User" \
+				"/home/Projects/fetched.txt file: From the web!" "changes 2 from outside"; do \
 				grep -qF "$$line" $(BUILD)/user-data-saved.txt || { cat $(BUILD)/user-data-saved.txt; echo "Saved user data is missing: $$line"; exit 1; }; \
 			done; \
 			rm -f $(BUILD)/wraith-store-saved.bin; LC_ALL=C.UTF-8 mcopy -n -i $(BUILD)/user-data-test-fat16.img ::/STARSTRUCK/WRAITH.BIN $(BUILD)/wraith-store-saved.bin || { echo "mtools could not read the WRAITH store"; exit 1; }; \
@@ -1514,6 +1515,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data loaded from partition 1 (FAT16): " \
 				"STARSTRUCKOS: user data item: /home/Projects folder" \
 				"STARSTRUCKOS: user data item: /home/Projects/plan.txt file: Plan: keep my work" \
+				"STARSTRUCKOS: user data item: /home/Projects/fetched.txt file: From the web! (changes 2, from outside)" \
 				"STARSTRUCKOS: user data item: /note1.txt file: Hello from before the restart" \
 				"STARSTRUCKOS: user data settings: privacy 0 1 " \
 				"STARSTRUCKOS: user data setup record: slot B 53535355010020000100000000000000030000000100000000000000d062f74d" \
@@ -1531,6 +1533,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data disk recovered after a cut-off save: freed 1 clusters; fixed 1 FAT sectors; last full save kept" \
 				"STARSTRUCKOS: user data loaded from partition 1 (FAT16): " \
 				"STARSTRUCKOS: user data item: /home/Projects/plan.txt file: Plan: keep my work" \
+				"STARSTRUCKOS: user data item: /home/Projects/fetched.txt file: From the web! (changes 2, from outside)" \
 				"STARSTRUCKOS: user data item: /note1.txt file: Hello from before the restart" \
 				"STARSTRUCKOS: user data settings: privacy 0 1 " \
 				"STARSTRUCKOS: user data setup record: slot B 53535355010020000100000000000000030000000100000000000000d062f74d" \

@@ -4,6 +4,9 @@
 #define SECTION_SETTINGS 2U
 #define SECTION_SETUP 3U
 #define SECTION_ACCOUNT 4U
+#define SECTION_FACTS 5U
+#define FACTS_HEADER_SIZE 6U
+#define FACTS_ITEM_SIZE 9U
 #define SETUP_SECTION_SIZE \
     (1U + STARSTRUCK_USER_DATA_SETUP_SLOTS * STARSTRUCK_USER_DATA_SETUP_RECORD_SIZE)
 #define SECTION_HEADER_SIZE 4U
@@ -133,6 +136,8 @@ size_t starstruck_user_data_encode(
 {
     /* listed[i]: position (1-based) item i was written at, 0 if not yet. */
     uint8_t listed[STARSTRUCK_VFS_MAX_NODES];
+    /* order[n]: the slot of the n-th item listed. */
+    uint8_t order[STARSTRUCK_VFS_MAX_NODES];
     uint32_t count = 0U;
     size_t at = STARSTRUCK_USER_DATA_HEADER_SIZE;
     size_t files_at;
@@ -140,7 +145,7 @@ size_t starstruck_user_data_encode(
     uint16_t i;
 
     if (fs == 0 || settings == 0 || out == 0 || fs->count == 0U ||
-        fs->count > STARSTRUCK_VFS_MAX_NODES ||
+        fs->count > STARSTRUCK_VFS_MAX_NODES || fs->next_id == 0U ||
         settings->privacy_count > STARSTRUCK_USER_DATA_PRIVACY_MAX ||
         !valid_identity(settings))
         return 0U;
@@ -190,6 +195,7 @@ size_t starstruck_user_data_encode(
                 for (j = 0U; j < size; ++j)
                     out[at++] = (uint8_t)node->content[j];
             }
+            order[count] = (uint8_t)i;
             listed[i] = (uint8_t)++count;
             progress = 1;
         }
@@ -198,6 +204,29 @@ size_t starstruck_user_data_encode(
     out[files_at + 1] = 0U;
     put16(out + files_at + 2, (uint32_t)(at - files_at - SECTION_HEADER_SIZE));
     put16(out + files_at + 4, count);
+
+    /* File facts for WRAITH, in the same order as the files. */
+    if (capacity - at < SECTION_HEADER_SIZE + FACTS_HEADER_SIZE + FACTS_ITEM_SIZE * count)
+        return 0U;
+    out[at] = SECTION_FACTS;
+    out[at + 1] = 0U;
+    put16(out + at + 2, FACTS_HEADER_SIZE + FACTS_ITEM_SIZE * count);
+    at += SECTION_HEADER_SIZE;
+    put32(out + at, fs->next_id);
+    put16(out + at + 4, count);
+    at += FACTS_HEADER_SIZE;
+    for (i = 0U; i < count; ++i) {
+        const struct starstruck_vfs_node *node = &fs->nodes[order[i]];
+
+        if (node->id == 0U || node->id >= fs->next_id ||
+            (node->flags & ~STARSTRUCK_VFS_FLAGS_KNOWN) != 0U ||
+            (node->flags != 0U && node->type != STARSTRUCK_VFS_FILE))
+            return 0U;
+        out[at] = node->flags;
+        put32(out + at + 1, node->id);
+        put32(out + at + 5, node->type == STARSTRUCK_VFS_FILE ? node->changes : 0U);
+        at += FACTS_ITEM_SIZE;
+    }
 
     /* Settings. */
     if (capacity - at < SECTION_HEADER_SIZE + 2U + settings->privacy_count)
@@ -379,6 +408,40 @@ static int check_account(const uint8_t *data, size_t length)
         starstruck_user_data_valid_account_text((const char *)data + 2U, user + display);
 }
 
+/*
+ * The file facts section: u32 next id, u16 count (the number of saved
+ * files), then per item, in the files section's order, u8 flags, u32 id,
+ * u32 change counter. Ids are not 0, below the next id and all different;
+ * only known flags, and only on files; folders have no change count.
+ */
+static int check_facts(const uint8_t *data, size_t length,
+                       const struct saved_item *items, uint32_t item_count)
+{
+    uint32_t next_id, count, n, j;
+
+    if (length < FACTS_HEADER_SIZE)
+        return 0;
+    next_id = get32(data);
+    count = get16(data + 4);
+    if (next_id == 0U || count != item_count ||
+        length != FACTS_HEADER_SIZE + (size_t)FACTS_ITEM_SIZE * count)
+        return 0;
+    for (n = 0U; n < count; ++n) {
+        const uint8_t *fact = data + FACTS_HEADER_SIZE + (size_t)FACTS_ITEM_SIZE * n;
+        uint32_t id = get32(fact + 1);
+
+        if ((fact[0] & ~STARSTRUCK_VFS_FLAGS_KNOWN) != 0U || id == 0U || id >= next_id)
+            return 0;
+        if (items[n].type != STARSTRUCK_VFS_FILE && (fact[0] != 0U || get32(fact + 5) != 0U))
+            return 0;
+        for (j = 0U; j < n; ++j) {
+            if (get32(data + FACTS_HEADER_SIZE + (size_t)FACTS_ITEM_SIZE * j + 1U) == id)
+                return 0;
+        }
+    }
+    return 1;
+}
+
 int starstruck_user_data_decode(
     const uint8_t *data,
     size_t length,
@@ -390,6 +453,8 @@ int starstruck_user_data_decode(
     const uint8_t *saved_settings = 0;
     const uint8_t *saved_setup = 0;
     const uint8_t *saved_account = 0;
+    const uint8_t *facts = 0;
+    size_t facts_length = 0U;
     uint32_t item_count = 0U;
     size_t body_length, at;
     uint32_t i;
@@ -436,9 +501,18 @@ int starstruck_user_data_decode(
             if (saved_account != 0 || !check_account(data + at, section_length))
                 return 0;
             saved_account = data + at;
+        } else if (tag == SECTION_FACTS) {
+            if (facts != 0)
+                return 0;
+            facts = data + at;
+            facts_length = section_length;
         }
         at += section_length;
     }
+    /* Facts belong to the files, so they are checked once both are known. A
+     * save with files and no facts is from before facts existed. */
+    if (facts != 0 && (files == 0 || !check_facts(facts, facts_length, items, item_count)))
+        return 0;
 
     if (files != 0) {
         for (i = 0U; i < STARSTRUCK_VFS_MAX_NODES; ++i) {
@@ -448,6 +522,9 @@ int starstruck_user_data_decode(
             fs->nodes[i].size = 0U;
             fs->nodes[i].type = 0U;
             fs->nodes[i].used = 0U;
+            fs->nodes[i].flags = 0U;
+            fs->nodes[i].id = 0U;
+            fs->nodes[i].changes = 0U;
         }
         fs->nodes[0].type = STARSTRUCK_VFS_DIRECTORY;
         fs->nodes[0].used = 1U;
@@ -467,7 +544,17 @@ int starstruck_user_data_decode(
             node->size = items[i].size;
             node->type = items[i].type;
             node->used = 1U;
+            if (facts != 0) {
+                const uint8_t *fact = facts + FACTS_HEADER_SIZE + (size_t)FACTS_ITEM_SIZE * i;
+                node->flags = fact[0];
+                node->id = get32(fact + 1);
+                node->changes = get32(fact + 5);
+            } else {
+                /* A save from before file facts: new ids, nothing marked. */
+                node->id = i + 1U;
+            }
         }
+        fs->next_id = facts != 0 ? get32(facts) : item_count + 1U;
         fs->count = (uint16_t)(item_count + 1U);
         ++fs->generation;
     }

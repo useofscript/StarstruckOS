@@ -120,9 +120,13 @@ static void delete_node_tree(struct starstruck_vfs *fs, uint16_t index)
     fs->nodes[index].size = 0U;
     fs->nodes[index].type = 0U;
     fs->nodes[index].parent = 0U;
+    fs->nodes[index].flags = 0U;
+    fs->nodes[index].id = 0U;
+    fs->nodes[index].changes = 0U;
 }
 
-static int create_node(
+/* Make an item; returns its slot, or -1. */
+static int create_node_slot(
     struct starstruck_vfs *fs,
     const char *parent_path,
     const char *name,
@@ -136,19 +140,20 @@ static int create_node(
     if (fs == 0 || fs->count == 0U ||
         fs->count > STARSTRUCK_VFS_MAX_NODES ||
         !valid_name(name, &name_length) ||
-        (type != STARSTRUCK_VFS_DIRECTORY && type != STARSTRUCK_VFS_FILE))
-        return 0;
+        (type != STARSTRUCK_VFS_DIRECTORY && type != STARSTRUCK_VFS_FILE) ||
+        fs->next_id == 0U || fs->next_id == UINT32_MAX)
+        return -1;
     parent = resolve_path(fs, parent_path);
     if (parent < 0 ||
         fs->nodes[parent].type != STARSTRUCK_VFS_DIRECTORY ||
         find_child(fs, (uint16_t)parent, name, name_length) >= 0)
-        return 0;
+        return -1;
 
     for (slot = 1U; slot < fs->count; ++slot)
         if (fs->nodes[slot].used == 0U)
             break;
     if (slot == fs->count && fs->count >= STARSTRUCK_VFS_MAX_NODES)
-        return 0;
+        return -1;
     node = &fs->nodes[slot];
     node->name[0] = '\0';
     node->content[0] = '\0';
@@ -156,6 +161,9 @@ static int create_node(
     node->size = 0U;
     node->type = type;
     node->used = 1U;
+    node->flags = 0U;
+    node->id = fs->next_id++;
+    node->changes = 0U;
     {
         size_t i;
         for (i = 0U; i < name_length; ++i)
@@ -165,7 +173,16 @@ static int create_node(
     if (slot == fs->count)
         ++fs->count;
     ++fs->generation;
-    return 1;
+    return (int)slot;
+}
+
+static int create_node(
+    struct starstruck_vfs *fs,
+    const char *parent_path,
+    const char *name,
+    uint8_t type)
+{
+    return create_node_slot(fs, parent_path, name, type) > 0;
 }
 
 int starstruck_vfs_init(struct starstruck_vfs *fs)
@@ -180,8 +197,12 @@ int starstruck_vfs_init(struct starstruck_vfs *fs)
         fs->nodes[i].size = 0U;
         fs->nodes[i].type = 0U;
         fs->nodes[i].used = 0U;
+        fs->nodes[i].flags = 0U;
+        fs->nodes[i].id = 0U;
+        fs->nodes[i].changes = 0U;
     }
     fs->count = 1U;
+    fs->next_id = 1U;
     fs->nodes[0].type = STARSTRUCK_VFS_DIRECTORY;
     fs->nodes[0].used = 1U;
 
@@ -284,7 +305,72 @@ int starstruck_vfs_write_file(
     if (length < STARSTRUCK_VFS_CONTENT_CAPACITY)
         node->content[length] = '\0';
     node->size = (uint16_t)length;
+    /* Wraps only after 4 billion writes to one file. */
+    ++node->changes;
     ++fs->generation;
+    return 1;
+}
+
+int starstruck_vfs_copy_file(
+    struct starstruck_vfs *fs,
+    const char *path,
+    const char *parent_path,
+    const char *name)
+{
+    int source, copy;
+    size_t i;
+
+    if (fs == 0)
+        return 0;
+    source = resolve_path(fs, path);
+    if (source <= 0 || fs->nodes[source].type != STARSTRUCK_VFS_FILE)
+        return 0;
+    copy = create_node_slot(fs, parent_path, name, STARSTRUCK_VFS_FILE);
+    if (copy <= 0)
+        return 0;
+    for (i = 0U; i < STARSTRUCK_VFS_CONTENT_CAPACITY; ++i)
+        fs->nodes[copy].content[i] = fs->nodes[source].content[i];
+    fs->nodes[copy].size = fs->nodes[source].size;
+    /* A copy made on this machine is still from outside. */
+    fs->nodes[copy].flags = fs->nodes[source].flags;
+    return 1;
+}
+
+int starstruck_vfs_facts(
+    const struct starstruck_vfs *fs,
+    const char *path,
+    struct starstruck_vfs_facts *facts)
+{
+    int index;
+
+    if (facts == 0)
+        return 0;
+    index = resolve_path(fs, path);
+    if (index < 0)
+        return 0;
+    facts->id = fs->nodes[index].id;
+    facts->changes = fs->nodes[index].changes;
+    facts->type = fs->nodes[index].type;
+    facts->from_outside =
+        (fs->nodes[index].flags & STARSTRUCK_VFS_FLAG_FROM_OUTSIDE) != 0U ? 1U : 0U;
+    return 1;
+}
+
+int starstruck_vfs_mark_from_outside(
+    struct starstruck_vfs *fs,
+    const char *path)
+{
+    int index;
+
+    if (fs == 0)
+        return 0;
+    index = resolve_path(fs, path);
+    if (index <= 0 || fs->nodes[index].type != STARSTRUCK_VFS_FILE)
+        return 0;
+    if ((fs->nodes[index].flags & STARSTRUCK_VFS_FLAG_FROM_OUTSIDE) == 0U) {
+        fs->nodes[index].flags |= STARSTRUCK_VFS_FLAG_FROM_OUTSIDE;
+        ++fs->generation;
+    }
     return 1;
 }
 
