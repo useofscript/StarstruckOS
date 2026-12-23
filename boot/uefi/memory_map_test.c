@@ -116,6 +116,88 @@ int main(void)
         assert(out[0].type == STARSTRUCK_MEMORY_RESERVED);
     }
 
+    {
+        /* Firmware may return descriptors out of order: sort, then normalize. */
+        uint8_t unsorted[DESC_SIZE * 4U];
+        uint8_t copy[DESC_SIZE * 4U];
+        struct starstruck_memory_map_entry out[4];
+        size_t n = 0U;
+
+        descriptor(unsorted, 0U, 7U, 0x300000ULL, 1U, 8U);
+        descriptor(unsorted, 1U, 7U, 0x100000ULL, 1U, 8U);
+        descriptor(unsorted, 2U, 2U, 0x200000ULL, 1U, 8U);
+        descriptor(unsorted, 3U, 7U, 0x101000ULL, 1U, 8U);
+        assert(starstruck_memory_map_normalize(
+            unsorted, sizeof(unsorted), DESC_SIZE, 1U, out, 4U, &n) ==
+            STARSTRUCK_MEMORY_MAP_ERROR_ORDER);
+        assert(starstruck_memory_map_sort(unsorted, sizeof(unsorted), DESC_SIZE) ==
+               STARSTRUCK_MEMORY_MAP_OK);
+        assert(starstruck_memory_map_normalize(
+            unsorted, sizeof(unsorted), DESC_SIZE, 1U, out, 4U, &n) ==
+            STARSTRUCK_MEMORY_MAP_OK);
+        assert(n == 3U);
+        assert(out[0].physical_base == 0x100000ULL && out[0].page_count == 2U);
+        assert(out[1].physical_base == 0x200000ULL);
+        assert(out[2].physical_base == 0x300000ULL);
+
+        /* Sorting a sorted map changes nothing. */
+        memcpy(copy, unsorted, sizeof(copy));
+        assert(starstruck_memory_map_sort(unsorted, sizeof(unsorted), DESC_SIZE) ==
+               STARSTRUCK_MEMORY_MAP_OK);
+        assert(memcmp(copy, unsorted, sizeof(copy)) == 0);
+
+        /* A real overlap is still refused after sorting. */
+        descriptor(unsorted, 0U, 7U, 0x101000ULL, 2U, 8U);
+        descriptor(unsorted, 1U, 7U, 0x100000ULL, 2U, 8U);
+        assert(starstruck_memory_map_sort(unsorted, DESC_SIZE * 2U, DESC_SIZE) ==
+               STARSTRUCK_MEMORY_MAP_OK);
+        assert(starstruck_memory_map_normalize(
+            unsorted, DESC_SIZE * 2U, DESC_SIZE, 1U, out, 4U, &n) ==
+            STARSTRUCK_MEMORY_MAP_ERROR_ORDER);
+
+        /* Whole descriptors move, including bytes past the fields we read. */
+        descriptor(unsorted, 0U, 7U, 0x200000ULL, 1U, 8U);
+        descriptor(unsorted, 1U, 7U, 0x100000ULL, 1U, 8U);
+        unsorted[DESC_SIZE - 1U] = 0xAAU;
+        unsorted[2U * DESC_SIZE - 1U] = 0xBBU;
+        assert(starstruck_memory_map_sort(unsorted, DESC_SIZE * 2U, DESC_SIZE) ==
+               STARSTRUCK_MEMORY_MAP_OK);
+        assert(unsorted[DESC_SIZE - 1U] == 0xBBU && unsorted[2U * DESC_SIZE - 1U] == 0xAAU);
+
+        /* Bad arguments change nothing. */
+        memcpy(copy, unsorted, DESC_SIZE * 2U);
+        assert(starstruck_memory_map_sort(NULL, DESC_SIZE, DESC_SIZE) ==
+               STARSTRUCK_MEMORY_MAP_ERROR_ARGUMENT);
+        assert(starstruck_memory_map_sort(unsorted, 0U, DESC_SIZE) ==
+               STARSTRUCK_MEMORY_MAP_ERROR_ARGUMENT);
+        assert(starstruck_memory_map_sort(unsorted, DESC_SIZE * 2U, 39U) ==
+               STARSTRUCK_MEMORY_MAP_ERROR_ARGUMENT);
+        assert(starstruck_memory_map_sort(unsorted, DESC_SIZE * 2U - 1U, DESC_SIZE) ==
+               STARSTRUCK_MEMORY_MAP_ERROR_SIZE);
+        assert(starstruck_memory_map_sort(unsorted, DESC_SIZE * 257U, DESC_SIZE) ==
+               STARSTRUCK_MEMORY_MAP_ERROR_LIMIT);
+        assert(memcmp(copy, unsorted, DESC_SIZE * 2U) == 0);
+    }
+
+    {
+        /* Reverse-ordered maximum-size map sorts fully. */
+        static uint8_t big[DESC_SIZE * STARSTRUCK_MEMORY_MAP_MAX_ENTRIES];
+        static struct starstruck_memory_map_entry out[STARSTRUCK_MEMORY_MAP_MAX_ENTRIES];
+        size_t n = 0U, k;
+        for (k = 0U; k < STARSTRUCK_MEMORY_MAP_MAX_ENTRIES; ++k) {
+            descriptor(big, k, (k % 2U) ? 7U : 2U,
+                       0x100000ULL * (STARSTRUCK_MEMORY_MAP_MAX_ENTRIES - k), 1U, 8U);
+        }
+        assert(starstruck_memory_map_sort(big, sizeof(big), DESC_SIZE) ==
+               STARSTRUCK_MEMORY_MAP_OK);
+        assert(starstruck_memory_map_normalize(big, sizeof(big), DESC_SIZE, 1U, out,
+               STARSTRUCK_MEMORY_MAP_MAX_ENTRIES, &n) == STARSTRUCK_MEMORY_MAP_OK);
+        assert(n == STARSTRUCK_MEMORY_MAP_MAX_ENTRIES);
+        for (k = 1U; k < n; ++k) {
+            assert(out[k - 1U].physical_base < out[k].physical_base);
+        }
+    }
+
     puts("UEFI memory-map normalization tests passed.");
     return 0;
 }
