@@ -255,13 +255,30 @@ static void test_personalization_page(void)
         accent_y + STARSTRUCK_SETTINGS_ROW_STEP) == 0);
 }
 
+static void test_unsaved_note(void)
+{
+    struct starstruck_settings_info facts = {
+        2097152U, 9728U, SCREEN_W, SCREEN_H, 3725U, 0U, 0U
+    };
+    assert(strcmp(starstruck_settings_unsaved_note(0),
+                  "Lost at restart: no disk to save on.") == 0);
+    assert(strcmp(starstruck_settings_unsaved_note(&facts),
+                  "Lost at restart: no disk to save on.") == 0);
+    facts.keeps_after_restart = 1U;
+    assert(starstruck_settings_unsaved_note(&facts) == 0);
+    facts.keeps_after_restart = 0U;
+    facts.live_mode = 1U;
+    assert(strcmp(starstruck_settings_unsaved_note(&facts),
+                  "Live mode: changes are gone at shut down.") == 0);
+}
+
 static void test_draw_stays_in_body(void)
 {
     struct starstruck_framebuffer_info info = screen_info();
     struct starstruck_renderer2d renderer;
     struct starstruck_settings_state state;
     struct starstruck_settings_info facts = {
-        2097152U, 9728U, SCREEN_W, SCREEN_H, 3725U, 0U
+        2097152U, 9728U, SCREEN_W, SCREEN_H, 3725U, 0U, 0U
     };
     uint32_t *pixels = calloc(SCREEN_W * SCREEN_H, sizeof(uint32_t));
     uint32_t page, x, y;
@@ -305,6 +322,7 @@ int main(void)
     test_time_page();
     test_accounts_page();
     test_personalization_page();
+    test_unsaved_note();
     test_draw_stays_in_body();
     puts("x86-64 Settings app tests passed");
     return 0;

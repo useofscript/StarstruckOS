@@ -122,6 +122,16 @@ int starstruck_notepad_button_rect(uint32_t width, uint32_t height, uint32_t but
  */
 void starstruck_notepad_set_keeps_after_restart(int keeps);
 
+/*
+ * Live mode (started from the live disc): saved notes stay in the RAM
+ * folder only and are gone at shut down; the "Saved" message says so.
+ * Off by default.
+ */
+void starstruck_notepad_set_live_mode(int live);
+
+/* The status message shown after a save, for the mode set above. */
+const char *starstruck_notepad_saved_message(void);
+
 void starstruck_notepad_draw(struct starstruck_renderer2d *renderer,
                              int32_t x, int32_t y, uint32_t width, uint32_t height,
                              const struct starstruck_notepad_state *pad);

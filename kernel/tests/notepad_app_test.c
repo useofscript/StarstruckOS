@@ -60,6 +60,17 @@ int main(void)
     assert(columns >= 60U && rows >= 10U);
     assert(sizeof(pad) < 512U);
 
+    /* What "Saved" says: no disk, a saved-work disk, and live mode. */
+    assert(strcmp(starstruck_notepad_saved_message(),
+                  "Saved until restart: no disk to save on.") == 0);
+    starstruck_notepad_set_keeps_after_restart(1);
+    assert(strcmp(starstruck_notepad_saved_message(), "Saved.") == 0);
+    starstruck_notepad_set_keeps_after_restart(0);
+    starstruck_notepad_set_live_mode(1);
+    assert(strcmp(starstruck_notepad_saved_message(),
+                  "Saved in memory only: gone at shut down.") == 0);
+    starstruck_notepad_set_live_mode(0);
+
     /* Typing, new lines and backspace. */
     starstruck_notepad_init(&pad);
     assert(pad.length == 0U && pad.dirty == 0U && pad.path[0] == '\0');
