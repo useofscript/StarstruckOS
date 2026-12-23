@@ -10,6 +10,7 @@
 #include "channel.h"
 #include "syscall.h"
 #include "syscall_args.h"
+#include "wraith_hooks.h"
 
 #define BASE STARSTRUCK_ADDRESS_SPACE_USER_BASE
 #define LIMIT STARSTRUCK_ADDRESS_SPACE_USER_LIMIT
@@ -116,8 +117,49 @@ static void test_channel_checks_match_headers(void)
         0U, BASE, 8U, &window) == -9 && window == 0U);
 }
 
+/* The WRAITH hook records, as the kernel's C code will use them. */
+static void test_wraith_hook_records(void)
+{
+    uint8_t event[STARSTRUCK_WRAITH_EVENT_SIZE];
+    uint8_t answer[STARSTRUCK_WRAITH_ANSWER_SIZE] = {0};
+    uint32_t sequence = 0U;
+
+    assert(starstruck_rust_wraith_encode_launch(event, 5U, 9U, 100U,
+        STARSTRUCK_WRAITH_ORIGIN_LOCAL_BUILD, 2U, 0U, 0U, 4096U) == 0);
+    assert(event[0] == 1U && event[2] == STARSTRUCK_WRAITH_EVENT_LAUNCH);
+    assert(event[4] == 5U && event[8] == 9U && event[24] == 3U);
+    assert(starstruck_rust_wraith_encode_launch(event, 0U, 9U, 100U,
+        STARSTRUCK_WRAITH_ORIGIN_LOCAL_BUILD, 2U, 0U, 0U, 4096U) == -22);
+    assert(starstruck_rust_wraith_encode_guarded(event, 6U, 9U, 0U,
+        STARSTRUCK_WRAITH_GUARD_DEBUGGER_ATTACH, 4U, 0U) == 0);
+    assert(event[2] == STARSTRUCK_WRAITH_EVENT_GUARDED);
+    assert(starstruck_rust_wraith_encode_notice(event,
+        STARSTRUCK_WRAITH_EVENT_FILE_CHANGE, 9U, 0U,
+        STARSTRUCK_WRAITH_FILE_DELETE, STARSTRUCK_WRAITH_FILE_OWNERS, 0U) == 0);
+    assert(event[4] == 0U && event[24] == STARSTRUCK_WRAITH_FILE_DELETE);
+
+    answer[0] = 1U;
+    answer[2] = 0x00U;
+    answer[3] = 0x01U;
+    answer[4] = 6U;
+    answer[8] = STARSTRUCK_WRAITH_ANSWER_BLOCK;
+    assert(starstruck_rust_wraith_decode_answer(answer, sizeof(answer),
+        &sequence) == STARSTRUCK_WRAITH_ANSWER_BLOCK && sequence == 6U);
+    answer[8] = 7U;
+    assert(starstruck_rust_wraith_decode_answer(answer, sizeof(answer),
+        &sequence) == STARSTRUCK_WRAITH_ANSWER_NONE);
+
+    assert(starstruck_rust_wraith_launch_without_answer(
+        STARSTRUCK_WRAITH_ORIGIN_FROM_OUTSIDE, 0U) == STARSTRUCK_WRAITH_ANSWER_ALLOW);
+    assert(starstruck_rust_wraith_launch_without_answer(
+        STARSTRUCK_WRAITH_ORIGIN_FROM_OUTSIDE, 1U) == STARSTRUCK_WRAITH_ANSWER_BLOCK);
+    assert(starstruck_rust_wraith_launch_without_answer(
+        STARSTRUCK_WRAITH_ORIGIN_BASE_SYSTEM, 1U) == STARSTRUCK_WRAITH_ANSWER_ALLOW);
+}
+
 int main(void)
 {
+    test_wraith_hook_records();
     test_decode_matches_syscall_numbers();
     test_channel_checks_match_headers();
     test_write_length_matches_header_limit();
