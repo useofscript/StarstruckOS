@@ -5893,6 +5893,10 @@ static void run_wraith_launch_smoke(void)
         !starstruck_address_space_create(
             &starstruck_smoke_space,
             &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
+        /* The service in memory of its own, as the real one will be. */
+        !starstruck_address_space_create(
+            &starstruck_smoke_second_space,
+            &starstruck_virtual_memory, &starstruck_physical_memory, 16U) ||
         !starstruck_address_space_allocate_user_page(
             &starstruck_smoke_space,
             STARSTRUCK_USER_SMOKE_CODE_PAGE, &launcher_code) ||
@@ -5903,10 +5907,10 @@ static void run_wraith_launch_smoke(void)
             &starstruck_smoke_space,
             STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE, &image_page) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_smoke_space,
+            &starstruck_smoke_second_space,
             STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE, &service_code) ||
         !starstruck_address_space_allocate_user_page(
-            &starstruck_smoke_space,
+            &starstruck_smoke_second_space,
             STARSTRUCK_WRAITH_SMOKE_SERVICE_STACK_PAGE, &service_stack) ||
         !starstruck_address_space_copy_to_user(
             &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE,
@@ -5915,7 +5919,7 @@ static void run_wraith_launch_smoke(void)
             &starstruck_smoke_space, STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE,
             starstruck_first_program_image_start, image_size) ||
         !starstruck_address_space_copy_to_user(
-            &starstruck_smoke_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE,
+            &starstruck_smoke_second_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE,
             starstruck_wraith_smoke_service_start, service_size) ||
         !starstruck_address_space_seal_user_page(
             &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE,
@@ -5924,13 +5928,13 @@ static void run_wraith_launch_smoke(void)
             &starstruck_smoke_space, STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE,
             STARSTRUCK_VMM_USER_ACCESS_READ) ||
         !starstruck_address_space_seal_user_page(
-            &starstruck_smoke_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE,
+            &starstruck_smoke_second_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE,
             STARSTRUCK_VMM_USER_ACCESS_READ | STARSTRUCK_VMM_USER_ACCESS_EXECUTE) ||
         !starstruck_x64_user_process_prepare(
             launcher, &starstruck_smoke_space,
             STARSTRUCK_USER_SMOKE_CODE_PAGE, STARSTRUCK_USER_SMOKE_STACK_TOP, 0x202U) ||
         !starstruck_x64_user_process_prepare(
-            service, &starstruck_smoke_space,
+            service, &starstruck_smoke_second_space,
             STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE,
             STARSTRUCK_WRAITH_SMOKE_SERVICE_STACK_PAGE + STARSTRUCK_KERNEL_PAGE_SIZE,
             0x202U) ||
@@ -6043,16 +6047,17 @@ static void run_wraith_launch_smoke(void)
         starstruck_rust_handle_table_validate(&starstruck_user_smoke_handles) != 0 ||
         starstruck_rust_handle_table_validate(&starstruck_user_smoke_peer_handles) != 0 ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_smoke_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_STACK_PAGE) ||
+            &starstruck_smoke_second_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_STACK_PAGE) ||
         !starstruck_address_space_unmap_user_page(
-            &starstruck_smoke_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE) ||
+            &starstruck_smoke_second_space, STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE) ||
         !starstruck_address_space_unmap_user_page(
             &starstruck_smoke_space, STARSTRUCK_SPAWN_PARENT_IMAGE_PAGE) ||
         !starstruck_address_space_unmap_user_page(
             &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_STACK_PAGE) ||
         !starstruck_address_space_unmap_user_page(
             &starstruck_smoke_space, STARSTRUCK_USER_SMOKE_CODE_PAGE) ||
-        !starstruck_address_space_destroy(&starstruck_smoke_space))
+        !starstruck_address_space_destroy(&starstruck_smoke_space) ||
+        !starstruck_address_space_destroy(&starstruck_smoke_second_space))
         kernel_panic("WRAITH launch smoke cleanup failed");
 
     debug_write("STARSTRUCKOS: WRAITH launch check smoke passed: allowed 1, blocked 1, no answer in time 1, service gone 1\r\n");
