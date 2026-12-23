@@ -9,6 +9,8 @@
 //! - writes are refused when the device offers VIRTIO_BLK_F_RO, and the
 //!   kernel only writes through [`VirtioBlk::scratch_write_check`], which
 //!   refuses any disk whose sector 0 lacks the writable scratch signature;
+//! - in live mode (`crate::storage::live`) no write or flush request is ever
+//!   put on the queue, whatever the device or the caller says;
 //! - every wait is bounded, and every value the device returns is checked;
 //! - [`VirtioBlk::shutdown`] resets the device, which stops all DMA, and the
 //!   caller must call it before releasing the queue or request memory.
@@ -115,6 +117,9 @@ pub enum BlkError {
     ReadOnly,
     /// A flush was asked of a device that did not offer VIRTIO_BLK_F_FLUSH.
     FlushUnsupported,
+    /// A write or flush was asked while the system runs in live mode, which
+    /// writes to no disk (`crate::storage::live`). Nothing was submitted.
+    LiveMode,
 }
 
 /// Why [`VirtioBlk::scratch_write_check`] did not complete.
@@ -277,9 +282,10 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         self.capacity_sectors
     }
 
-    /// True if the device negotiated VIRTIO_BLK_F_RO; writes are refused.
+    /// True if writes are refused: the device negotiated VIRTIO_BLK_F_RO,
+    /// or the system runs in live mode.
     pub fn is_read_only(&self) -> bool {
-        self.read_only
+        self.read_only || !crate::storage::live::disk_writes_allowed()
     }
 
     /// True if the device negotiated VIRTIO_BLK_F_FLUSH.
@@ -311,8 +317,9 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
 
     /// Write `data` to one sector, using `request_mem` for the DMA buffers.
     ///
-    /// Refused with [`BlkError::ReadOnly`] if the device is read-only. The
-    /// same timeout rule as [`Self::read_sector`] applies.
+    /// Refused with [`BlkError::LiveMode`] in live mode and with
+    /// [`BlkError::ReadOnly`] if the device is read-only, before any request.
+    /// The same timeout rule as [`Self::read_sector`] applies.
     ///
     /// # Safety
     ///
@@ -323,6 +330,9 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         sector: u64,
         data: &[u8; SECTOR_SIZE],
     ) -> Result<(), BlkError> {
+        if !crate::storage::live::disk_writes_allowed() {
+            return Err(BlkError::LiveMode);
+        }
         if self.read_only {
             return Err(BlkError::ReadOnly);
         }
@@ -333,14 +343,19 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
     /// Ask the device to make every completed write durable, and wait
     /// (bounded) until it reports that it has.
     ///
-    /// Refused with [`BlkError::FlushUnsupported`], before any request, if
-    /// the device did not offer VIRTIO_BLK_F_FLUSH. The same timeout rule as
-    /// [`Self::read_sector`] applies.
+    /// Refused, before any request, with [`BlkError::LiveMode`] in live mode
+    /// (there is nothing to make durable) and with
+    /// [`BlkError::FlushUnsupported`] if the device did not offer
+    /// VIRTIO_BLK_F_FLUSH. The same timeout rule as [`Self::read_sector`]
+    /// applies.
     ///
     /// # Safety
     ///
     /// As for [`Self::read_sector`].
     pub unsafe fn flush(&mut self, request_mem: DmaRegion) -> Result<(), BlkError> {
+        if !crate::storage::live::disk_writes_allowed() {
+            return Err(BlkError::LiveMode);
+        }
         if !self.flush_supported {
             return Err(BlkError::FlushUnsupported);
         }
@@ -402,6 +417,9 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         if !first.starts_with(WRITABLE_SCRATCH_SIGNATURE) {
             return Err(ScratchError::NotScratch);
         }
+        if !crate::storage::live::disk_writes_allowed() {
+            return Err(BlkError::LiveMode.into());
+        }
         if self.read_only {
             return Err(BlkError::ReadOnly.into());
         }
@@ -433,6 +451,12 @@ impl<'t, T: BlkTransport> VirtioBlk<'t, T> {
         }
         if sector >= self.capacity_sectors {
             return Err(BlkError::SectorOutOfRange);
+        }
+        // The last gate before the device: in live mode nothing but a read
+        // is ever placed on the queue, even if a caller skipped the checks
+        // in `write_sector` and `flush`.
+        if !matches!(direction, Transfer::Read(_)) && !crate::storage::live::disk_writes_allowed() {
+            return Err(BlkError::LiveMode);
         }
         let (kind, data_writable, expected_written) = match direction {
             Transfer::Read(_) => (VIRTIO_BLK_T_IN, true, SECTOR_SIZE + 1),
@@ -584,10 +608,14 @@ impl<'d, 't, T: BlkTransport> VirtioBlockDevice<'d, 't, T> {
             error,
             BlkError::ReadOnly
                 | BlkError::FlushUnsupported
+                | BlkError::LiveMode
                 | BlkError::SectorOutOfRange
                 | BlkError::BadRegion
         ) {
             self.halted = true;
+        }
+        if error == BlkError::LiveMode {
+            return BlockError::LiveMode;
         }
         BlockError::DeviceIo
     }
@@ -1557,6 +1585,72 @@ mod tests {
         }
         blk.shutdown().unwrap();
         assert_eq!(device.writes, 0, "nothing reached the device");
+    }
+
+    #[test]
+    fn live_mode_puts_no_write_or_flush_on_the_queue() {
+        let mut device = FakeBlk::writable_scratch(4);
+        let before = device.disk.clone();
+        let (mut qpage, mut rpage) = (page(), page());
+        {
+            let _live = crate::storage::live::test_support::LiveModeForTest::on();
+            let mut blk = unsafe { VirtioBlk::init(&mut device, region(&mut qpage), 100) }.unwrap();
+            assert!(
+                blk.is_read_only(),
+                "a writable disk reads as read-only when live"
+            );
+            let data = write_test_pattern(2);
+            assert_eq!(
+                unsafe { blk.write_sector(region(&mut rpage), 2, &data) },
+                Err(BlkError::LiveMode)
+            );
+            assert_eq!(
+                unsafe { blk.flush(region(&mut rpage)) },
+                Err(BlkError::LiveMode)
+            );
+            assert_eq!(
+                unsafe { blk.scratch_write_check(region(&mut rpage), 2) },
+                Err(ScratchError::Blk(BlkError::LiveMode))
+            );
+            // Even a caller that skipped every check above stops at the queue.
+            assert_eq!(
+                unsafe { blk.transfer(region(&mut rpage), 1, Transfer::Write(&data)) },
+                Err(BlkError::LiveMode)
+            );
+            assert_eq!(
+                unsafe { blk.transfer(region(&mut rpage), 0, Transfer::Flush) },
+                Err(BlkError::LiveMode)
+            );
+            // Reading still works.
+            let mut out = [0u8; SECTOR_SIZE];
+            unsafe { blk.read_sector(region(&mut rpage), 0, &mut out) }.unwrap();
+            assert!(out.starts_with(WRITABLE_SCRATCH_SIGNATURE));
+            {
+                let mut disk =
+                    unsafe { VirtioBlockDevice::new(&mut blk, region(&mut rpage)) }.unwrap();
+                assert_eq!(
+                    disk.write_blocks(1, 2, &[0u8; 2 * SECTOR_SIZE]),
+                    Err(BlockError::LiveMode)
+                );
+                let range = crate::storage::validate_transfer(512, 4, 1, 1, SECTOR_SIZE).unwrap();
+                assert_eq!(
+                    disk.write_blocks_impl(range, &[0u8; SECTOR_SIZE]),
+                    Err(BlockError::LiveMode)
+                );
+                assert_eq!(disk.last_error(), Some(BlkError::LiveMode));
+                assert_eq!(disk.flush(), Err(BlockError::LiveMode));
+                assert!(!disk.is_halted(), "nothing was submitted");
+                disk.read_blocks(0, 1, &mut out).unwrap();
+            }
+            blk.shutdown().unwrap();
+        }
+        assert_eq!(device.writes, 0, "no write request reached the device");
+        assert_eq!(device.flushes, 0, "no flush request reached the device");
+        assert!(
+            device.log.iter().all(|&kind| kind == VIRTIO_BLK_T_IN),
+            "only reads were submitted"
+        );
+        assert_eq!(device.disk, before, "not one byte of the disk changed");
     }
 
     #[test]

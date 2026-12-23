@@ -8,6 +8,7 @@ pub mod ext2;
 pub mod ext4;
 pub mod fat;
 pub mod fs;
+pub mod live;
 pub mod ntfs;
 pub mod partition;
 pub mod user_data;

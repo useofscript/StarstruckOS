@@ -509,6 +509,33 @@ mod tests {
     }
 
     #[test]
+    fn live_mode_saves_nothing_and_still_reads() {
+        let mut disk = blank_disk();
+        write_user_data(&mut disk, b"kept").unwrap();
+        let before = disk.bytes.clone();
+        let writes = disk.writes;
+        {
+            let _live = crate::storage::live::test_support::LiveModeForTest::on();
+            let result = write_user_data(&mut disk, b"new work in a live session");
+            assert!(
+                matches!(
+                    result,
+                    Err(UserDataError::Fs(FsError::Io(
+                        crate::storage::BlockError::LiveMode
+                    )))
+                ),
+                "{result:?}"
+            );
+            let mut scratch = [0u8; 4096];
+            // A clean volume needs no repair; either way nothing is written.
+            let _ = recover_user_data(&mut disk, &mut scratch);
+            assert_eq!(read_all(&mut disk), Some(b"kept".to_vec()));
+        }
+        assert_eq!(disk.writes, writes, "no write reached the disk");
+        assert_eq!(disk.bytes, before);
+    }
+
+    #[test]
     fn refusals_change_nothing() {
         let mut disk = blank_disk();
         write_user_data(&mut disk, b"kept").unwrap();

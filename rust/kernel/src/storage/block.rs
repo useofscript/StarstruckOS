@@ -46,6 +46,9 @@ pub enum BlockError {
     /// The device cannot promise that completed writes are durable, so
     /// callers that depend on write ordering must not write to it.
     FlushUnsupported,
+    /// The system was started in live mode, which writes to no disk
+    /// (see [`crate::storage::live`]). Nothing was written.
+    LiveMode,
 }
 
 /// Validate a transfer against device geometry before accessing a backend.
@@ -136,12 +139,18 @@ pub trait BlockDevice {
     }
 
     /// Write an exact number of complete logical blocks.
+    ///
+    /// Refused with [`BlockError::LiveMode`], before the backend is called,
+    /// when the system was started in live mode.
     fn write_blocks(
         &mut self,
         lba: u64,
         block_count: u32,
         buffer: &[u8],
     ) -> Result<(), BlockError> {
+        if !crate::storage::live::disk_writes_allowed() {
+            return Err(BlockError::LiveMode);
+        }
         let range = validate_transfer(
             self.block_size_bytes(),
             self.block_count(),
@@ -338,6 +347,34 @@ mod tests {
         let mut output = [0u8; BLOCK_SIZE + 1];
         device.read_blocks(1, 1, &mut output[1..]).unwrap();
         assert_eq!(&output[1..], &backing[1..]);
+    }
+
+    #[test]
+    fn live_mode_refuses_every_write_and_keeps_reads() {
+        let mut device = MemoryDevice::new();
+        device.write_blocks(0, 1, &[0x11u8; BLOCK_SIZE]).unwrap();
+        let before = device.bytes;
+        {
+            let _live = crate::storage::live::test_support::LiveModeForTest::on();
+            assert_eq!(
+                device.write_blocks(0, 1, &[0x22u8; BLOCK_SIZE]),
+                Err(BlockError::LiveMode)
+            );
+            assert_eq!(
+                device.write_blocks(1, 3, &[0x22u8; BLOCK_SIZE * 3]),
+                Err(BlockError::LiveMode)
+            );
+            // Refused before validation too: nothing about the request matters.
+            assert_eq!(
+                device.write_blocks(99, 1, &[0u8; 3]),
+                Err(BlockError::LiveMode)
+            );
+            let mut output = [0u8; BLOCK_SIZE];
+            device.read_blocks(0, 1, &mut output).unwrap();
+            assert_eq!(output, [0x11u8; BLOCK_SIZE]);
+        }
+        assert_eq!(device.bytes, before);
+        device.write_blocks(0, 1, &[0x33u8; BLOCK_SIZE]).unwrap();
     }
 
     #[test]

@@ -270,6 +270,11 @@ pub const BLK_FS_NOT_FOUND: u32 = 9;
 /// because it is full, needs a check, or the name is not a plain 8.3 name.
 /// The detail code says why (see `fs_error_code`).
 pub const BLK_FS_WRITE_REFUSED: u32 = 10;
+/// Any call that would write (scratch write check, file write, user data
+/// save or repair): the system runs in live mode, which writes to no disk.
+/// Refused before the device is even started, so nothing was written; the
+/// detail is 0. (11 and 12 are the user data codes in `user_data_ffi.rs`.)
+pub const BLK_LIVE_MODE: u32 = 13;
 
 /// File read: which format to look for.
 pub const FS_KIND_FAT: u32 = 1;
@@ -402,6 +407,7 @@ pub(super) const fn blk_error_code(error: BlkError) -> u32 {
         BlkError::DeviceStatus(_) => 13,
         BlkError::ReadOnly => 14,
         BlkError::FlushUnsupported => 17,
+        BlkError::LiveMode => DETAIL_LIVE_MODE,
     }
 }
 
@@ -409,6 +415,8 @@ pub(super) const fn blk_error_code(error: BlkError) -> u32 {
 const DETAIL_PROTECTED_SECTOR: u32 = 15;
 /// Detail code for a transfer the block layer refused before any request.
 pub(super) const DETAIL_BLOCK_LAYER: u32 = 16;
+/// Detail code for a write refused because the system runs in live mode.
+pub(super) const DETAIL_LIVE_MODE: u32 = 18;
 
 /// Detail code for `BLK_PARTITION_INVALID`.
 pub(super) const fn partition_error_code(error: PartitionError) -> u32 {
@@ -781,6 +789,23 @@ fn dma_region(page: &VirtioDmaPageFfi) -> Option<DmaRegion> {
 /// # Safety
 ///
 /// As for [`starstruck_rust_virtio_blk_read_sector`].
+/// For every C entry point that would write: in live mode, report
+/// [`BLK_LIVE_MODE`] (detail 0) without touching the device. The driver and
+/// the block layer refuse such writes on their own too; this first check
+/// keeps the device from being started at all and gives the caller one
+/// clear answer it can show.
+pub(super) fn refused_in_live_mode(detail_out: *mut u32) -> Option<u32> {
+    if crate::storage::live::disk_writes_allowed() {
+        return None;
+    }
+    if !detail_out.is_null() {
+        // SAFETY: every caller's contract makes a non-null `detail_out`
+        // writable.
+        unsafe { detail_out.write(0) };
+    }
+    Some(BLK_LIVE_MODE)
+}
+
 pub(super) unsafe fn blk_session(
     mmio: *const VirtioBlkMmioFfi,
     queue_page: *const VirtioDmaPageFfi,
@@ -928,6 +953,9 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_scratch_write_check(
     capacity_out: *mut u64,
     detail_out: *mut u32,
 ) -> u32 {
+    if let Some(status) = refused_in_live_mode(detail_out) {
+        return status;
+    }
     let work = |device: &mut VirtioBlk<'_, MmioBlkTransport>, request_mem: DmaRegion| {
         // SAFETY: the request page meets the driver's requirements.
         unsafe { device.scratch_write_check(request_mem, sector) }.map_err(
@@ -1130,6 +1158,9 @@ pub unsafe extern "C" fn starstruck_rust_virtio_blk_file_write(
     capacity_out: *mut u64,
     detail_out: *mut u32,
 ) -> u32 {
+    if let Some(status) = refused_in_live_mode(detail_out) {
+        return status;
+    }
     let arguments_ok = !result_out.is_null()
         && !path.is_null()
         && path_len != 0

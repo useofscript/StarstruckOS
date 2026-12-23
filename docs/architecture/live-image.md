@@ -1,6 +1,7 @@
 # Live disc image (DVD-R and USB stick)
 
-Status: stages L1, L2 and the kernel half of L4 done (December 21, 2026).
+Status: stages L1, L2 and the kernel half of L4 done (December 21, 2026);
+L3 disk-write refusal done (December 23, 2026), the RAM folder is next.
 Everything else here is a plan.
 Tested only in QEMU with OVMF. StarstruckOS has never started on a real PC.
 
@@ -71,9 +72,9 @@ Live mode should be amnesic: it uses the PC but leaves nothing behind.
   or USB storage driver, so on a real PC it cannot see, let alone write, the
   PC's disks. That is a missing driver, not a guarantee: rule 1 has to be
   enforced in code before those drivers exist.
-- In a virtual machine with virtio disks attached, today's kernel **does**
-  write to a disk marked as a StarstruckOS saved-work or test disk. So live
-  mode is not amnesic yet in VMs.
+- Live mode writes to no disk (L3, see "No disk writes in live mode"
+  below). Before L3, a VM with a StarstruckOS saved-work or test disk
+  attached was written to even in live mode; that is no longer true.
 - The kernel knows when it is in live mode (L2): the disc's "Try it now"
   entry has the word `live` on its command line, the loader turns that into
   the boot-information flag `STARSTRUCK_BOOT_FLAG_LIVE`, and the kernel sets
@@ -104,6 +105,35 @@ Live mode should be amnesic: it uses the PC but leaves nothing behind.
   laptops have no disc drive and some drives lock the tray. Removal-triggered
   wipe is a best effort, tested in QEMU only.
 - All of this is tested only in QEMU until real hardware testing starts.
+
+## No disk writes in live mode (stage L3, storage half)
+
+Right after the kernel decides it is live, and before any driver starts, it
+calls `starstruck_rust_storage_enter_live_mode()` (`storage_live.h`). That
+switch only goes one way. From then on three gates refuse every write:
+
+1. The block layer (`BlockDevice::write_blocks` in
+   `rust/kernel/src/storage/block.rs`) answers `BlockError::LiveMode` before
+   the device is asked. Every filesystem writer (FAT, ext2, the saved-work
+   store) and every partition view goes through it, and so will future SATA,
+   NVMe and USB storage drivers.
+2. The virtio-blk driver refuses write and flush requests right before they
+   would go on the device's queue, so even code that skipped the block layer
+   cannot write, and a writable disk reports itself as read-only.
+3. Each C call that would write (scratch write check, file write, saved-work
+   save and repair) returns `STARSTRUCK_VIRTIO_BLK_LIVE_MODE` before the
+   device is started.
+
+On top of that, live mode does not use a saved-work disk at all: it is left
+untouched, not even read, so nothing is loaded from it and nothing can be
+saved to it. Reading other disks still works.
+
+Checks: host tests (`cargo test`, search for `live`) prove each gate on a
+simulated disk and that not a byte changes; `make test-iso` boots the ISO
+from a stick QEMU lets the guest write, with a writable test disk and a
+saved-work disk attached, asks for test writes on purpose, and checks that
+all were refused and that the stick and both disks keep their SHA-256.
+RAM cost: one byte for the switch; no new buffers.
 
 ## The RAM wipe (stage L4, kernel half)
 
@@ -196,7 +226,7 @@ only stop writes, never allow them.
 |---|---|---|
 | L1 | ISO for DVD-R and USB, try/install menu, QEMU boot test as DVD and USB stick (done) | Kernel core |
 | L2 | Loader passes "live" to the kernel (boot information flag); kernel reports live mode (done) | Kernel core |
-| L3 | Live mode writes no disk: storage drivers refuse writes, RAM folder for files | Storage |
+| L3 | Live mode writes no disk: storage drivers refuse writes (done), RAM folder for files | Storage |
 | L4 | Wipe RAM at shut down and restart (kernel half done); detect disc or stick removal, then wipe and power off | Kernel core (wipe), Drivers (removal) |
 | L5 | Signed boot manifest on the image; Secure Boot | Security and recovery |
 | L6 | Opt-in encrypted saved work on a drive the person picks | Storage, Security and recovery |
