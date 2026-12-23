@@ -23,6 +23,7 @@ pub mod task_runtime;
 pub mod update_settings;
 pub mod virtio;
 pub mod virtual_range;
+pub mod wraith_hooks;
 pub mod xstate;
 
 #[cfg(not(test))]
