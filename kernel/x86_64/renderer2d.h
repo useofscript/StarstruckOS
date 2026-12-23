@@ -243,6 +243,19 @@ void starstruck_renderer2d_taskbar_tooltip(
 /* The name the taskbar shows for an app id (1-8), or "" for another id. */
 const char *starstruck_renderer2d_app_name(uint32_t app);
 /*
+ * The live disc's first screen: "Try it now" and "Install to this PC" as
+ * two glass tiles (STARSTRUCK_LIVE_CHOICE_* from live_welcome.h; the
+ * focused and hovered ones are lit). The installer's placeholder screen
+ * with a Back button. And the "Live mode: nothing is saved" badge, drawn
+ * last over the desktop while it runs live.
+ */
+void starstruck_renderer2d_live_welcome(struct starstruck_renderer2d *renderer,
+    uint32_t focused, uint32_t hovered);
+void starstruck_renderer2d_live_install(struct starstruck_renderer2d *renderer,
+    uint32_t hovered);
+void starstruck_renderer2d_live_badge(struct starstruck_renderer2d *renderer,
+    const struct starstruck_desktop_layout *layout);
+/*
  * Whole-screen pictures for the start menu's power buttons, drawn over the
  * night wallpaper: a message card ("Restarting", "Shutting down", "It's
  * now safe to turn off your PC"), and the lock screen with the account's
