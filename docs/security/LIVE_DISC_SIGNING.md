@@ -75,26 +75,44 @@ order, and the loader refused that. PR #391 sorts the list first.
 ## How a PC learns to trust StarstruckOS
 
 A PC's firmware only runs loaders signed by a key in its Secure Boot
-database ("db"). Most PCs come with Microsoft's keys only. There are three
-ways, and picking one is a project decision, not a code change:
+database ("db"). Most PCs come with Microsoft's keys only.
 
-1. **The owner adds the StarstruckOS key** (works today, no outside help).
-   The disc carries the public certificate (`StarstruckOS-SecureBoot.cer`,
-   DER format). In the PC's firmware setup the owner opens the Secure Boot
-   page, chooses something like "Enroll key from file" or "Append db", and
-   picks that file from the USB stick. Menus differ by maker; some PCs need
-   "Custom" or "Setup" mode first. Microsoft's keys stay, so Windows keeps
-   working. The certificate is public, so this hides nothing; what keeps
-   people safe is that only the release machine holds the private key.
-2. **A loader signed through Microsoft** (shim, like most Linux
-   distributions). Every PC would accept the disc with no setup, but it
-   needs an outside account, Microsoft's review and a shim build. That is
-   outside the repository and needs Script's decision first.
-3. **Secure Boot off.** The disc starts, and shows UNVERIFIED when its files
-   don't check out. Fine for trying it; no protection against a changed
+**Decision (December 23, 2026, Script): owners add the StarstruckOS key
+themselves.** No Microsoft signing and no outside accounts. The other two
+ways are kept below for the record:
+
+- *A loader signed through Microsoft* (shim, like most Linux distributions)
+  would let every PC accept the disc with no setup, but needs an outside
+  account and Microsoft's review. Not chosen.
+- *Secure Boot off* still works: the disc starts and shows UNVERIFIED when
+  its files don't check out. Fine for trying it; no protection against a
+  changed stick.
+
+### Owner steps: add the StarstruckOS key
+
+You do this once per PC. Windows and anything else already on the PC keep
+working, because the PC's existing keys stay.
+
+1. Plug in the StarstruckOS USB stick (or put in the disc).
+2. Restart the PC and open its firmware setup. The key is often F2, F10,
+   F12, Del or Esc right after power on; the PC maker's manual says which.
+3. Find the **Secure Boot** page (often under Security or Boot).
+4. Choose the option to add a key to the allowed list. Makers call it
+   things like **Enroll key from file**, **Append db**, **Add trusted
+   certificate** or **Manage keys > db > Add**. Some PCs first need Secure
+   Boot set to **Custom** mode; don't pick anything that deletes or resets
+   keys.
+5. Pick the file `EFI/STARSTRUCK/keys/StarstruckOS-SecureBoot.cer` on the
    stick.
+6. Save, make sure Secure Boot is **On**, and restart from the stick.
 
-For trying option 1 in QEMU by hand: copy `OVMF_VARS_4M.fd`, add the
+If the boot menu shows, the PC now trusts StarstruckOS. To undo it, remove
+that one key from the same Secure Boot page.
+
+The certificate is public, so adding it hides nothing; what keeps people
+safe is that only the release machine holds the private key.
+
+For trying the owner steps in QEMU by hand: copy `OVMF_VARS_4M.fd`, add the
 certificate to its db with `virt-fw-vars` (package `python3-virt-firmware`,
 `--add-db <owner-guid> cert.pem --secure-boot`), then boot
 `OVMF_CODE_4M.secboot.fd` with `-machine q35,smm=on` and
@@ -109,7 +127,7 @@ These change how the disc is built, so they belong to Kernel core:
    put it at `EFI/STARSTRUCK/boot.manifest` in the boot partition, and take
    the loader from `sign-live-boot.sh`'s output when a release signs it.
 2. Put the public Secure Boot certificate on the disc
-   (`EFI/STARSTRUCK/keys/StarstruckOS-SecureBoot.cer`) for option 1.
+   (`EFI/STARSTRUCK/keys/StarstruckOS-SecureBoot.cer`) for the owner steps.
 3. Run `make test-iso` against a signed image once 1 is in, so both live
    boots (DVD and USB) also pass with Secure Boot on.
 
@@ -119,7 +137,9 @@ off to start it (as live-image.md says).
 ## Still to do
 
 - The release's own Secure Boot certificate (made on the release machine,
-  not in CI) and the choice between options 1 and 2 above.
+  not in CI) and its file on the disc (Kernel core, item 2 above).
+- Showing the owner steps where people will see them (the disc's
+  README.TXT, the website), with a picture of a typical Secure Boot page.
 - Checking the manifest's security version against a stored minimum needs
   Storage's protected area; on a live disc there is none, so the loader's
   built-in minimum is what applies.
