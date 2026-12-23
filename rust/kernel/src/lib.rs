@@ -25,6 +25,7 @@ pub mod virtio;
 pub mod virtual_range;
 pub mod wraith_ffi;
 pub mod wraith_hooks;
+pub mod wraith_service;
 pub mod xstate;
 
 #[cfg(not(test))]

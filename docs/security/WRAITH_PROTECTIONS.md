@@ -155,3 +155,14 @@ Over IPC these become `set_option` / `pause` / `resume` from WRAITH.md §9, each
 3. PUP category and the launch decision taking the settings (`launch.rs`), plus the download check decision.
 4. `behavior.rs`: events, per-program counters, rules and verdicts, the behavior allow-list.
 5. Later, once Kernel core and Storage provide the hooks: the WRAITH service wires these together.
+
+## 8. What runs today (Dec 23, 2026)
+
+Storage's WRAITH pieces (`docs/architecture/storage.md`) are in, so the first parts of the service run inside the kernel's desktop task until WRAITH gets its own process (`kernel/x86_64/kernel.c`, `wraith_service_start` / `wraith_service_poll`; rules in `rust/kernel/src/wraith_service.rs`):
+
+- **Check downloads:** every Downloads notice is read and checked. A sure malware match is moved into Storage's quarantine with WRAITH's record (`quarantine.rs`). Possible malware and unwanted apps are left in place and reported; the Protection screen will ask the owner once it shows findings. If notices were lost, the whole Downloads folder is checked.
+- **Settings kept:** the Settings > Protection choices are saved in WRAITH's store (list `STARSTRUCK_WRAITH_LIST_SETTINGS`) when they change and loaded at start. Missing or damaged means every protection on.
+- **Live mode writes nothing:** no settings save and nothing moved; a sure match is reported and left in place.
+- **Definitions:** until Storage keeps a saved copy of a real `wraith.defs`, WRAITH uses its built-in test definitions (`rust/wraith/src/builtin.rs`): the standard EICAR antivirus test file (an exact copy is quarantined) and a test line for an unwanted app. Any real definitions file is newer and replaces them.
+
+Not yet: the allow-list (needs the owner's Restore and Allow buttons on screen), the start-of-program check (needs the kernel's launch hook to reach this service), behavior monitoring (needs file change events), and the state list with the highest definitions version (waits for the saved definitions copy).

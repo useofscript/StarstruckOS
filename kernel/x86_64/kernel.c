@@ -53,6 +53,7 @@
 #include "storage_live.h"
 #include "user_data_store.h"
 #include "wraith_store.h"
+#include "wraith_service.h"
 #include "explorer_paging.h"
 #include "framebuffer.h"
 #include "renderer2d.h"
@@ -213,6 +214,9 @@ static struct starstruck_security_page starstruck_security_page_state;
 /* Settings > Protection (Fyxa WRAITH). No password check is passed in:
  * nothing keeps the owner's password yet, so nothing can be turned off. */
 static struct starstruck_protection_page starstruck_protection_page_state;
+/* Fyxa WRAITH service (wraith_service.h), defined after WRAITH's store. */
+static void wraith_service_start(void);
+static void wraith_service_poll(void);
 static struct starstruck_renderer2d starstruck_desktop_renderer;
 /* RAM copy of the screen the desktop draws into before showing a frame. */
 static struct starstruck_renderer2d starstruck_desktop_back_renderer;
@@ -4805,6 +4809,8 @@ static uint64_t desktop_event_task(void *context)
             0);
         /* Anything the events changed in Files or Settings goes to disk. */
         user_data_sync();
+        /* New downloads are checked; changed protection settings saved. */
+        wraith_service_poll();
         desktop_sync_terminal_focus();
         /*
          * Typing only changes what is inside the open window, so keys queue
@@ -6012,6 +6018,7 @@ static __attribute__((noreturn)) void start_desktop_session(
             &starstruck_security_backend_state);
         starstruck_security_page_init(&starstruck_security_page_state);
         starstruck_protection_page_init(&starstruck_protection_page_state);
+        wraith_service_start();
         /* Read once so the taskbar speaker shows the volume from the start. */
         (void)starstruck_audio_menu_refresh(&starstruck_audio_menu_state,
             &starstruck_audio_backend_state);
@@ -7262,6 +7269,25 @@ static void user_data_write_volume(const struct starstruck_virtio_blk_user_data 
 }
 
 /* Test images only: list what was loaded, contents included. */
+/*
+ * WRAITH's store token for this boot. The store hands it out once
+ * (starstruck_wraith_store_claim), so the service and the user data test
+ * runs share it through here. Returns 1 with `*token` set, or 0.
+ */
+static int wraith_service_token(uint64_t *token)
+{
+    static uint64_t held;
+    static uint8_t tried;
+
+    if (tried == 0U) {
+        tried = 1U;
+        if (starstruck_wraith_store_claim(&held) != STARSTRUCK_WRAITH_STORE_OK)
+            held = 0U;
+    }
+    *token = held;
+    return held != 0U;
+}
+
 static void user_data_test_report(void)
 {
     uint16_t i;
@@ -7350,7 +7376,7 @@ static void user_data_test_report(void)
         uint64_t token = 0U;
         size_t length = 0U, j;
 
-        if (starstruck_wraith_store_claim(&token) == STARSTRUCK_WRAITH_STORE_OK &&
+        if (wraith_service_token(&token) &&
             starstruck_wraith_list_load(token, STARSTRUCK_WRAITH_LIST_STATE, list, sizeof(list),
                 &length) == STARSTRUCK_WRAITH_STORE_OK) {
             for (j = 0U; j < length; ++j) {
@@ -8102,6 +8128,166 @@ uint32_t starstruck_wraith_downloads_next(uint64_t token, struct starstruck_vfs_
         ? STARSTRUCK_WRAITH_STORE_OK : STARSTRUCK_WRAITH_STORE_NOTHING_SAVED;
 }
 
+/* ---- Fyxa WRAITH service (wraith_service.h) ---- */
+
+static uint64_t starstruck_wraith_service_storage[STARSTRUCK_WRAITH_SERVICE_STORAGE_BYTES / 8U];
+static uint8_t starstruck_wraith_service_ready;
+/* The settings record as last loaded or saved, to save only on change. */
+static uint8_t starstruck_wraith_settings_saved[STARSTRUCK_WRAITH_SETTINGS_RECORD_BYTES];
+
+static uint8_t *wraith_page_storage(void)
+{
+    return (uint8_t *)starstruck_protection_page_state.storage;
+}
+
+static void wraith_service_start(void)
+{
+    uint8_t record[STARSTRUCK_WRAITH_SETTINGS_RECORD_BYTES];
+    size_t length = 0U;
+    uint64_t token = 0U;
+    uint32_t loaded = STARSTRUCK_WRAITH_RECORD_MISSING;
+
+    if (starstruck_wraith_service_init((uint8_t *)starstruck_wraith_service_storage) != 1U) {
+        debug_write("STARSTRUCKOS: WRAITH service could not start\r\n");
+        return;
+    }
+    if (wraith_service_token(&token) &&
+        starstruck_wraith_list_load(token, STARSTRUCK_WRAITH_LIST_SETTINGS, record,
+            sizeof(record), &length) == STARSTRUCK_WRAITH_STORE_OK)
+        loaded = starstruck_wraith_page_load_record(wraith_page_storage(), record, length);
+    if (loaded == STARSTRUCK_WRAITH_RECORD_DAMAGED)
+        debug_write("STARSTRUCKOS: WRAITH settings were damaged; every protection is on\r\n");
+    (void)starstruck_wraith_page_record(wraith_page_storage(),
+        starstruck_wraith_settings_saved, sizeof(starstruck_wraith_settings_saved));
+    starstruck_wraith_service_ready = 1U;
+    debug_write(loaded == STARSTRUCK_WRAITH_RECORD_LOADED
+        ? "STARSTRUCKOS: WRAITH service started; saved protection settings loaded\r\n"
+        : "STARSTRUCKOS: WRAITH service started; every protection on\r\n");
+}
+
+/* Save the protection settings if the owner changed them (never in live
+ * mode, where nothing goes to disk). */
+static void wraith_service_save_settings(uint64_t token)
+{
+    uint8_t record[STARSTRUCK_WRAITH_SETTINGS_RECORD_BYTES];
+    size_t i;
+    uint32_t result;
+
+    if (starstruck_wraith_page_record(wraith_page_storage(), record, sizeof(record)) !=
+        sizeof(record))
+        return;
+    for (i = 0U; i < sizeof(record); ++i)
+        if (record[i] != starstruck_wraith_settings_saved[i])
+            break;
+    if (i == sizeof(record))
+        return;
+    /* Remembered first, so a failing disk is tried once per change, not
+     * on every pass of the desktop loop. */
+    for (i = 0U; i < sizeof(record); ++i)
+        starstruck_wraith_settings_saved[i] = record[i];
+    if (starstruck_live_mode() || token == 0U)
+        return;
+    result = starstruck_wraith_list_save(token, STARSTRUCK_WRAITH_LIST_SETTINGS, record,
+        sizeof(record));
+    if (result == STARSTRUCK_WRAITH_STORE_OK)
+        debug_write("STARSTRUCKOS: WRAITH protection settings saved\r\n");
+    else if (result != STARSTRUCK_WRAITH_STORE_NO_DISK)
+        debug_write("STARSTRUCKOS: WRAITH protection settings could not be saved\r\n");
+}
+
+/* Check one file in Downloads, by name. */
+static void wraith_service_check_download(uint64_t token, const char *name)
+{
+    static const char folder[] = STARSTRUCK_VFS_DOWNLOADS_PATH "/";
+    /* Static: the desktop task is the only caller, and its stack is small. */
+    static char path[STARSTRUCK_VFS_PATH_CAPACITY];
+    static char content[STARSTRUCK_VFS_CONTENT_CAPACITY];
+    static uint8_t record[STARSTRUCK_WRAITH_QUARANTINE_RECORD_BYTES];
+    static char detection[48];
+    size_t at = 0U, i, length = 0U;
+    uint32_t action, item = 0U, result;
+
+    for (i = 0U; folder[i] != '\0' && at + 1U < sizeof(path); ++i)
+        path[at++] = folder[i];
+    for (i = 0U; name[i] != '\0' && at + 1U < sizeof(path); ++i)
+        path[at++] = name[i];
+    if (name[i] != '\0')
+        return;
+    path[at] = '\0';
+    if (!starstruck_vfs_read_file(&starstruck_vfs_state, path, content, sizeof(content), &length))
+        return; /* a folder, or gone already */
+    detection[0] = '\0';
+    action = starstruck_wraith_check_new_file((uint8_t *)starstruck_wraith_service_storage,
+        wraith_page_storage(), desktop_seconds(), (const uint8_t *)content, length, path,
+        0U, 0U, record, detection, sizeof(detection));
+    if (action == STARSTRUCK_WRAITH_NEW_FILE_QUARANTINE) {
+        if (starstruck_live_mode()) {
+            debug_write("STARSTRUCKOS: WRAITH found ");
+            debug_write(detection);
+            debug_write(" in ");
+            debug_write(path);
+            debug_write("; live mode, so it was left in place\r\n");
+            return;
+        }
+        result = starstruck_wraith_quarantine_add(token, path, record, sizeof(record), &item);
+        if (result == STARSTRUCK_WRAITH_STORE_OK) {
+            debug_write("STARSTRUCKOS: WRAITH quarantined ");
+            debug_write(path);
+            debug_write(": ");
+            debug_write(detection);
+            debug_write("\r\n");
+        } else {
+            debug_write("STARSTRUCKOS: WRAITH found ");
+            debug_write(detection);
+            debug_write(" in ");
+            debug_write(path);
+            debug_write(" but could not move it to quarantine\r\n");
+        }
+    } else if (action == STARSTRUCK_WRAITH_NEW_FILE_ASK_MALWARE ||
+               action == STARSTRUCK_WRAITH_NEW_FILE_ASK_UNWANTED) {
+        /* Left where it is; the Protection screen asks the owner once
+         * Desktop shows findings. */
+        debug_write(action == STARSTRUCK_WRAITH_NEW_FILE_ASK_UNWANTED
+            ? "STARSTRUCKOS: WRAITH found an unwanted app, "
+            : "STARSTRUCKOS: WRAITH found possible malware, ");
+        debug_write(detection);
+        debug_write(", in ");
+        debug_write(path);
+        debug_write("; left in place for the owner to decide\r\n");
+    }
+}
+
+static void wraith_service_poll(void)
+{
+    static struct starstruck_vfs_entry entries[STARSTRUCK_VFS_MAX_NODES];
+    struct starstruck_vfs_notice notice;
+    uint64_t token = 0U;
+    size_t count = 0U, i;
+    unsigned taken;
+
+    if (starstruck_wraith_service_ready == 0U)
+        return;
+    (void)wraith_service_token(&token);
+    wraith_service_save_settings(token);
+    if (token == 0U)
+        return;
+    /* A few notices per pass keeps the desktop responsive. */
+    for (taken = 0U; taken < 4U; ++taken) {
+        if (starstruck_wraith_downloads_next(token, &notice) != STARSTRUCK_WRAITH_STORE_OK)
+            break;
+        if (notice.dropped == 0U) {
+            wraith_service_check_download(token, notice.name);
+            continue;
+        }
+        /* Some notices were lost: check the whole folder. */
+        if (starstruck_vfs_list_directory(&starstruck_vfs_state, STARSTRUCK_VFS_DOWNLOADS_PATH,
+                entries, STARSTRUCK_VFS_MAX_NODES, &count))
+            for (i = 0U; i < count && i < STARSTRUCK_VFS_MAX_NODES; ++i)
+                if (entries[i].type != STARSTRUCK_VFS_DIRECTORY)
+                    wraith_service_check_download(token, entries[i].name);
+    }
+}
+
 uint32_t starstruck_wraith_list_load(
     uint64_t token, uint32_t list, uint8_t *data, size_t capacity, size_t *length)
 {
@@ -8205,7 +8391,7 @@ static void user_data_test_save(void)
         static const uint8_t state[8] = { 0x2A, 0, 0, 0, 0, 0, 0, 0x01 };
         uint64_t token = 0U, other = 0U;
 
-        if (starstruck_wraith_store_claim(&token) != STARSTRUCK_WRAITH_STORE_OK ||
+        if (!wraith_service_token(&token) ||
             starstruck_wraith_store_claim(&other) != STARSTRUCK_WRAITH_STORE_DENIED ||
             starstruck_wraith_list_save(token ^ 1U, STARSTRUCK_WRAITH_LIST_STATE, state,
                 sizeof(state)) != STARSTRUCK_WRAITH_STORE_DENIED ||
@@ -8281,6 +8467,21 @@ static void user_data_test_save(void)
                 return;
             }
             debug_write("STARSTRUCKOS: user data test quarantined two files and restored one\r\n");
+        }
+        /* A download WRAITH's own check must catch: the EICAR antivirus
+         * test file (harmless; rust/wraith/src/builtin.rs). The desktop
+         * task's first WRAITH poll moves it into quarantine. */
+        {
+            static const char eicar[] =
+                "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+
+            if (!starstruck_vfs_create_file(&starstruck_vfs_state, STARSTRUCK_VFS_DOWNLOADS_PATH,
+                    "eicar.com") ||
+                !starstruck_vfs_write_file(&starstruck_vfs_state, "/home/Downloads/eicar.com",
+                    eicar, sizeof(eicar) - 1U)) {
+                debug_write("STARSTRUCKOS: user data test could not make a test download\r\n");
+                return;
+            }
         }
     }
     /* Then setup's own save, as when the owner presses Finish. */

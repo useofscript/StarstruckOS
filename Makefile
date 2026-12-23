@@ -848,6 +848,7 @@ $(BUILD)/kernel64.o: kernel/x86_64/usb.h
 $(BUILD)/kernel64.o: kernel/x86_64/wraith_store.h
 # Live mode for storage (docs/architecture/live-image.md, L3).
 $(BUILD)/kernel64.o: kernel/x86_64/storage_live.h
+$(BUILD)/kernel64.o: kernel/x86_64/wraith_service.h
 $(BUILD)/kernel64.o: kernel/x86_64/boot_medium.h
 $(BUILD)/kernel64.o: kernel/x86_64/kernel.c kernel/x86_64/live_welcome.h kernel/x86_64/rtc.h kernel/x86_64/keyboard.h kernel/x86_64/ps2.h kernel/x86_64/ps2_mouse.h kernel/x86_64/mouse.h kernel/x86_64/pointer.h kernel/x86_64/terminal.h kernel/x86_64/terminal_output.h kernel/x86_64/event_loop.h kernel/x86_64/desktop_layout.h kernel/x86_64/desktop_manager.h kernel/x86_64/settings_app.h kernel/x86_64/task_manager_app.h kernel/x86_64/calculator_app.h kernel/x86_64/notepad_app.h kernel/x86_64/terminal_app.h kernel/x86_64/explorer_app.h kernel/x86_64/audio_engine.h kernel/x86_64/audio_menu.h kernel/x86_64/audio_source.h kernel/x86_64/sound_page.h kernel/x86_64/update_source.h kernel/x86_64/updates_page.h kernel/x86_64/security_source.h kernel/x86_64/security_page.h kernel/x86_64/explorer_paging.h kernel/x86_64/shell.h kernel/x86_64/vfs.h kernel/x86_64/user_data.h kernel/x86_64/user_data_disk.h kernel/x86_64/user_data_store.h kernel/x86_64/interrupts.h kernel/x86_64/tss.h kernel/x86_64/pmm.h kernel/x86_64/pmm_boot.h kernel/x86_64/boot_metadata.h kernel/x86_64/task_context.h kernel/x86_64/boot_page_tables.h kernel/x86_64/vmm.h boot/include/boot_info.h boot/uefi/memory_map.h boot/uefi/framebuffer.h kernel/x86_64/renderer2d.h kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/user_process_reap.h kernel/x86_64/handle_table.h kernel/x86_64/channel.h kernel/x86_64/syscall.h kernel/x86_64/task_runtime.h kernel/x86_64/address_space.h kernel/x86_64/xstate.h kernel/x86_64/pci.h kernel/x86_64/pci_native.h kernel/x86_64/virtio_probe.h kernel/x86_64/hda_probe.h kernel/x86_64/device_list.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c $< -o $@
@@ -1532,6 +1533,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data test kept a WRAITH list; other callers refused" \
 				"STARSTRUCKOS: user data test read a Downloads notice" \
 				"STARSTRUCKOS: user data test quarantined two files and restored one" \
+				"STARSTRUCKOS: WRAITH service started; every protection on" \
+				"STARSTRUCKOS: WRAITH quarantined /home/Downloads/eicar.com: Test.EICAR" \
 				"STARSTRUCKOS: WRAITH store saved: " \
 				"STARSTRUCKOS: user data saved to partition 1 (FAT16): first save; " \
 				"STARSTRUCKOS: first-boot setup shown; no saved setup record or account yet" \
@@ -1560,6 +1563,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 			grep -qxF "item 1: /home/Downloads/bad.exe; 4 bytes; from outside; record 4 bytes; contents EVIL" $(BUILD)/wraith-store-saved.txt || { cat $(BUILD)/wraith-store-saved.txt; echo "WRAITH store is missing its quarantined file"; exit 1; }; \
 			! grep -q "worse.exe" $(BUILD)/wraith-store-saved.txt || { cat $(BUILD)/wraith-store-saved.txt; echo "A restored file is still in quarantine"; exit 1; }; \
 			! grep -q "bad.exe" $(BUILD)/user-data-saved.txt || { cat $(BUILD)/user-data-saved.txt; echo "A quarantined file is still in Files"; exit 1; }; \
+			grep -qF "/home/Downloads/eicar.com; 68 bytes; from outside; record 512 bytes" $(BUILD)/wraith-store-saved.txt || { cat $(BUILD)/wraith-store-saved.txt; echo "WRAITH did not quarantine the test download"; exit 1; }; \
+			! grep -q "eicar.com" $(BUILD)/user-data-saved.txt || { cat $(BUILD)/user-data-saved.txt; echo "The test download WRAITH caught is still in Files"; exit 1; }; \
 			printf 'STARSTRUCK USER DATA DISK\nTEST REPORT' | dd of=$(BUILD)/user-data-test.img conv=notrunc status=none; \
 			sha256sum $(BUILD)/user-data-test.img > $(BUILD)/user-data-test.img.sha256; \
 		elif [ "$$boot" = report ]; then \

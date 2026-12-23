@@ -12,8 +12,8 @@
 
 use starstruck_wraith::PRODUCT_NAME;
 use starstruck_wraith::settings::{
-    ALL, KEEP_BUTTON, OffFor, Protection, ProtectionSettings, SettingsError, Standing,
-    TURN_OFF_BUTTON, TurnOffWarning,
+    ALL, KEEP_BUTTON, OffFor, Protection, ProtectionSettings, RecordStatus, SettingsError,
+    Standing, TURN_OFF_BUTTON, TurnOffWarning,
 };
 
 /// The settings and the warning on screen, if any.
@@ -370,6 +370,77 @@ pub unsafe extern "C" fn starstruck_wraith_text(
     text.len()
 }
 
+/// The owner's settings, for the WRAITH service (`wraith_service.rs`).
+///
+/// # Safety
+/// As for [`page`].
+pub(crate) unsafe fn page_settings(storage: *mut u8) -> Option<ProtectionSettings> {
+    // SAFETY: forwarded from the caller.
+    unsafe { page(storage) }.map(|p| p.settings)
+}
+
+/// Results of [`starstruck_wraith_page_load_record`].
+pub const WRAITH_RECORD_LOADED: u32 = 0;
+pub const WRAITH_RECORD_MISSING: u32 = 1;
+/// Unreadable: every protection was turned on (never off).
+pub const WRAITH_RECORD_DAMAGED: u32 = 2;
+
+/// Writes the settings' stored record (`RECORD_SIZE` = 16 bytes) to `out`,
+/// for WRAITH's protected store. Returns the length, or 0 for a bad
+/// argument. Only "off until turned on" is kept: pauses end at restart.
+///
+/// # Safety
+/// As for [`page`]; `out` is null or has `capacity` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_wraith_page_record(
+    storage: *mut u8,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    // SAFETY: forwarded from the caller.
+    let Some(page) = (unsafe { page(storage) }) else {
+        return 0;
+    };
+    let record = page.settings.encode();
+    if out.is_null() || capacity < record.len() {
+        return 0;
+    }
+    // SAFETY: checked non-null and large enough.
+    unsafe { core::ptr::copy_nonoverlapping(record.as_ptr(), out, record.len()) };
+    record.len()
+}
+
+/// Replaces the settings with a stored record (any warning on screen is
+/// dropped). A missing (`length` 0) or damaged record turns everything on.
+///
+/// # Safety
+/// As for [`page`]; `bytes` is null or has `length` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_wraith_page_load_record(
+    storage: *mut u8,
+    bytes: *const u8,
+    length: usize,
+) -> u32 {
+    // SAFETY: forwarded from the caller.
+    let Some(page) = (unsafe { page(storage) }) else {
+        return WRAITH_RECORD_DAMAGED;
+    };
+    let data: &[u8] = if bytes.is_null() || length == 0 {
+        &[]
+    } else {
+        // SAFETY: checked non-null; the caller promises `length` bytes.
+        unsafe { core::slice::from_raw_parts(bytes, length) }
+    };
+    let (settings, status) = ProtectionSettings::decode(data);
+    page.settings = settings;
+    page.warning = None;
+    match status {
+        RecordStatus::Ok => WRAITH_RECORD_LOADED,
+        RecordStatus::Missing => WRAITH_RECORD_MISSING,
+        RecordStatus::Damaged => WRAITH_RECORD_DAMAGED,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -447,6 +518,50 @@ mod tests {
             assert_eq!(left, 3_540);
             assert_eq!(starstruck_wraith_page_tick(p, 3_610), 1);
             assert_eq!(starstruck_wraith_page_off_mask(p, 3_610), 0);
+        }
+    }
+
+    #[test]
+    fn settings_record_round_trip() {
+        let mut s = fresh();
+        let p = s.0.as_mut_ptr();
+        let mut record = [0u8; 16];
+        unsafe {
+            assert_eq!(starstruck_wraith_page_record(p, record.as_mut_ptr(), 15), 0);
+            assert_eq!(
+                starstruck_wraith_page_record(p, record.as_mut_ptr(), 16),
+                16
+            );
+            let all_on = record;
+            assert_eq!(
+                starstruck_wraith_page_request_turn_off(p, 2, WRAITH_OFF_UNTIL_TURNED_ON, 0),
+                WRAITH_OK
+            );
+            assert_eq!(starstruck_wraith_page_confirm_turn_off(p, 1, 0), WRAITH_OK);
+            assert_eq!(
+                starstruck_wraith_page_record(p, record.as_mut_ptr(), 16),
+                16
+            );
+            assert_ne!(record, all_on);
+
+            let mut t = fresh();
+            let q = t.0.as_mut_ptr();
+            assert_eq!(
+                starstruck_wraith_page_load_record(q, record.as_ptr(), 16),
+                WRAITH_RECORD_LOADED
+            );
+            assert_eq!(starstruck_wraith_page_off_mask(q, 0), 1 << 2);
+            assert_eq!(
+                starstruck_wraith_page_load_record(q, core::ptr::null(), 0),
+                WRAITH_RECORD_MISSING
+            );
+            assert_eq!(starstruck_wraith_page_off_mask(q, 0), 0);
+            record[5] ^= 0xFF;
+            assert_eq!(
+                starstruck_wraith_page_load_record(q, record.as_ptr(), 16),
+                WRAITH_RECORD_DAMAGED
+            );
+            assert_eq!(starstruck_wraith_page_off_mask(q, 0), 0);
         }
     }
 
