@@ -1530,6 +1530,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data test saved a setup record and an account name" \
 				"STARSTRUCKOS: user data test kept a WRAITH list; other callers refused" \
 				"STARSTRUCKOS: user data test read a Downloads notice" \
+				"STARSTRUCKOS: user data test quarantined two files and restored one" \
 				"STARSTRUCKOS: WRAITH store saved: " \
 				"STARSTRUCKOS: user data saved to partition 1 (FAT16): first save; " \
 				"STARSTRUCKOS: first-boot setup shown; no saved setup record or account yet" \
@@ -1555,6 +1556,9 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 			rm -f $(BUILD)/wraith-store-saved.bin; LC_ALL=C.UTF-8 mcopy -n -i $(BUILD)/user-data-test-fat16.img ::/STARSTRUCK/WRAITH.BIN $(BUILD)/wraith-store-saved.bin || { echo "mtools could not read the WRAITH store"; exit 1; }; \
 			python3 -I scripts/check-wraith-store.py $(BUILD)/wraith-store-saved.bin > $(BUILD)/wraith-store-saved.txt || exit 1; \
 			grep -qxF "list 1: 2a00000000000001" $(BUILD)/wraith-store-saved.txt || { cat $(BUILD)/wraith-store-saved.txt; echo "WRAITH store is missing its list"; exit 1; }; \
+			grep -qxF "item 1: /home/Downloads/bad.exe; 4 bytes; from outside; record 4 bytes; contents EVIL" $(BUILD)/wraith-store-saved.txt || { cat $(BUILD)/wraith-store-saved.txt; echo "WRAITH store is missing its quarantined file"; exit 1; }; \
+			! grep -q "worse.exe" $(BUILD)/wraith-store-saved.txt || { cat $(BUILD)/wraith-store-saved.txt; echo "A restored file is still in quarantine"; exit 1; }; \
+			! grep -q "bad.exe" $(BUILD)/user-data-saved.txt || { cat $(BUILD)/user-data-saved.txt; echo "A quarantined file is still in Files"; exit 1; }; \
 			printf 'STARSTRUCK USER DATA DISK\nTEST REPORT' | dd of=$(BUILD)/user-data-test.img conv=notrunc status=none; \
 			sha256sum $(BUILD)/user-data-test.img > $(BUILD)/user-data-test.img.sha256; \
 		elif [ "$$boot" = report ]; then \
@@ -1564,6 +1568,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data item: /home/Projects/plan.txt file: Plan: keep my work" \
 				"STARSTRUCKOS: user data item: /home/Projects/fetched.txt file: From the web! (changes 2, from outside)" \
 				"STARSTRUCKOS: user data item: /home/Downloads/tool.exe file: MZ test (changes 1, from outside)" \
+				"STARSTRUCKOS: user data item: /home/Downloads/worse.exe file: WORSE (changes 1, from outside)" \
+				"STARSTRUCKOS: WRAITH quarantine item 1: /home/Downloads/bad.exe; 4 bytes; from outside" \
 				"STARSTRUCKOS: user data item: /note1.txt file: Hello from before the restart" \
 				"STARSTRUCKOS: user data settings: privacy 0 1 " \
 				"STARSTRUCKOS: user data setup record: slot B 53535355010020000100000000000000030000000100000000000000d062f74d" \
@@ -1583,6 +1589,8 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 				"STARSTRUCKOS: user data item: /home/Projects/plan.txt file: Plan: keep my work" \
 				"STARSTRUCKOS: user data item: /home/Projects/fetched.txt file: From the web! (changes 2, from outside)" \
 				"STARSTRUCKOS: user data item: /home/Downloads/tool.exe file: MZ test (changes 1, from outside)" \
+				"STARSTRUCKOS: user data item: /home/Downloads/worse.exe file: WORSE (changes 1, from outside)" \
+				"STARSTRUCKOS: WRAITH quarantine item 1: /home/Downloads/bad.exe; 4 bytes; from outside" \
 				"STARSTRUCKOS: user data item: /note1.txt file: Hello from before the restart" \
 				"STARSTRUCKOS: user data settings: privacy 0 1 " \
 				"STARSTRUCKOS: user data setup record: slot B 53535355010020000100000000000000030000000100000000000000d062f74d" \

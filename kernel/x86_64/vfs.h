@@ -160,6 +160,8 @@ int starstruck_vfs_mark_from_outside(
 int starstruck_vfs_downloads_next(
     struct starstruck_vfs *fs,
     struct starstruck_vfs_notice *notice);
+/* The slot of the item at `path`, or -1. For the store's own code (kernel.c). */
+int starstruck_vfs_slot(const struct starstruck_vfs *fs, const char *path);
 /* Make the Downloads folder if it is missing (after loading an old save). */
 int starstruck_vfs_ensure_downloads(struct starstruck_vfs *fs);
 int starstruck_vfs_list_directory(
