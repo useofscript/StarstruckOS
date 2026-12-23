@@ -4,6 +4,7 @@
 #include "live_mode.h"
 #include "live_welcome.h"
 #include "boot_medium.h"
+#include "dvd.h"
 #include "live_wipe.h"
 #include "boot_info.h"
 #include "memory_map.h"
@@ -351,6 +352,8 @@ static void user_data_sync(void);
 static void user_data_test_save(void);
 static uint8_t starstruck_keyboard_ready;
 static uint8_t starstruck_mouse_ready;
+/* Live mode: the DVD drive holding the live disc is polled from the idle loop. */
+static uint8_t starstruck_dvd_running;
 /* USB keyboards and mice are polled from the idle loop (docs/architecture/usb.md). */
 static uint8_t starstruck_usb_running;
 /* QEMU test run only: log the first USB key and mouse move that arrive. */
@@ -6170,6 +6173,8 @@ static void poll_boot_medium(void)
     static uint8_t reported;
     struct starstruck_boot_medium medium;
 
+    if (starstruck_dvd_running != 0U)
+        (void)starstruck_rust_dvd_poll();
     if (reported != 0U || !starstruck_live_mode() ||
         starstruck_rust_boot_medium_removed(&medium) == 0U)
         return;
@@ -6528,6 +6533,10 @@ struct virtio_probe_summary {
     uint32_t xhci_have_first;
     struct virtio_probe_function xhci_function;
     uint64_t xhci_register_base;
+    /* The first AHCI (SATA) controller, for the live disc's DVD drive. */
+    uint32_t ahci_have_first;
+    struct virtio_probe_function ahci_function;
+    uint64_t ahci_register_base;
     /* The first virtio-blk functions found, for the read/write smoke tests. */
     struct virtio_probe_function block_functions[VIRTIO_BLK_MAX_DEVICES];
     struct starstruck_virtio_probe_result block_layouts[VIRTIO_BLK_MAX_DEVICES];
@@ -6652,6 +6661,28 @@ static void probe_xhci_controller(struct virtio_probe_summary *summary,
     debug_write("\r\n");
 }
 
+/*
+ * AHCI (SATA) controllers: only remembered, by their BAR5 register
+ * window. Nothing is written; the DVD driver starts after the scan, and
+ * only in live mode.
+ */
+static void probe_ahci_controller(struct virtio_probe_summary *summary,
+                                  struct virtio_probe_function *function,
+                                  const struct starstruck_pci_device *found)
+{
+    uint32_t bar;
+
+    if (summary->ahci_have_first || found->class_code != 0x01U || found->subclass != 0x06U ||
+        found->programming_interface != 0x01U)
+        return;
+    if (!starstruck_pci_read(function->io, function->bus, function->device, function->function,
+            0x24U, &bar) || (bar & 0x1U) != 0U || (bar & 0xFFFFF000U) == 0U)
+        return;
+    summary->ahci_have_first = 1U;
+    summary->ahci_function = *function;
+    summary->ahci_register_base = bar & 0xFFFFF000U;
+}
+
 static int visit_pci_function_for_virtio(void *context, const struct starstruck_pci_device *found)
 {
     struct virtio_probe_summary *summary = context;
@@ -6669,6 +6700,7 @@ static int visit_pci_function_for_virtio(void *context, const struct starstruck_
     function.function = found->function;
     probe_hda_controller(summary, &function, found);
     probe_xhci_controller(summary, &function, found);
+    probe_ahci_controller(summary, &function, found);
     status = starstruck_rust_virtio_pci_probe(
         found->vendor_id, found->device_id, virtio_probe_read_config, &function, &result);
     if (status == STARSTRUCK_VIRTIO_PROBE_NOT_VIRTIO)
@@ -9353,6 +9385,88 @@ static void start_xhci_controller(const struct virtio_probe_summary *summary)
 }
 
 /*
+ * The live disc's DVD drive (docs/architecture/live-image.md, stage L4),
+ * live mode only: the AHCI registers (BAR5, at most two pages) are mapped
+ * into their own slot, one zeroed page is lent, and bus mastering is on
+ * with the PCI interrupt line masked. When the live disc is found the
+ * drive keeps running and the idle loop polls it; otherwise everything is
+ * given back. A normal boot does none of this.
+ */
+#define AHCI_MMIO_SLOT 11U
+#define AHCI_DMA_PAGE (VIRTIO_BLK_DMA_WINDOW + 24U * STARSTRUCK_VMM_PAGE_SIZE)
+
+static void start_live_dvd_drive(const struct virtio_probe_summary *summary)
+{
+    const struct virtio_probe_function *function = &summary->ahci_function;
+    struct virtio_mmio_mapping registers;
+    struct starstruck_dvd_mmio mmio;
+    struct starstruck_dvd_report report = {0U, 0U, 0U, 0U};
+    uint32_t command_status;
+    uint32_t original_command;
+    uint32_t i;
+
+    if (!starstruck_live_mode() || !summary->ahci_have_first)
+        return;
+    registers.physical_page = summary->ahci_register_base;
+    registers.virtual_base = STARSTRUCK_VMM_MMIO_WINDOW_BASE +
+        (uint64_t)AHCI_MMIO_SLOT * VIRTIO_BLK_MMIO_SLOT_SIZE;
+    registers.pages = 0U;
+    for (i = 0U; i < 2U; ++i) {
+        if (!starstruck_vmm_map_mmio_page(&starstruck_virtual_memory, &starstruck_physical_memory,
+                registers.physical_page + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE,
+                registers.virtual_base + (uint64_t)i * STARSTRUCK_VMM_PAGE_SIZE))
+            break;
+        registers.pages = i + 1U;
+    }
+    if (registers.pages == 0U) {
+        debug_write("STARSTRUCKOS: live mode: SATA registers could not be mapped; DVD not watched\r\n");
+        return;
+    }
+    for (i = 0U; i < sizeof(mmio); ++i)
+        ((uint8_t *)&mmio)[i] = 0U;
+    mmio.registers = registers.virtual_base;
+    mmio.register_bytes = registers.pages * (uint32_t)STARSTRUCK_VMM_PAGE_SIZE;
+    mmio.page_virtual = AHCI_DMA_PAGE;
+    if (!starstruck_vmm_alloc_zeroed_page_at(&starstruck_virtual_memory,
+            &starstruck_physical_memory, mmio.page_virtual, &mmio.page_physical)) {
+        unmap_virtio_region(&registers);
+        debug_write("STARSTRUCKOS: live mode: no page for the DVD drive; DVD not watched\r\n");
+        return;
+    }
+    if (!starstruck_pci_read(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, &command_status))
+        kernel_panic("unable to read SATA controller PCI command register");
+    original_command = command_status & 0xFFFFU;
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET,
+            original_command | PCI_COMMAND_MEMORY_SPACE | PCI_COMMAND_BUS_MASTER |
+                PCI_COMMAND_INTX_DISABLE))
+        kernel_panic("unable to enable SATA controller bus mastering");
+
+    starstruck_dvd_running = (uint8_t)(starstruck_rust_dvd_start(&mmio, &report) != 0U);
+    debug_write("STARSTRUCKOS: live mode: SATA ports ");
+    debug_write_u64(report.ports);
+    debug_write("; DVD drives ");
+    debug_write_u64(report.drives);
+    debug_write("\r\n");
+    if (starstruck_dvd_running != 0U) {
+        (void)starstruck_device_list_bind(&starstruck_device_list_state, function->bus,
+            function->device, function->function, "AHCI DVD", STARSTRUCK_DEVICE_RUNNING);
+        debug_write("STARSTRUCKOS: live mode: boot medium is the DVD drive on SATA port ");
+        debug_write_u64(report.port);
+        debug_write("; read-only; watched for removal; RAM 4 KiB\r\n");
+        return;
+    }
+    if (!starstruck_pci_write(function->io, function->bus, function->device, function->function,
+            PCI_COMMAND_OFFSET, original_command))
+        kernel_panic("unable to restore SATA controller PCI command register");
+    if (!starstruck_vmm_free_page_at(&starstruck_virtual_memory, &starstruck_physical_memory,
+            mmio.page_physical, mmio.page_virtual))
+        kernel_panic("unable to release DVD DMA page");
+    unmap_virtio_region(&registers);
+}
+
+/*
  * The startup theme (docs/architecture/audio.md, step 8): once the desktop
  * is first idle, the theme built into the kernel plays on the output the
  * start-up kept on. Only QEMU's virtual codec keeps one on, so real sound
@@ -9804,6 +9918,7 @@ static void probe_virtio_devices(void)
     debug_write_u64(summary.xhci_controllers);
     debug_write("\r\n");
     start_xhci_controller(&summary);
+    start_live_dvd_drive(&summary);
     if (summary.virtio_gpu_devices != 0U) {
         debug_write("STARSTRUCKOS: virtio-gpu devices: ");
         debug_write_u64(summary.virtio_gpu_devices);

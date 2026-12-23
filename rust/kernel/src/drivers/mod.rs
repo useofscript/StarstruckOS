@@ -18,8 +18,10 @@
 //! kernel (`docs/architecture/usb.md`). `boot_medium` is live mode's
 //! shared state: which drive the live session started from, whether it
 //! was pulled out, and whether disks may be written
-//! (`docs/architecture/live-image.md`, stage L4).
+//! (`docs/architecture/live-image.md`, stage L4); `ahci_dvd` finds the
+//! live disc in a SATA DVD drive and notices when it is ejected.
 
+pub mod ahci_dvd;
 pub mod boot_medium;
 pub mod device_list;
 pub mod display;

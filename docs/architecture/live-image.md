@@ -84,11 +84,12 @@ Live mode should be amnesic: it uses the PC but leaves nothing behind.
   starts and logs "live mode on". Nothing acts on it yet; that is L3 and L4.
 - The kernel wipes RAM when a live session shuts down or restarts from the
   power menu (L4, kernel half; see "The RAM wipe" below).
-- Pulling out the USB stick the live session started from is noticed by
-  the USB driver and reported to the kernel, which logs it (L4, Drivers
-  half, see "What each area needs to supply"). The kernel does not wipe
-  and power off on it yet (Kernel core's step). A disc being ejected is
-  not noticed yet (no ATAPI driver).
+- Pulling out the USB stick, or ejecting the disc from a SATA DVD drive,
+  that the live session started from is noticed by the drivers and
+  reported to the kernel, which logs it (L4, Drivers half, see "What each
+  area needs to supply"). The kernel does not wipe and power off on it
+  yet (Kernel core's step). DVD drives on old IDE (PATA) controllers or
+  behind USB, and sticks behind a USB hub, are not covered.
 
 ### Limits even when it is all built
 
@@ -298,6 +299,16 @@ interface `kernel/x86_64/boot_medium.h`):
   keeps that stick, and watches its port; unplugging it is reported
   (`usb.md`, "Live mode: the boot USB stick"). `make test-iso` unplugs the
   stick while the desktop runs and checks the kernel logs the removal.
+- **DVD drive** (done): in live mode only, the kernel maps the SATA (AHCI)
+  controller and lends one page; `ahci_dvd.rs` looks at each SATA port for
+  a DVD/CD drive (hard disk ports are only looked at, never written), reads
+  sector 16 of its disc, and keeps the drive whose disc is the live image.
+  About twice a second the idle loop asks that drive "is the disc still
+  there?" (TEST UNIT READY; REQUEST SENSE only if that fails). "Medium not
+  present" or "medium may have changed", or the drive going away, is
+  reported once; a passing reset is not. No write command exists in the
+  driver. `make test-iso` ejects the disc while the desktop runs and checks
+  the kernel logs the removal.
 - **What the kernel does with it** is Kernel core's part: run the RAM wipe
   and power off. Until that is hooked up, the removal is only logged.
 
