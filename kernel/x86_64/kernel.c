@@ -9015,7 +9015,9 @@ static void report_usb_devices(const struct starstruck_usb_report *report)
         (void)starstruck_device_list_add_usb(&starstruck_device_list_state,
             usb_kind_category(device->kind), device->port, device->vendor_id,
             device->product_id, device->class_code, name,
-            device->state != STARSTRUCK_DEVICE_NO_DRIVER ? "USB HID" : "", device->state);
+            device->state == STARSTRUCK_DEVICE_NO_DRIVER ? ""
+            : device->kind == STARSTRUCK_USB_KIND_STORAGE ? "USB STORAGE" : "USB HID",
+            device->state);
     }
 }
 
@@ -9126,6 +9128,8 @@ static void start_xhci_controller(const struct virtio_probe_summary *summary)
     debug_write_u64(report.connected);
     debug_write("; keyboards and mice ");
     debug_write_u64(report.hid_devices);
+    if (report.boot_stick_port != 0U)
+        debug_write("; live boot stick 1");
     debug_write("; failed ");
     debug_write_u64(report.failed_ports);
     if (report.failed_ports != 0U) {
@@ -9140,6 +9144,11 @@ static void start_xhci_controller(const struct virtio_probe_summary *summary)
         debug_write("; taken over from the firmware");
     debug_write("\r\n");
     report_usb_devices(&report);
+    if (report.boot_stick_port != 0U) {
+        debug_write("STARSTRUCKOS: live mode: boot medium is the USB stick on port ");
+        debug_write_u64(report.boot_stick_port);
+        debug_write("; read-only; watched for removal\r\n");
+    }
 }
 
 /*

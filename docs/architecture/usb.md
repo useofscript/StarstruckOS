@@ -76,6 +76,28 @@ PCI scan (kernel.c) and the device list
    from the device's own product string. The controller shows as
    `running` while a keyboard or mouse is kept.
 
+## Live mode: the boot USB stick
+
+Stage L4 of `live-image.md`. Only in live mode, a bulk-only mass storage
+device (a USB stick or card reader: class 8, SCSI subclass, protocol 0x50)
+is configured too, and `usb_storage.rs` sends it three SCSI commands over
+the bulk-only transport: TEST UNIT READY, READ CAPACITY (10) and one READ
+(10) of the sector that holds byte 32,768. If that is an ISO volume named
+`STARSTRUCKOS`, the stick holds the live image: it is kept as the boot
+medium (`boot_medium.rs`), listed as `running` with driver `USB STORAGE`,
+and the controller keeps running. Any other stick, and every stick outside
+live mode, is left alone as before (slot given back, nothing read).
+
+There is no write command in the driver at all. While the session runs,
+each USB poll reads the stick's port status register once; when the stick
+is unplugged the kernel is told, once. Sticks with sectors larger than
+1 KiB are not read (they are rare; the live image is written with 512-byte
+sectors). The QEMU live-disc test unplugs the stick while the desktop runs
+(`device_del`) and checks the kernel logs the removal.
+
+Cost: one more 4 KiB page while the boot stick is kept (live mode only),
+and about 8 KiB of kernel code.
+
 ## Interrupts or polling
 
 The kernel's interrupt dispatch is C code owned by the kernel core work, and
@@ -111,7 +133,8 @@ mouse. Machines without USB pay nothing beyond the code.
   on root ports.
 - **Hot-plug.** Devices are found once at start-up; plugging one in later
   is not seen yet.
-- **USB storage, audio, network, tablets (absolute pointers) and any device
+- **USB storage as a disk** (reading files from a stick): only the live
+  boot stick check above. Also **audio, network, tablets** (absolute pointers) and any device
   that needs its report descriptor parsed.** Only the HID boot protocol.
 - **Keyboard lights** (Caps Lock LED).
 - **Other controllers**: EHCI, OHCI and UHCI (older USB 2 and USB 1 chips).

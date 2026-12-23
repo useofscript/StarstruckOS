@@ -10,8 +10,9 @@
 use crate::drivers::xhci_controller::{
     BUFFER_BYTES, BUFFER_OFFSET, Controller, DEVICE_CONTEXT_OFFSET, DEVICE_RING_TRBS,
     EP0_RING_OFFSET, INTERRUPT_RING_OFFSETS, PAGE_SHARED, REPORT_BYTES, REPORT_OFFSETS, Ring,
-    SPEED_FULL, SPEED_HIGH, SPEED_LOW, SPEED_SUPER, Setup, TRB_ADDRESS_DEVICE,
-    TRB_CONFIGURE_ENDPOINT, TRB_EVALUATE_CONTEXT, UsbError, XhciHardware, delay, read_bytes,
+    SPEED_FULL, SPEED_HIGH, SPEED_LOW, SPEED_SUPER, STORAGE_IN_RING_OFFSET,
+    STORAGE_OUT_RING_OFFSET, Setup, TRB_ADDRESS_DEVICE, TRB_CONFIGURE_ENDPOINT,
+    TRB_EVALUATE_CONTEXT, UsbError, XhciHardware, delay, read_bytes,
 };
 
 pub const NAME_MAX: usize = 32;
@@ -45,6 +46,9 @@ pub const CLASS_WIRELESS: u8 = 0xE0;
 pub const HID_SUBCLASS_BOOT: u8 = 1;
 pub const HID_PROTOCOL_KEYBOARD: u8 = 1;
 pub const HID_PROTOCOL_MOUSE: u8 = 2;
+/// Mass storage: SCSI commands over the bulk-only transport (USB sticks).
+pub const STORAGE_SUBCLASS_SCSI: u8 = 6;
+pub const STORAGE_PROTOCOL_BULK_ONLY: u8 = 0x50;
 
 // What a device is (`UsbDeviceInfo::kind`), shared with C (`usb.h`).
 pub const KIND_OTHER: u8 = 0;
@@ -81,12 +85,41 @@ impl BootInterface {
     }
 }
 
+/// A USB stick's bulk-only mass storage interface and its two endpoints.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StorageInterface {
+    pub number: u8,
+    /// Endpoint addresses (bit 7 set: IN).
+    pub bulk_in: u8,
+    pub bulk_out: u8,
+    pub max_packet_in: u16,
+    pub max_packet_out: u16,
+}
+
+impl StorageInterface {
+    /// Device context index of the bulk IN endpoint (2 x number + 1).
+    pub const fn in_index(&self) -> u8 {
+        (self.bulk_in & 0x0F) * 2 + 1
+    }
+
+    /// Device context index of the bulk OUT endpoint (2 x number).
+    pub const fn out_index(&self) -> u8 {
+        (self.bulk_out & 0x0F) * 2
+    }
+
+    const fn complete(&self) -> bool {
+        self.bulk_in != 0 && self.bulk_out != 0
+    }
+}
+
 /// What a configuration descriptor says, as far as this driver cares.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ConfigSummary {
     pub value: u8,
     pub boot: [BootInterface; MAX_INTERFACES],
     pub boot_count: u8,
+    /// The first bulk-only SCSI storage interface with both endpoints.
+    pub storage: Option<StorageInterface>,
     /// Class of the first interface (to name devices with no driver).
     pub first_class: u8,
     pub first_subclass: u8,
@@ -98,6 +131,7 @@ pub fn parse_configuration(bytes: &[u8]) -> ConfigSummary {
     let mut summary = ConfigSummary::default();
     let mut current: Option<(u8, u8, u8, u8, u8)> = None; // number, alt, class, sub, protocol
     let mut seen_interface = false;
+    let mut storage = StorageInterface::default();
     let mut at = 0usize;
     while at + 2 <= bytes.len() {
         let length = usize::from(bytes[at]);
@@ -116,6 +150,31 @@ pub fn parse_configuration(bytes: &[u8]) -> ConfigSummary {
                 }
             }
             DESCRIPTOR_ENDPOINT if length >= 7 => {
+                let bulk = item[3] & 0x3 == 0x2;
+                if let Some((
+                    number,
+                    0,
+                    CLASS_STORAGE,
+                    STORAGE_SUBCLASS_SCSI,
+                    STORAGE_PROTOCOL_BULK_ONLY,
+                )) = current
+                    && bulk
+                    && summary.storage.is_none()
+                    && (storage.bulk_in == 0 && storage.bulk_out == 0 || storage.number == number)
+                {
+                    let max_packet = u16::from_le_bytes([item[4], item[5]]) & 0x7FF;
+                    storage.number = number;
+                    if item[2] & 0x80 != 0 && storage.bulk_in == 0 {
+                        storage.bulk_in = item[2];
+                        storage.max_packet_in = max_packet;
+                    } else if item[2] & 0x80 == 0 && storage.bulk_out == 0 {
+                        storage.bulk_out = item[2];
+                        storage.max_packet_out = max_packet;
+                    }
+                    if storage.complete() {
+                        summary.storage = Some(storage);
+                    }
+                }
                 if let Some((number, 0, CLASS_HID, HID_SUBCLASS_BOOT, protocol)) = current {
                     let is_interrupt_in = item[2] & 0x80 != 0 && item[3] & 0x3 == 0x3;
                     let known = protocol == HID_PROTOCOL_KEYBOARD || protocol == HID_PROTOCOL_MOUSE;
@@ -262,11 +321,26 @@ pub struct HidDevice {
     pub interrupt_rings: [Option<Ring>; MAX_INTERFACES],
 }
 
+/// A USB stick the driver keeps (live mode only): its slot, page and the
+/// rings of its two bulk endpoints.
+#[derive(Clone, Copy, Debug)]
+pub struct StorageDevice {
+    pub info: UsbDeviceInfo,
+    pub slot: u8,
+    pub page: usize,
+    pub ep0: Ring,
+    pub interface: StorageInterface,
+    pub bulk_in: Ring,
+    pub bulk_out: Ring,
+}
+
 /// What enumeration made of one port.
 #[derive(Clone, Copy, Debug)]
 pub enum Found {
     /// A HID boot device, kept with its slot.
     Hid(HidDevice),
+    /// A bulk-only USB stick, configured and kept with its slot.
+    Storage(StorageDevice),
     /// Anything else: described, slot given back.
     Other(UsbDeviceInfo),
 }
@@ -279,6 +353,8 @@ const EP_ERROR_COUNT: u32 = 3 << 1;
 const EP_TYPE_SHIFT: u32 = 3;
 pub const EP_TYPE_CONTROL: u32 = 4;
 pub const EP_TYPE_INTERRUPT_IN: u32 = 7;
+pub const EP_TYPE_BULK_OUT: u32 = 2;
+pub const EP_TYPE_BULK_IN: u32 = 6;
 
 fn write_slot_context(
     controller: &Controller,
@@ -320,10 +396,10 @@ pub fn write_endpoint_context(
     hw.mem_write32(PAGE_SHARED, at + 12, (dequeue >> 32) as u32);
     // Average TRB length, and (for periodic endpoints) the most bytes per
     // service interval.
-    let payload = if kind == EP_TYPE_CONTROL {
-        0
-    } else {
+    let payload = if kind == EP_TYPE_INTERRUPT_IN {
         u32::from(max_packet)
+    } else {
+        0
     };
     hw.mem_write32(
         PAGE_SHARED,
@@ -430,17 +506,19 @@ fn hid_request(
 
 /// Finds out what the device on `port` is. `page` is the free device page
 /// it may use. On error the slot (if one was taken) is given back.
+/// With `keep_storage`, a bulk-only USB stick is configured and kept too.
 pub fn enumerate(
     controller: &mut Controller,
     hw: &mut impl XhciHardware,
     port: u8,
     page: usize,
+    keep_storage: bool,
 ) -> Result<Found, UsbError> {
     let speed = controller.reset_port(hw, port)?;
     let slot = controller.enable_slot(hw)?;
-    let result = describe(controller, hw, port, speed, slot, page);
+    let result = describe(controller, hw, port, speed, slot, page, keep_storage);
     match result {
-        Ok(Found::Hid(device)) => Ok(Found::Hid(device)),
+        Ok(found @ (Found::Hid(_) | Found::Storage(_))) => Ok(found),
         other => {
             let _ = controller.disable_slot(hw, slot);
             other
@@ -455,6 +533,7 @@ fn describe(
     speed: u8,
     slot: u8,
     page: usize,
+    keep_storage: bool,
 ) -> Result<Found, UsbError> {
     if !matches!(speed, SPEED_FULL | SPEED_LOW | SPEED_HIGH | SPEED_SUPER) {
         return Err(UsbError::BadAnswer);
@@ -567,6 +646,9 @@ fn describe(
         info.name[..fallback.len()].copy_from_slice(fallback);
     }
     if config.boot_count == 0 {
+        if let (true, Some(interface)) = (keep_storage, config.storage) {
+            return configure_storage(controller, hw, slot, page, ep0, info, config, interface);
+        }
         return Ok(Found::Other(info));
     }
 
@@ -634,5 +716,67 @@ fn describe(
         ep0,
         config,
         interrupt_rings,
+    }))
+}
+
+/// Chooses the stick's configuration and sets up its two bulk endpoints.
+#[allow(clippy::too_many_arguments)]
+fn configure_storage(
+    controller: &mut Controller,
+    hw: &mut impl XhciHardware,
+    slot: u8,
+    page: usize,
+    mut ep0: Ring,
+    info: UsbDeviceInfo,
+    config: ConfigSummary,
+    interface: StorageInterface,
+) -> Result<Found, UsbError> {
+    controller.control(
+        hw,
+        slot,
+        &mut ep0,
+        Setup {
+            request_type: 0x00,
+            request: REQUEST_SET_CONFIGURATION,
+            value: u16::from(config.value),
+            index: 0,
+            length: 0,
+        },
+    )?;
+    let bulk_in = Ring::new(hw, page, STORAGE_IN_RING_OFFSET, DEVICE_RING_TRBS);
+    let bulk_out = Ring::new(hw, page, STORAGE_OUT_RING_OFFSET, DEVICE_RING_TRBS);
+    controller.clear_input_context(hw);
+    let (in_dci, out_dci) = (interface.in_index(), interface.out_index());
+    write_endpoint_context(
+        controller,
+        hw,
+        in_dci,
+        EP_TYPE_BULK_IN,
+        interface.max_packet_in.max(8),
+        0,
+        &bulk_in,
+        interface.max_packet_in.max(8),
+    );
+    write_endpoint_context(
+        controller,
+        hw,
+        out_dci,
+        EP_TYPE_BULK_OUT,
+        interface.max_packet_out.max(8),
+        0,
+        &bulk_out,
+        interface.max_packet_out.max(8),
+    );
+    set_add_flags(controller, hw, 1 | 1 << in_dci | 1 << out_dci);
+    write_slot_context(controller, hw, info.port, info.speed, in_dci.max(out_dci));
+    controller.context_command(hw, TRB_CONFIGURE_ENDPOINT, slot)?;
+    Ok(Found::Storage(StorageDevice {
+        info,
+        slot,
+        page,
+        ep0,
+        interface,
+        bulk_in,
+        bulk_out,
     }))
 }

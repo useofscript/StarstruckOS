@@ -83,9 +83,12 @@ Live mode should be amnesic: it uses the PC but leaves nothing behind.
   `starstruck_live_mode()` (`kernel/x86_64/live_mode.h`) before any driver
   starts and logs "live mode on". Nothing acts on it yet; that is L3 and L4.
 - The kernel wipes RAM when a live session shuts down or restarts from the
-  power menu (L4, kernel half; see "The RAM wipe" below). Removal detection
-  does not exist yet: the kernel cannot see the disc or stick after it
-  starts (no ATAPI or USB storage driver), so pulling it out does nothing.
+  power menu (L4, kernel half; see "The RAM wipe" below).
+- Pulling out the USB stick the live session started from is noticed by
+  the USB driver and reported to the kernel, which logs it (L4, Drivers
+  half, see "What each area needs to supply"). The kernel does not wipe
+  and power off on it yet (Kernel core's step). A disc being ejected is
+  not noticed yet (no ATAPI driver).
 
 ### Limits even when it is all built
 
@@ -290,6 +293,11 @@ interface `kernel/x86_64/boot_medium.h`):
   returns 1 from then on, with which drive it was. The idle loop logs
   "live mode: boot medium removed" once. Removing any other stick or disc
   changes nothing.
+- **USB stick** (done): in live mode the USB driver reads the one sector
+  with the volume name from each stick until it finds the live image,
+  keeps that stick, and watches its port; unplugging it is reported
+  (`usb.md`, "Live mode: the boot USB stick"). `make test-iso` unplugs the
+  stick while the desktop runs and checks the kernel logs the removal.
 - **What the kernel does with it** is Kernel core's part: run the RAM wipe
   and power off. Until that is hooked up, the removal is only logged.
 

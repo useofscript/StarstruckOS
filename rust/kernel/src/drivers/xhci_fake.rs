@@ -48,8 +48,14 @@ pub struct FakeDevice {
     pub requests: Vec<(u8, u8, u16, u16, u16)>,
     pub configured: u8,
     pub protocol_boot: Vec<u16>,
-    /// Reports waiting per endpoint context index.
+    /// Reports waiting per endpoint context index (bulk IN data too).
     pub reports: Vec<(u8, VecDeque<Vec<u8>>)>,
+    /// A stick's contents (512-byte sectors); empty for other devices.
+    pub disk: Vec<u8>,
+    /// SCSI operation codes the stick received, in order.
+    pub scsi: Vec<u8>,
+    /// How many TEST UNIT READY commands fail first ("not ready").
+    pub not_ready: u32,
 }
 
 /// QEMU's USB keyboard (usb-kbd): full speed, endpoint 1 IN, 8 bytes.
@@ -73,6 +79,9 @@ pub fn qemu_keyboard(port: u8) -> FakeDevice {
         configured: 0,
         protocol_boot: Vec::new(),
         reports: Vec::new(),
+        disk: Vec::new(),
+        scsi: Vec::new(),
+        not_ready: 0,
     }
 }
 
@@ -97,10 +106,33 @@ pub fn qemu_mouse(port: u8) -> FakeDevice {
         configured: 0,
         protocol_boot: Vec::new(),
         reports: Vec::new(),
+        disk: Vec::new(),
+        scsi: Vec::new(),
+        not_ready: 0,
     }
 }
 
-/// A USB stick (mass storage, bulk only): no driver here.
+/// A USB stick (mass storage, bulk only, endpoints 0x81 IN and 0x02 OUT)
+/// holding `disk` (whole 512-byte sectors).
+pub fn usb_stick_with(port: u8, disk: Vec<u8>) -> FakeDevice {
+    let mut stick = usb_stick(port);
+    stick.disk = disk;
+    stick
+}
+
+/// The first 72 KiB of an ISO image whose volume name is `name`.
+pub fn iso_image(name: &[u8]) -> Vec<u8> {
+    let mut image = vec![0u8; 72 * 1024];
+    let descriptor = &mut image[32768..34816];
+    descriptor[0] = 1;
+    descriptor[1..6].copy_from_slice(b"CD001");
+    descriptor[6] = 1;
+    descriptor[40..72].fill(b' ');
+    descriptor[40..40 + name.len()].copy_from_slice(name);
+    image
+}
+
+/// A USB stick (mass storage, bulk only) with nothing on it.
 pub fn usb_stick(port: u8) -> FakeDevice {
     FakeDevice {
         port,
@@ -121,6 +153,9 @@ pub fn usb_stick(port: u8) -> FakeDevice {
         configured: 0,
         protocol_boot: Vec::new(),
         reports: Vec::new(),
+        disk: Vec::new(),
+        scsi: Vec::new(),
+        not_ready: 0,
     }
 }
 
@@ -133,6 +168,9 @@ struct RingState {
 #[derive(Clone, Debug)]
 struct Endpoint {
     dci: u8,
+    /// Endpoint type from its context (4 control, 2 bulk OUT, 6 bulk IN,
+    /// 7 interrupt IN).
+    kind: u32,
     ring: RingState,
     max_packet: u16,
     halted: bool,
@@ -493,6 +531,7 @@ impl FakeXhci {
         slot.addressed = true;
         slot.endpoints = vec![Endpoint {
             dci: 1,
+            kind: 4,
             ring: RingState {
                 dequeue: dequeue & !0xF,
                 cycle: dequeue & 1 != 0,
@@ -542,19 +581,25 @@ impl FakeXhci {
             let info = self.read_mem32(at + 4);
             let dequeue =
                 u64::from(self.read_mem32(at + 8)) | u64::from(self.read_mem32(at + 12)) << 32;
-            if (info >> 3) & 7 != 7 {
+            let kind = (info >> 3) & 7;
+            if !matches!(kind, 2 | 6 | 7) {
                 self.errors
-                    .push("Configure Endpoint: not an interrupt IN endpoint");
+                    .push("Configure Endpoint: not a bulk or interrupt IN endpoint");
                 return CC_TRB_ERROR;
             }
+            if (kind == 6) != (dci % 2 == 1) && kind != 7 {
+                self.errors
+                    .push("Configure Endpoint: bulk direction does not match the index");
+            }
             let interval = (self.read_mem32(at) >> 16) & 0xFF;
-            if !(3..=10).contains(&interval) {
+            if kind == 7 && !(3..=10).contains(&interval) {
                 self.errors
                     .push("Configure Endpoint: full-speed interval out of range");
             }
             self.slots[index].endpoints.retain(|e| e.dci != dci);
             self.slots[index].endpoints.push(Endpoint {
                 dci,
+                kind,
                 ring: RingState {
                     dequeue: dequeue & !0xF,
                     cycle: dequeue & 1 != 0,
@@ -697,7 +742,33 @@ impl FakeXhci {
             self.slots[slot_index].endpoints[position].ring = ring;
             return;
         }
-        // Interrupt IN: take one Normal TRB if none is waiting.
+        if self.slots[slot_index].endpoints[position].kind == 2 {
+            // Bulk OUT: a stick's command blocks, handled at once.
+            while let Some((address, trb)) = self.fetch(&mut ring) {
+                let buffer = u64::from(trb[0]) | u64::from(trb[1]) << 32;
+                let length = trb[2] & 0x1FFFF;
+                let mut block = vec![0u8; length as usize];
+                for (index, byte) in block.iter_mut().enumerate() {
+                    let word = self.read_mem32((buffer + index as u64) & !3);
+                    *byte = (word >> (((buffer as usize + index) & 3) * 8)) as u8;
+                }
+                self.storage_command(slot_index, &block);
+                if trb[3] & TRB_IOC != 0 {
+                    self.transfer_event(address, CC_SUCCESS, 0, slot_id, dci);
+                }
+            }
+            self.slots[slot_index].endpoints[position].ring = ring;
+            let in_dci = self.slots[slot_index]
+                .endpoints
+                .iter()
+                .find(|e| e.kind == 6)
+                .map(|e| e.dci);
+            if let Some(in_dci) = in_dci {
+                self.deliver(slot_id, in_dci);
+            }
+            return;
+        }
+        // Interrupt or bulk IN: take one Normal TRB if none is waiting.
         if self.slots[slot_index].endpoints[position].pending.is_none() {
             if let Some((address, trb)) = self.fetch(&mut ring) {
                 if trb_type(trb[3]) != TRB_NORMAL {
@@ -753,6 +824,92 @@ impl FakeXhci {
         if ioc || (residual > 0 && short_ok) {
             self.transfer_event(address, code, residual, slot_id, dci);
         }
+    }
+
+    /// A stick's bulk-only command block: queues the data (if any) and the
+    /// 13-byte status on its bulk IN endpoint.
+    fn storage_command(&mut self, slot_index: usize, block: &[u8]) {
+        let Some(device_index) = self.slots[slot_index].device else {
+            return;
+        };
+        let Some(in_dci) = self.slots[slot_index]
+            .endpoints
+            .iter()
+            .find(|e| e.kind == 6)
+            .map(|e| e.dci)
+        else {
+            self.errors
+                .push("command block before the bulk IN endpoint");
+            return;
+        };
+        if block.len() != 31 || block[0..4] != *b"USBC" {
+            self.errors.push("not a 31-byte USBC command block");
+            return;
+        }
+        let tag = [block[4], block[5], block[6], block[7]];
+        let wanted = u32::from_le_bytes([block[8], block[9], block[10], block[11]]) as usize;
+        let cdb = &block[15..31];
+        let device = &mut self.devices[device_index];
+        device.scsi.push(cdb[0]);
+        let sectors = device.disk.len() / 512;
+        let (data, ok): (Vec<u8>, bool) = match cdb[0] {
+            0x00 if device.not_ready > 0 => {
+                device.not_ready -= 1;
+                (Vec::new(), false)
+            }
+            0x00 => (Vec::new(), true),
+            0x25 => {
+                let mut answer = ((sectors as u32).saturating_sub(1)).to_be_bytes().to_vec();
+                answer.extend_from_slice(&512u32.to_be_bytes());
+                (answer, sectors > 0)
+            }
+            0x28 => {
+                let lba = u32::from_be_bytes([cdb[2], cdb[3], cdb[4], cdb[5]]) as usize;
+                let count = u16::from_be_bytes([cdb[7], cdb[8]]) as usize;
+                if lba + count <= sectors {
+                    (device.disk[lba * 512..(lba + count) * 512].to_vec(), true)
+                } else {
+                    (Vec::new(), false)
+                }
+            }
+            _ => {
+                self.errors
+                    .push("SCSI command the read-only driver must not send");
+                (Vec::new(), false)
+            }
+        };
+        if !data.is_empty() && data.len() != wanted {
+            self.errors
+                .push("command block length does not match the data");
+        }
+        let mut status = b"USBS".to_vec();
+        status.extend_from_slice(&tag);
+        status.extend_from_slice(&((wanted - data.len().min(wanted)) as u32).to_le_bytes());
+        status.push(if ok { 0 } else { 1 });
+        let queue = match device.reports.iter_mut().find(|(d, _)| *d == in_dci) {
+            Some((_, queue)) => queue,
+            None => {
+                device.reports.push((in_dci, VecDeque::new()));
+                &mut device.reports.last_mut().unwrap().1
+            }
+        };
+        if !data.is_empty() {
+            queue.push_back(data);
+        }
+        queue.push_back(status);
+    }
+
+    /// The device at `port` is unplugged: the port loses its connection and
+    /// the controller posts a port status change event.
+    pub fn unplug(&mut self, port: u8) {
+        let index = usize::from(port - 1);
+        self.portsc[index] = (self.portsc[index] & !(1 | 1 << 1)) | 1 << 17;
+        self.event([
+            u32::from(port) << 24,
+            0,
+            CC_SUCCESS << 24,
+            typed(TRB_PORT_STATUS_CHANGE),
+        ]);
     }
 
     /// The device at `port` fails its waiting transfer on `dci` (a USB

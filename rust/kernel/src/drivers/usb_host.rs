@@ -19,15 +19,18 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use crate::drivers::boot_medium::{BOOT_MEDIUM, BootMedium, MEDIUM_USB_STICK};
 use crate::drivers::device_list::{STATE_ERROR, STATE_NO_DRIVER, STATE_RUNNING};
 use crate::drivers::pic_pit::{HardwarePorts, PitClock, pit_read_count};
 use crate::drivers::pointer::{PointerQueue, starstruck_pointer_queue_push};
 use crate::drivers::ps2_keyboard::{Keyboard, starstruck_keyboard_enqueue};
 use crate::drivers::ps2_mouse::MouseEvent;
 use crate::drivers::usb_device::{
-    self, Found, HID_PROTOCOL_KEYBOARD, HidDevice, MAX_INTERFACES, NAME_MAX, UsbDeviceInfo,
+    self, Found, HID_PROTOCOL_KEYBOARD, HidDevice, MAX_INTERFACES, NAME_MAX, StorageDevice,
+    UsbDeviceInfo,
 };
 use crate::drivers::usb_hid::{KeyboardState, mouse_report};
+use crate::drivers::usb_storage;
 use crate::drivers::xhci_controller::{
     CC_SHORT_PACKET, CC_SUCCESS, Controller, FIRST_DEVICE_PAGE, PAGE_BYTES, PORT_CONNECTED,
     REPORT_BYTES, REPORT_OFFSETS, StartError, TRB_IOC, TRB_NORMAL, TRB_SHORT_OK,
@@ -141,9 +144,12 @@ pub struct UsbReport {
     pub failed_ports: u8,
     /// 1 when the firmware had owned the controller and handed it over.
     pub firmware_handoff: u8,
-    /// 1 when the controller keeps running (a keyboard or mouse was kept).
+    /// 1 when the controller keeps running (a keyboard, a mouse or the
+    /// live session's boot stick was kept).
     pub running: u8,
-    pub reserved: u8,
+    /// Live mode: the root port of the USB stick holding the live image,
+    /// which the poll watches; 0 when none.
+    pub boot_stick_port: u8,
     pub devices: [ReportDevice; MAX_LISTED],
 }
 
@@ -164,7 +170,7 @@ impl Default for UsbReport {
             failed_ports: 0,
             firmware_handoff: 0,
             running: 0,
-            reserved: 0,
+            boot_stick_port: 0,
             devices: [ReportDevice::EMPTY; MAX_LISTED],
         }
     }
@@ -206,6 +212,10 @@ pub struct UsbHost {
     pub controller: Controller,
     pub devices: [Option<HidDevice>; MAX_HID_DEVICES],
     pub inputs: [[InputState; MAX_INTERFACES]; MAX_HID_DEVICES],
+    /// Live mode: the stick the session started from, watched for removal.
+    pub boot_stick: Option<StorageDevice>,
+    /// The boot stick was unplugged (reported once).
+    pub boot_stick_gone: bool,
 }
 
 /// Where input goes: the keyboard queue and the pointer queue.
@@ -232,7 +242,9 @@ pub struct PollResult {
     /// test's log only.
     pub last_key: u8,
     pub last_buttons: u8,
-    pub reserved: u16,
+    /// 1 when this poll saw the live session's boot stick unplugged.
+    pub boot_stick_removed: u8,
+    pub reserved: u8,
     pub last_dx: i16,
     pub last_dy: i16,
 }
@@ -273,12 +285,25 @@ impl UsbHost {
         hw: &mut impl XhciHardware,
         sink: &mut impl InputSink,
         result: &mut PollResult,
+        medium: &BootMedium,
     ) {
         let Self {
             controller,
             devices,
             inputs,
+            boot_stick,
+            boot_stick_gone,
         } = self;
+        // One register read: is the boot stick still plugged in?
+        if let Some(stick) = boot_stick
+            && !*boot_stick_gone
+            && controller.port_status(hw, stick.info.port) & PORT_CONNECTED == 0
+        {
+            *boot_stick_gone = true;
+            if medium.gone(MEDIUM_USB_STICK, stick.info.port) {
+                result.boot_stick_removed = 1;
+            }
+        }
         let mut seen = false;
         for _ in 0..MAX_EVENTS_PER_POLL {
             let Some(event) = controller.next_event(hw) else {
@@ -354,8 +379,13 @@ impl UsbHost {
 }
 
 /// Starts the controller and looks at every port. Returns the host when it
-/// keeps running (some keyboard or mouse was found).
-pub fn start(hw: &mut impl XhciHardware, report: &mut UsbReport) -> Option<UsbHost> {
+/// keeps running (some keyboard or mouse was found, or in live mode the USB
+/// stick holding the live image, which then becomes the boot medium).
+pub fn start(
+    hw: &mut impl XhciHardware,
+    report: &mut UsbReport,
+    medium: &BootMedium,
+) -> Option<UsbHost> {
     *report = UsbReport::default();
     let mut controller = match Controller::start(hw) {
         Ok(controller) => controller,
@@ -390,6 +420,7 @@ pub fn start(hw: &mut impl XhciHardware, report: &mut UsbReport) -> Option<UsbHo
 
     let mut devices = [None; MAX_HID_DEVICES];
     let mut kept = 0usize;
+    let mut boot_stick = None;
     let mut page = FIRST_DEVICE_PAGE;
     for port in 1..=ports {
         if controller.port_status(hw, port) & PORT_CONNECTED == 0 {
@@ -400,7 +431,23 @@ pub fn start(hw: &mut impl XhciHardware, report: &mut UsbReport) -> Option<UsbHo
             report.failed_ports = report.failed_ports.saturating_add(1);
             continue;
         }
-        match usb_device::enumerate(&mut controller, hw, port, page) {
+        let keep_storage = medium.live() && boot_stick.is_none();
+        match usb_device::enumerate(&mut controller, hw, port, page, keep_storage) {
+            Ok(Found::Storage(mut stick)) => {
+                let ours = usb_storage::holds_live_image(&mut controller, hw, &mut stick)
+                    .unwrap_or(false)
+                    && medium.claim(MEDIUM_USB_STICK, port);
+                if ours {
+                    report.list(ReportDevice::from_info(&stick.info, STATE_RUNNING));
+                    report.boot_stick_port = port;
+                    boot_stick = Some(stick);
+                    page += 1;
+                } else {
+                    // Not the live image: left alone, slot given back.
+                    let _ = controller.disable_slot(hw, stick.slot);
+                    report.list(ReportDevice::from_info(&stick.info, STATE_NO_DRIVER));
+                }
+            }
             Ok(Found::Hid(device)) => {
                 report.list(ReportDevice::from_info(&device.info, STATE_RUNNING));
                 devices[kept] = Some(device);
@@ -416,7 +463,7 @@ pub fn start(hw: &mut impl XhciHardware, report: &mut UsbReport) -> Option<UsbHo
     }
     report.hid_devices = kept as u8;
 
-    if kept == 0 {
+    if kept == 0 && boot_stick.is_none() {
         // Nothing to drive: stop the controller so every page can go back.
         if controller.stop(hw) {
             report.pages_used = 0;
@@ -441,6 +488,8 @@ pub fn start(hw: &mut impl XhciHardware, report: &mut UsbReport) -> Option<UsbHo
         controller,
         devices,
         inputs: [[InputState::default(); MAX_INTERFACES]; MAX_HID_DEVICES],
+        boot_stick,
+        boot_stick_gone: false,
     })
 }
 
@@ -605,7 +654,7 @@ pub unsafe extern "C" fn starstruck_rust_usb_poll(
     let mut sink = KernelSink { keyboard, pointer };
     let _ = HOST.enter(|slot| {
         if let Some((hw, host)) = slot.as_mut() {
-            host.poll(hw, &mut sink, &mut outcome);
+            host.poll(hw, &mut sink, &mut outcome, &BOOT_MEDIUM);
         }
     });
     if !result.is_null() {
@@ -668,7 +717,7 @@ pub unsafe extern "C" fn starstruck_rust_usb_start(
             return START_ALREADY_STARTED;
         }
         let mut hw = KernelMmio::new(&mmio);
-        if let Some(host) = start(&mut hw, report) {
+        if let Some(host) = start(&mut hw, report, &BOOT_MEDIUM) {
             *slot = Some((hw, host));
         }
         report.status
@@ -687,6 +736,7 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
+    use crate::drivers::boot_medium::MEDIUM_NONE;
     use crate::drivers::usb_device::{
         BootInterface, HID_PROTOCOL_KEYBOARD, HID_PROTOCOL_MOUSE, KIND_KEYBOARD,
         KIND_KEYBOARD_AND_MOUSE, KIND_MOUSE, KIND_OTHER, KIND_STORAGE, interrupt_interval,
@@ -696,7 +746,121 @@ mod tests {
         SPEED_FULL, SPEED_HIGH, SPEED_LOW, SPEED_SUPER, StartError, TRB_DISABLE_SLOT,
         TRB_ENABLE_SLOT, typed,
     };
-    use crate::drivers::xhci_fake::{FakeXhci, qemu_keyboard, qemu_mouse, usb_stick};
+    use crate::drivers::xhci_fake::{
+        FakeXhci, iso_image, qemu_keyboard, qemu_mouse, usb_stick, usb_stick_with,
+    };
+
+    struct NoSink;
+
+    impl InputSink for NoSink {
+        fn key_byte(&mut self, _byte: u8) -> bool {
+            true
+        }
+        fn mouse(&mut self, _event: MouseEvent) -> bool {
+            true
+        }
+    }
+
+    fn live() -> BootMedium {
+        let medium = BootMedium::new();
+        medium.set_live(true);
+        medium
+    }
+
+    #[test]
+    fn live_mode_keeps_the_stick_with_the_live_image_and_sees_it_pulled() {
+        let medium = live();
+        let mut fake = FakeXhci::new(vec![usb_stick_with(5, iso_image(b"STARSTRUCKOS"))]);
+        fake.devices[0].not_ready = 1;
+        let (host, report) = run_with(&mut fake, &medium);
+        let mut host = host.expect("the boot stick keeps the controller running");
+        assert_eq!(report.running, 1);
+        assert_eq!(report.boot_stick_port, 5);
+        assert_eq!(report.pages_used, 3);
+        assert_eq!(report.devices[0].state, STATE_RUNNING);
+        assert_eq!(medium.claimed(), (MEDIUM_USB_STICK, 5));
+        // Only reads: TEST UNIT READY (twice, the first is "not ready"),
+        // READ CAPACITY, READ of sector 64 (byte 32,768).
+        assert_eq!(fake.device(5).scsi, vec![0x00, 0x00, 0x25, 0x28]);
+        assert_eq!(fake.device(5).configured, 1);
+
+        let mut result = PollResult::default();
+        host.poll(&mut fake, &mut NoSink, &mut result, &medium);
+        assert_eq!(result.boot_stick_removed, 0);
+        assert!(!medium.removed());
+
+        fake.unplug(5);
+        host.poll(&mut fake, &mut NoSink, &mut result, &medium);
+        assert_eq!(result.boot_stick_removed, 1);
+        assert!(medium.removed());
+        // Reported once.
+        let mut again = PollResult::default();
+        host.poll(&mut fake, &mut NoSink, &mut again, &medium);
+        assert_eq!(again.boot_stick_removed, 0);
+        assert_eq!(fake.errors, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn another_stick_in_live_mode_is_read_then_left_alone() {
+        let medium = live();
+        let mut fake = FakeXhci::new(vec![usb_stick_with(3, iso_image(b"HOLIDAY PICS"))]);
+        let (host, report) = run_with(&mut fake, &medium);
+        assert!(host.is_none());
+        assert_eq!(report.boot_stick_port, 0);
+        assert_eq!(report.devices[0].state, STATE_NO_DRIVER);
+        assert_eq!(report.pages_used, 0);
+        assert_eq!(fake.enabled_slots(), 0);
+        assert_eq!(medium.claimed(), (MEDIUM_NONE, 0));
+        assert!(!fake.running());
+    }
+
+    #[test]
+    fn an_empty_card_reader_is_left_alone() {
+        let medium = live();
+        let mut fake = FakeXhci::new(vec![usb_stick(3)]);
+        let (host, report) = run_with(&mut fake, &medium);
+        assert!(host.is_none());
+        assert_eq!(report.devices[0].state, STATE_NO_DRIVER);
+        assert_eq!(medium.claimed(), (MEDIUM_NONE, 0));
+        assert_eq!(fake.errors, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn outside_live_mode_the_live_stick_is_not_even_read() {
+        let medium = BootMedium::new();
+        let mut fake = FakeXhci::new(vec![usb_stick_with(5, iso_image(b"STARSTRUCKOS"))]);
+        let (host, report) = run_with(&mut fake, &medium);
+        assert!(host.is_none());
+        assert!(fake.device(5).scsi.is_empty());
+        assert_eq!(fake.device(5).configured, 0);
+        assert_eq!(report.boot_stick_port, 0);
+    }
+
+    #[test]
+    fn keyboard_and_boot_stick_together_and_a_second_live_stick_is_ignored() {
+        let medium = live();
+        let mut fake = FakeXhci::new(vec![
+            qemu_keyboard(1),
+            usb_stick_with(2, iso_image(b"STARSTRUCKOS")),
+            usb_stick_with(3, iso_image(b"STARSTRUCKOS")),
+        ]);
+        let (host, report) = run_with(&mut fake, &medium);
+        let mut host = host.unwrap();
+        assert_eq!(report.hid_devices, 1);
+        assert_eq!(report.boot_stick_port, 2);
+        assert_eq!(report.pages_used, 4);
+        // The second stick was not even read: only the first counts.
+        assert!(fake.device(3).scsi.is_empty());
+        // Pulling the other stick changes nothing.
+        fake.unplug(3);
+        let mut result = PollResult::default();
+        host.poll(&mut fake, &mut NoSink, &mut result, &medium);
+        assert_eq!(result.boot_stick_removed, 0);
+        assert!(!medium.removed());
+        fake.unplug(2);
+        host.poll(&mut fake, &mut NoSink, &mut result, &medium);
+        assert_eq!(result.boot_stick_removed, 1);
+    }
 
     fn name(device: &ReportDevice) -> &str {
         let end = device.name.iter().position(|&b| b == 0).unwrap_or(NAME_MAX);
@@ -704,8 +868,12 @@ mod tests {
     }
 
     fn run(fake: &mut FakeXhci) -> (Option<UsbHost>, UsbReport) {
+        run_with(fake, &BootMedium::new())
+    }
+
+    fn run_with(fake: &mut FakeXhci, medium: &BootMedium) -> (Option<UsbHost>, UsbReport) {
         let mut report = UsbReport::default();
-        let host = start(fake, &mut report);
+        let host = start(fake, &mut report, medium);
         assert_eq!(
             fake.errors,
             Vec::<&str>::new(),
