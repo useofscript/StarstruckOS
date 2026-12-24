@@ -129,8 +129,18 @@ static int scheduler_select_task(
     const struct starstruck_x64_task_context *context;
     size_t index;
 
-    if (context_out == NULL || task_out == NULL ||
-        !starstruck_task_runtime_select_next(scheduler->runtime, &task_id))
+    uint64_t held[STARSTRUCK_X64_SCHEDULER_MAX_TASKS];
+    size_t held_count = 0U, i;
+
+    if (context_out == NULL || task_out == NULL)
+        return 0;
+    for (i = 0U; i < STARSTRUCK_X64_SCHEDULER_MAX_TASKS; ++i) {
+        if (scheduler->tasks[i].occupied != 0U &&
+            scheduler->tasks[i].suspended != 0U)
+            held[held_count++] = scheduler->tasks[i].id;
+    }
+    if (!starstruck_task_runtime_select_next_excluding(
+            scheduler->runtime, held, held_count, &task_id))
         return 0;
     context = starstruck_task_runtime_context(scheduler->runtime, task_id);
     index = scheduler_task_index(scheduler, task_id);
@@ -500,6 +510,7 @@ int starstruck_x64_scheduler_create(
     task->exit_status = 0U;
     task->wake_at_tick = 0U;
     task->woke_by_deadline = 0U;
+    task->suspended = 0U;
     task->exit_status_valid = 0U;
     task->occupied = 1U;
 
@@ -839,6 +850,46 @@ int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler)
 {
     return scheduler_switch_from_current(scheduler, 1, 0);
+}
+
+static int scheduler_set_suspended(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id,
+    uint8_t suspended)
+{
+    struct starstruck_x64_scheduler_task *task;
+    const struct starstruck_task *runtime_task;
+    size_t index;
+
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U ||
+        task_id == STARSTRUCK_TASK_INVALID_ID ||
+        task_id == scheduler->current_task_id)
+        return 0;
+    index = scheduler_task_index(scheduler, task_id);
+    if (index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS)
+        return 0;
+    task = &scheduler->tasks[index];
+    runtime_task = starstruck_task_find(&scheduler->runtime->manager, task_id);
+    if (task->occupied == 0U || task->user_process == NULL ||
+        runtime_task == NULL || runtime_task->state == STARSTRUCK_TASK_ZOMBIE)
+        return 0;
+    task->suspended = suspended;
+    return 1;
+}
+
+int starstruck_x64_scheduler_suspend_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id)
+{
+    return scheduler_set_suspended(scheduler, task_id, 1U);
+}
+
+int starstruck_x64_scheduler_resume_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id)
+{
+    return scheduler_set_suspended(scheduler, task_id, 0U);
 }
 
 int starstruck_x64_scheduler_block_current_until(

@@ -545,3 +545,21 @@ uint32_t starstruck_x64_spawn_live_children(
     }
     return count;
 }
+
+int starstruck_x64_spawn_has_live_task(
+    const struct starstruck_x64_spawner *spawner, uint64_t task_id)
+{
+    uint32_t i;
+
+    if (spawner == NULL || spawner->initialized != 1U ||
+        task_id == STARSTRUCK_TASK_INVALID_ID)
+        return 0;
+    for (i = 0U; i < STARSTRUCK_X64_SPAWN_MAX_CHILDREN; ++i) {
+        const struct starstruck_x64_spawned_program *record =
+            spawner->children[i];
+        if (record != NULL && record->broken == 0U && record->reaped == 0U &&
+            record->task_id == task_id)
+            return 1;
+    }
+    return 0;
+}

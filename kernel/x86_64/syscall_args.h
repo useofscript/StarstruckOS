@@ -23,6 +23,7 @@
 #define STARSTRUCK_X64_SYSCALL_KIND_SPAWN 8U
 #define STARSTRUCK_X64_SYSCALL_KIND_PROCESS_WAIT 9U
 #define STARSTRUCK_X64_SYSCALL_KIND_PROCESS_KILL 10U
+#define STARSTRUCK_X64_SYSCALL_KIND_PROCESS_CONTROL 11U
 #define STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN 0xFFFFFFFFU
 
 /* Map a raw RAX value to one of the STARSTRUCK_X64_SYSCALL_KIND_* values. */
@@ -83,5 +84,9 @@ int64_t starstruck_rust_syscall_process_kill_check(uint64_t handle);
 /* process_wait(handle, status_out): the handle, or -EBADF or -EFAULT. */
 int64_t starstruck_rust_syscall_process_wait_check(
     uint64_t handle, uint64_t status_out);
+
+/* process_control(handle, pid, action): the handle, or -EBADF / -EINVAL. */
+int64_t starstruck_rust_syscall_process_control_check(
+    uint64_t handle, uint64_t pid, uint64_t action);
 
 #endif

@@ -9,6 +9,7 @@
 #include "user_process.h"
 #include "wraith_hooks.h"
 
+#define STARSTRUCK_SYSCALL_ESRCH 3LL
 #define STARSTRUCK_SYSCALL_EIO 5LL
 #define STARSTRUCK_SYSCALL_EBADF 9LL
 #define STARSTRUCK_SYSCALL_ENOMEM 12LL
@@ -845,6 +846,61 @@ static int64_t syscall_process_kill(
     return 0;
 }
 
+/*
+ * process_control (system call 11): Fyxa WRAITH pauses, resumes or ends a
+ * program by its process id. Only a handle to the service's end of the
+ * kernel's WRAITH channel counts; only programs started with spawn can be
+ * named, never WRAITH itself.
+ */
+static int64_t syscall_process_control(
+    struct starstruck_x64_syscall_context *context,
+    struct starstruck_x64_user_process *process,
+    uint64_t raw_handle,
+    uint64_t pid,
+    uint64_t action)
+{
+    struct starstruck_x64_kernel_objects *objects;
+    struct starstruck_handle_table *table;
+    uint32_t endpoint = 0U;
+    int64_t handle;
+    int32_t result;
+    int done;
+
+    objects = syscall_kernel_objects(context);
+    if (objects == NULL || objects->channels == NULL ||
+        objects->scheduler == NULL || context->spawner == NULL)
+        return -STARSTRUCK_SYSCALL_ENOSYS;
+    handle = starstruck_rust_syscall_process_control_check(raw_handle, pid, action);
+    if (handle <= 0)
+        return handle;
+    table = starstruck_x64_user_process_handles(process);
+    if (table == NULL)
+        return -STARSTRUCK_SYSCALL_EBADF;
+    result = starstruck_rust_handle_lookup(table, (uint32_t)handle,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHT_RECEIVE,
+        &endpoint);
+    if (result != STARSTRUCK_HANDLE_OK)
+        return result;
+    if (objects->wraith.kernel_endpoint == 0U ||
+        endpoint != starstruck_rust_channel_peer(objects->wraith.kernel_endpoint))
+        return -STARSTRUCK_SYSCALL_EACCES;
+    if (pid == context->scheduler->current_task_id)
+        return -STARSTRUCK_SYSCALL_EINVAL;
+    if (!starstruck_x64_spawn_has_live_task(context->spawner, pid))
+        return -STARSTRUCK_SYSCALL_ESRCH;
+    if (action == STARSTRUCK_X64_PROCESS_CONTROL_SUSPEND)
+        done = starstruck_x64_scheduler_suspend_user_process(objects->scheduler, pid);
+    else if (action == STARSTRUCK_X64_PROCESS_CONTROL_RESUME)
+        done = starstruck_x64_scheduler_resume_user_process(objects->scheduler, pid);
+    else {
+        done = starstruck_x64_scheduler_kill_user_process(objects->scheduler,
+            pid, STARSTRUCK_X64_SPAWN_KILLED_STATUS);
+        if (done)
+            channel_waiter_forget_task(objects, pid);
+    }
+    return done ? 0 : -STARSTRUCK_SYSCALL_ESRCH;
+}
+
 int starstruck_x64_syscall_dispatch(
     struct starstruck_x64_syscall_context *context,
     struct starstruck_x64_interrupt_frame *frame)
@@ -896,6 +952,10 @@ int starstruck_x64_syscall_dispatch(
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_PROCESS_KILL:
         result = syscall_process_kill(context, process, frame->rdi);
+        break;
+    case STARSTRUCK_X64_SYSCALL_KIND_PROCESS_CONTROL:
+        result = syscall_process_control(context, process, frame->rdi,
+            frame->rsi, frame->rdx);
         break;
     default:
         result = -STARSTRUCK_SYSCALL_ENOSYS;

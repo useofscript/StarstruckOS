@@ -33,6 +33,8 @@ struct starstruck_x64_scheduler_task {
     /* Timed sleep: tick to wake at (0 = none), and whether that woke it. */
     uint64_t wake_at_tick;
     uint8_t woke_by_deadline;
+    /* Paused: never picked to run, even when ready, until resumed. */
+    uint8_t suspended;
     uint8_t exit_status_valid;
     uint8_t occupied;
 };
@@ -172,6 +174,21 @@ int starstruck_x64_scheduler_kill_user_process(
 
 int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler);
+
+/*
+ * Pause or resume another user program that is not the one running. A
+ * paused program is never picked to run; wakes still reach it (it becomes
+ * ready), so it carries on where it was once resumed. Pausing twice or
+ * resuming a running program is harmless. Returns 1 when the program is
+ * paused (or resumed) afterwards, 0 if it is not a live user program or is
+ * the one running.
+ */
+int starstruck_x64_scheduler_suspend_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id);
+int starstruck_x64_scheduler_resume_user_process(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id);
 
 /*
  * Timed sleep: block the running task until it is woken or until the timer

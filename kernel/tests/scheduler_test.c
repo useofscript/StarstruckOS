@@ -687,6 +687,50 @@ static void run_scheduler_test(void *unused)
             assert(status_valid == 1 && status == 0xDEADU);
         }
 
+        /* A paused program is never picked, even when ready. */
+        {
+            struct starstruck_x64_user_process paused_process = {0};
+            uint64_t paused_task_id = STARSTRUCK_TASK_INVALID_ID;
+            uint64_t status = 0U;
+            int status_valid = 0;
+
+            assert(starstruck_x64_user_process_prepare(
+                &paused_process, &test_space,
+                TEST_USER_CODE_ENTRY, TEST_USER_STACK_TOP, 0x202U));
+            assert(starstruck_x64_user_process_schedule(
+                &scheduler, &paused_process, &paused_task_id));
+            assert(!starstruck_x64_scheduler_suspend_user_process(
+                &scheduler, STARSTRUCK_TASK_INVALID_ID));
+            assert(!starstruck_x64_scheduler_suspend_user_process(
+                &scheduler, paused_task_id + 100U));
+            assert(!starstruck_x64_scheduler_suspend_user_process(
+                NULL, paused_task_id));
+            assert(starstruck_x64_scheduler_suspend_user_process(
+                &scheduler, paused_task_id));
+            assert(starstruck_x64_scheduler_suspend_user_process(
+                &scheduler, paused_task_id));
+            /* Ready but held back: run finds nothing to run. */
+            assert(!starstruck_x64_scheduler_run(&scheduler));
+            assert(starstruck_task_find(&runtime.manager, paused_task_id)->state ==
+                STARSTRUCK_TASK_READY);
+            assert(starstruck_x64_scheduler_resume_user_process(
+                &scheduler, paused_task_id));
+            assert(starstruck_x64_scheduler_suspend_user_process(
+                &scheduler, paused_task_id));
+            /* A paused program can still be ended; then it cannot be paused. */
+            assert(starstruck_x64_scheduler_kill_user_process(
+                &scheduler, paused_task_id, 0x77U));
+            assert(!starstruck_x64_scheduler_suspend_user_process(
+                &scheduler, paused_task_id));
+            assert(!starstruck_x64_scheduler_resume_user_process(
+                &scheduler, paused_task_id));
+            assert(starstruck_x64_user_process_reap(
+                       &scheduler, &paused_process, paused_task_id,
+                       reap_test_release, NULL, &status, &status_valid) ==
+                STARSTRUCK_X64_USER_PROCESS_REAP_OK);
+            assert(status_valid == 1 && status == 0x77U);
+        }
+
         assert(starstruck_address_space_unmap_user_page(
             &test_space, TEST_USER_STACK_PAGE));
         assert(starstruck_address_space_unmap_user_page(

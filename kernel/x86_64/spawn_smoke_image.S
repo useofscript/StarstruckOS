@@ -305,7 +305,8 @@ starstruck_first_program_image_end:
  *
  * The service holds the kernel's WRAITH channel as its first handle
  * (0x10001). For each program start the kernel asks about, it allows the
- * first, blocks the second, ignores the third (the kernel's wait runs out)
+ * first (after checking that process_control refuses the asker, which is
+ * not a spawned program, with -ESRCH), blocks the second, ignores the third (the kernel's wait runs out)
  * and quits on the fourth without answering (its end closes). Exit 0x57;
  * anything unexpected exits 0xE7.
  *
@@ -337,6 +338,21 @@ starstruck_wraith_smoke_service_start:
     cmpl $0x00010001, 16(%rsp)
     jne .Lservice_failed
     incl %r13d
+    cmpl $1, %r13d
+    jne .Lservice_not_first
+    /*
+     * process_control(handle, asker, pause): the asker is not a program
+     * started with spawn, so the kernel says -ESRCH (-3). This checks that
+     * the call reaches WRAITH's control path from ring 3.
+     */
+    movl $11, %eax
+    movq %r12, %rdi
+    movl 28(%rsp), %esi
+    movl $1, %edx
+    int $0x80
+    cmpq $-3, %rax
+    jne .Lservice_failed
+.Lservice_not_first:
     cmpl $3, %r13d
     je .Lservice_next
     cmpl $4, %r13d

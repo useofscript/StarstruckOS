@@ -28,9 +28,10 @@ Initial calls:
 | 5 | `channel_create` | address of two u32s in RDI | 0 (both handles stored) or negative errno |
 | 6 | `channel_send` | handle in RDI, user buffer in RSI, length (0..64) in RDX | 0 or negative errno |
 | 7 | `channel_receive` | handle in RDI, user buffer in RSI, capacity in RDX, flags in R10 (0, or 1 = do not wait) | Message length (with flags 0 the caller sleeps until a message arrives or the other end closes), `-EAGAIN` (empty, with flag 1), `-EINVAL` (unknown flag), or negative errno |
-| 8 | `spawn` | ELF image in RDI, image size (1..64 KiB) in RSI, u32 handle list in RDX, handle count (0..8) in R10 | Process handle for the child, or negative errno |
+| 8 | `spawn` | ELF image in RDI, image size (1..64 KiB) in RSI, u32 handle list in RDX, handle count (0..8) in R10 | Process handle for the child, `-EACCES` (Fyxa WRAITH refused the start, see `wraith-hooks.md`), or negative errno |
 | 9 | `process_wait` | process handle in RDI, address of a u64 in RSI | 0 (exit status stored; the caller sleeps until the child has ended), `-EAGAIN` only if the kernel could not put the caller to sleep, or negative errno |
 | 10 | `process_kill` | process handle (with the `KILL` right) in RDI | 0 (the child has ended, or had already), `-EACCES` (no kill right), `-EINVAL` (not a process handle, or the caller itself), or negative errno |
+| 11 | `process_control` | Fyxa WRAITH only: the service's end of the kernel's WRAITH channel in RDI, process id in RSI, action in RDX (1 pause, 2 resume, 3 end) | 0, `-EACCES` (not WRAITH's channel), `-ESRCH` (not a live program started with `spawn`), `-EINVAL` (bad id or action, or WRAITH itself), or negative errno (see `wraith-hooks.md`) |
 
 `close` and `duplicate` work on the caller's handle table; see
 `handles.md` for their errors and how each handle holds one object

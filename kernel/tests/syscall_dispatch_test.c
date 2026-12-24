@@ -6,6 +6,7 @@
 #include "address_space.h"
 #include "channel.h"
 #include "handle_table.h"
+#include "program_spawn.h"
 #include "scheduler.h"
 #include "syscall.h"
 #include "user_process.h"
@@ -102,6 +103,48 @@ int32_t starstruck_x64_spawn_object_kill(
     ++kill_calls;
     *task_id_out = kill_result == 0 ? TEST_CHILD_TASK : 0U;
     return kill_result;
+}
+
+/* WRAITH's process control: which task the spawner knows, and what was done. */
+static uint64_t live_spawned_task;
+static unsigned suspend_calls, resume_calls, direct_kill_calls;
+static int control_should_fail;
+static uint64_t controlled_task, direct_kill_status;
+
+int starstruck_x64_spawn_has_live_task(
+    const struct starstruck_x64_spawner *spawner, uint64_t task_id)
+{
+    assert(spawner == TEST_SPAWNER);
+    return task_id != 0U && task_id == live_spawned_task;
+}
+
+int starstruck_x64_scheduler_suspend_user_process(
+    struct starstruck_x64_scheduler *scheduler, uint64_t task_id)
+{
+    assert(scheduler == &test_scheduler);
+    ++suspend_calls;
+    controlled_task = task_id;
+    return !control_should_fail;
+}
+
+int starstruck_x64_scheduler_resume_user_process(
+    struct starstruck_x64_scheduler *scheduler, uint64_t task_id)
+{
+    assert(scheduler == &test_scheduler);
+    ++resume_calls;
+    controlled_task = task_id;
+    return !control_should_fail;
+}
+
+int starstruck_x64_scheduler_kill_user_process(
+    struct starstruck_x64_scheduler *scheduler, uint64_t task_id,
+    uint64_t status)
+{
+    assert(scheduler == &test_scheduler);
+    ++direct_kill_calls;
+    controlled_task = task_id;
+    direct_kill_status = status;
+    return !control_should_fail;
 }
 
 int starstruck_x64_spawn_object_watch(
@@ -1434,6 +1477,68 @@ static void test_spawn_asks_wraith_first(void)
     timed_hook = NULL;
 }
 
+static void test_process_control_is_for_wraith_only(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    uint32_t service_end_here = 0U, service_handle = 0U, other = 0U, ignored = 0U;
+    reset_fixture();
+    test_objects.scheduler = &test_scheduler;
+    live_spawned_task = 41U;
+    suspend_calls = resume_calls = direct_kill_calls = 0U;
+    control_should_fail = 0;
+    controlled_task = 0U;
+
+    /* Argument checks come first. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        0U, 41U, 1U) == -9);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        5U, 0U, 1U) == -22);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        5U, 41U, 7U) == -22);
+
+    /* An ordinary channel is not WRAITH's: refused, even before registering. */
+    create_channel(&context, &other, &ignored);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        other, 41U, 1U) == -13);
+    assert(starstruck_x64_wraith_register(&test_objects, &service_end_here) == 0);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        other, 41U, 1U) == -13);
+    assert(suspend_calls == 0U);
+
+    /* The service's end works. */
+    assert(starstruck_rust_handle_insert(&test_handles,
+        STARSTRUCK_X64_OBJECT_KIND_CHANNEL, STARSTRUCK_X64_CHANNEL_RIGHTS,
+        service_end_here, &service_handle) == STARSTRUCK_HANDLE_OK);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        service_handle, 41U, STARSTRUCK_X64_PROCESS_CONTROL_SUSPEND) == 0);
+    assert(suspend_calls == 1U && controlled_task == 41U);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        service_handle, 41U, STARSTRUCK_X64_PROCESS_CONTROL_RESUME) == 0);
+    assert(resume_calls == 1U);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        service_handle, 41U, STARSTRUCK_X64_PROCESS_CONTROL_END) == 0);
+    assert(direct_kill_calls == 1U &&
+        direct_kill_status == STARSTRUCK_X64_SPAWN_KILLED_STATUS);
+
+    /* Only programs started with spawn, never itself. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        service_handle, 42U, 1U) == -3);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        service_handle, TEST_TASK_ID, 1U) == -22);
+    /* A program that already ended: -ESRCH. */
+    control_should_fail = 1;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        service_handle, 41U, 1U) == -3);
+    control_should_fail = 0;
+
+    /* After the stand-in is forgotten, its handle no longer counts. */
+    starstruck_x64_wraith_reset(&test_objects);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL,
+        service_handle, 41U, 1U) == -13);
+    assert(suspend_calls == 2U);
+    live_spawned_task = 0U;
+}
+
 int main(void)
 {
     test_successful_stdout_and_stderr();
@@ -1453,6 +1558,7 @@ int main(void)
     test_kernel_object_callbacks();
     test_spawn_checks_arguments_then_calls_the_spawner();
     test_spawn_asks_wraith_first();
+    test_process_control_is_for_wraith_only();
     test_process_wait_returns_the_childs_status();
     test_channel_receive_sleeps_until_a_message();
     test_process_kill_needs_the_kill_right();
