@@ -6186,21 +6186,6 @@ static void report_idle_footprint(void)
     debug_write("\r\n");
 }
 
-/*
- * The first time the bootstrap loop has nothing to run: report the idle
- * footprint (boot time and RAM), then start what must not be measured.
- */
-static void report_first_idle(void)
-{
-    if (starstruck_idle_reported != 0U)
-        return;
-    starstruck_idle_reported = 1U;
-    report_idle_footprint();
-    /* After the idle report, so boot time and idle memory are measured without it. */
-    start_startup_sound();
-    live_wipe_test_hook();
-}
-
 static void debug_write_hex_byte(uint8_t value);
 
 static void debug_write_signed(int32_t value)
@@ -6574,7 +6559,13 @@ static __attribute__((noreturn)) void start_desktop_session(
         programs = starstruck_x64_spawn_live_children(
             &starstruck_spawner_state) != 0U;
         if (!input && !programs && !woken) {
-            report_first_idle();
+            if (starstruck_idle_reported == 0U) {
+                starstruck_idle_reported = 1U;
+                report_idle_footprint();
+                /* After the idle report, so boot time and idle memory are measured without it. */
+                start_startup_sound();
+                live_wipe_test_hook();
+            }
             /* STI inhibits recognition until HLT, preventing a lost wakeup. */
             __asm__ __volatile__("sti; hlt" : : : "memory");
             continue;
@@ -6588,13 +6579,8 @@ static __attribute__((noreturn)) void start_desktop_session(
         if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state)) {
             if (input)
                 kernel_panic("unable to run cooperative desktop task");
-            /*
-             * Programs remain but none is ready (all asleep or waiting): the
-             * kernel is idle too, so startup ends here as well.
-             */
-            __asm__ __volatile__("cli" : : : "memory");
-            report_first_idle();
-            __asm__ __volatile__("sti; hlt" : : : "memory");
+            /* Programs remain but none is ready: wait for the next interrupt. */
+            __asm__ __volatile__("cli; sti; hlt" : : : "memory");
         }
     }
 }
