@@ -5317,7 +5317,8 @@ static void run_spawn_syscall_smoke(void)
         if (reaped == 1) {
             /* Later calls report 0; keep the status from the reap itself. */
             ++child_reaped;
-            if (status_now == 0x52U)
+            /* 0x54: it ran with the 4-page limit its parent gave it. */
+            if (status_now == 0x54U)
                 saw_pong_child = 1;
             else if (status_now == STARSTRUCK_X64_SPAWN_KILLED_STATUS)
                 saw_killed_child = 1;
