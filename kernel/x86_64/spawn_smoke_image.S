@@ -5,7 +5,7 @@
  *
  * The program: the kernel hands it one channel end as its first handle
  * (0x10001). It waits for "ping" (channel receive sleeps until it arrives),
- * answers "pong" and exits with 0x52. Anything unexpected exits with 0xE4.
+ * answers "pong" and exits with 0x52 (0x54 when its memory limit is under 5 pages). Anything unexpected exits with 0xE4.
  */
 .set SPAWN_IMAGE_BASE, 0x700000400000
 
@@ -43,6 +43,23 @@ starstruck_spawn_smoke_image_start:
     subq $80, %rsp
     movl $0x10001, %r12d
     /*
+     * memory_grow(5): granted under the default limit of 64 pages (exit
+     * 0x52 at the end); a parent that gave this program 4 pages sees
+     * -ENOMEM (-12) here and the exit status 0x54 instead.
+     */
+    movl $12, %eax
+    movl $5, %edi
+    int $0x80
+    movl $0x52, %r14d
+    cmpq $-12, %rax
+    jne 1f
+    movl $0x54, %r14d
+    jmp 2f
+1:
+    testq %rax, %rax
+    jle .Lfailed
+2:
+    /*
      * channel_receive(first handle, buffer, 64) sleeps until "ping" is
      * there, so -EAGAIN (it never slept) counts as a failure.
      */
@@ -64,7 +81,7 @@ starstruck_spawn_smoke_image_start:
     testq %rax, %rax
     jne .Lfailed
     movl $0, %eax
-    movl $0x52, %edi
+    movl %r14d, %edi
     int $0x80
     ud2
 .Lfailed:
@@ -85,7 +102,7 @@ starstruck_spawn_smoke_image_end:
  * call 8), passing one end, and gets a process handle for the child back. It
  * checks that the passed end left its own table, sends "ping", waits for
  * "pong", then sleeps until the child ends (process_wait, system call 9),
- * checks its exit status 0x52 and closes the process handle. It then starts
+ * checks its exit status 0x54 (it gave the child 4 pages; asking for 3 children first fails with -EPERM) and closes the process handle. It then starts
  * a second child that never gets "ping", kills it (process_kill, system call
  * 10), checks the killed status and that its channel end closed, checks
  * that making channels stops at its limit (-EMFILE), and exits with 0x53. Anything else exits 0xE5. 0(%rsp) holds the channel's two handles,
@@ -108,13 +125,36 @@ starstruck_spawn_parent_start:
     movl 0(%rsp), %r12d
     movl 4(%rsp), %r13d
 
-    /* spawn(image, size, &second end, 1) */
+    /*
+     * Limits for a child (R8, service-manager.md step 3): {pages, children,
+     * channel ends, processor share}. 3 children is more than this program
+     * has (2), so spawn refuses with -EPERM (-1) before starting anything.
+     */
+    movl $4, 16(%rsp)
+    movl $3, 20(%rsp)
+    movl $2, 24(%rsp)
+    movl $0, 28(%rsp)
+    movl $8, %eax
+    movabsq $SPAWN_PARENT_IMAGE_VA, %rdi
+    movl $(.Lend - .Lelf), %esi
+    xorl %edx, %edx
+    xorl %r10d, %r10d
+    leaq 16(%rsp), %r8
+    int $0x80
+    cmpq $-1, %rax
+    jne .Lparent_failed
+    /* No children: allowed, and the ping/pong child starts with these. */
+    movl $0, 20(%rsp)
+
+    /* spawn(image, size, &second end, 1, &limits) */
     movl $8, %eax
     movabsq $SPAWN_PARENT_IMAGE_VA, %rdi
     movl $(.Lend - .Lelf), %esi
     leaq 4(%rsp), %rdx
     movl $1, %r10d
+    leaq 16(%rsp), %r8
     int $0x80
+    xorl %r8d, %r8d
     testq %rax, %rax
     jle .Lparent_failed
     movq %rax, %r15
@@ -162,7 +202,8 @@ starstruck_spawn_parent_start:
     int $0x80
     testq %rax, %rax
     jne .Lparent_failed
-    cmpq $0x52, 80(%rsp)
+    /* 0x54: the child's memory_grow stopped at the 4 pages given above. */
+    cmpq $0x54, 80(%rsp)
     jne .Lparent_failed
     /* Close the process handle; waiting on it again then fails. */
     movl $3, %eax

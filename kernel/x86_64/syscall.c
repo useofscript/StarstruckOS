@@ -10,6 +10,7 @@
 #include "user_process.h"
 #include "wraith_hooks.h"
 
+#define STARSTRUCK_SYSCALL_EPERM 1LL
 #define STARSTRUCK_SYSCALL_ESRCH 3LL
 #define STARSTRUCK_SYSCALL_EIO 5LL
 #define STARSTRUCK_SYSCALL_EBADF 9LL
@@ -380,6 +381,22 @@ int32_t starstruck_x64_channel_connect(
     return 0;
 }
 
+/*
+ * The running program's limits: its spawn record's, or the defaults for a
+ * program the kernel started (program_limits.h).
+ */
+static struct starstruck_program_limits syscall_current_limits(
+    const struct starstruck_x64_syscall_context *context)
+{
+    struct starstruck_program_limits limits =
+        starstruck_rust_program_limits_default();
+
+    if (context->scheduler != NULL)
+        (void)starstruck_x64_spawn_limits_of(context->spawner,
+            context->scheduler->current_task_id, &limits);
+    return limits;
+}
+
 static int64_t syscall_write(
     struct starstruck_x64_syscall_context *context,
     struct starstruck_x64_user_process *process,
@@ -567,7 +584,8 @@ static int64_t syscall_channel_create(
     live = starstruck_rust_handle_count_kind(table, STARSTRUCK_X64_OBJECT_KIND_CHANNEL);
     if (live < 0)
         return -STARSTRUCK_SYSCALL_EINVAL;
-    checked = starstruck_rust_program_limit_new_channel((uint32_t)live);
+    checked = starstruck_rust_program_limit_new_channel(
+        syscall_current_limits(context).channel_ends, (uint32_t)live);
     if (checked != 0)
         return checked;
 
@@ -712,8 +730,12 @@ static int64_t syscall_spawn(
     uint64_t image,
     uint64_t image_size,
     uint64_t handles,
-    uint64_t handle_count)
+    uint64_t handle_count,
+    uint64_t user_limits)
 {
+    struct starstruck_program_limits parent_limits;
+    struct starstruck_program_limits requested;
+    struct starstruck_program_limits child_limits;
     struct starstruck_x64_kernel_objects *objects;
     struct starstruck_handle_table *table;
     uint64_t task_id = 0U;
@@ -739,13 +761,25 @@ static int64_t syscall_spawn(
     if (handle_count == 0U && live >= (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS)
         return -STARSTRUCK_SYSCALL_EMFILE;
     /* At most 2 children per program: the system has 4 child records. */
+    parent_limits = syscall_current_limits(context);
     if (context->scheduler != NULL) {
         checked = starstruck_rust_program_limit_new_child(
+            parent_limits.children,
             starstruck_x64_spawn_children_of(context->spawner,
                 context->scheduler->current_task_id));
         if (checked != 0)
             return checked;
     }
+    /* Optional limits for the child (R8): never more than the parent has. */
+    if (user_limits != 0U &&
+        !starstruck_address_space_copy_from_user(
+            starstruck_x64_user_process_address_space(process),
+            &requested, user_limits, sizeof(requested)))
+        return -STARSTRUCK_SYSCALL_EFAULT;
+    checked = starstruck_rust_program_limits_for_child(&parent_limits,
+        user_limits != 0U ? &requested : NULL, &child_limits);
+    if (checked != 0)
+        return checked;
 
     /*
      * Fyxa WRAITH checks every program start (wraith-hooks.md). Storage does
@@ -764,6 +798,12 @@ static int64_t syscall_spawn(
         &object);
     if (result != 0)
         return result;
+    /* The child has not run yet: its limits hold from its first step. */
+    (void)starstruck_x64_spawn_set_limits(context->spawner, task_id,
+        &child_limits);
+    if (context->scheduler != NULL)
+        (void)starstruck_x64_scheduler_set_cpu_share(context->scheduler,
+            task_id, child_limits.cpu_share);
     if (starstruck_rust_handle_insert(table, STARSTRUCK_X64_OBJECT_KIND_PROCESS,
             STARSTRUCK_X64_PROCESS_RIGHTS, object, &handle) != STARSTRUCK_HANDLE_OK) {
         /* Checked above, so not expected: the child runs on, unheld. */
@@ -881,6 +921,7 @@ static int64_t syscall_memory_grow(
     if (space == NULL || context->scheduler == NULL)
         return -STARSTRUCK_SYSCALL_ENOSYS;
     checked = starstruck_rust_program_limit_memory_grow(
+        syscall_current_limits(context).heap_pages,
         starstruck_address_space_heap_pages(space), page_count);
     if (checked != 0)
         return checked;
@@ -993,7 +1034,7 @@ int starstruck_x64_syscall_dispatch(
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_SPAWN:
         result = syscall_spawn(context, process,
-            frame->rdi, frame->rsi, frame->rdx, frame->r10);
+            frame->rdi, frame->rsi, frame->rdx, frame->r10, frame->r8);
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_PROCESS_WAIT:
         result = syscall_process_wait(context, process, frame->rdi, frame->rsi);

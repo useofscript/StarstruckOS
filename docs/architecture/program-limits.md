@@ -9,10 +9,17 @@ system has 8 message channels (`ipc-channels.md`) and 4 child-program records
 all of them, and every other program's `channel_create` or `spawn` would
 fail. Each limit leaves at least half of its pool for everyone else.
 
-| Resource | Pool (whole system) | Limit per program | When it is checked | Over the limit |
+The numbers below are the defaults. Since service-manager step 3 each
+program carries its own limits in its spawn record: a parent can pass
+smaller ones to `spawn` (R8), never larger ones than its own (`-EPERM`).
+Without R8 the child gets the defaults, lowered to the parent's own limits,
+and the parent's processor-time share. A program the kernel starts itself
+has the defaults.
+
+| Resource | Pool (whole system) | Default limit per program | When it is checked | Over the limit |
 |---|---|---|---|---|
 | Message channels | 8 channels (16 ends) | 8 channel ends held, so at most 4 whole channels | `channel_create` (system call 5) counts the channel handles in the caller's table | `-EMFILE` (-24); nothing is created |
-| Child programs | 4 child records | 2 children started and not yet cleaned up | `spawn` (system call 8), before WRAITH is asked and before anything is loaded | `-EAGAIN` (-11); try again once a child has ended |
+| Child programs | 4 child records | 2 children started and not yet cleaned up (a parent can give a child 0, so it can start none) | `spawn` (system call 8), before WRAITH is asked and before anything is loaded | `-EAGAIN` (-11); try again once a child has ended |
 | Handles | 32 per program (`handles.md`) | the table itself | every call that adds a handle | `-EMFILE` |
 | Extra memory | free RAM | 64 pages (256 KiB) asked for with `memory_grow` | `memory_grow` (system call 12) counts the pages in the caller's heap window | `-ENOMEM` (-12); nothing is added |
 

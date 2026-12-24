@@ -3,6 +3,7 @@
 #include "address_space.h"
 #include "handle_table.h"
 #include "pmm.h"
+#include "program_limits.h"
 #include "scheduler.h"
 #include "user_process.h"
 #include "user_process_elf_launch.h"
@@ -28,7 +29,8 @@ struct starstruck_x64_spawned_program {
     /* A task asleep until this child is reaped, or 0 (no task has id 0). */
     uint64_t waiter_task_id;
     /* The program that started it (its limit counts it), or 0: the kernel. */
-    uint64_t parent_task_id;
+    uint64_t parent_task_id;    /* Its limits (program_limits.h); the defaults until set. */
+    struct starstruck_program_limits limits;
 };
 
 #define SPAWN_OBJECT_SLOT_MASK 0xFFU
@@ -275,6 +277,7 @@ static int32_t spawn_in_kernel_root(
     }
 
     record->task_id = task_id;
+    record->limits = starstruck_rust_program_limits_default();
     /* Started from a program's system call: that program is the parent. */
     record->parent_task_id = spawner->scheduler != NULL ?
         spawner->scheduler->current_task_id : STARSTRUCK_TASK_INVALID_ID;
@@ -586,4 +589,49 @@ uint32_t starstruck_x64_spawn_children_of(
             ++count;
     }
     return count;
+}
+
+static struct starstruck_x64_spawned_program *live_record_of(
+    const struct starstruck_x64_spawner *spawner, uint64_t task_id)
+{
+    uint32_t i;
+
+    if (spawner == NULL || spawner->initialized != 1U ||
+        task_id == STARSTRUCK_TASK_INVALID_ID)
+        return NULL;
+    for (i = 0U; i < STARSTRUCK_X64_SPAWN_MAX_CHILDREN; ++i) {
+        struct starstruck_x64_spawned_program *record = spawner->children[i];
+        if (record != NULL && record->broken == 0U && record->reaped == 0U &&
+            record->task_id == task_id)
+            return record;
+    }
+    return NULL;
+}
+
+int starstruck_x64_spawn_limits_of(
+    const struct starstruck_x64_spawner *spawner,
+    uint64_t task_id,
+    struct starstruck_program_limits *limits_out)
+{
+    const struct starstruck_x64_spawned_program *record =
+        live_record_of(spawner, task_id);
+
+    if (record == NULL || limits_out == NULL)
+        return 0;
+    *limits_out = record->limits;
+    return 1;
+}
+
+int starstruck_x64_spawn_set_limits(
+    struct starstruck_x64_spawner *spawner,
+    uint64_t task_id,
+    const struct starstruck_program_limits *limits)
+{
+    struct starstruck_x64_spawned_program *record =
+        live_record_of(spawner, task_id);
+
+    if (record == NULL || limits == NULL)
+        return 0;
+    record->limits = *limits;
+    return 1;
 }

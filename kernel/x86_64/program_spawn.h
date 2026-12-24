@@ -204,4 +204,22 @@ int starstruck_x64_spawn_has_live_task(
 uint32_t starstruck_x64_spawn_children_of(
     const struct starstruck_x64_spawner *spawner, uint64_t parent_task_id);
 
+struct starstruck_program_limits;
+
+/*
+ * A spawned program's limits (program_limits.h), by its task id. Returns 0
+ * when the task is not a live spawned program (the kernel started it, or it
+ * ended): such a program has the default limits.
+ */
+int starstruck_x64_spawn_limits_of(
+    const struct starstruck_x64_spawner *spawner,
+    uint64_t task_id,
+    struct starstruck_program_limits *limits_out);
+
+/* Sets a live spawned program's limits. Returns 0 when there is none. */
+int starstruck_x64_spawn_set_limits(
+    struct starstruck_x64_spawner *spawner,
+    uint64_t task_id,
+    const struct starstruck_program_limits *limits);
+
 #endif
