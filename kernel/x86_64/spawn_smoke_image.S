@@ -347,7 +347,7 @@ starstruck_wraith_smoke_service_start:
      */
     movl $11, %eax
     movq %r12, %rdi
-    movl 28(%rsp), %esi
+    movl 44(%rsp), %esi         /* the parent pid: event byte 28 */
     movl $1, %edx
     int $0x80
     cmpq $-3, %rax
