@@ -491,6 +491,40 @@ static void test_child_limit_and_failed_reap(void)
         STARSTRUCK_X64_SPAWN_MAX_CHILDREN - 1U);
 }
 
+/* Each child remembers which program started it, for that program's limit. */
+static void test_children_are_counted_per_parent(void)
+{
+    uint64_t task_id = 0U, reaped_id = 0U, status = 0U;
+    reset();
+
+    /* Started by the kernel (no task running): counted for nobody. */
+    fake_scheduler.current_task_id = 0U;
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, NULL) == 0);
+    /* Two from program 7, one from program 8. */
+    fake_scheduler.current_task_id = 7U;
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, NULL) == 0);
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, NULL) == 0);
+    fake_scheduler.current_task_id = 8U;
+    assert(starstruck_x64_spawn(&spawner, image, sizeof(image), NULL, NULL, 0U,
+        &task_id, NULL) == 0);
+    fake_scheduler.current_task_id = 0U;
+    assert(starstruck_x64_spawn_children_of(&spawner, 7U) == 2U);
+    assert(starstruck_x64_spawn_children_of(&spawner, 8U) == 1U);
+    assert(starstruck_x64_spawn_children_of(&spawner, 9U) == 0U);
+    assert(starstruck_x64_spawn_children_of(&spawner, 0U) == 0U);
+    assert(starstruck_x64_spawn_children_of(NULL, 7U) == 0U);
+
+    /* Once reaped, a child no longer counts. */
+    exited_task = task_id;
+    reap_result = STARSTRUCK_X64_USER_PROCESS_REAP_OK;
+    assert(starstruck_x64_spawn_reap_exited(&spawner, &reaped_id, &status) == 1);
+    assert(starstruck_x64_spawn_children_of(&spawner, 8U) == 0U);
+    assert(starstruck_x64_spawn_children_of(&spawner, 7U) == 2U);
+}
+
 static void test_spawn_from_user_copies_then_wipes_the_image(void)
 {
     uint32_t handle;
@@ -731,6 +765,7 @@ int main(void)
     test_bad_handles_and_arguments_change_nothing();
     test_failures_give_memory_and_handles_back();
     test_child_limit_and_failed_reap();
+    test_children_are_counted_per_parent();
     test_spawn_from_user_copies_then_wipes_the_image();
     test_spawn_from_user_failures();
     test_process_object_wait_and_last_close();

@@ -3,6 +3,7 @@
 #include "address_space.h"
 #include "channel.h"
 #include "handle_table.h"
+#include "program_limits.h"
 #include "program_spawn.h"
 #include "syscall_args.h"
 #include "user_fault.h"
@@ -562,6 +563,13 @@ static int64_t syscall_channel_create(
         return -STARSTRUCK_SYSCALL_EINVAL;
     if (live > (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS - 2)
         return -STARSTRUCK_SYSCALL_EMFILE;
+    /* At most 4 whole channels per program: the pool has 8 for everyone. */
+    live = starstruck_rust_handle_count_kind(table, STARSTRUCK_X64_OBJECT_KIND_CHANNEL);
+    if (live < 0)
+        return -STARSTRUCK_SYSCALL_EINVAL;
+    checked = starstruck_rust_program_limit_new_channel((uint32_t)live);
+    if (checked != 0)
+        return checked;
 
     result = starstruck_x64_channel_connect(
         context->channels, table, table, &handles[0], &handles[1]);
@@ -730,6 +738,14 @@ static int64_t syscall_spawn(
         return -STARSTRUCK_SYSCALL_EINVAL;
     if (handle_count == 0U && live >= (int32_t)STARSTRUCK_HANDLE_TABLE_SLOTS)
         return -STARSTRUCK_SYSCALL_EMFILE;
+    /* At most 2 children per program: the system has 4 child records. */
+    if (context->scheduler != NULL) {
+        checked = starstruck_rust_program_limit_new_child(
+            starstruck_x64_spawn_children_of(context->spawner,
+                context->scheduler->current_task_id));
+        if (checked != 0)
+            return checked;
+    }
 
     /*
      * Fyxa WRAITH checks every program start (wraith-hooks.md). Storage does

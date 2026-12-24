@@ -87,8 +87,8 @@ starstruck_spawn_smoke_image_end:
  * "pong", then sleeps until the child ends (process_wait, system call 9),
  * checks its exit status 0x52 and closes the process handle. It then starts
  * a second child that never gets "ping", kills it (process_kill, system call
- * 10), checks the killed status and that its channel end closed, and exits
- * with 0x53. Anything else exits 0xE5. 0(%rsp) holds the channel's two handles,
+ * 10), checks the killed status and that its channel end closed, checks
+ * that making channels stops at its limit (-EMFILE), and exits with 0x53. Anything else exits 0xE5. 0(%rsp) holds the channel's two handles,
  * 16(%rsp) is a 64-byte buffer and 80(%rsp) receives the exit status.
  */
 .set SPAWN_PARENT_IMAGE_VA, 0x700000003000
@@ -231,6 +231,26 @@ starstruck_spawn_parent_start:
     int $0x80
     testq %rax, %rax
     jne .Lparent_failed
+
+    /*
+     * Per-program limit: a program may hold at most 8 channel ends (4
+     * whole channels). Creating channels must stop with -EMFILE (-24)
+     * within 4 tries, before the system's pool of 8 runs out (-ENFILE).
+     * The kernel closes these when it cleans the parent up.
+     */
+    movl $4, %r14d
+.Lparent_limit:
+    movl $5, %eax
+    movq %rsp, %rdi
+    int $0x80
+    cmpq $-24, %rax
+    je .Lparent_limit_hit
+    testq %rax, %rax
+    jne .Lparent_failed
+    decl %r14d
+    jnz .Lparent_limit
+    jmp .Lparent_failed
+.Lparent_limit_hit:
 
     movl $0, %eax
     movl $0x53, %edi

@@ -95,4 +95,8 @@ int32_t starstruck_rust_handle_take_next(
 int32_t starstruck_rust_handle_table_validate(
     const struct starstruck_handle_table *table);
 
+/* Open handles of one kind (0 for kind 0), or STARSTRUCK_HANDLE_EINVAL. */
+int32_t starstruck_rust_handle_count_kind(
+    const struct starstruck_handle_table *table, uint32_t kind);
+
 #endif

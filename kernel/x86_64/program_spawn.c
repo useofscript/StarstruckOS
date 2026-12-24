@@ -27,6 +27,8 @@ struct starstruck_x64_spawned_program {
     uint32_t broken;
     /* A task asleep until this child is reaped, or 0 (no task has id 0). */
     uint64_t waiter_task_id;
+    /* The program that started it (its limit counts it), or 0: the kernel. */
+    uint64_t parent_task_id;
 };
 
 #define SPAWN_OBJECT_SLOT_MASK 0xFFU
@@ -273,6 +275,9 @@ static int32_t spawn_in_kernel_root(
     }
 
     record->task_id = task_id;
+    /* Started from a program's system call: that program is the parent. */
+    record->parent_task_id = spawner->scheduler != NULL ?
+        spawner->scheduler->current_task_id : STARSTRUCK_TASK_INVALID_ID;
     if (process_object_out != NULL) {
         record->handle_references = 1U;
         *process_object_out = (spawner->generations[slot] <<
@@ -562,4 +567,23 @@ int starstruck_x64_spawn_has_live_task(
             return 1;
     }
     return 0;
+}
+
+uint32_t starstruck_x64_spawn_children_of(
+    const struct starstruck_x64_spawner *spawner, uint64_t parent_task_id)
+{
+    uint32_t i, count = 0U;
+
+    if (spawner == NULL || spawner->initialized != 1U ||
+        parent_task_id == STARSTRUCK_TASK_INVALID_ID)
+        return 0U;
+    for (i = 0U; i < STARSTRUCK_X64_SPAWN_MAX_CHILDREN; ++i) {
+        const struct starstruck_x64_spawned_program *record =
+            spawner->children[i];
+        /* A broken record never frees its slot: it keeps counting. */
+        if (record != NULL && record->reaped == 0U &&
+            record->parent_task_id == parent_task_id)
+            ++count;
+    }
+    return count;
 }
