@@ -136,7 +136,8 @@ static int scheduler_select_task(
         return 0;
     for (i = 0U; i < STARSTRUCK_X64_SCHEDULER_MAX_TASKS; ++i) {
         if (scheduler->tasks[i].occupied != 0U &&
-            scheduler->tasks[i].suspended != 0U)
+            (scheduler->tasks[i].suspended != 0U ||
+             scheduler->tasks[i].throttled != 0U))
             held[held_count++] = scheduler->tasks[i].id;
     }
     if (!starstruck_task_runtime_select_next_excluding(
@@ -421,6 +422,9 @@ int starstruck_x64_scheduler_init(
     scheduler->pending_outgoing_id = STARSTRUCK_TASK_INVALID_ID;
     scheduler->current_task_id = STARSTRUCK_TASK_INVALID_ID;
     scheduler->slice_task_id = STARSTRUCK_TASK_INVALID_ID;
+    scheduler->cpu_window_length = STARSTRUCK_X64_CPU_WINDOW_TICKS;
+    scheduler->cpu_window_start = 0U;
+    scheduler->throttles = 0U;
     scheduler->initialized = 1U;
     active_scheduler = scheduler;
     return 1;
@@ -512,6 +516,9 @@ int starstruck_x64_scheduler_create(
     task->woke_by_deadline = 0U;
     task->suspended = 0U;
     task->cpu_ticks = 0U;
+    task->cpu_share = 0U;
+    task->window_ticks = 0U;
+    task->throttled = 0U;
     task->exit_status_valid = 0U;
     task->occupied = 1U;
 
@@ -830,6 +837,14 @@ int starstruck_x64_scheduler_timer_tick(
         scheduler->pending_outgoing_id != STARSTRUCK_TASK_INVALID_ID)
         return 0;
     ++task->cpu_ticks;
+    /* Over its budget for this window: it waits for the next one. */
+    if (task->cpu_share != 0U && ++task->window_ticks >= task->cpu_share) {
+        task->throttled = 1U;
+        ++scheduler->throttles;
+        scheduler->slice_task_id = STARSTRUCK_TASK_INVALID_ID;
+        scheduler->slice_ticks = 0U;
+        return scheduler_switch_from_current(scheduler, 0, 1);
+    }
     /* The count starts again whenever the tick finds another task running. */
     if (scheduler->slice_task_id != task->id) {
         scheduler->slice_task_id = task->id;
@@ -852,6 +867,50 @@ int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler)
 {
     return scheduler_switch_from_current(scheduler, 1, 0);
+}
+
+int starstruck_x64_scheduler_set_cpu_share(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id,
+    uint32_t share)
+{
+    size_t index;
+
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U || task_id == STARSTRUCK_TASK_INVALID_ID ||
+        share > scheduler->cpu_window_length)
+        return 0;
+    index = scheduler_task_index(scheduler, task_id);
+    if (index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS ||
+        scheduler->tasks[index].occupied == 0U ||
+        scheduler->tasks[index].user_process == NULL)
+        return 0;
+    scheduler->tasks[index].cpu_share = share;
+    if (share == 0U)
+        scheduler->tasks[index].throttled = 0U;
+    return 1;
+}
+
+int starstruck_x64_scheduler_roll_cpu_window(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t now_tick)
+{
+    int released = 0;
+    size_t i;
+
+    if (scheduler == NULL || scheduler != active_scheduler ||
+        scheduler->initialized == 0U || scheduler->current != NULL ||
+        now_tick - scheduler->cpu_window_start < scheduler->cpu_window_length)
+        return 0;
+    scheduler->cpu_window_start = now_tick;
+    for (i = 0U; i < STARSTRUCK_X64_SCHEDULER_MAX_TASKS; ++i) {
+        scheduler->tasks[i].window_ticks = 0U;
+        if (scheduler->tasks[i].throttled != 0U) {
+            scheduler->tasks[i].throttled = 0U;
+            ++released;
+        }
+    }
+    return released;
 }
 
 int starstruck_x64_scheduler_cpu_ticks(
