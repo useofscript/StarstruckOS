@@ -39,7 +39,9 @@ TIMING_RE = re.compile(
     r"STARSTRUCKOS: idle timing; tsc at kernel entry: (\d+); tsc at idle: (\d+)"
 )
 FAILURE_MARKERS = ("STARSTRUCKOS: PANIC", "halted after exception", "halting safely")
-NO_AVX_MARKER = "STARSTRUCKOS: user-mode AVX state isolation smoke skipped; AVX unavailable"
+# Printed at kernel entry when the CPU has no AVX. (The test kernel's AVX
+# smoke prints its own "skipped; AVX unavailable" line as well.)
+NO_AVX_MARKER = "STARSTRUCKOS: AVX unavailable; task state holds x87 and SSE only"
 WALL_TIMEOUT_SECONDS = 180
 
 

@@ -126,7 +126,7 @@ variables instead, which already have a key enrolled.
    `build/starstruckos-live-signed.iso` with the signed loader, the
    manifest at `EFI/STARSTRUCK/boot.manifest` and the certificate, as DER,
    at `EFI/STARSTRUCK/keys/StarstruckOS-SecureBoot.cer`. Sign the same
-   `build/uefi-test-kernel.elf` that goes on the disc. Plain `make iso`
+   `build/uefi-kernel.elf` (the kernel without the boot self-tests) that goes on the disc. Plain `make iso`
    still builds the unsigned disc.
 2. `scripts/build-iso.sh` refuses any input that holds a PEM private key,
    checks the certificate is a real X.509 certificate, and checks the

@@ -418,7 +418,7 @@ UEFI_LOADER_OBJS := $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-el
 # USB stick with Secure Boot on. Needs sbsign (sbsigntool).
 .PHONY: test-live-secure-boot
 LIVE_SB_TEST := $(BUILD)/live-secure-boot-test
-test-live-secure-boot: $(BOOT_SIGN_TOOL) $(UEFI_LOADER_OBJS) $(BUILD)/uefi-test-kernel.elf
+test-live-secure-boot: $(BOOT_SIGN_TOOL) $(UEFI_LOADER_OBJS) $(BUILD)/uefi-kernel.elf
 	rm -rf $(LIVE_SB_TEST)
 	mkdir -p $(LIVE_SB_TEST)
 	$(BOOT_SIGN_TOOL) keygen $(LIVE_SB_TEST)/release.key $(LIVE_SB_TEST)/release.pub
@@ -432,7 +432,7 @@ test-live-secure-boot: $(BOOT_SIGN_TOOL) $(UEFI_LOADER_OBJS) $(BUILD)/uefi-test-
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
 		-j .rel -j .rela -j .reloc --target=efi-app-x86_64 \
 		$(LIVE_SB_TEST)/starstruck-uefi.so $(LIVE_SB_TEST)/BOOTX64.EFI
-	scripts/test-live-secure-boot.sh $(BOOT_SIGN_TOOL) $(LIVE_SB_TEST) $(BUILD)/uefi-test-kernel.elf
+	scripts/test-live-secure-boot.sh $(BOOT_SIGN_TOOL) $(LIVE_SB_TEST) $(BUILD)/uefi-kernel.elf
 
 $(BUILD)/starstruck-uefi.so: $(UEFI_LOADER_OBJS) $(BUILD)/uefi-trusted-keys.o
 	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
@@ -1235,8 +1235,20 @@ $(BUILD)/kernel64-task-runtime.o: kernel/x86_64/task_runtime.c kernel/x86_64/tas
 $(BUILD)/kernel64-scheduler.o: kernel/x86_64/scheduler.c kernel/x86_64/scheduler.h kernel/x86_64/user_process.h kernel/x86_64/task_runtime.h kernel/x86_64/tss.h kernel/x86_64/address_space.h kernel/x86_64/vmm.h | $(BUILD)
 	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_SCHEDULER_FREESTANDING -Ikernel/x86_64 -Iboot/include -c $< -o $@
 
-$(BUILD)/uefi-test-kernel.elf: $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-spawn-smoke-image.o $(BUILD)/kernel64-program-spawn.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-rtc.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/kernel64-user-data.o $(BUILD)/kernel64-wraith-store.o $(BUILD)/kernel64-live-wipe.o $(BUILD)/rust-xstate.a kernel/x86_64/linker.ld
-	$(LD) -nostdlib --build-id=none -static --gc-sections -T kernel/x86_64/linker.ld -o $@ $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-spawn-smoke-image.o $(BUILD)/kernel64-program-spawn.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-rtc.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/kernel64-user-data.o $(BUILD)/kernel64-wraith-store.o $(BUILD)/kernel64-live-wipe.o $(BUILD)/rust-xstate.a
+# Kernel image inputs, in link order (the entry object first).
+UEFI_KERNEL_INPUTS := $(BUILD)/kernel64-entry.o $(BUILD)/kernel64-isr.o $(BUILD)/kernel64.o $(BUILD)/kernel64-framebuffer.o $(BUILD)/kernel64-renderer2d.o $(BUILD)/kernel64-mascot.o $(BUILD)/kernel64-mascot-art.o $(BUILD)/kernel64-tss.o $(BUILD)/kernel64-pmm.o $(BUILD)/kernel64-pmm-boot.o $(BUILD)/kernel64-boot-metadata.o $(BUILD)/kernel64-boot-page-tables.o $(BUILD)/kernel64-vrange.o $(BUILD)/kernel64-vmm.o $(BUILD)/kernel64-address-space.o $(BUILD)/kernel64-user-iret-frame.o $(BUILD)/kernel64-user-iret-enter.o $(BUILD)/kernel64-user-smoke.o $(BUILD)/kernel64-user-fault-smoke.o $(BUILD)/kernel64-user-irq-smoke.o $(BUILD)/kernel64-user-xstate-smoke.o $(BUILD)/kernel64-user-channel-smoke.o $(BUILD)/kernel64-spawn-smoke-image.o $(BUILD)/kernel64-program-spawn.o $(BUILD)/kernel64-syscall-gate.o $(BUILD)/kernel64-user-process.o $(BUILD)/kernel64-user-process-launch.o $(BUILD)/kernel64-user-process-elf-launch.o $(BUILD)/kernel64-user-process-reap.o $(BUILD)/kernel64-user-stack.o $(BUILD)/kernel64-user-elf.o $(BUILD)/kernel64-user-entry.o $(BUILD)/kernel64-syscall.o $(BUILD)/kernel64-syscall-entry.o $(BUILD)/kernel64-syscall-entry-asm.o $(BUILD)/kernel64-heap.o $(BUILD)/kernel64-heap-memory.o $(BUILD)/kernel64-kernel-stack.o $(BUILD)/kernel64-kernel-stack-backing.o $(BUILD)/kernel64-task-manager.o $(BUILD)/kernel64-xstate.o $(BUILD)/kernel64-task-context.o $(BUILD)/kernel64-task-context-switch.o $(BUILD)/kernel64-task-runtime.o $(BUILD)/kernel64-scheduler.o $(BUILD)/kernel64-pci.o $(BUILD)/kernel64-pci-native.o $(BUILD)/kernel64-terminal.o $(BUILD)/kernel64-terminal-output.o $(BUILD)/kernel64-event-loop.o $(BUILD)/kernel64-desktop-layout.o $(BUILD)/kernel64-desktop-manager.o $(BUILD)/kernel64-settings-app.o $(BUILD)/kernel64-task-manager-app.o $(BUILD)/kernel64-calculator-app.o $(BUILD)/kernel64-notepad-app.o $(BUILD)/kernel64-terminal-app.o $(BUILD)/kernel64-explorer-app.o $(BUILD)/kernel64-audio-source.o $(BUILD)/kernel64-audio-menu.o $(BUILD)/kernel64-sound-page.o $(BUILD)/kernel64-update-source.o $(BUILD)/kernel64-updates-page.o $(BUILD)/kernel64-security-source.o $(BUILD)/kernel64-security-page.o $(BUILD)/kernel64-explorer-paging.o $(BUILD)/kernel64-rtc.o $(BUILD)/kernel64-shell.o $(BUILD)/kernel64-vfs.o $(BUILD)/kernel64-user-data.o $(BUILD)/kernel64-wraith-store.o $(BUILD)/kernel64-live-wipe.o $(BUILD)/rust-xstate.a
+
+# The test kernel runs the kernel-core boot self-tests (test-uefi, signed
+# boot tests). The kernel users get, on the live disc and in the performance
+# gate, is the same image without them (STARSTRUCK_BOOT_SELF_TESTS=0).
+$(BUILD)/uefi-test-kernel.elf: $(UEFI_KERNEL_INPUTS) kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static --gc-sections -T kernel/x86_64/linker.ld -o $@ $(UEFI_KERNEL_INPUTS)
+
+$(BUILD)/kernel64-product.o: $(BUILD)/kernel64.o
+	$(CC) $(KERNEL64_CFLAGS) -DSTARSTRUCK_BOOT_SELF_TESTS=0 -Ikernel/x86_64 -Iboot/include -Iboot/uefi -c kernel/x86_64/kernel.c -o $@
+
+$(BUILD)/uefi-kernel.elf: $(subst $(BUILD)/kernel64.o,$(BUILD)/kernel64-product.o,$(UEFI_KERNEL_INPUTS)) kernel/x86_64/linker.ld
+	$(LD) -nostdlib --build-id=none -static --gc-sections -T kernel/x86_64/linker.ld -o $@ $(subst $(BUILD)/kernel64.o,$(BUILD)/kernel64-product.o,$(UEFI_KERNEL_INPUTS))
 
 $(BUILD)/BOOTX64.EFI: $(BUILD)/starstruck-uefi.so
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
@@ -1646,7 +1658,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 # there in the next. Delete it to start fresh. QEMU only.
 USER_DATA_IMG ?= starstruck-user-data.img
 .PHONY: run-uefi
-run-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
+run-uefi: uefi-app $(BUILD)/uefi-kernel.elf
 	@command -v mkfs.vfat >/dev/null
 	@command -v mcopy >/dev/null
 	@command -v sfdisk >/dev/null
@@ -1663,7 +1675,7 @@ run-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	mmd -i $(BUILD)/uefi-run-esp.img ::/EFI ::/EFI/BOOT ::/EFI/STARSTRUCK; \
 	mcopy -i $(BUILD)/uefi-run-esp.img $(BUILD)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
 	mcopy -i $(BUILD)/uefi-run-esp.img boot/uefi/starstruck.conf ::/EFI/STARSTRUCK/starstruck.conf; \
-	mcopy -i $(BUILD)/uefi-run-esp.img $(BUILD)/uefi-test-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
+	mcopy -i $(BUILD)/uefi-run-esp.img $(BUILD)/uefi-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
 	if [ ! -e "$(USER_DATA_IMG)" ]; then \
 		truncate -s 16M "$(USER_DATA_IMG)"; \
 		printf 'label: gpt\nfirst-lba: 34\nstart=2048, size=30000, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="starstruck-user-data"\n' | sfdisk -q "$(USER_DATA_IMG)"; \
@@ -1684,7 +1696,7 @@ run-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 # -icount and fail if idle RAM or boot time goes over budget. Kept separate
 # from test-uefi, which needs '-cpu max' for its AVX isolation smoke.
 # See docs/architecture/performance-budget.md.
-test-perf-budget: uefi-app $(BUILD)/uefi-test-kernel.elf
+test-perf-budget: uefi-app $(BUILD)/uefi-kernel.elf
 	@command -v mkfs.vfat >/dev/null
 	@command -v mcopy >/dev/null
 	@OVMF_CODE="$$(find /usr/share/OVMF -maxdepth 1 -type f \( -name 'OVMF_CODE_4M.fd' -o -name 'OVMF_CODE.fd' \) | sort | head -n 1)"; \
@@ -1701,7 +1713,7 @@ test-perf-budget: uefi-app $(BUILD)/uefi-test-kernel.elf
 	mmd -i $(BUILD)/perf-budget-esp.img ::/EFI ::/EFI/BOOT ::/EFI/STARSTRUCK; \
 	mcopy -i $(BUILD)/perf-budget-esp.img $(BUILD)/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI; \
 	mcopy -i $(BUILD)/perf-budget-esp.img $(BUILD)/perf-budget.conf ::/EFI/STARSTRUCK/starstruck.conf; \
-	mcopy -i $(BUILD)/perf-budget-esp.img $(BUILD)/uefi-test-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
+	mcopy -i $(BUILD)/perf-budget-esp.img $(BUILD)/uefi-kernel.elf ::/EFI/STARSTRUCK/kernel.elf; \
 	python3 scripts/perf-budget.py --ovmf-code "$$OVMF_CODE" --ovmf-vars "$$OVMF_VARS" \
 		--esp $(BUILD)/perf-budget-esp.img --budget scripts/perf-budget.json \
 		--log-dir $(BUILD)/perf-budget
@@ -1750,7 +1762,7 @@ test-x64-mascot: | $(BUILD)
 # entry in its boot menu is a placeholder. See docs/architecture/live-image.md.
 #
 # A signed release (docs/security/LIVE_DISC_SIGNING.md) first runs
-# scripts/sign-live-boot.sh on build/uefi-test-kernel.elf and the loader,
+# scripts/sign-live-boot.sh on build/uefi-kernel.elf and the loader,
 # then: make iso LIVE_SIGNED_DIR=<its --out folder>
 #                LIVE_SECURE_BOOT_CERT=<the PUBLIC Secure Boot certificate>
 # which builds build/starstruckos-live-signed.iso with the signed loader,
@@ -1766,9 +1778,9 @@ ISO_SIGN_ARGS := $(if $(LIVE_SIGNED_DIR),--manifest $(LIVE_SIGNED_DIR)/boot.mani
 .PHONY: iso test-iso test-iso-secure-boot
 iso: $(ISO)
 
-$(ISO): $(ISO_LOADER) $(BUILD)/uefi-test-kernel.elf boot/live/starstruck-live.conf boot/live/README.TXT scripts/build-iso.sh
+$(ISO): $(ISO_LOADER) $(BUILD)/uefi-kernel.elf boot/live/starstruck-live.conf boot/live/README.TXT scripts/build-iso.sh
 	sh scripts/build-iso.sh $(ISO_SIGN_ARGS) $(ISO_LOADER) boot/live/starstruck-live.conf \
-		$(BUILD)/uefi-test-kernel.elf boot/live/README.TXT $@ $(BUILD)/iso-work
+		$(BUILD)/uefi-kernel.elf boot/live/README.TXT $@ $(BUILD)/iso-work
 
 # The live disc built signed, started with Secure Boot on as a DVD and as a
 # USB stick. Uses the loader and manifest that test-live-secure-boot signed
@@ -1780,7 +1792,7 @@ LIVE_SB_ISO := $(BUILD)/starstruckos-live-sb-test.iso
 test-iso-secure-boot: test-live-secure-boot boot/live/starstruck-live.conf boot/live/README.TXT scripts/build-iso.sh
 	sh scripts/build-iso.sh --manifest $(LIVE_SB_TEST)/signed/boot.manifest \
 		--secure-boot-cert $(LIVE_SB_CERT) $(LIVE_SB_TEST)/signed/BOOTX64.EFI \
-		boot/live/starstruck-live.conf $(BUILD)/uefi-test-kernel.elf boot/live/README.TXT \
+		boot/live/starstruck-live.conf $(BUILD)/uefi-kernel.elf boot/live/README.TXT \
 		$(LIVE_SB_ISO) $(BUILD)/iso-sb-work
 	openssl x509 -in $(LIVE_SB_CERT) -outform DER -out $(LIVE_SB_TEST)/certificate.der
 	python3 -I scripts/test-iso-boot.py --secure-boot --iso $(LIVE_SB_ISO) \
