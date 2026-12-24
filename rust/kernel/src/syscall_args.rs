@@ -50,6 +50,14 @@ pub const PROCESS_CONTROL_END: u64 = 3;
 /// the caller's memory; returns the address of the first new page. Pages
 /// stay until the program ends.
 pub const SYSCALL_MEMORY_GROW: u64 = 12;
+/// `sleep(milliseconds)`: the caller waits without using the processor, for
+/// at least that long (rounded up to whole 10 ms timer ticks). 0 returns at
+/// once.
+pub const SYSCALL_SLEEP: u64 = 13;
+/// Longest single sleep: one minute.
+pub const MAX_SLEEP_MS: u64 = 60_000;
+/// Milliseconds per timer tick (100 Hz).
+pub const MS_PER_TICK: u64 = 10;
 
 /// Largest byte count one `write` call may copy.
 pub const MAX_WRITE: u64 = 4096;
@@ -111,6 +119,7 @@ pub enum SyscallKind {
     ProcessKill = 10,
     ProcessControl = 11,
     MemoryGrow = 12,
+    Sleep = 13,
     Unknown = u32::MAX,
 }
 
@@ -131,6 +140,7 @@ pub const fn decode(number: u64) -> SyscallKind {
         SYSCALL_PROCESS_KILL => SyscallKind::ProcessKill,
         SYSCALL_PROCESS_CONTROL => SyscallKind::ProcessControl,
         SYSCALL_MEMORY_GROW => SyscallKind::MemoryGrow,
+        SYSCALL_SLEEP => SyscallKind::Sleep,
         _ => SyscallKind::Unknown,
     }
 }
@@ -343,8 +353,8 @@ pub const fn check_process_control(handle: u64, pid: u64, action: u64) -> Result
 /// C ABI: decode a syscall number. Returns 0 (exit), 1 (write), 2 (yield),
 /// 3 (close), 4 (duplicate), 5 (channel_create), 6 (channel_send),
 /// 7 (channel_receive), 8 (spawn), 9 (process_wait), 10 (process_kill),
-/// 11 (process_control), 12 (memory_grow), or `0xFFFF_FFFF` for an unknown
-/// number.
+/// 11 (process_control), 12 (memory_grow), 13 (sleep), or `0xFFFF_FFFF` for
+/// an unknown number.
 #[unsafe(no_mangle)]
 pub extern "C" fn starstruck_rust_syscall_decode(number: u64) -> u32 {
     decode(number) as u32
@@ -465,6 +475,24 @@ pub extern "C" fn starstruck_rust_syscall_process_kill_check(handle: u64) -> i64
     }
 }
 
+/// Timer ticks for a `sleep` of `milliseconds`, rounded up; `EINVAL` past
+/// one minute.
+pub const fn check_sleep(milliseconds: u64) -> Result<u64, i64> {
+    if milliseconds > MAX_SLEEP_MS {
+        return Err(EINVAL);
+    }
+    Ok(milliseconds.div_ceil(MS_PER_TICK))
+}
+
+/// C ABI: timer ticks for `sleep` (0 or more), or `-EINVAL`.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_syscall_sleep_ticks(milliseconds: u64) -> i64 {
+    match check_sleep(milliseconds) {
+        Ok(ticks) => ticks as i64,
+        Err(errno) => -errno,
+    }
+}
+
 /// C ABI: check `process_control` arguments. Returns the handle (positive)
 /// or `-EBADF` / `-EINVAL`.
 #[unsafe(no_mangle)]
@@ -523,8 +551,9 @@ mod tests {
         assert_eq!(decode(10), SyscallKind::ProcessKill);
         assert_eq!(decode(11), SyscallKind::ProcessControl);
         assert_eq!(decode(12), SyscallKind::MemoryGrow);
+        assert_eq!(decode(13), SyscallKind::Sleep);
         for number in [
-            13,
+            14,
             (1 << 32) | 5,
             0x80,
             (1 << 32) | 3,
@@ -553,7 +582,8 @@ mod tests {
         assert_eq!(starstruck_rust_syscall_decode(10), 10);
         assert_eq!(starstruck_rust_syscall_decode(11), 11);
         assert_eq!(starstruck_rust_syscall_decode(12), 12);
-        assert_eq!(starstruck_rust_syscall_decode(13), u32::MAX);
+        assert_eq!(starstruck_rust_syscall_decode(13), 13);
+        assert_eq!(starstruck_rust_syscall_decode(14), u32::MAX);
     }
 
     #[test]
@@ -597,6 +627,20 @@ mod tests {
         assert_eq!(check_process_wait(5, USER_LIMIT - 4), Err(EFAULT));
         assert_eq!(starstruck_rust_syscall_process_wait_check(7, BUFFER), 7);
         assert_eq!(starstruck_rust_syscall_process_wait_check(7, 0), -EFAULT);
+    }
+
+    #[test]
+    fn sleep_rounds_up_to_whole_ticks() {
+        assert_eq!(check_sleep(0), Ok(0));
+        assert_eq!(check_sleep(1), Ok(1));
+        assert_eq!(check_sleep(10), Ok(1));
+        assert_eq!(check_sleep(11), Ok(2));
+        assert_eq!(check_sleep(1000), Ok(100));
+        assert_eq!(check_sleep(MAX_SLEEP_MS), Ok(6000));
+        assert_eq!(check_sleep(MAX_SLEEP_MS + 1), Err(EINVAL));
+        assert_eq!(check_sleep(u64::MAX), Err(EINVAL));
+        assert_eq!(starstruck_rust_syscall_sleep_ticks(25), 3);
+        assert_eq!(starstruck_rust_syscall_sleep_ticks(60_001), -EINVAL);
     }
 
     #[test]

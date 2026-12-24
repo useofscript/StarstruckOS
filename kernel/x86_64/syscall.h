@@ -26,6 +26,7 @@
 #define STARSTRUCK_X64_PROCESS_CONTROL_END 3U
 /* Add page_count zeroed RW/NX pages; returns the first one's address. */
 #define STARSTRUCK_X64_SYSCALL_MEMORY_GROW 12U
+#define STARSTRUCK_X64_SYSCALL_SLEEP 13U
 #define STARSTRUCK_X64_SYSCALL_MAX_WRITE 4096U
 
 /* Kernel object kinds held in handles, and the rights of a channel handle. */

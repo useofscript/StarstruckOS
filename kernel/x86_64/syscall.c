@@ -936,6 +936,43 @@ static int64_t syscall_memory_grow(
 }
 
 /*
+ * sleep (system call 13): the caller waits, without using the processor,
+ * until the timer count passes its deadline. A wake for any other reason
+ * puts it back to sleep. Returns 0, -EINVAL (over a minute), or -ENOSYS
+ * where there is no timer count or scheduler.
+ */
+static int64_t syscall_sleep(
+    struct starstruck_x64_syscall_context *context,
+    uint64_t milliseconds)
+{
+    struct starstruck_x64_kernel_objects *objects;
+    uint64_t now, deadline;
+    int64_t ticks;
+    int slept;
+
+    ticks = starstruck_rust_syscall_sleep_ticks(milliseconds);
+    if (ticks < 0)
+        return ticks;
+    objects = syscall_kernel_objects(context);
+    if (objects == NULL || objects->ticks == NULL || context->scheduler == NULL)
+        return -STARSTRUCK_SYSCALL_ENOSYS;
+    if (ticks == 0)
+        return 0;
+    now = *objects->ticks;
+    deadline = now + (uint64_t)ticks;
+    while (now < deadline) {
+        slept = starstruck_x64_scheduler_block_current_until(
+            context->scheduler, now, deadline);
+        if (slept == 0)
+            return -STARSTRUCK_SYSCALL_ENOSYS;
+        if (slept == STARSTRUCK_X64_SLEEP_DEADLINE)
+            break;
+        now = *objects->ticks;
+    }
+    return 0;
+}
+
+/*
  * process_control (system call 11): Fyxa WRAITH pauses, resumes or ends a
  * program by its process id. Only a handle to the service's end of the
  * kernel's WRAITH channel counts; only programs started with spawn can be
@@ -1044,6 +1081,9 @@ int starstruck_x64_syscall_dispatch(
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_MEMORY_GROW:
         result = syscall_memory_grow(context, process, frame->rdi);
+        break;
+    case STARSTRUCK_X64_SYSCALL_KIND_SLEEP:
+        result = syscall_sleep(context, frame->rdi);
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_PROCESS_CONTROL:
         result = syscall_process_control(context, process, frame->rdi,

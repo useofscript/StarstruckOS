@@ -1816,6 +1816,42 @@ static void test_memory_grow_up_to_the_limit(void)
     root_should_fail = 0;
 }
 
+static int sleep_woken_once;
+static int wake_sleeper_once(void)
+{
+    if (sleep_woken_once)
+        return 0;
+    sleep_woken_once = 1;
+    fake_ticks += 1U;
+    return 1;
+}
+
+static void test_sleep_waits_until_its_deadline(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    reset_fixture();
+    timed_block_calls = 0U;
+
+    /* No timer count: nothing to wait by. */
+    test_objects.ticks = NULL;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_SLEEP, 20U, 0U, 0U) == -38);
+    test_objects.ticks = &fake_ticks;
+    /* Over a minute is refused; 0 returns at once without sleeping. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_SLEEP, 60001U, 0U, 0U) == -22);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_SLEEP, 0U, 0U, 0U) == 0);
+    assert(timed_block_calls == 0U);
+    /* 25 ms is 3 ticks: one sleep to the deadline. */
+    fake_ticks = 1000U;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_SLEEP, 25U, 0U, 0U) == 0);
+    assert(timed_block_calls == 1U && fake_ticks == 1003U);
+    /* Woken early: it sleeps again until the same deadline. */
+    sleep_woken_once = 0;
+    timed_hook = wake_sleeper_once;
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_SLEEP, 1000U, 0U, 0U) == 0);
+    assert(timed_block_calls == 3U && fake_ticks == 1103U);
+    timed_hook = NULL;
+}
+
 int main(void)
 {
     test_successful_stdout_and_stderr();
@@ -1839,6 +1875,7 @@ int main(void)
     test_per_program_limits();
     test_memory_grow_up_to_the_limit();
     test_spawn_passes_limits_never_more_than_the_parent();
+    test_sleep_waits_until_its_deadline();
     test_process_wait_returns_the_childs_status();
     test_channel_receive_sleeps_until_a_message();
     test_process_kill_needs_the_kill_right();
