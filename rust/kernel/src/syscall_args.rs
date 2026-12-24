@@ -46,6 +46,10 @@ pub const SYSCALL_PROCESS_CONTROL: u64 = 11;
 pub const PROCESS_CONTROL_SUSPEND: u64 = 1;
 pub const PROCESS_CONTROL_RESUME: u64 = 2;
 pub const PROCESS_CONTROL_END: u64 = 3;
+/// `memory_grow(page_count)`: add zeroed, writable, not-executable pages to
+/// the caller's memory; returns the address of the first new page. Pages
+/// stay until the program ends.
+pub const SYSCALL_MEMORY_GROW: u64 = 12;
 
 /// Largest byte count one `write` call may copy.
 pub const MAX_WRITE: u64 = 4096;
@@ -106,6 +110,7 @@ pub enum SyscallKind {
     ProcessWait = 9,
     ProcessKill = 10,
     ProcessControl = 11,
+    MemoryGrow = 12,
     Unknown = u32::MAX,
 }
 
@@ -125,6 +130,7 @@ pub const fn decode(number: u64) -> SyscallKind {
         SYSCALL_PROCESS_WAIT => SyscallKind::ProcessWait,
         SYSCALL_PROCESS_KILL => SyscallKind::ProcessKill,
         SYSCALL_PROCESS_CONTROL => SyscallKind::ProcessControl,
+        SYSCALL_MEMORY_GROW => SyscallKind::MemoryGrow,
         _ => SyscallKind::Unknown,
     }
 }
@@ -337,7 +343,8 @@ pub const fn check_process_control(handle: u64, pid: u64, action: u64) -> Result
 /// C ABI: decode a syscall number. Returns 0 (exit), 1 (write), 2 (yield),
 /// 3 (close), 4 (duplicate), 5 (channel_create), 6 (channel_send),
 /// 7 (channel_receive), 8 (spawn), 9 (process_wait), 10 (process_kill),
-/// 11 (process_control), or `0xFFFF_FFFF` for an unknown number.
+/// 11 (process_control), 12 (memory_grow), or `0xFFFF_FFFF` for an unknown
+/// number.
 #[unsafe(no_mangle)]
 pub extern "C" fn starstruck_rust_syscall_decode(number: u64) -> u32 {
     decode(number) as u32
@@ -515,8 +522,9 @@ mod tests {
         assert_eq!(decode(9), SyscallKind::ProcessWait);
         assert_eq!(decode(10), SyscallKind::ProcessKill);
         assert_eq!(decode(11), SyscallKind::ProcessControl);
+        assert_eq!(decode(12), SyscallKind::MemoryGrow);
         for number in [
-            12,
+            13,
             (1 << 32) | 5,
             0x80,
             (1 << 32) | 3,
@@ -544,7 +552,8 @@ mod tests {
         assert_eq!(starstruck_rust_syscall_decode(9), 9);
         assert_eq!(starstruck_rust_syscall_decode(10), 10);
         assert_eq!(starstruck_rust_syscall_decode(11), 11);
-        assert_eq!(starstruck_rust_syscall_decode(12), u32::MAX);
+        assert_eq!(starstruck_rust_syscall_decode(12), 12);
+        assert_eq!(starstruck_rust_syscall_decode(13), u32::MAX);
     }
 
     #[test]

@@ -32,6 +32,7 @@ Initial calls:
 | 9 | `process_wait` | process handle in RDI, address of a u64 in RSI | 0 (exit status stored; the caller sleeps until the child has ended), `-EAGAIN` only if the kernel could not put the caller to sleep, or negative errno |
 | 10 | `process_kill` | process handle (with the `KILL` right) in RDI | 0 (the child has ended, or had already), `-EACCES` (no kill right), `-EINVAL` (not a process handle, or the caller itself), or negative errno |
 | 11 | `process_control` | Fyxa WRAITH only: the service's end of the kernel's WRAITH channel in RDI, process id in RSI, action in RDX (1 pause, 2 resume, 3 end) | 0, `-EACCES` (not WRAITH's channel), `-ESRCH` (not a live program started with `spawn`), `-EINVAL` (bad id or action, or WRAITH itself), or negative errno (see `wraith-hooks.md`) |
+| 12 | `memory_grow` | page count in RDI (1..64) | Address of the first new page (zeroed, read/write, not executable), `-EINVAL` (0 pages), `-ENOMEM` (past the program's 64-page limit, or out of memory; nothing added; see `program-limits.md`) |
 
 `close` and `duplicate` work on the caller's handle table; see
 `handles.md` for their errors and how each handle holds one object

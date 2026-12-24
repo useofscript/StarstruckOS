@@ -418,7 +418,27 @@ int starstruck_address_space_unbind_execution(struct starstruck_address_space *s
     return 1;
 }
 
+static int allocate_mapping(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint64_t *physical_address_out);
+
 int starstruck_address_space_allocate_user_page(
+    struct starstruck_address_space *space,
+    uint64_t virtual_address,
+    uint64_t *physical_address_out)
+{
+    if (physical_address_out == NULL)
+        return 0;
+    *physical_address_out = 0U;
+    if (!starstruck_address_space_validate(space) ||
+        space->execution_bindings != 0U)
+        return 0;
+    return allocate_mapping(space, virtual_address, physical_address_out);
+}
+
+/* The body of allocate_user_page without the execution-binding check. */
+static int allocate_mapping(
     struct starstruck_address_space *space,
     uint64_t virtual_address,
     uint64_t *physical_address_out)
@@ -431,7 +451,6 @@ int starstruck_address_space_allocate_user_page(
     *physical_address_out = 0U;
 
     if (!starstruck_address_space_validate(space) ||
-        space->execution_bindings != 0U ||
         !valid_user_page_address(virtual_address) ||
         space->mapping_count >= STARSTRUCK_ADDRESS_SPACE_MAX_MAPPINGS)
         return 0;
@@ -491,6 +510,71 @@ int starstruck_address_space_allocate_user_page(
     space->mappings[index].user_mapped = 1U;
     *physical_address_out = physical;
     return 1;
+}
+
+static int heap_page(uint64_t virtual_address)
+{
+    return virtual_address >= STARSTRUCK_ADDRESS_SPACE_HEAP_BASE &&
+        virtual_address < STARSTRUCK_ADDRESS_SPACE_HEAP_BASE +
+            (uint64_t)STARSTRUCK_ADDRESS_SPACE_HEAP_WINDOW_PAGES *
+                STARSTRUCK_VMM_PAGE_SIZE;
+}
+
+uint32_t starstruck_address_space_heap_pages(
+    const struct starstruck_address_space *space)
+{
+    uint32_t count = 0U;
+    size_t i;
+
+    if (!starstruck_address_space_validate(space))
+        return 0U;
+    for (i = 0U; i < space->mapping_count; ++i) {
+        if (heap_page(mapping_va(&space->mappings[i])))
+            ++count;
+    }
+    return count;
+}
+
+uint64_t starstruck_address_space_grow_heap(
+    struct starstruck_address_space *space,
+    uint32_t page_count)
+{
+    uint64_t first, physical = 0U;
+    uint32_t held, added;
+
+    if (!starstruck_address_space_validate(space) || page_count == 0U)
+        return 0U;
+    held = starstruck_address_space_heap_pages(space);
+    if (page_count > STARSTRUCK_ADDRESS_SPACE_HEAP_WINDOW_PAGES - held ||
+        page_count > STARSTRUCK_ADDRESS_SPACE_MAX_MAPPINGS - space->mapping_count)
+        return 0U;
+    first = STARSTRUCK_ADDRESS_SPACE_HEAP_BASE +
+        (uint64_t)held * STARSTRUCK_VMM_PAGE_SIZE;
+    /*
+     * New pages in an empty part of the window only: nothing the running
+     * program uses changes, so this is allowed while it is bound to
+     * execution (unlike allocate_user_page). Non-present entries are never
+     * cached, so no TLB flush is needed.
+     */
+    for (added = 0U; added < page_count; ++added) {
+        if (!allocate_mapping(space,
+                first + (uint64_t)added * STARSTRUCK_VMM_PAGE_SIZE, &physical))
+            break;
+    }
+    if (added == page_count)
+        return first;
+    /* All or nothing: take back this call's pages; the program never saw them. */
+    while (added > 0U) {
+        uint64_t address = first + (uint64_t)(--added) * STARSTRUCK_VMM_PAGE_SIZE;
+        size_t i;
+        for (i = 0U; i < space->mapping_count; ++i) {
+            if (mapping_va(&space->mappings[i]) == address) {
+                (void)cleanup_mapping(space, i);
+                break;
+            }
+        }
+    }
+    return 0U;
 }
 
 int starstruck_address_space_unmap_user_page(

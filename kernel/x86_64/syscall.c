@@ -863,6 +863,38 @@ static int64_t syscall_process_kill(
 }
 
 /*
+ * memory_grow (system call 12): add zeroed, writable, not-executable pages
+ * to the caller's memory, up to its limit (program_limits.h). Returns the
+ * first new page's address. Pages stay until the program ends.
+ */
+static int64_t syscall_memory_grow(
+    struct starstruck_x64_syscall_context *context,
+    struct starstruck_x64_user_process *process,
+    uint64_t page_count)
+{
+    struct starstruck_x64_kernel_root_section root;
+    struct starstruck_address_space *space;
+    uint64_t address;
+    int64_t checked;
+
+    space = starstruck_x64_user_process_address_space(process);
+    if (space == NULL || context->scheduler == NULL)
+        return -STARSTRUCK_SYSCALL_ENOSYS;
+    checked = starstruck_rust_program_limit_memory_grow(
+        starstruck_address_space_heap_pages(space), page_count);
+    if (checked != 0)
+        return checked;
+    /* Page tables and new pages are written through the kernel's root. */
+    if (!starstruck_x64_scheduler_enter_kernel_root(context->scheduler, &root))
+        return -STARSTRUCK_SYSCALL_ENOMEM;
+    address = starstruck_address_space_grow_heap(space, (uint32_t)page_count);
+    starstruck_x64_scheduler_leave_kernel_root(context->scheduler, &root);
+    if (address == 0U)
+        return -STARSTRUCK_SYSCALL_ENOMEM;
+    return (int64_t)address;
+}
+
+/*
  * process_control (system call 11): Fyxa WRAITH pauses, resumes or ends a
  * program by its process id. Only a handle to the service's end of the
  * kernel's WRAITH channel counts; only programs started with spawn can be
@@ -968,6 +1000,9 @@ int starstruck_x64_syscall_dispatch(
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_PROCESS_KILL:
         result = syscall_process_kill(context, process, frame->rdi);
+        break;
+    case STARSTRUCK_X64_SYSCALL_KIND_MEMORY_GROW:
+        result = syscall_memory_grow(context, process, frame->rdi);
         break;
     case STARSTRUCK_X64_SYSCALL_KIND_PROCESS_CONTROL:
         result = syscall_process_control(context, process, frame->rdi,

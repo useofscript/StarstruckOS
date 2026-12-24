@@ -269,9 +269,13 @@ starstruck_spawn_parent_end:
 /*
  * The first program the kernel starts after startup, to run beside the
  * desktop (kernel.c, start_after_boot_program). A tiny static ELF like the
- * spawn image above: it yields 8 times and exits with 0x5A.
+ * spawn image above: it asks for 2 extra memory pages and checks them and
+ * the memory limit, yields 8 times and exits with 0x5A (0xE9 on a failed
+ * check).
  */
 .set FIRST_PROGRAM_BASE, 0x700000400000
+/* STARSTRUCK_ADDRESS_SPACE_HEAP_BASE (address_space.h). */
+.set FIRST_PROGRAM_HEAP, 0x700010000000
 
 .section .rodata
 .balign 16
@@ -303,6 +307,31 @@ starstruck_first_program_image_start:
     .quad .Lfirst_end - .Lfirst_elf     /* p_memsz */
     .quad 0x1000                /* p_align */
 .Lfirst_code:
+    /*
+     * memory_grow(2) (system call 12): two zeroed, writable pages at the
+     * start of the heap window; the second one keeps what is written.
+     */
+    movl $12, %eax
+    movl $2, %edi
+    int $0x80
+    movabsq $FIRST_PROGRAM_HEAP, %rcx
+    cmpq %rcx, %rax
+    jne .Lfirst_failed
+    movq %rax, %r13
+    cmpq $0, 0(%r13)
+    jne .Lfirst_failed
+    cmpq $0, 4096(%r13)
+    jne .Lfirst_failed
+    movabsq $0x1122334455667788, %rdx
+    movq %rdx, 4096(%r13)
+    cmpq 4096(%r13), %rdx
+    jne .Lfirst_failed
+    /* 63 more would pass the limit of 64: -ENOMEM (-12). */
+    movl $12, %eax
+    movl $63, %edi
+    int $0x80
+    cmpq $-12, %rax
+    jne .Lfirst_failed
     movl $8, %r12d
 .Lfirst_loop:
     movl $2, %eax
@@ -311,6 +340,11 @@ starstruck_first_program_image_start:
     jnz .Lfirst_loop
     movl $0, %eax
     movl $0x5A, %edi
+    int $0x80
+    ud2
+.Lfirst_failed:
+    movl $0, %eax
+    movl $0xE9, %edi
     int $0x80
     ud2
 .Lfirst_end:
