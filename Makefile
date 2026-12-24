@@ -418,7 +418,7 @@ UEFI_LOADER_OBJS := $(BUILD)/uefi-main.o $(BUILD)/uefi-config.o $(BUILD)/uefi-el
 # USB stick with Secure Boot on. Needs sbsign (sbsigntool).
 .PHONY: test-live-secure-boot
 LIVE_SB_TEST := $(BUILD)/live-secure-boot-test
-test-live-secure-boot: $(BOOT_SIGN_TOOL) $(UEFI_LOADER_OBJS) $(BUILD)/uefi-test-kernel.elf
+test-live-secure-boot: $(BOOT_SIGN_TOOL) $(UEFI_LOADER_OBJS) $(BUILD)/uefi-kernel.elf
 	rm -rf $(LIVE_SB_TEST)
 	mkdir -p $(LIVE_SB_TEST)
 	$(BOOT_SIGN_TOOL) keygen $(LIVE_SB_TEST)/release.key $(LIVE_SB_TEST)/release.pub
@@ -432,7 +432,7 @@ test-live-secure-boot: $(BOOT_SIGN_TOOL) $(UEFI_LOADER_OBJS) $(BUILD)/uefi-test-
 	$(OBJCOPY) -j .text -j .sdata -j .data -j .dynamic -j .dynsym \
 		-j .rel -j .rela -j .reloc --target=efi-app-x86_64 \
 		$(LIVE_SB_TEST)/starstruck-uefi.so $(LIVE_SB_TEST)/BOOTX64.EFI
-	scripts/test-live-secure-boot.sh $(BOOT_SIGN_TOOL) $(LIVE_SB_TEST) $(BUILD)/uefi-test-kernel.elf
+	scripts/test-live-secure-boot.sh $(BOOT_SIGN_TOOL) $(LIVE_SB_TEST) $(BUILD)/uefi-kernel.elf
 
 $(BUILD)/starstruck-uefi.so: $(UEFI_LOADER_OBJS) $(BUILD)/uefi-trusted-keys.o
 	$(LD) -nostdlib -znocombreloc -T $(UEFI_LDS) -shared -Bsymbolic \
