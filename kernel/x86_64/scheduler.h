@@ -37,6 +37,13 @@ struct starstruck_x64_scheduler_task {
     uint8_t suspended;
     /* Timer ticks that found this program running (its processor time). */
     uint64_t cpu_ticks;
+    /*
+     * Processor-time budget: ticks it may run per window (0: no budget),
+     * ticks used in this window, and whether it waits for the next one.
+     */
+    uint32_t cpu_share;
+    uint32_t window_ticks;
+    uint8_t throttled;
     uint8_t exit_status_valid;
     uint8_t occupied;
 };
@@ -55,6 +62,13 @@ struct starstruck_x64_scheduler {
     uint64_t slice_task_id;
     uint64_t preemptions;
     uint32_t slice_ticks;
+    /*
+     * Processor-time budgets: the window length in ticks (100: one second),
+     * when this window started, and how often a program hit its budget.
+     */
+    uint32_t cpu_window_length;
+    uint64_t cpu_window_start;
+    uint64_t throttles;
     uint8_t tss_configured;
     uint8_t cr3_switching_enabled;
     uint8_t initialized;
@@ -182,6 +196,25 @@ int starstruck_x64_scheduler_block_current(
  * running in user mode (docs/architecture/service-manager.md, step 1).
  * Returns 1 with *ticks_out set, 0 for an unknown task.
  */
+/*
+ * Processor-time budgets (docs/architecture/service-manager.md, step 2). A
+ * user program with a share of N runs at most N timer ticks per window; at
+ * the Nth it is paused ("throttled") until the window ends, then carries on
+ * where it was. Share 0 means no budget. The bootstrap loop calls
+ * roll_cpu_window() with the tick count; it starts a new window once the
+ * last one is cpu_window_length ticks old and lets every throttled program
+ * run again. Returns how many throttled programs it let run again (0 also
+ * when the window is not over yet).
+ */
+#define STARSTRUCK_X64_CPU_WINDOW_TICKS 100U
+int starstruck_x64_scheduler_set_cpu_share(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id,
+    uint32_t share);
+int starstruck_x64_scheduler_roll_cpu_window(
+    struct starstruck_x64_scheduler *scheduler,
+    uint64_t now_tick);
+
 int starstruck_x64_scheduler_cpu_ticks(
     const struct starstruck_x64_scheduler *scheduler,
     uint64_t task_id,

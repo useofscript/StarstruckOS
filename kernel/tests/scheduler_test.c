@@ -725,6 +725,43 @@ static void run_scheduler_test(void *unused)
                 STARSTRUCK_TASK_READY);
             assert(starstruck_x64_scheduler_resume_user_process(
                 &scheduler, paused_task_id));
+
+            /*
+             * Processor-time budget: a share up to the window length; one
+             * over its budget waits (never picked) until a new window.
+             */
+            {
+                struct starstruck_x64_scheduler_task *budgeted = NULL;
+                for (size_t i = 0U; i < STARSTRUCK_X64_SCHEDULER_MAX_TASKS; ++i)
+                    if (scheduler.tasks[i].occupied != 0U &&
+                        scheduler.tasks[i].id == paused_task_id)
+                        budgeted = &scheduler.tasks[i];
+                assert(budgeted != NULL);
+                assert(scheduler.cpu_window_length == STARSTRUCK_X64_CPU_WINDOW_TICKS);
+                assert(!starstruck_x64_scheduler_set_cpu_share(
+                    &scheduler, paused_task_id, STARSTRUCK_X64_CPU_WINDOW_TICKS + 1U));
+                assert(!starstruck_x64_scheduler_set_cpu_share(
+                    &scheduler, paused_task_id + 100U, 5U));
+                assert(starstruck_x64_scheduler_set_cpu_share(
+                    &scheduler, paused_task_id, 5U));
+                assert(budgeted->cpu_share == 5U);
+                /* As if the timer found it at its share. */
+                budgeted->window_ticks = 5U;
+                budgeted->throttled = 1U;
+                assert(!starstruck_x64_scheduler_run(&scheduler));
+                scheduler.cpu_window_start = 1000U;
+                assert(starstruck_x64_scheduler_roll_cpu_window(&scheduler, 1099U) == 0);
+                assert(budgeted->throttled == 1U);
+                assert(starstruck_x64_scheduler_roll_cpu_window(&scheduler, 1100U) == 1);
+                assert(budgeted->throttled == 0U && budgeted->window_ticks == 0U);
+                assert(scheduler.cpu_window_start == 1100U);
+                /* Nothing over budget: a new window releases nobody. */
+                assert(starstruck_x64_scheduler_roll_cpu_window(&scheduler, 1300U) == 0);
+                assert(starstruck_x64_scheduler_set_cpu_share(
+                    &scheduler, paused_task_id, 0U));
+                scheduler.cpu_window_start = 0U;
+            }
+
             assert(starstruck_x64_scheduler_suspend_user_process(
                 &scheduler, paused_task_id));
             /* A paused program can still be ended; then it cannot be paused. */

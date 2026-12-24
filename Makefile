@@ -1471,6 +1471,7 @@ test-uefi: uefi-app $(BUILD)/uefi-test-kernel.elf
 	@grep -q "STARSTRUCKOS: spawn with handles smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing spawn with handles marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: spawn system call smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing spawn system call marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: timer preemption smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing timer preemption marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
+	@grep -q "STARSTRUCKOS: processor-time budget smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing processor-time budget marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: WRAITH launch check smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing WRAITH launch check marker"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: first program after startup ended with status 90" $(BUILD)/uefi-debug.log || { echo "The first program after startup did not run to its end beside the desktop"; cat $(BUILD)/uefi-debug.log; exit 1; }
 	@grep -q "STARSTRUCKOS: ring-3 user page-fault containment smoke passed" $(BUILD)/uefi-debug.log || { echo "Missing user page-fault containment marker"; cat $(BUILD)/uefi-debug.log; exit 1; }

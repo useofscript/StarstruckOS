@@ -5738,7 +5738,14 @@ static void run_user_xstate_smoke(void)
  * after the timer pauses the spinner. Both share one address space here only to share the
  * page; the timer pauses programs in separate spaces the same way.
  */
-static void run_user_preemption_smoke(void)
+/*
+ * Two programs share a page: the spinner never yields and loops until the
+ * setter writes it. With spinner_share 0 the timer must pause the spinner
+ * (timer preemption). With a share, the spinner hits its processor-time
+ * budget at once and waits for the next window, which this test shortens to
+ * 3 ticks (docs/architecture/service-manager.md, step 2).
+ */
+static void run_preempt_programs(uint32_t spinner_share)
 {
     struct starstruck_x64_user_process *spinner = &starstruck_user_xstate_a_process;
     struct starstruck_x64_user_process *setter = &starstruck_user_xstate_b_process;
@@ -5746,6 +5753,7 @@ static void run_user_preemption_smoke(void)
     uint64_t setter_stack = 0U, shared = 0U;
     uint64_t spinner_status = UINT64_MAX, setter_status = UINT64_MAX;
     uint64_t preemptions_before = starstruck_scheduler_state.preemptions;
+    uint64_t throttles_before = starstruck_scheduler_state.throttles;
     uint64_t spinner_ticks = 0U;
     unsigned int runs = 0U;
     size_t spinner_size = (size_t)(
@@ -5808,6 +5816,13 @@ static void run_user_preemption_smoke(void)
         setter_stack == 0U || shared == 0U)
         kernel_panic("timer preemption smoke pages lack physical backing");
 
+    if (spinner_share != 0U) {
+        starstruck_scheduler_state.cpu_window_length = 3U;
+        starstruck_scheduler_state.cpu_window_start = starstruck_timer_ticks;
+        if (!starstruck_x64_scheduler_set_cpu_share(&starstruck_scheduler_state,
+                starstruck_user_xstate_a_task_id, spinner_share))
+            kernel_panic("unable to give the spinner a processor-time budget");
+    }
     starstruck_preempt_smoke_ticks = 0U;
     starstruck_preempt_smoke_active = 1U;
     starstruck_preemption_enabled = 1U;
@@ -5820,10 +5835,18 @@ static void run_user_preemption_smoke(void)
            !starstruck_x64_scheduler_get_exit_status(
                &starstruck_scheduler_state, starstruck_user_xstate_b_task_id,
                &setter_status)) {
-        if (++runs > 400U ||
-            !starstruck_x64_scheduler_run(&starstruck_scheduler_state))
+        if (++runs > 400U)
             kernel_panic("timer preemption smoke did not finish");
+        (void)starstruck_x64_scheduler_roll_cpu_window(
+            &starstruck_scheduler_state, starstruck_timer_ticks);
+        if (!starstruck_x64_scheduler_run(&starstruck_scheduler_state)) {
+            /* Only a program waiting for its next budget window. */
+            if (spinner_share == 0U)
+                kernel_panic("timer preemption smoke did not finish");
+            __asm__ __volatile__("sti; hlt; cli" : : : "memory");
+        }
     }
+    starstruck_scheduler_state.cpu_window_length = STARSTRUCK_X64_CPU_WINDOW_TICKS;
     __asm__ __volatile__("cli" : : : "memory");
     starstruck_pic_set_masks(0xFFU, 0xFFU);
     starstruck_preempt_smoke_active = 0U;
@@ -5833,8 +5856,12 @@ static void run_user_preemption_smoke(void)
             starstruck_user_xstate_a_task_id, &spinner_ticks))
         spinner_ticks = 0U;
     if (spinner_status != 0xA7U || setter_status != 0xB7U ||
-        spinner_ticks < STARSTRUCK_X64_SCHEDULER_SLICE_TICKS ||
-        starstruck_scheduler_state.preemptions == preemptions_before ||
+        (spinner_share == 0U &&
+         (spinner_ticks < STARSTRUCK_X64_SCHEDULER_SLICE_TICKS ||
+          starstruck_scheduler_state.preemptions == preemptions_before)) ||
+        (spinner_share != 0U &&
+         (spinner_ticks < spinner_share ||
+          starstruck_scheduler_state.throttles == throttles_before)) ||
         starstruck_scheduler_state.current != NULL ||
         starstruck_scheduler_state.active_cr3 !=
             starstruck_virtual_memory.root_physical_address ||
@@ -5863,14 +5890,35 @@ static void run_user_preemption_smoke(void)
         debug_write_u64(spinner_ticks);
         debug_write(", pauses ");
         debug_write_u64(starstruck_scheduler_state.preemptions - preemptions_before);
+        debug_write(", budget stops ");
+        debug_write_u64(starstruck_scheduler_state.throttles - throttles_before);
         debug_write("\r\n");
-        kernel_panic("timer preemption smoke failed");
+        kernel_panic(spinner_share == 0U ? "timer preemption smoke failed"
+                                         : "processor-time budget smoke failed");
     }
 
-    debug_write("STARSTRUCKOS: timer preemption smoke passed: a program that never yields was paused ");
-    debug_write_u64(starstruck_scheduler_state.preemptions - preemptions_before);
-    debug_write(" time(s)\r\n");
+    if (spinner_share == 0U) {
+        debug_write("STARSTRUCKOS: timer preemption smoke passed: a program that never yields was paused ");
+        debug_write_u64(starstruck_scheduler_state.preemptions - preemptions_before);
+        debug_write(" time(s)\r\n");
+    } else {
+        debug_write("STARSTRUCKOS: processor-time budget smoke passed: a program over its share waited ");
+        debug_write_u64(starstruck_scheduler_state.throttles - throttles_before);
+        debug_write(" time(s) for its next window\r\n");
+    }
 }
+
+static void run_user_preemption_smoke(void)
+{
+    run_preempt_programs(0U);
+}
+
+static void run_cpu_budget_smoke(void)
+{
+    run_preempt_programs(1U);
+}
+
+
 
 /* The stand-in WRAITH service's code and stack (wraith launch smoke). */
 #define STARSTRUCK_WRAITH_SMOKE_SERVICE_PAGE \
@@ -6421,6 +6469,7 @@ static __attribute__((noreturn)) void start_desktop_session(
     run_user_irq_return_smoke();
     run_user_xstate_smoke();
     run_user_preemption_smoke();
+    run_cpu_budget_smoke();
     run_wraith_launch_smoke();
     }
     /* The timer pauses programs from here on (the preemption smoke also turned it on). */
@@ -6501,6 +6550,10 @@ static __attribute__((noreturn)) void start_desktop_session(
         /* Timed sleeps end here; the timer brings the loop back every tick. */
         woken = starstruck_x64_scheduler_wake_expired(
             &starstruck_scheduler_state, starstruck_timer_ticks) != 0U;
+        /* A new processor-time window lets programs over budget run again. */
+        if (starstruck_x64_scheduler_roll_cpu_window(
+                &starstruck_scheduler_state, starstruck_timer_ticks))
+            woken = 1;
         input = desktop_input_pending();
         programs = starstruck_x64_spawn_live_children(
             &starstruck_spawner_state) != 0U;
