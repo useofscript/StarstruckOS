@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <string.h>
 #include <stdint.h>
 
 #include "address_space.h"
@@ -454,6 +455,73 @@ static void test_pin_user_pages(void)
     assert(starstruck_pmm_validate(&pmm));
 }
 
+/* Extra memory for a running program: allowed while bound, all or nothing. */
+static void test_grow_heap_while_bound(void)
+{
+    struct starstruck_address_space space = {0};
+    const uint64_t code_va = STARSTRUCK_ADDRESS_SPACE_USER_BASE;
+    const uint64_t heap = STARSTRUCK_ADDRESS_SPACE_HEAP_BASE;
+    uint64_t code_page = 0U, other = 0U;
+    uint64_t free_before = pmm.free_pages;
+    uint8_t bytes[16], back[16];
+    size_t i;
+
+    assert(starstruck_address_space_create(&space, &kernel_vmm, &pmm, 16U));
+    assert(starstruck_address_space_allocate_user_page(&space, code_va, &code_page));
+    assert(starstruck_address_space_heap_pages(&space) == 0U);
+    assert(starstruck_address_space_bind_execution(&space));
+    /* Ordinary mapping changes stay frozen while bound... */
+    assert(!starstruck_address_space_allocate_user_page(
+        &space, code_va + STARSTRUCK_VMM_PAGE_SIZE, &other));
+    /* ...but the heap can grow. */
+    assert(starstruck_address_space_grow_heap(&space, 0U) == 0U);
+    assert(starstruck_address_space_grow_heap(&space, 2U) == heap);
+    assert(starstruck_address_space_heap_pages(&space) == 2U);
+    assert(starstruck_address_space_grow_heap(&space, 1U) ==
+        heap + 2U * STARSTRUCK_VMM_PAGE_SIZE);
+    assert(starstruck_address_space_heap_pages(&space) == 3U);
+    /* New pages are zeroed and writable. */
+    assert(starstruck_address_space_copy_from_user(&space, back,
+        heap + STARSTRUCK_VMM_PAGE_SIZE, sizeof(back)));
+    for (i = 0U; i < sizeof(back); ++i) {
+        assert(back[i] == 0U);
+        bytes[i] = (uint8_t)(0xA0U + i);
+    }
+    assert(starstruck_address_space_copy_to_user(&space,
+        heap + 2U * STARSTRUCK_VMM_PAGE_SIZE, bytes, sizeof(bytes)));
+    assert(starstruck_address_space_copy_from_user(&space, back,
+        heap + 2U * STARSTRUCK_VMM_PAGE_SIZE, sizeof(back)));
+    assert(memcmp(bytes, back, sizeof(bytes)) == 0);
+    /* Past the 256-page window: refused and nothing added. */
+    {
+        uint64_t free_now = pmm.free_pages;
+        assert(starstruck_address_space_grow_heap(&space,
+            STARSTRUCK_ADDRESS_SPACE_HEAP_WINDOW_PAGES - 2U) == 0U);
+        assert(starstruck_address_space_heap_pages(&space) == 3U);
+        assert(pmm.free_pages == free_now);
+    }
+    /*
+     * Memory that runs out midway (this test has 128 physical pages): the
+     * pages this call added go back, and the earlier ones stay.
+     */
+    {
+        uint64_t free_now = pmm.free_pages;
+        uint32_t mapped_now = (uint32_t)space.mapping_count;
+        assert(free_now < 200U);
+        assert(starstruck_address_space_grow_heap(&space, 200U) == 0U);
+        assert(starstruck_address_space_heap_pages(&space) == 3U);
+        assert(pmm.free_pages == free_now);
+        assert(space.mapping_count == mapped_now);
+        assert(starstruck_address_space_copy_from_user(&space, back,
+            heap + 2U * STARSTRUCK_VMM_PAGE_SIZE, sizeof(back)));
+        assert(memcmp(bytes, back, sizeof(bytes)) == 0);
+    }
+    assert(starstruck_address_space_unbind_execution(&space));
+    assert(starstruck_address_space_destroy(&space));
+    assert(pmm.free_pages == free_before);
+    assert(starstruck_pmm_validate(&pmm));
+}
+
 int main(void)
 {
     initialize_memory();
@@ -462,5 +530,6 @@ int main(void)
     test_page_table_pool_exhaustion_rolls_back_user_frame();
     test_wx_sealing_and_read_only_copy();
     test_pin_user_pages();
+    test_grow_heap_while_bound();
     return 0;
 }

@@ -111,6 +111,50 @@ static unsigned suspend_calls, resume_calls, direct_kill_calls;
 static int control_should_fail;
 static uint64_t controlled_task, direct_kill_status;
 
+/* memory_grow: the heap the program has, what the kernel adds, root pairing. */
+static uint32_t heap_now;
+static uint64_t grow_answer;
+static uint32_t grow_asked;
+static unsigned root_enters, root_leaves;
+static int root_should_fail;
+
+uint32_t starstruck_address_space_heap_pages(
+    const struct starstruck_address_space *space)
+{
+    assert(space == &test_space);
+    return heap_now;
+}
+
+uint64_t starstruck_address_space_grow_heap(
+    struct starstruck_address_space *space, uint32_t page_count)
+{
+    assert(space == &test_space && root_enters == root_leaves + 1U);
+    grow_asked = page_count;
+    if (grow_answer != 0U)
+        heap_now += page_count;
+    return grow_answer;
+}
+
+int starstruck_x64_scheduler_enter_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    assert(scheduler == &test_scheduler && section != NULL);
+    if (root_should_fail)
+        return 0;
+    ++root_enters;
+    section->active = 1U;
+    return 1;
+}
+
+void starstruck_x64_scheduler_leave_kernel_root(
+    struct starstruck_x64_scheduler *scheduler,
+    struct starstruck_x64_kernel_root_section *section)
+{
+    assert(scheduler == &test_scheduler && section->active == 1U);
+    ++root_leaves;
+}
+
 /* Children the calling program has running, for its limit of 2. */
 static uint32_t children_now;
 
@@ -453,6 +497,11 @@ static void reset_fixture(void)
     timed_block_calls = 0U;
     timed_hook = NULL;
     children_now = 0U;
+    heap_now = 0U;
+    grow_answer = 0U;
+    grow_asked = 0U;
+    root_enters = root_leaves = 0U;
+    root_should_fail = 0;
     memset(test_objects.channel_waiters, 0, sizeof(test_objects.channel_waiters));
     last_process_object = 0U;
     wait_result = 0;
@@ -1598,6 +1647,48 @@ static void test_per_program_limits(void)
     children_now = 0U;
 }
 
+static int64_t dispatch_grow(struct starstruck_x64_syscall_context *context,
+    uint64_t pages)
+{
+    return dispatch_three(context, STARSTRUCK_X64_SYSCALL_MEMORY_GROW,
+        pages, 0U, 0U);
+}
+
+static void test_memory_grow_up_to_the_limit(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    const uint64_t heap = STARSTRUCK_ADDRESS_SPACE_HEAP_BASE;
+    reset_fixture();
+
+    /* 0 pages and more than the limit are refused before anything else. */
+    assert(dispatch_grow(&context, 0U) == -22);
+    assert(dispatch_grow(&context, 65U) == -12);
+    assert(dispatch_grow(&context, UINT64_MAX) == -12);
+    assert(root_enters == 0U);
+
+    /* Granted: the first new page's address, inside the kernel's root. */
+    grow_answer = heap;
+    assert(dispatch_grow(&context, 2U) == (int64_t)heap);
+    assert(grow_asked == 2U && root_enters == 1U && root_leaves == 1U);
+    /* The limit counts what the program has: 2 + 62 fits, then no more. */
+    grow_answer = heap + 2U * 4096U;
+    assert(dispatch_grow(&context, 62U) == (int64_t)(heap + 2U * 4096U));
+    assert(heap_now == 64U);
+    assert(dispatch_grow(&context, 1U) == -12);
+    assert(root_enters == 2U);
+
+    /* Out of memory, or no way into the kernel's root: -ENOMEM. */
+    heap_now = 0U;
+    grow_answer = 0U;
+    assert(dispatch_grow(&context, 1U) == -12);
+    assert(root_enters == 3U && root_leaves == 3U);
+    root_should_fail = 1;
+    grow_answer = heap;
+    assert(dispatch_grow(&context, 1U) == -12);
+    assert(root_enters == 3U && heap_now == 0U);
+    root_should_fail = 0;
+}
+
 int main(void)
 {
     test_successful_stdout_and_stderr();
@@ -1619,6 +1710,7 @@ int main(void)
     test_spawn_asks_wraith_first();
     test_process_control_is_for_wraith_only();
     test_per_program_limits();
+    test_memory_grow_up_to_the_limit();
     test_process_wait_returns_the_childs_status();
     test_channel_receive_sleeps_until_a_message();
     test_process_kill_needs_the_kill_right();

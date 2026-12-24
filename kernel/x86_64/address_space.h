@@ -9,6 +9,13 @@
 #define STARSTRUCK_ADDRESS_SPACE_USER_BASE  0x0000700000000000ULL
 #define STARSTRUCK_ADDRESS_SPACE_USER_LIMIT 0x0000800000000000ULL
 #define STARSTRUCK_ADDRESS_SPACE_MAX_MAPPINGS 256U
+/*
+ * Where a program's extra memory goes (memory_grow): a window of 256 pages
+ * (1 MiB), 256 MiB into the user range, away from program images and
+ * stacks. The per-program limit (program_limits.h) is smaller.
+ */
+#define STARSTRUCK_ADDRESS_SPACE_HEAP_BASE (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x10000000ULL)
+#define STARSTRUCK_ADDRESS_SPACE_HEAP_WINDOW_PAGES 256U
 
 /*
  * One record per mapped user page, kept at 16 bytes (it was 32). The user
@@ -124,6 +131,20 @@ int starstruck_address_space_allocate_user_page(
     struct starstruck_address_space *space,
     uint64_t virtual_address,
     uint64_t *physical_address_out);
+
+/* Pages mapped in the heap window. */
+uint32_t starstruck_address_space_heap_pages(
+    const struct starstruck_address_space *space);
+
+/*
+ * Add page_count zeroed user RW/NX pages right after the heap window's
+ * mapped pages and return the first one's address, or 0 (nothing added).
+ * Allowed while a process is bound to execution: it only adds pages in an
+ * empty part of the window. Pages go back when the space is destroyed.
+ */
+uint64_t starstruck_address_space_grow_heap(
+    struct starstruck_address_space *space,
+    uint32_t page_count);
 
 /* Removes the user mapping and its supervisor identity mapping, then frees the frame. */
 int starstruck_address_space_unmap_user_page(
