@@ -186,6 +186,14 @@ impl HandleTable {
         closed
     }
 
+    /// Number of open handles of one kind.
+    pub fn count_kind(&self, kind: u8) -> u32 {
+        self.entries
+            .iter()
+            .filter(|entry| entry.kind == kind && kind != 0)
+            .count() as u32
+    }
+
     /// Check the table's own invariants.
     pub fn validate(&self) -> bool {
         let mut open = 0u32;
@@ -447,6 +455,25 @@ pub unsafe extern "C" fn starstruck_rust_handle_table_validate(table: *const Han
     }
 }
 
+/// Returns the number of open handles of `kind` (0 for kind 0), or a
+/// negative error if the table is null, misaligned or fails its invariants.
+///
+/// # Safety
+/// A non-null `table` must be readable and aligned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_handle_count_kind(
+    table: *const HandleTable,
+    kind: u32,
+) -> i32 {
+    match unsafe { table_ref(table) } {
+        Some(table) if table.validate() => match u8::try_from(kind) {
+            Ok(kind) => table.count_kind(kind) as i32,
+            Err(_) => 0,
+        },
+        _ => HANDLE_EINVAL,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,6 +483,32 @@ mod tests {
     const READ: u8 = 1;
     const WRITE: u8 = 2;
     const DUPLICATE: u8 = 4;
+
+    #[test]
+    fn count_kind_counts_open_handles_of_one_kind() {
+        let mut table = HandleTable::new();
+        assert_eq!(table.count_kind(KIND_CHANNEL), 0);
+        let a = table.insert(KIND_CHANNEL, READ, 7).unwrap();
+        table.insert(KIND_CHANNEL, READ, 8).unwrap();
+        table.insert(KIND_MEMORY, READ, 9).unwrap();
+        assert_eq!(table.count_kind(KIND_CHANNEL), 2);
+        assert_eq!(table.count_kind(KIND_MEMORY), 1);
+        assert_eq!(table.count_kind(0), 0);
+        table.close(a).unwrap();
+        assert_eq!(table.count_kind(KIND_CHANNEL), 1);
+        // SAFETY: A live, aligned table.
+        unsafe {
+            assert_eq!(
+                starstruck_rust_handle_count_kind(&table, KIND_CHANNEL as u32),
+                1
+            );
+            assert_eq!(starstruck_rust_handle_count_kind(&table, 0x1FF), 0);
+            assert_eq!(
+                starstruck_rust_handle_count_kind(core::ptr::null(), 1),
+                HANDLE_EINVAL
+            );
+        }
+    }
 
     #[test]
     fn describe_reports_any_open_handle_without_changing_it() {

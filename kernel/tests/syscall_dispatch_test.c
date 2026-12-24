@@ -111,6 +111,16 @@ static unsigned suspend_calls, resume_calls, direct_kill_calls;
 static int control_should_fail;
 static uint64_t controlled_task, direct_kill_status;
 
+/* Children the calling program has running, for its limit of 2. */
+static uint32_t children_now;
+
+uint32_t starstruck_x64_spawn_children_of(
+    const struct starstruck_x64_spawner *spawner, uint64_t parent_task_id)
+{
+    assert(spawner == TEST_SPAWNER && parent_task_id == TEST_TASK_ID);
+    return children_now;
+}
+
 int starstruck_x64_spawn_has_live_task(
     const struct starstruck_x64_spawner *spawner, uint64_t task_id)
 {
@@ -442,6 +452,7 @@ static void reset_fixture(void)
     fake_ticks = 1000U;
     timed_block_calls = 0U;
     timed_hook = NULL;
+    children_now = 0U;
     memset(test_objects.channel_waiters, 0, sizeof(test_objects.channel_waiters));
     last_process_object = 0U;
     wait_result = 0;
@@ -944,14 +955,21 @@ static void test_channel_create_failures_leave_nothing_behind(void)
         TEST_USER_OUT, 0U, 0U) == -24);
     assert(starstruck_rust_channel_pool_validate(&test_channels) == 0);
 
-    /* When the pool is full, create says so and adds no handle. */
+    /*
+     * When the pool is full, create says so and adds no handle. Other
+     * programs hold 5 channels, this one 3 (6 ends, under its limit of 8).
+     */
     assert(starstruck_rust_handle_table_init(&test_handles) == STARSTRUCK_HANDLE_OK);
-    for (unsigned int i = 0U; i < STARSTRUCK_CHANNEL_SLOTS; ++i)
+    for (unsigned int i = 0U; i < STARSTRUCK_CHANNEL_SLOTS - 3U; ++i) {
+        uint32_t first = 0U, second = 0U;
+        assert(starstruck_rust_channel_create(&test_channels, &first, &second) ==
+            STARSTRUCK_CHANNEL_OK);
+    }
+    for (unsigned int i = 0U; i < 3U; ++i)
         create_channel(&context, &a, &b);
     assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
         TEST_USER_OUT, 0U, 0U) == -23);
-    assert(starstruck_rust_handle_table_validate(&test_handles) ==
-        (int32_t)(2U * STARSTRUCK_CHANNEL_SLOTS));
+    assert(starstruck_rust_handle_table_validate(&test_handles) == 6);
 }
 
 static struct starstruck_handle_table test_peer_handles;
@@ -1539,6 +1557,47 @@ static void test_process_control_is_for_wraith_only(void)
     live_spawned_task = 0U;
 }
 
+static void test_per_program_limits(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    uint32_t a = 0U, b = 0U;
+    unsigned made = 0U;
+    reset_fixture();
+    spawn_calls = 0U;
+    spawn_result = 0;
+
+    /* Four whole channels (8 ends), then -EMFILE; the pool still has room. */
+    for (;;) {
+        int64_t result = dispatch_three(&context,
+            STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE, TEST_USER_OUT, 0U, 0U);
+        if (result != 0) {
+            assert(result == -24);
+            break;
+        }
+        ++made;
+    }
+    assert(made == 4U);
+    assert(starstruck_rust_channel_pool_validate(&test_channels) == 4);
+    /* Closing one end is not enough for a whole channel; two are. */
+    memcpy(&a, test_out_bytes, 4);
+    memcpy(&b, test_out_bytes + 4, 4);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CLOSE, a, 0U, 0U) == 0);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
+        TEST_USER_OUT, 0U, 0U) == -24);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CLOSE, b, 0U, 0U) == 0);
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_CHANNEL_CREATE,
+        TEST_USER_OUT, 0U, 0U) == 0);
+
+    /* Two children running: a third start waits (-EAGAIN), nothing loaded. */
+    children_now = 2U;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -11);
+    assert(spawn_calls == 0U);
+    children_now = 1U;
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) > 0);
+    assert(spawn_calls == 1U);
+    children_now = 0U;
+}
+
 int main(void)
 {
     test_successful_stdout_and_stderr();
@@ -1559,6 +1618,7 @@ int main(void)
     test_spawn_checks_arguments_then_calls_the_spawner();
     test_spawn_asks_wraith_first();
     test_process_control_is_for_wraith_only();
+    test_per_program_limits();
     test_process_wait_returns_the_childs_status();
     test_channel_receive_sleeps_until_a_message();
     test_process_kill_needs_the_kill_right();

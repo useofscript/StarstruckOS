@@ -197,4 +197,11 @@ uint32_t starstruck_x64_spawn_live_children(
 int starstruck_x64_spawn_has_live_task(
     const struct starstruck_x64_spawner *spawner, uint64_t task_id);
 
+/*
+ * Children `parent_task_id` started that are not yet reaped (running, or
+ * ended and waiting to be cleaned up); 0 for the kernel (id 0).
+ */
+uint32_t starstruck_x64_spawn_children_of(
+    const struct starstruck_x64_spawner *spawner, uint64_t parent_task_id);
+
 #endif
