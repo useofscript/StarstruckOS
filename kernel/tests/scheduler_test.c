@@ -709,6 +709,16 @@ static void run_scheduler_test(void *unused)
                 &scheduler, paused_task_id));
             assert(starstruck_x64_scheduler_suspend_user_process(
                 &scheduler, paused_task_id));
+            /* Not run yet: no processor time. Unknown tasks have none to give. */
+            {
+                uint64_t ticks = 99U;
+                assert(starstruck_x64_scheduler_cpu_ticks(
+                    &scheduler, paused_task_id, &ticks) && ticks == 0U);
+                assert(!starstruck_x64_scheduler_cpu_ticks(
+                    &scheduler, paused_task_id + 100U, &ticks) && ticks == 0U);
+                assert(!starstruck_x64_scheduler_cpu_ticks(
+                    &scheduler, paused_task_id, NULL));
+            }
             /* Ready but held back: run finds nothing to run. */
             assert(!starstruck_x64_scheduler_run(&scheduler));
             assert(starstruck_task_find(&runtime.manager, paused_task_id)->state ==

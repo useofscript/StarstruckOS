@@ -35,6 +35,8 @@ struct starstruck_x64_scheduler_task {
     uint8_t woke_by_deadline;
     /* Paused: never picked to run, even when ready, until resumed. */
     uint8_t suspended;
+    /* Timer ticks that found this program running (its processor time). */
+    uint64_t cpu_ticks;
     uint8_t exit_status_valid;
     uint8_t occupied;
 };
@@ -174,6 +176,16 @@ int starstruck_x64_scheduler_kill_user_process(
 
 int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler);
+
+/*
+ * Processor time a program has used: the 100 Hz timer ticks that found it
+ * running in user mode (docs/architecture/service-manager.md, step 1).
+ * Returns 1 with *ticks_out set, 0 for an unknown task.
+ */
+int starstruck_x64_scheduler_cpu_ticks(
+    const struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id,
+    uint64_t *ticks_out);
 
 /*
  * Pause or resume another user program that is not the one running. A

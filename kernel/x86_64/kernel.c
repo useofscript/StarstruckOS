@@ -5746,6 +5746,7 @@ static void run_user_preemption_smoke(void)
     uint64_t setter_stack = 0U, shared = 0U;
     uint64_t spinner_status = UINT64_MAX, setter_status = UINT64_MAX;
     uint64_t preemptions_before = starstruck_scheduler_state.preemptions;
+    uint64_t spinner_ticks = 0U;
     unsigned int runs = 0U;
     size_t spinner_size = (size_t)(
         (uintptr_t)starstruck_user_preempt_spinner_end -
@@ -5827,7 +5828,12 @@ static void run_user_preemption_smoke(void)
     starstruck_pic_set_masks(0xFFU, 0xFFU);
     starstruck_preempt_smoke_active = 0U;
 
+    /* The spinner ran at least one full slice: its processor time shows it. */
+    if (!starstruck_x64_scheduler_cpu_ticks(&starstruck_scheduler_state,
+            starstruck_user_xstate_a_task_id, &spinner_ticks))
+        spinner_ticks = 0U;
     if (spinner_status != 0xA7U || setter_status != 0xB7U ||
+        spinner_ticks < STARSTRUCK_X64_SCHEDULER_SLICE_TICKS ||
         starstruck_scheduler_state.preemptions == preemptions_before ||
         starstruck_scheduler_state.current != NULL ||
         starstruck_scheduler_state.active_cr3 !=
@@ -5853,6 +5859,8 @@ static void run_user_preemption_smoke(void)
         debug_write_u64(spinner_status);
         debug_write(", setter status ");
         debug_write_u64(setter_status);
+        debug_write(", spinner ticks ");
+        debug_write_u64(spinner_ticks);
         debug_write(", pauses ");
         debug_write_u64(starstruck_scheduler_state.preemptions - preemptions_before);
         debug_write("\r\n");
