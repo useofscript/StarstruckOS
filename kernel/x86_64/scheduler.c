@@ -511,6 +511,7 @@ int starstruck_x64_scheduler_create(
     task->wake_at_tick = 0U;
     task->woke_by_deadline = 0U;
     task->suspended = 0U;
+    task->cpu_ticks = 0U;
     task->exit_status_valid = 0U;
     task->occupied = 1U;
 
@@ -828,6 +829,7 @@ int starstruck_x64_scheduler_timer_tick(
         scheduler->current_task_id != task->id ||
         scheduler->pending_outgoing_id != STARSTRUCK_TASK_INVALID_ID)
         return 0;
+    ++task->cpu_ticks;
     /* The count starts again whenever the tick finds another task running. */
     if (scheduler->slice_task_id != task->id) {
         scheduler->slice_task_id = task->id;
@@ -850,6 +852,26 @@ int starstruck_x64_scheduler_block_current(
     struct starstruck_x64_scheduler *scheduler)
 {
     return scheduler_switch_from_current(scheduler, 1, 0);
+}
+
+int starstruck_x64_scheduler_cpu_ticks(
+    const struct starstruck_x64_scheduler *scheduler,
+    uint64_t task_id,
+    uint64_t *ticks_out)
+{
+    size_t index;
+
+    if (ticks_out != NULL)
+        *ticks_out = 0U;
+    if (scheduler == NULL || ticks_out == NULL || scheduler->initialized == 0U ||
+        task_id == STARSTRUCK_TASK_INVALID_ID)
+        return 0;
+    index = scheduler_task_index(scheduler, task_id);
+    if (index >= STARSTRUCK_X64_SCHEDULER_MAX_TASKS ||
+        scheduler->tasks[index].occupied == 0U)
+        return 0;
+    *ticks_out = scheduler->tasks[index].cpu_ticks;
+    return 1;
 }
 
 static int scheduler_set_suspended(
