@@ -24,7 +24,9 @@ The machine definition and budgets live in `scripts/perf-budget.json`; `make tes
 
 ### AVX and the existing UEFI test
 
-`make test-uefi` uses `-cpu max` because it requires the user-mode AVX isolation smoke to pass. That test is left as is. The budget check is a separate QEMU run with the low-end CPU, and it also checks that the kernel takes its AVX-free path ("AVX state isolation smoke skipped; AVX unavailable") and still reaches idle. On this CPU the kernel uses XSAVE with x87 and SSE state only. A one-off manual run with `Nehalem-v2` (no XSAVE, like pre-2011 Celerons) also reached idle using the FXSAVE fallback; that CPU is not part of CI.
+`make test-uefi` uses `-cpu max` because it requires the user-mode AVX isolation smoke to pass. That test is left as is. The budget check is a separate QEMU run with the low-end CPU, and it also checks that the kernel takes its AVX-free path ("AVX unavailable; task state holds x87 and SSE only", printed at kernel entry) and still reaches idle.
+
+Since Dec 24, 2026 the budget check measures `build/uefi-kernel.elf`, the kernel users get (also on the live disc). It is the same image as `build/uefi-test-kernel.elf` without the kernel-core boot self-tests (ring-3 programs, channels, spawn, faults, timer preemption, the WRAITH launch check), built with `-DSTARSTRUCK_BOOT_SELF_TESTS=0`. `make test-uefi` still boots the test kernel and checks every self-test marker. Leaving the self-tests out took about 26 KiB off the kernel image. On this CPU the kernel uses XSAVE with x87 and SSE state only. A one-off manual run with `Nehalem-v2` (no XSAVE, like pre-2011 Celerons) also reached idle using the FXSAVE fallback; that CPU is not part of CI.
 
 ## What is measured
 

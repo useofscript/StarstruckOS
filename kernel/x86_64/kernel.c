@@ -65,6 +65,15 @@
 #include "address_space.h"
 #include "syscall_entry.h"
 #include "syscall_gate.h"
+
+/*
+ * The kernel-core boot self-tests (ring-3 programs, channels, spawn, faults,
+ * timer preemption, the WRAITH launch check). The test kernel runs them;
+ * build with -DSTARSTRUCK_BOOT_SELF_TESTS=0 to leave them out.
+ */
+#ifndef STARSTRUCK_BOOT_SELF_TESTS
+#define STARSTRUCK_BOOT_SELF_TESTS 1
+#endif
 #include "user_process.h"
 #include "user_process_reap.h"
 #include "channel.h"
@@ -6373,6 +6382,7 @@ static __attribute__((noreturn)) void start_desktop_session(
             &starstruck_kernel_objects))
         kernel_panic("unable to initialize the program spawner");
 
+    if (STARSTRUCK_BOOT_SELF_TESTS) {
     if (!starstruck_address_space_create(
             &starstruck_smoke_space,
             &starstruck_virtual_memory,
@@ -6404,6 +6414,9 @@ static __attribute__((noreturn)) void start_desktop_session(
     run_user_xstate_smoke();
     run_user_preemption_smoke();
     run_wraith_launch_smoke();
+    }
+    /* The timer pauses programs from here on (the preemption smoke also turned it on). */
+    starstruck_preemption_enabled = 1U;
 
     /*
      * The ring-3 smoke writes through the real write() system call into the
@@ -9952,6 +9965,10 @@ void starstruck_kernel_main(struct starstruck_boot_info *info)
         debug_write("STARSTRUCKOS: FXSAVE task-state fallback active; area bytes: ");
     debug_write_u64(starstruck_x64_xstate_area_size);
     debug_write("\r\n");
+    /* The performance gate's low-end machine has no AVX (scripts/perf-budget.py). */
+    if (starstruck_x64_xstate_mode != STARSTRUCK_X64_XSTATE_XSAVE ||
+        (starstruck_x64_xstate_mask & STARSTRUCK_X64_XCR0_AVX) == 0U)
+        debug_write("STARSTRUCKOS: AVX unavailable; task state holds x87 and SSE only\r\n");
     debug_write("STARSTRUCKOS: extended processor state initialized\r\n");
     install_idt();
     if (!validate_boot_information(info, &usable_pages, current_stack_pointer))
