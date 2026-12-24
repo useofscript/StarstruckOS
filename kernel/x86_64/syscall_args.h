@@ -25,6 +25,7 @@
 #define STARSTRUCK_X64_SYSCALL_KIND_PROCESS_KILL 10U
 #define STARSTRUCK_X64_SYSCALL_KIND_PROCESS_CONTROL 11U
 #define STARSTRUCK_X64_SYSCALL_KIND_MEMORY_GROW 12U
+#define STARSTRUCK_X64_SYSCALL_KIND_SLEEP 13U
 #define STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN 0xFFFFFFFFU
 
 /* Map a raw RAX value to one of the STARSTRUCK_X64_SYSCALL_KIND_* values. */
@@ -87,6 +88,9 @@ int64_t starstruck_rust_syscall_process_wait_check(
     uint64_t handle, uint64_t status_out);
 
 /* process_control(handle, pid, action): the handle, or -EBADF / -EINVAL. */
+/* Timer ticks for sleep(milliseconds), rounded up, or -22 (over a minute). */
+int64_t starstruck_rust_syscall_sleep_ticks(uint64_t milliseconds);
+
 int64_t starstruck_rust_syscall_process_control_check(
     uint64_t handle, uint64_t pid, uint64_t action);
 

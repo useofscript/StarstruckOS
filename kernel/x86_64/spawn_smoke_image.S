@@ -311,8 +311,8 @@ starstruck_spawn_parent_end:
  * The first program the kernel starts after startup, to run beside the
  * desktop (kernel.c, start_after_boot_program). A tiny static ELF like the
  * spawn image above: it asks for 2 extra memory pages and checks them and
- * the memory limit, yields 8 times and exits with 0x5A (0xE9 on a failed
- * check).
+ * the memory limit, sleeps 20 ms, yields 8 times and exits with 0x5A (0xE9
+ * on a failed check).
  */
 .set FIRST_PROGRAM_BASE, 0x700000400000
 /* STARSTRUCK_ADDRESS_SPACE_HEAP_BASE (address_space.h). */
@@ -372,6 +372,20 @@ starstruck_first_program_image_start:
     movl $63, %edi
     int $0x80
     cmpq $-12, %rax
+    jne .Lfirst_failed
+    /*
+     * sleep (system call 13): more than a minute is refused (-EINVAL);
+     * 20 ms waits two timer ticks without using the processor, then 0.
+     */
+    movl $13, %eax
+    movl $60001, %edi
+    int $0x80
+    cmpq $-22, %rax
+    jne .Lfirst_failed
+    movl $13, %eax
+    movl $20, %edi
+    int $0x80
+    testq %rax, %rax
     jne .Lfirst_failed
     movl $8, %r12d
 .Lfirst_loop:

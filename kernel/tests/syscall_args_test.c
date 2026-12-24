@@ -44,8 +44,12 @@ static void test_decode_matches_syscall_numbers(void)
         STARSTRUCK_X64_SYSCALL_KIND_PROCESS_CONTROL);
     assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_MEMORY_GROW) ==
         STARSTRUCK_X64_SYSCALL_KIND_MEMORY_GROW);
-    assert(starstruck_rust_syscall_decode(13U) ==
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_SLEEP) ==
+        STARSTRUCK_X64_SYSCALL_KIND_SLEEP);
+    assert(starstruck_rust_syscall_decode(14U) ==
         STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
+    assert(starstruck_rust_syscall_sleep_ticks(25U) == 3);
+    assert(starstruck_rust_syscall_sleep_ticks(60001U) == -22);
     assert(starstruck_rust_syscall_process_control_check(5U, 17U,
         STARSTRUCK_X64_PROCESS_CONTROL_END) == 5);
     assert(starstruck_rust_syscall_process_control_check(5U, 0U, 1U) == -22);
