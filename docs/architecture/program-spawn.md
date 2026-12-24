@@ -37,7 +37,10 @@ returns the child's task id and exit status.
 `spawn(image, image_size, handles, handle_count)`: RDI is the address of a
 static ELF image in the caller's memory, RSI its size (1 byte to 64 KiB),
 RDX the address of a u32 array of the caller's handles and R10 how many
-(0 to 8). Returns 0, or a negative errno.
+(0 to 8). R8 is optional: the address of the child's limits (4 u32: extra
+pages, children, channel ends, processor share), never more than the
+caller's own (`-EPERM`); 0 gives the defaults, lowered to the caller's own
+(`program-limits.md`). Returns a process handle, or a negative errno.
 
 1. Rust (`check_spawn` in `rust/kernel/src/syscall_args.rs`) checks the
    numbers first: size (`-EINVAL` for 0, `-E2BIG` over 64 KiB), count

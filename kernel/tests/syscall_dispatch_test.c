@@ -6,6 +6,7 @@
 #include "address_space.h"
 #include "channel.h"
 #include "handle_table.h"
+#include "program_limits.h"
 #include "program_spawn.h"
 #include "scheduler.h"
 #include "syscall.h"
@@ -157,6 +158,46 @@ void starstruck_x64_scheduler_leave_kernel_root(
 
 /* Children the calling program has running, for its limit of 2. */
 static uint32_t children_now;
+
+/* Limits: the caller's (when set), and what spawn gave the child. */
+static int caller_has_limits;
+static struct starstruck_program_limits caller_limits;
+static uint64_t limits_set_task;
+static struct starstruck_program_limits limits_set;
+static uint64_t share_set_task;
+static uint32_t share_set;
+
+int starstruck_x64_spawn_limits_of(
+    const struct starstruck_x64_spawner *spawner,
+    uint64_t task_id,
+    struct starstruck_program_limits *limits_out)
+{
+    assert(spawner == TEST_SPAWNER && limits_out != NULL);
+    if (!caller_has_limits || task_id != TEST_TASK_ID)
+        return 0;
+    *limits_out = caller_limits;
+    return 1;
+}
+
+int starstruck_x64_spawn_set_limits(
+    struct starstruck_x64_spawner *spawner,
+    uint64_t task_id,
+    const struct starstruck_program_limits *limits)
+{
+    assert(spawner == TEST_SPAWNER && limits != NULL);
+    limits_set_task = task_id;
+    limits_set = *limits;
+    return 1;
+}
+
+int starstruck_x64_scheduler_set_cpu_share(
+    struct starstruck_x64_scheduler *scheduler, uint64_t task_id, uint32_t share)
+{
+    assert(scheduler == &test_scheduler);
+    share_set_task = task_id;
+    share_set = share;
+    return 1;
+}
 
 uint32_t starstruck_x64_spawn_children_of(
     const struct starstruck_x64_spawner *spawner, uint64_t parent_task_id)
@@ -1096,6 +1137,23 @@ static void test_connect_is_all_or_nothing(void)
     assert(starstruck_rust_handle_table_validate(&test_handles) == 2);
 }
 
+static int64_t dispatch_spawn_limited(
+    struct starstruck_x64_syscall_context *context,
+    uint64_t image, uint64_t size, uint64_t handles, uint64_t count,
+    uint64_t limits)
+{
+    struct starstruck_x64_interrupt_frame frame;
+    reset_frame(&frame);
+    frame.rax = STARSTRUCK_X64_SYSCALL_SPAWN;
+    frame.rdi = image;
+    frame.rsi = size;
+    frame.rdx = handles;
+    frame.r10 = count;
+    frame.r8 = limits;
+    assert(starstruck_x64_syscall_dispatch(context, &frame));
+    return (int64_t)frame.rax;
+}
+
 static int64_t dispatch_spawn(struct starstruck_x64_syscall_context *context,
     uint64_t image, uint64_t size, uint64_t handles, uint64_t count)
 {
@@ -1162,6 +1220,75 @@ static void test_spawn_checks_arguments_then_calls_the_spawner(void)
     /* Errors come back as they are. */
     spawn_result = -12;
     assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -12);
+}
+
+static void put_user_limits(struct starstruck_program_limits limits)
+{
+    for (size_t i = 0U; i < sizeof(limits); ++i)
+        test_user_bytes[i] = ((const uint8_t *)&limits)[i];
+}
+
+static void test_spawn_passes_limits_never_more_than_the_parent(void)
+{
+    struct starstruck_x64_syscall_context context = channel_context();
+    const struct starstruck_program_limits defaults =
+        starstruck_rust_program_limits_default();
+    struct starstruck_program_limits asked = { 4U, 0U, 2U, 10U };
+    reset_fixture();
+    spawn_calls = 0U;
+    spawn_result = 0;
+    caller_has_limits = 0;
+    limits_set_task = share_set_task = 0U;
+
+    /* No limits given: the child gets the defaults and no budget. */
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) > 0);
+    assert(limits_set_task == 77U && share_set_task == 77U && share_set == 0U);
+    assert(limits_set.heap_pages == defaults.heap_pages &&
+        limits_set.children == defaults.children &&
+        limits_set.channel_ends == defaults.channel_ends &&
+        limits_set.cpu_share == 0U);
+
+    /* Smaller limits are passed on, with the processor-time share. */
+    put_user_limits(asked);
+    assert(dispatch_spawn_limited(&context, TEST_USER_BUFFER, 64U, 0U, 0U,
+        TEST_USER_BUFFER) > 0);
+    assert(spawn_calls == 2U && limits_set.heap_pages == 4U &&
+        limits_set.children == 0U && limits_set.channel_ends == 2U &&
+        limits_set.cpu_share == 10U && share_set == 10U);
+
+    /* More than the parent has, or than the kernel supports: refused first. */
+    asked.children = defaults.children + 1U;
+    put_user_limits(asked);
+    assert(dispatch_spawn_limited(&context, TEST_USER_BUFFER, 64U, 0U, 0U,
+        TEST_USER_BUFFER) == -1);
+    asked.children = 0U;
+    asked.heap_pages = STARSTRUCK_ADDRESS_SPACE_HEAP_WINDOW_PAGES + 1U;
+    put_user_limits(asked);
+    assert(dispatch_spawn_limited(&context, TEST_USER_BUFFER, 64U, 0U, 0U,
+        TEST_USER_BUFFER) == -22);
+    assert(dispatch_spawn_limited(&context, TEST_USER_BUFFER, 64U, 0U, 0U,
+        0x1000U) == -14);
+    assert(spawn_calls == 2U);
+
+    /* A child with its own limits: 0 children, 4 pages, a budget of 10. */
+    caller_has_limits = 1;
+    caller_limits = (struct starstruck_program_limits){ 4U, 0U, 2U, 10U };
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) == -11);
+    caller_limits.children = 1U;
+    /* Its child inherits its limits and its share by default... */
+    assert(dispatch_spawn(&context, TEST_USER_BUFFER, 64U, 0U, 0U) > 0);
+    assert(limits_set.heap_pages == 4U && limits_set.children == 1U &&
+        limits_set.channel_ends == 2U && share_set == 10U);
+    /* ...and can never be given no budget, or a bigger one. */
+    asked = (struct starstruck_program_limits){ 4U, 0U, 2U, 0U };
+    put_user_limits(asked);
+    assert(dispatch_spawn_limited(&context, TEST_USER_BUFFER, 64U, 0U, 0U,
+        TEST_USER_BUFFER) == -1);
+    assert(spawn_calls == 3U);
+    /* Its memory_grow stops at 4 pages, not 64. */
+    assert(dispatch_three(&context, STARSTRUCK_X64_SYSCALL_MEMORY_GROW,
+        5U, 0U, 0U) == -12);
+    caller_has_limits = 0;
 }
 
 static void test_process_wait_returns_the_childs_status(void)
@@ -1711,6 +1838,7 @@ int main(void)
     test_process_control_is_for_wraith_only();
     test_per_program_limits();
     test_memory_grow_up_to_the_limit();
+    test_spawn_passes_limits_never_more_than_the_parent();
     test_process_wait_returns_the_childs_status();
     test_channel_receive_sleeps_until_a_message();
     test_process_kill_needs_the_kill_right();

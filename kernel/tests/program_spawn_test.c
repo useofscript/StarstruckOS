@@ -5,6 +5,7 @@
 #include "address_space.h"
 #include "handle_table.h"
 #include "pmm.h"
+#include "program_limits.h"
 #include "program_spawn.h"
 #include "scheduler.h"
 #include "user_process.h"
@@ -517,12 +518,35 @@ static void test_children_are_counted_per_parent(void)
     assert(starstruck_x64_spawn_children_of(&spawner, 0U) == 0U);
     assert(starstruck_x64_spawn_children_of(NULL, 7U) == 0U);
 
+    /* Each child has the default limits until set; only live children. */
+    {
+        struct starstruck_program_limits limits = { 0U, 0U, 0U, 0U };
+        const struct starstruck_program_limits small = { 4U, 0U, 2U, 10U };
+        assert(starstruck_x64_spawn_limits_of(&spawner, task_id, &limits));
+        assert(limits.heap_pages == STARSTRUCK_PROGRAM_MAX_HEAP_PAGES &&
+            limits.children == STARSTRUCK_PROGRAM_MAX_CHILDREN &&
+            limits.channel_ends == STARSTRUCK_PROGRAM_MAX_CHANNEL_ENDS &&
+            limits.cpu_share == 0U);
+        assert(starstruck_x64_spawn_set_limits(&spawner, task_id, &small));
+        assert(starstruck_x64_spawn_limits_of(&spawner, task_id, &limits));
+        assert(limits.heap_pages == 4U && limits.children == 0U &&
+            limits.channel_ends == 2U && limits.cpu_share == 10U);
+        assert(!starstruck_x64_spawn_limits_of(&spawner, 9999U, &limits));
+        assert(!starstruck_x64_spawn_limits_of(&spawner, 0U, &limits));
+        assert(!starstruck_x64_spawn_set_limits(&spawner, 9999U, &small));
+        assert(!starstruck_x64_spawn_limits_of(NULL, task_id, &limits));
+    }
+
     /* Once reaped, a child no longer counts. */
     exited_task = task_id;
     reap_result = STARSTRUCK_X64_USER_PROCESS_REAP_OK;
     assert(starstruck_x64_spawn_reap_exited(&spawner, &reaped_id, &status) == 1);
     assert(starstruck_x64_spawn_children_of(&spawner, 8U) == 0U);
     assert(starstruck_x64_spawn_children_of(&spawner, 7U) == 2U);
+    {
+        struct starstruck_program_limits limits;
+        assert(!starstruck_x64_spawn_limits_of(&spawner, task_id, &limits));
+    }
 }
 
 static void test_spawn_from_user_copies_then_wipes_the_image(void)
