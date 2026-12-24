@@ -9,8 +9,8 @@
 3. Checks that the image file did not change (both drives are read-only, so
    nothing can be saved to the disc or stick).
 4. Prints the image size and how much RAM the live boot uses.
-5. Pulls the boot medium out while the live desktop runs (unplugs the USB
-   stick) and checks the drivers tell the kernel (stage L4).
+5. Pulls the boot medium out while the live desktop runs (ejects the disc,
+   unplugs the USB stick) and checks the drivers tell the kernel (stage L4).
 6. Checks the live-mode RAM wipe: one boot leaves known marker bytes in
    RAM and reads guest RAM to prove the check can see them; a second boot
    leaves the same markers, shuts down, and guest RAM must not hold them.
@@ -100,6 +100,9 @@ LIVE_DISK_BYTES = 8 * 1048576
 # Stage L4: how each boot medium is pulled out (QEMU monitor command) and the
 # kernel lines that show the driver found it and saw it go.
 REMOVALS = {
+    "dvd": ("eject -f disc",
+            "STARSTRUCKOS: live mode: boot medium is the DVD drive on SATA port",
+            "STARSTRUCKOS: live mode: boot medium removed: DVD drive on SATA port"),
     "usb": ("device_del stickdev",
             "STARSTRUCKOS: live mode: boot medium is the USB stick on port",
             "STARSTRUCKOS: live mode: boot medium removed: USB stick on port"),
