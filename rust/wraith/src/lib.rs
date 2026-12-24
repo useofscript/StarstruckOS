@@ -11,6 +11,7 @@
 extern crate std;
 
 pub mod behavior;
+pub mod builtin;
 pub mod category;
 pub mod definitions;
 pub mod downloads;
