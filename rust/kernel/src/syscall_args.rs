@@ -38,6 +38,14 @@ pub const SYSCALL_PROCESS_WAIT: u64 = 9;
 /// `process_kill(handle)`: stop a child program that is not running right
 /// now; it ends as if it had exited with the "killed" status.
 pub const SYSCALL_PROCESS_KILL: u64 = 10;
+/// `process_control(wraith_handle, pid, action)`: Fyxa WRAITH pauses (1),
+/// resumes (2) or ends (3) a program by its process id. Only the holder of
+/// the kernel's WRAITH channel may call it.
+pub const SYSCALL_PROCESS_CONTROL: u64 = 11;
+/// `process_control` actions.
+pub const PROCESS_CONTROL_SUSPEND: u64 = 1;
+pub const PROCESS_CONTROL_RESUME: u64 = 2;
+pub const PROCESS_CONTROL_END: u64 = 3;
 
 /// Largest byte count one `write` call may copy.
 pub const MAX_WRITE: u64 = 4096;
@@ -97,6 +105,7 @@ pub enum SyscallKind {
     Spawn = 8,
     ProcessWait = 9,
     ProcessKill = 10,
+    ProcessControl = 11,
     Unknown = u32::MAX,
 }
 
@@ -115,6 +124,7 @@ pub const fn decode(number: u64) -> SyscallKind {
         SYSCALL_SPAWN => SyscallKind::Spawn,
         SYSCALL_PROCESS_WAIT => SyscallKind::ProcessWait,
         SYSCALL_PROCESS_KILL => SyscallKind::ProcessKill,
+        SYSCALL_PROCESS_CONTROL => SyscallKind::ProcessControl,
         _ => SyscallKind::Unknown,
     }
 }
@@ -307,10 +317,27 @@ pub const fn check_process_kill(handle: u64) -> Result<u32, i64> {
     check_handle(handle)
 }
 
+/// Check `process_control(handle, pid, action)`: the handle (`EBADF`), then
+/// the process id (1 to `u32::MAX`, the ids WRAITH's events carry) and the
+/// action (`EINVAL`). Returns the handle.
+pub const fn check_process_control(handle: u64, pid: u64, action: u64) -> Result<u32, i64> {
+    let handle = match check_handle(handle) {
+        Ok(handle) => handle,
+        Err(errno) => return Err(errno),
+    };
+    if pid == 0 || pid > u32::MAX as u64 {
+        return Err(EINVAL);
+    }
+    if action < PROCESS_CONTROL_SUSPEND || action > PROCESS_CONTROL_END {
+        return Err(EINVAL);
+    }
+    Ok(handle)
+}
+
 /// C ABI: decode a syscall number. Returns 0 (exit), 1 (write), 2 (yield),
 /// 3 (close), 4 (duplicate), 5 (channel_create), 6 (channel_send),
-/// 7 (channel_receive), 8 (spawn), 9 (process_wait), 10 (process_kill), or
-/// `0xFFFF_FFFF` for an unknown number.
+/// 7 (channel_receive), 8 (spawn), 9 (process_wait), 10 (process_kill),
+/// 11 (process_control), or `0xFFFF_FFFF` for an unknown number.
 #[unsafe(no_mangle)]
 pub extern "C" fn starstruck_rust_syscall_decode(number: u64) -> u32 {
     decode(number) as u32
@@ -431,6 +458,20 @@ pub extern "C" fn starstruck_rust_syscall_process_kill_check(handle: u64) -> i64
     }
 }
 
+/// C ABI: check `process_control` arguments. Returns the handle (positive)
+/// or `-EBADF` / `-EINVAL`.
+#[unsafe(no_mangle)]
+pub extern "C" fn starstruck_rust_syscall_process_control_check(
+    handle: u64,
+    pid: u64,
+    action: u64,
+) -> i64 {
+    match check_process_control(handle, pid, action) {
+        Ok(handle) => i64::from(handle),
+        Err(errno) => -errno,
+    }
+}
+
 /// C ABI: check `process_wait` arguments. Returns the handle (positive) or a
 /// negative errno.
 #[unsafe(no_mangle)]
@@ -473,8 +514,9 @@ mod tests {
         assert_eq!(decode(8), SyscallKind::Spawn);
         assert_eq!(decode(9), SyscallKind::ProcessWait);
         assert_eq!(decode(10), SyscallKind::ProcessKill);
+        assert_eq!(decode(11), SyscallKind::ProcessControl);
         for number in [
-            11,
+            12,
             (1 << 32) | 5,
             0x80,
             (1 << 32) | 3,
@@ -501,7 +543,31 @@ mod tests {
         assert_eq!(starstruck_rust_syscall_decode(8), 8);
         assert_eq!(starstruck_rust_syscall_decode(9), 9);
         assert_eq!(starstruck_rust_syscall_decode(10), 10);
-        assert_eq!(starstruck_rust_syscall_decode(11), u32::MAX);
+        assert_eq!(starstruck_rust_syscall_decode(11), 11);
+        assert_eq!(starstruck_rust_syscall_decode(12), u32::MAX);
+    }
+
+    #[test]
+    fn process_control_checks_handle_then_pid_then_action() {
+        assert_eq!(check_process_control(5, 17, 1), Ok(5));
+        assert_eq!(check_process_control(5, u64::from(u32::MAX), 3), Ok(5));
+        assert_eq!(check_process_control(0, 0, 0), Err(EBADF));
+        assert_eq!(check_process_control(5, 0, 1), Err(EINVAL));
+        assert_eq!(
+            check_process_control(5, u64::from(u32::MAX) + 1, 1),
+            Err(EINVAL)
+        );
+        assert_eq!(check_process_control(5, 17, 0), Err(EINVAL));
+        assert_eq!(check_process_control(5, 17, 4), Err(EINVAL));
+        assert_eq!(starstruck_rust_syscall_process_control_check(7, 1, 2), 7);
+        assert_eq!(
+            starstruck_rust_syscall_process_control_check(7, 1, 9),
+            -EINVAL
+        );
+        assert_eq!(
+            starstruck_rust_syscall_process_control_check(0, 1, 2),
+            -EBADF
+        );
     }
 
     #[test]

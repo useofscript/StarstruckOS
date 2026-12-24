@@ -193,4 +193,8 @@ int32_t starstruck_x64_spawn_reap_exited(
 uint32_t starstruck_x64_spawn_live_children(
     const struct starstruck_x64_spawner *spawner);
 
+/* Non-zero if task_id is a program this spawner started that has not been cleaned up. */
+int starstruck_x64_spawn_has_live_task(
+    const struct starstruck_x64_spawner *spawner, uint64_t task_id);
+
 #endif

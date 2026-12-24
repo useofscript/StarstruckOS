@@ -40,8 +40,15 @@ static void test_decode_matches_syscall_numbers(void)
         STARSTRUCK_X64_SYSCALL_KIND_PROCESS_WAIT);
     assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_PROCESS_KILL) ==
         STARSTRUCK_X64_SYSCALL_KIND_PROCESS_KILL);
-    assert(starstruck_rust_syscall_decode(11U) ==
+    assert(starstruck_rust_syscall_decode(STARSTRUCK_X64_SYSCALL_PROCESS_CONTROL) ==
+        STARSTRUCK_X64_SYSCALL_KIND_PROCESS_CONTROL);
+    assert(starstruck_rust_syscall_decode(12U) ==
         STARSTRUCK_X64_SYSCALL_KIND_UNKNOWN);
+    assert(starstruck_rust_syscall_process_control_check(5U, 17U,
+        STARSTRUCK_X64_PROCESS_CONTROL_END) == 5);
+    assert(starstruck_rust_syscall_process_control_check(5U, 0U, 1U) == -22);
+    assert(starstruck_rust_syscall_process_control_check(5U, 17U, 4U) == -22);
+    assert(starstruck_rust_syscall_process_control_check(0U, 17U, 1U) == -9);
     assert(starstruck_rust_syscall_process_kill_check(5U) == 5);
     assert(starstruck_rust_syscall_process_kill_check(0U) == -9);
     assert(starstruck_rust_syscall_process_wait_check(

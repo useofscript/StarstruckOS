@@ -5860,8 +5860,12 @@ static void run_user_preemption_smoke(void)
     (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x10000ULL)
 #define STARSTRUCK_WRAITH_SMOKE_SERVICE_STACK_PAGE \
     (STARSTRUCK_ADDRESS_SPACE_USER_BASE + 0x12000ULL)
-/* The wait for an answer in this smoke: 3 ticks rather than 2 s. */
-#define STARSTRUCK_WRAITH_SMOKE_TIMEOUT_TICKS 3U
+/*
+ * The wait for an answer in this smoke: 2 ticks rather than 2 s. That is at
+ * least one full tick (10 ms) for the answers that do come, which arrive
+ * within microseconds, and keeps the silent case short at startup.
+ */
+#define STARSTRUCK_WRAITH_SMOKE_TIMEOUT_TICKS 2U
 
 /*
  * The WRAITH program-start check, end to end (docs/architecture/

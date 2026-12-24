@@ -15,6 +15,11 @@ extern uint32_t starstruck_rust_task_runtime_create(
     void *argument,
     starstruck_x64_task_exit on_exit,
     uint64_t *task_id_out);
+extern uint32_t starstruck_rust_task_runtime_select_next_excluding(
+    struct starstruck_task_runtime *runtime,
+    const uint64_t *held,
+    size_t held_count,
+    uint64_t *task_id_out);
 extern uint32_t starstruck_rust_task_runtime_select_next(
     struct starstruck_task_runtime *runtime,
     uint64_t *task_id_out);
@@ -74,6 +79,16 @@ int starstruck_task_runtime_select_next(
     uint64_t *task_id_out)
 {
     return starstruck_rust_task_runtime_select_next(runtime, task_id_out) != 0U;
+}
+
+int starstruck_task_runtime_select_next_excluding(
+    struct starstruck_task_runtime *runtime,
+    const uint64_t *held,
+    size_t held_count,
+    uint64_t *task_id_out)
+{
+    return starstruck_rust_task_runtime_select_next_excluding(
+        runtime, held, held_count, task_id_out) != 0U;
 }
 
 int starstruck_task_runtime_yield_current(struct starstruck_task_runtime *runtime)

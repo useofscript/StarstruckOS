@@ -417,11 +417,43 @@ pub unsafe extern "C" fn starstruck_rust_task_runtime_select_next(
     runtime: *mut TaskRuntime,
     task_id_out: *mut u64,
 ) -> u32 {
+    // SAFETY: Forwarded unchanged; no extra exclusions.
+    unsafe {
+        starstruck_rust_task_runtime_select_next_excluding(
+            runtime,
+            core::ptr::null(),
+            0,
+            task_id_out,
+        )
+    }
+}
+
+/// Select the next READY task, skipping stacks that are still executing and
+/// the `held_count` task IDs at `held` (tasks the scheduler holds back, such
+/// as paused programs). Held IDs that name no task are ignored.
+///
+/// # Safety
+/// Runtime must be exclusively writable, the output pointer must reference
+/// separate, writable storage, and `held` must point to `held_count` aligned
+/// IDs (it may be null when `held_count` is 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn starstruck_rust_task_runtime_select_next_excluding(
+    runtime: *mut TaskRuntime,
+    held: *const u64,
+    held_count: usize,
+    task_id_out: *mut u64,
+) -> u32 {
     if task_id_out.is_null() || !(task_id_out as usize).is_multiple_of(align_of::<u64>()) {
         return 0;
     }
     // SAFETY: The caller provides a writable, aligned output pointer.
     unsafe { task_id_out.write(TASK_INVALID_ID) };
+    if held_count > TASK_RUNTIME_MAX_COUNT
+        || (held_count != 0
+            && (held.is_null() || !(held as usize).is_multiple_of(align_of::<u64>())))
+    {
+        return 0;
+    }
 
     let Some(runtime) = (unsafe { runtime_mut(runtime) }) else {
         return 0;
@@ -430,11 +462,21 @@ pub unsafe extern "C" fn starstruck_rust_task_runtime_select_next(
         return 0;
     }
 
+    // Each excluded ID names a live slot, so the list never outgrows it.
     let mut excluded = [TASK_INVALID_ID; TASK_RUNTIME_MAX_COUNT];
     let mut excluded_count = 0usize;
     for index in 0..runtime.manager.capacity {
-        if runtime.slots[index].execution_active != 0 {
-            excluded[excluded_count] = runtime.manager.tasks[index].id;
+        let id = runtime.manager.tasks[index].id;
+        let mut is_held = false;
+        for h in 0..held_count {
+            // SAFETY: The caller guarantees `held_count` aligned IDs at `held`.
+            if id != TASK_INVALID_ID && unsafe { held.add(h).read() } == id {
+                is_held = true;
+                break;
+            }
+        }
+        if runtime.slots[index].execution_active != 0 || is_held {
+            excluded[excluded_count] = id;
             excluded_count += 1;
         }
     }

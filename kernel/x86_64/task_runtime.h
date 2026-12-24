@@ -56,6 +56,12 @@ int starstruck_task_runtime_create(
 int starstruck_task_runtime_select_next(
     struct starstruck_task_runtime *runtime,
     uint64_t *task_id_out);
+/* As select_next, also skipping the held_count task IDs at held (paused). */
+int starstruck_task_runtime_select_next_excluding(
+    struct starstruck_task_runtime *runtime,
+    const uint64_t *held,
+    size_t held_count,
+    uint64_t *task_id_out);
 int starstruck_task_runtime_yield_current(
     struct starstruck_task_runtime *runtime);
 int starstruck_task_runtime_block_current(
